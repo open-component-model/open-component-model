@@ -12,6 +12,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/input/file"
 	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/input/helm"
 	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/input/utf8"
+	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/notation"
 	ociplugin "ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/oci"
 	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/oidc"
 	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/rsa"
@@ -122,6 +123,9 @@ func Register(manager *manager.PluginManager, filesystemConfig *filesystemv1alph
 	}
 	if err := tsa.Register(manager.CredentialTypeRegistry); err != nil {
 		return fmt.Errorf("could not register TSA credential types: %w", err)
+	}
+	if err := notation.Register(manager.SigningRegistry, manager.CredentialTypeRegistry, filesystemConfig); err != nil {
+		return fmt.Errorf("could not register Notation signing plugin: %w", err)
 	}
 
 	return nil
