@@ -8,7 +8,7 @@
   "properties": {
     "trustedIdentities": {
       "type": "array",
-      "description": "TrustedIdentities pins the accepted signer identities as Notary Project\ntrusted-identity strings (e.g. \"x509.subject: CN=acme,O=Acme\"). The\nspecial value [\"*\"] trusts any identity that chains to a trusted CA.\nEmpty defaults to [\"*\"]: chain-to-trusted-CA is always enforced, while\nidentity pinning is opt-in.",
+      "description": "TrustedIdentities pins the accepted signer identities as Notary Project\ntrusted-identity strings (e.g.\n\"x509.subject: CN=acme.org,O=Acme,ST=Bavaria,C=DE\"). A pinned\ndistinguished name must carry \"O\" plus one of \"C\", \"ST\", or \"S\";\nnotation-go rejects the trust policy otherwise. The special value [\"*\"]\ntrusts any identity that chains to a trusted CA. Empty defaults to\n[\"*\"]: chain-to-trusted-CA is always enforced, while identity pinning is\nopt-in.",
       "items": {
         "type": "string"
       }
@@ -24,7 +24,7 @@
     },
     "verificationLevel": {
       "type": "string",
-      "description": "VerificationLevel selects the Notary Project verification level: one of\n\"strict\" (the default), \"permissive\", or \"audit\". Validate rejects\nunknown values.",
+      "description": "VerificationLevel selects the Notary Project verification level: one of\n\"strict\" (the default), \"permissive\", or \"audit\". Validate rejects\nunknown values. Chain-to-trusted-CA and trusted-identity matching\n(Notary Project \"authenticity\") stay enforced at every level, so\n\"permissive\" and \"audit\" only relax expiry and timestamp checks;\nrevocation is always skipped because verification is offline.",
       "oneOf": [
         {
           "const": "strict"

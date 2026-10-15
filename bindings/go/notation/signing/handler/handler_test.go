@@ -123,15 +123,26 @@ func Test_Notation_Handler(t *testing.T) {
 		r.Error(err)
 	})
 
-	t.Run("untrusted CA fails", func(t *testing.T) {
-		r := require.New(t)
-		si := sign(t, &v1alpha1.SignConfig{})
-		other := newSigningCert(t, "someone-else")
-		err := h.Verify(ctx, descruntime.Signature{Name: "default", Digest: d, Signature: si},
-			&v1alpha1.VerifyConfig{},
-			&notationcredsv1.NotationCredentials{Type: notationcredsv1.VersionedType, TrustedCACertificatesPEM: other.caPEM()})
-		r.Error(err)
-	})
+	// "audit" and "permissive" relax expiry and timestamp checks, but the
+	// chain-to-trusted-CA and trusted-identity decisions must hold at every
+	// level, so the handler overrides authenticity back to enforce.
+	for _, level := range []string{"", "strict", "permissive", "audit"} {
+		t.Run("untrusted CA fails/level="+level, func(t *testing.T) {
+			r := require.New(t)
+			si := sign(t, &v1alpha1.SignConfig{})
+			other := newSigningCert(t, "someone-else")
+			cfg := &v1alpha1.VerifyConfig{VerificationLevel: level}
+			err := h.Verify(ctx, descruntime.Signature{Name: "default", Digest: d, Signature: si}, cfg,
+				&notationcredsv1.NotationCredentials{Type: notationcredsv1.VersionedType, TrustedCACertificatesPEM: other.caPEM()})
+			r.Error(err)
+
+			nonMatching := "x509.subject: CN=nobody,O=Notary,ST=WA,C=US"
+			cfg = &v1alpha1.VerifyConfig{VerificationLevel: level, TrustedIdentities: []string{nonMatching}}
+			err = h.Verify(ctx, descruntime.Signature{Name: "default", Digest: d, Signature: si}, cfg,
+				&notationcredsv1.NotationCredentials{Type: notationcredsv1.VersionedType, TrustedCACertificatesPEM: signer.caPEM()})
+			r.Error(err)
+		})
+	}
 
 	t.Run("trusted identity pinning", func(t *testing.T) {
 		r := require.New(t)

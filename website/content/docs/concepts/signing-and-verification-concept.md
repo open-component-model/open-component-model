@@ -386,7 +386,7 @@ signature:
   value: <base64-encoded JWS envelope>
 ```
 
-For key generation and a full walkthrough, see [Tutorial: Notation (Notary Project)]({{< relref "docs/tutorials/signing/notation.md" >}}).
+For key generation and a full walkthrough, see [Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}).
 
 ## Trust Models
 

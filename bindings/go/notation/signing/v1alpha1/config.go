@@ -83,15 +83,21 @@ type VerifyConfig struct {
 	Type runtime.Type `json:"type"`
 
 	// TrustedIdentities pins the accepted signer identities as Notary Project
-	// trusted-identity strings (e.g. "x509.subject: CN=acme,O=Acme"). The
-	// special value ["*"] trusts any identity that chains to a trusted CA.
-	// Empty defaults to ["*"]: chain-to-trusted-CA is always enforced, while
-	// identity pinning is opt-in.
+	// trusted-identity strings (e.g.
+	// "x509.subject: CN=acme.org,O=Acme,ST=Bavaria,C=DE"). A pinned
+	// distinguished name must carry "O" plus one of "C", "ST", or "S";
+	// notation-go rejects the trust policy otherwise. The special value ["*"]
+	// trusts any identity that chains to a trusted CA. Empty defaults to
+	// ["*"]: chain-to-trusted-CA is always enforced, while identity pinning is
+	// opt-in.
 	TrustedIdentities []string `json:"trustedIdentities,omitempty"`
 
 	// VerificationLevel selects the Notary Project verification level: one of
 	// "strict" (the default), "permissive", or "audit". Validate rejects
-	// unknown values.
+	// unknown values. Chain-to-trusted-CA and trusted-identity matching
+	// (Notary Project "authenticity") stay enforced at every level, so
+	// "permissive" and "audit" only relax expiry and timestamp checks;
+	// revocation is always skipped because verification is offline.
 	// +ocm:jsonschema-gen:enum=strict,permissive,audit
 	VerificationLevel string `json:"verificationLevel,omitempty"`
 }

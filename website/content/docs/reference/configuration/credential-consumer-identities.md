@@ -837,7 +837,9 @@ consumer entry — an entry that omits it matches any signature name.
 ```
 
 For a full walkthrough, including generating the signer key pair and certificate, see
-[Tutorial: Sign Component Versions with Notation]({{< relref "docs/tutorials/signing/notation.md" >}}).
+[Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}).
+
+---
 
 ## TSA/v1alpha1
 

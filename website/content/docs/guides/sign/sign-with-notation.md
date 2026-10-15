@@ -1,10 +1,11 @@
 ---
-title: "Notation (Notary Project)"
+title: "Sign with Notation (Notary Project)"
 description: "Sign and verify a component version with an X.509 key pair using the Notary Project's Notation signature envelopes (JWS/COSE)."
-icon: "🔏"
-weight: 40
+weight: 85
 toc: true
 hasMermaid: true
+aliases:
+  - /docs/tutorials/signing/notation/
 ---
 
 In this tutorial you'll sign a component version with a Notary Project **Notation** signature and verify it again. Signing uses a private key plus its X.509 certificate chain; verification trusts a CA certificate the signer's chain terminates at. The signature itself is a Notation signature envelope (JWS by default, or COSE) embedded in the component descriptor.
@@ -109,7 +110,8 @@ prompt = no
 [dn]
 CN = acme.org
 O  = Acme
-C  = US
+ST = Bavaria
+C  = DE
 [v3]
 basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature
@@ -123,6 +125,8 @@ openssl req -x509 -newkey rsa:3072 -nodes \
 ```
 
 You now have `notation-key.pem` (private key) and `notation-cert.pem` (certificate). In a real deployment the certificate would be issued by your organization's CA, and verifiers would trust that CA rather than a self-signed leaf.
+
+The subject carries a state (`ST`) alongside organization and country on purpose: the Notary Project rejects a trusted-identity DN that lacks `O` and a `C`/`ST`/`S` attribute, so a certificate without them can never be pinned in the last step.
 
 {{< /step >}}
 
@@ -191,7 +195,7 @@ ocm sign cv \
 ```text
 digest:
   hashAlgorithm: SHA-256
-  normalisationAlgorithm: jsonNormalisation/v4alpha1
+  normalisationAlgorithm: jsonNormalisation/v4alpha3
   value: 4e376182b3d535143e8e009b1e467df3a5b0c1f912c71ae432200654c355606f
 name: default
 signature:
@@ -199,7 +203,7 @@ signature:
   mediaType: application/jose+json
   value: eyJwYXlsb2FkIjoiZXlKMFlYSm5aWFJCY25ScFptRmpkQ0k2...
 
-time=2026-05-20T15:32:55.725+02:00 level=INFO msg="signed successfully" name=default digest=4e376182b3d535143e8e009b1e467df3a5b0c1f912c71ae432200654c355606f hashAlgorithm=SHA-256 normalisationAlgorithm=jsonNormalisation/v4alpha1
+time=2026-05-20T15:32:55.725+02:00 level=INFO msg="signed successfully" name=default digest=4e376182b3d535143e8e009b1e467df3a5b0c1f912c71ae432200654c355606f hashAlgorithm=SHA-256 normalisationAlgorithm=jsonNormalisation/v4alpha3
 ```
 
 </details>
@@ -238,7 +242,8 @@ ocm verify cv \
 
 ```text
 time=2026-05-20T15:35:18.412+02:00 level=INFO msg="verifying signature" name=default
-time=2026-05-20T15:35:18.951+02:00 level=INFO msg="SIGNATURE VERIFICATION SUCCESSFUL"
+time=2026-05-20T15:35:18.951+02:00 level=INFO msg="signature verification completed" name=default duration=1.517131ms
+time=2026-05-20T15:35:18.951+02:00 level=INFO msg="SIGNATURE VERIFICATION SUCCESSFUL" reference=CommonTransportFormat/v1::./transport-archive//github.com/acme.org/helloworld:1.0.0@sha256:24fc9a2e02a4e0e249f7b5704d3c8ab2d34eed7f826427162dee744449349b4d
 ```
 
 </details>
@@ -252,14 +257,14 @@ time=2026-05-20T15:35:18.951+02:00 level=INFO msg="SIGNATURE VERIFICATION SUCCES
 
 ### Pin the signer identity (optional)
 
-Chain-to-trusted-CA is always enforced. To additionally require a specific signer identity, add a `trustedIdentities` filter to the verifier. The filter uses the Notary Project trusted-identity syntax (`x509.subject: <RFC 4514 DN>`):
+Chain-to-trusted-CA is always enforced. To additionally require a specific signer identity, add a `trustedIdentities` filter to the verifier. The filter uses the Notary Project trusted-identity syntax (`x509.subject: <RFC 4514 DN>`), and the DN must carry at least `O` plus one of `C`, `ST`, or `S`:
 
 ```yaml
 - type: signing.config.ocm.software/v1alpha1
   verifier:
     type: NotationVerificationConfiguration/v1alpha1
     trustedIdentities:
-      - "x509.subject: CN=acme.org,O=Acme,C=US"
+      - "x509.subject: CN=acme.org,O=Acme,ST=Bavaria,C=DE"
 ```
 
 With this set, verification only succeeds for signers whose certificate subject matches. The default (`["*"]`) trusts any identity that chains to a trusted CA.
@@ -276,10 +281,13 @@ With this set, verification only succeeds for signers whose certificate subject 
 - ✅ Verified the signature against a trusted CA certificate
 - ✅ Saw how to pin the accepted signer identity
 
-## Where to next
+## Next Steps
 
-- **Other algorithms?** [Tutorial: Plain Signatures]({{< relref "docs/tutorials/signing/plain.md" >}}) (RSA key pair), [Tutorial: Certificate Chains (PEM)]({{< relref "docs/tutorials/signing/pem.md" >}}) (RSA + X.509), [Tutorial: Sigstore (Keyless)]({{< relref "docs/tutorials/signing/sigstore.md" >}}).
-- **Task-oriented?** [How-to: Sign Component Versions]({{< relref "sign-component-version.md" >}}) and [How-to: Verify Component Versions]({{< relref "verify-component-version.md" >}}).
+- [Verify Notation (Notary Project)]({{< relref "docs/guides/sign/verify-with-notation.md" >}}) - The consumer side: verify a Notation signature someone else produced.
+- [Guides: Plain RSA Signatures]({{< relref "docs/guides/sign/sign-with-plain-rsa.md" >}}) - Sign with a raw RSA key pair instead of X.509 certificates.
+- [Guides: PEM-encoded Signatures]({{< relref "docs/guides/sign/sign-with-pem-certificate-chain.md" >}}) - X.509 certificate chains with RSA, without the Notary Project envelope.
+- [Guides: Sigstore (Keyless)]({{< relref "docs/guides/sign/sign-with-sigstore.md" >}}) - Skip key management entirely and sign with your OIDC identity.
+- [Guides: Configure Signing Credentials]({{< relref "docs/guides/sign/configure-signing-credentials.md" >}}) - Set up OCM to use your keys for signing and verification.
 
 ## Cleanup
 
@@ -290,5 +298,4 @@ rm -rf /tmp/ocm-notation-tutorial
 ## Related Documentation
 
 - [Concept: Signing and Verification]({{< relref "docs/concepts/signing-and-verification-concept.md" >}}) — trust models and digest normalization
-<!-- TODO(#3625): restore the link to https://github.com/open-component-model/open-component-model/blob/main/docs/adr/0030_notation_signing.md once this PR lands on main. -->
-- ADR 0030: Notation Signing — design and trust model
+- ADR 0035 (Notation Signing) in the repository's `docs/adr/` directory — design and trust model

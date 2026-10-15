@@ -29,6 +29,7 @@ Go bindings for the Open Component Model.
 | **input/file** | Provides functionality for handling file-based inputs in the Open Component Model (OCM) constructor |
 | **input/utf8** | Provides functionality for handling UTF8 string-based inputs in the Open Component Model (OCM) constructor |
 | **kubernetes/controller** | Provides the Kubernetes controllers that deploy OCM component versions into clusters |
+| **notation** | Provides Notary Project (Notation) signing and verification for OCM component descriptors |
 | **oci** | Provides functionality for storing and retrieving Open Component Model (OCM) components using the Open Container Initiative (OCI) registry format |
 | **plugin** | Provides the OCM plugin system for extending functionality through external plugin processes |
 | **repository** | Provides an abstraction layer for working with different OCM (Open Component Model) repository technologies |
