@@ -4,7 +4,7 @@
   "$id": "ocm.software/open-component-model/bindings/go/notation/signing/v1alpha1/schemas/SignatureAlgorithm.schema.json",
   "title": "SignatureAlgorithm",
   "type": "string",
-  "description": "SignatureAlgorithm is the OCM-versioned Notation signing algorithm.\n\nAccepted values:\n- [AlgorithmNotationV1Alpha1] — canonical wire value \"Notation/v1alpha1\".\nUse this for new signatures; [AlgorithmNotationDefault] points here.",
+  "description": "SignatureAlgorithm is the OCM-versioned Notation signing algorithm.\n\nAccepted values:\n  - [AlgorithmNotationV1Alpha1] — canonical wire value \"Notation/v1alpha1\".\n    Use this for new signatures; [AlgorithmNotationDefault] points here.",
   "oneOf": [
     {
       "description": "AlgorithmNotationDefault is the algorithm the handler picks when\nSignConfig.SignatureAlgorithm is empty. Bumping this default is a\nbreaking change.",

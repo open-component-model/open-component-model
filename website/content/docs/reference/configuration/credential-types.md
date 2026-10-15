@@ -564,7 +564,7 @@ consumers:
 
 [`Notation/v1`]({{< relref "credential-consumer-identities.md#notationv1" >}}) consumer identities (Notary Project
 signing and verification). The signing certificate must carry the Code Signing extended key usage; see
-[Tutorial: Notation (Notary Project)]({{< relref "docs/tutorials/signing/notation.md" >}}) for generating it.
+[Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}) for generating it.
 
 ---
 

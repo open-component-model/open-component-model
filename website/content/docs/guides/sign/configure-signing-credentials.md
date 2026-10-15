@@ -198,7 +198,7 @@ credentials:
 {{< /tab >}}
 {{< tab "Notation" >}}
 
-Notation signing uses a different identity type (`Notation/v1`) and X.509 certificate chains. The signer certificate must carry the `codeSigning` extended key usage (EKU) — the Notary Project requires it — so generate the key pair and self-signed certificate with the `openssl` command from the [Notation (Notary Project) tutorial]({{< relref "docs/tutorials/signing/notation.md" >}}) first.
+Notation signing uses a different identity type (`Notation/v1`) and X.509 certificate chains. The signer certificate must carry the `codeSigning` extended key usage (EKU) — the Notary Project requires it — so generate the key pair and self-signed certificate with the `openssl` command from [Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}) first.
 
 Use the typed `NotationCredentials/v1` credential type:
 
@@ -220,7 +220,7 @@ configurations:
 The `Notation/v1` identity has no `algorithm` attribute — Notation has a single algorithm, so it is resolved implicitly.
 
 `NotationCredentials/v1` uses flat `camelCase` fields validated at parse time. For all supported fields, see
-[Reference: Credential Types]({{< relref "docs/reference/credential-types.md" >}}).
+[Reference: Credential Types]({{< relref "docs/reference/configuration/credential-types.md" >}}).
 
 **Key and certificate paths:**
 
@@ -336,7 +336,7 @@ time=2026-06-16T19:31:54.138+02:00 level=INFO msg="dry run: signature not persis
 {{< /details >}}
 {{< /tab >}}
 {{< tab "Notation" >}}
-**Notation** (requires a `NotationSigningConfiguration/v1alpha1` signer in `.ocmconfig`, see the [sign how-to → Notation tab]({{< relref "sign-component-version.md" >}}) for the entry):
+**Notation** (requires a `NotationSigningConfiguration/v1alpha1` signer in `.ocmconfig`, see [Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}) for the entry):
 
 ```bash
 ocm sign cv --dry-run /tmp/helloworld/transport-archive//github.com/acme.org/helloworld:1.0.0

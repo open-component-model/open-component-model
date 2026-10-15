@@ -57,7 +57,7 @@ New Go packages under `ocm.software/open-component-model/bindings/go/notation/` 
 
 **Sign**: OCM's descriptor digest (hex) is decoded to bytes and fed to `notation.SignBlob` using `signer.NewGenericSigner(privateKey, certChain)`. The resulting JWS (default) or COSE envelope is base64-encoded into `SignatureInfo.Value`, with `Algorithm = "Notation/v1alpha1"` and `MediaType` the envelope media type.
 
-**Verify**: the digest bytes and the base64 envelope are decoded; an in-memory `truststore.X509TrustStore` is built from the credential-supplied CA certificates, plus an in-code `trustpolicy.BlobDocument` (one global statement). `notation.VerifyBlob` confirms the envelope binds the re-hashed bytes, the signing chain terminates at a trusted CA, and the identity matches the configured `trustedIdentities` (default `["*"]`). Revocation checking is skipped (offline verification must not depend on OCSP/CRL reachability); integrity, authenticity, and chain validation remain enforced.
+**Verify**: the digest bytes and the base64 envelope are decoded; an in-memory `truststore.X509TrustStore` is built from the credential-supplied CA certificates, plus an in-code `trustpolicy.BlobDocument` (one global statement). `notation.VerifyBlob` confirms the envelope binds the re-hashed bytes, the signing chain terminates at a trusted CA, and the identity matches the configured `trustedIdentities` (default `["*"]`). Two enforcement actions are fixed independently of the configured `verificationLevel`: revocation is skipped (offline verification must not depend on OCSP/CRL reachability), and authenticity is enforced. The latter matters because the Notary Project `audit` level downgrades authenticity to logging, which would accept a chain that does not terminate at a trusted CA — the opposite of this handler's contract. `permissive` and `audit` therefore only relax expiry and timestamp checks.
 
 ### High-level Architecture
 
@@ -100,8 +100,8 @@ Pros:
 
 Cons:
 
-* Depends on `notation-go`'s blob API, which no tagged `notation-go` release ships yet (`SignBlob`/`VerifyBlob` exist only on unreleased commits). We pin the same `notation-go`/`notation-core-go` commits that the released `notation` CLI **v2.0.0-rc.1** depends on, so the combination is one the Notary Project maintainers ship and test together rather than a raw `main` snapshot.
-* Requires registering the SHA-384 digest algorithm with `go-digest` (notation selects SHA-384 for 3072-bit RSA keys; the pinned `go-digest` does not register it by default).
+* Depends on `notation-go`'s blob API, which no tagged `notation-go` release ships (`SignBlob`/`VerifyBlob` exist only on `main`).
+* Pins `notation-core-go` to a tagged release (`v1.3.0`) but `notation-go` to a `main` commit, since the blob API is absent from every release branch up to and including `v1.3.x`.
 
 ### Option B: External `notation` CLI wrapper
 
@@ -126,7 +126,7 @@ Cons:
 
 ## Discovery and Distribution
 
-The handler is compiled into the `ocm` CLI and registered by default in `bindings/go/cli/internal/plugin/builtin`. No plugin install is required. The `notation-go` and `notation-core-go` dependencies in `bindings/go/go.mod` are pinned to the exact commits that the released `notation` CLI v2.0.0-rc.1 uses. Once a tagged `notation-go` release ships the blob API, the pin should move to that release.
+The handler is compiled into the `ocm` CLI and registered by default in `bindings/go/cli/internal/plugin/builtin`. No plugin install is required. `notation-core-go` is pinned to the tagged `v1.3.0`; `notation-go` is pinned to a `main` commit because no release branch ships the blob API. Once a tagged `notation-go` release ships it, the pin should move to that release.
 
 ## Conclusion
 

@@ -446,6 +446,18 @@ linters:
           deny:
             - pkg: "ocm.software/open-component-model/bindings/go/"
               desc: "input/utf8 must not import bindings outside its allowed set"
+        notation:
+          list-mode: lax
+          files: ["**/bindings/go/notation/**"]
+          allow:
+            - "ocm.software/open-component-model/bindings/go/credentials"
+            - "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+            - "ocm.software/open-component-model/bindings/go/notation"
+            - "ocm.software/open-component-model/bindings/go/runtime"
+            - "ocm.software/open-component-model/bindings/go/signing"
+          deny:
+            - pkg: "ocm.software/open-component-model/bindings/go/"
+              desc: "notation must not import bindings outside its allowed set"
         oci:
           list-mode: lax
           files: ["**/bindings/go/oci/**"]

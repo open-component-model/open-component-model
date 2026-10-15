@@ -223,7 +223,7 @@ mounts:
         versions:
           - main
   - source: ../bindings/go/notation/spec/credentials/v1/schemas
-    target: static/main/schemas/bindings/go/credentials/notation/v1
+    target: assets/main/schemas/bindings/go/credentials/notation/v1
     sites:
       matrix:
         versions:

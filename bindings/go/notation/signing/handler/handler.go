@@ -21,7 +21,6 @@ package handler
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -39,7 +38,6 @@ import (
 	notationsigner "github.com/notaryproject/notation-go/signer"
 	"github.com/notaryproject/notation-go/verifier"
 	"github.com/notaryproject/notation-go/verifier/trustpolicy"
-	"github.com/opencontainers/go-digest"
 
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/notation/signing/handler/internal"
@@ -53,14 +51,6 @@ import (
 )
 
 var _ signing.Handler = (*Handler)(nil)
-
-func init() {
-	// go-digest does not register SHA-384 by default (it is not part of the OCI
-	// image spec). notation-go's blob signer selects SHA-384 for 3072-bit RSA
-	// keys, so register it here to avoid a runtime panic in the descriptor
-	// generator. Idempotent: RegisterAlgorithm is safe to call repeatedly.
-	digest.RegisterAlgorithm(digest.SHA384, crypto.SHA384)
-}
 
 // Common errors for callers to test.
 var (
@@ -308,9 +298,16 @@ func validateSignatureEnvelope(sig descruntime.SignatureInfo) error {
 }
 
 // blobTrustPolicy builds a single global blob trust policy from the verify
-// config. Revocation is skipped: OCM verification is offline and must not
-// depend on OCSP/CRL network reachability. Integrity, authenticity, and
-// certificate-chain validation remain enforced at the selected level.
+// config. Two enforcement actions are fixed regardless of the configured
+// level:
+//
+//   - Revocation is skipped: OCM verification is offline and must not depend
+//     on OCSP/CRL network reachability.
+//   - Authenticity is enforced: the "audit" level downgrades it to logging,
+//     which would accept a signature whose chain does not terminate at a
+//     trusted CA and whose identity does not match the trusted identities.
+//     Trust in the CA is the whole point of this handler, so "audit" only
+//     relaxes expiry and timestamp checks.
 func blobTrustPolicy(cfg v1alpha1.VerifyConfig) *trustpolicy.BlobDocument {
 	return &trustpolicy.BlobDocument{
 		Version: "1.0",
@@ -320,7 +317,8 @@ func blobTrustPolicy(cfg v1alpha1.VerifyConfig) *trustpolicy.BlobDocument {
 				SignatureVerification: trustpolicy.SignatureVerification{
 					VerificationLevel: cfg.GetVerificationLevel(),
 					Override: map[trustpolicy.ValidationType]trustpolicy.ValidationAction{
-						trustpolicy.TypeRevocation: trustpolicy.ActionSkip,
+						trustpolicy.TypeRevocation:   trustpolicy.ActionSkip,
+						trustpolicy.TypeAuthenticity: trustpolicy.ActionEnforce,
 					},
 				},
 				TrustStores:       []string{"ca:" + internal.NamedStore},
