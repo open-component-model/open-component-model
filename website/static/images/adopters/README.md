@@ -45,67 +45,58 @@ owner, and any customisation applied to each logo.
 use to indicate OCM adoption. If any owner objects, files will be removed
 immediately.
 
+Logos are used as downloaded. A few of the initial 12 assets below carry a
+"Notes" line describing a one-off adjustment (e.g. a recoloured dark variant)
+because the source only shipped one theme. This is the exception, not the
+process: new logos should come in ready for both themes or as a single
+universal file, without edits.
+
 ### How to add a new adopter
 
-The marquee renders every logo at a uniform **44 px height**; the width follows
-each asset's intrinsic aspect ratio (capped at **280 px**). Spacing between logos
-is handled by the track's `gap`, so adjacent logos keep identical optical distance
-regardless of how wide each one is.
+Logos must have their artwork touching (or within 2–3 px of) all four edges of
+the SVG viewBox. A viewBox with significant empty space around the artwork
+pushes the visual gaps between logos out of rhythm. This is the only edit you
+ever need to make to an SVG; everything else stays as downloaded.
 
-For this to "just work" when you drop in a new logo, follow these steps:
+1. **Get the logo.** Download the official SVG (preferred) or PNG from the
+   adopter's press/brand page or their GitHub org's artwork repository.
 
-1. **File naming.** Drop a light-theme SVG/PNG into this folder, named
-   `<org>-light.svg` (or `<org>-color.svg` if one asset serves both themes).
-   Add `<org>-dark.svg` only when the light variant is unreadable on dark
-   backgrounds.
+2. **Normalise the viewBox (SVG only).** Open the file in a text editor and
+   find the root `<svg viewBox="x y w h">`. Load the file in Inkscape (or a
+   browser + DevTools canvas trick) to find the tight bounding box of the
+   artwork. Set `x` and `y` to the artwork's top-left corner, `w` and `h` to
+   the artwork's width and height. Keep at most 2–3 SVG units of breathing room
+   on each side. Do NOT change any path or shape data. For PNGs skip this step.
 
-2. **Normalise the SVG root.** The `<svg>` element MUST declare both
-   `width` and `height` attributes matching the `viewBox`, with the `viewBox`
-   cropped to the visible artwork (no extra padding). Reason: when the root
-   lacks `width`/`height`, browsers fall back to a 300×150 intrinsic size and
-   the marquee layout becomes unpredictable.
+3. **Dark mode check.** Many logos work in both light and dark theme as a
+   single file (any logo with strong colour and no near-black or near-white text
+   does). If the logo only works on one theme, get the official variant for the
+   other theme from the same source. Name light-only assets `<org>-light.svg`,
+   dark-only assets `<org>-dark.svg`, universally usable ones `<org>-color.svg`.
 
-   Required pattern:
+4. **Register in `website/content/_index.md`.** Example:
 
-   ```svg
-   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 W H" width="W" height="H">
-     …
-   </svg>
+   ```yaml
+   adopters:
+     - name: "Example Corp"
+       logo_light: "images/adopters/example-color.svg"
+       logo_dark:  "images/adopters/example-color.svg"
+       url: "https://example.com"
    ```
 
-   Where `W` and `H` are the same numbers as the `viewBox`. Example (T-Systems):
+   One file for both themes: point `logo_light` and `logo_dark` at the same
+   file. Two variants: point each at its own file. No size or spacing keys
+   exist; the CSS handles sizing (uniform height, width by aspect ratio) and
+   spacing (fixed gap) automatically.
 
-   ```svg
-   <svg viewBox="0 0 1530.99 314.14" width="1530.99" height="314.14" …>
-   ```
+5. **Record provenance.** Append a section `### <Organisation>` at the bottom
+   of this file with: File, Source URL, Fetched (date), Licence, Trademark
+   owner. If the file needed a viewBox normalisation, note it there.
 
-   For a PNG, the natural pixel size serves as intrinsic size — no edit needed.
-   Confirm with an `<img>` test: open the file in a browser tab and check that
-   "Image size" matches the expected aspect ratio.
-
-3. **Crop the viewBox to the artwork.** If the SVG ships with branding padding
-   inside the viewBox (common for exports from Figma or Illustrator), trim it.
-   Tools: `svgo` will not remove padding, so use Inkscape
-   (*Edit → Resize Page to Selection*), Adobe Illustrator, or a free online
-   SVG viewer/editor. The goal: the `viewBox` x/y/w/h describe exactly the
-   visible pixels of the logo.
-
-4. **Register the adopter.** In `website/content/_index.md`, add to
-   `adopters:` the keys `name`, `logo_light`, `logo_dark`, `url`. Do NOT add
-   `width` or any other size override; the CSS doesn't read them.
-
-5. **Update this README.** Append a section `### <Organisation>` at the bottom
-   with the provenance table: File, Source, Fetched (date), Licence, Trademark
-   owner, and Notes on any customisation you applied.
-
-6. **Verify.** Start the dev server (`npm run dev`) and check
-   <http://localhost:1313/main/>:
-   - Every logo renders at exactly **44 px tall** (DevTools inspect).
-   - Spacing between adjacent logos is consistent (the track provides it via `gap`).
-   - The marquee does not overflow horizontally on a ~390 px wide viewport.
-   - Light and dark theme both render.
-
-If any of these fail, fix the SVG (step 2 and 3), not the CSS.
+6. **Verify.** Run `npm run dev` and open <http://localhost:1313/main/>. Toggle
+   light/dark theme and confirm the logo appears at the same height as the
+   others with visually even spacing, on both themes and on a narrow (~390 px)
+   viewport.
 
 ---
 
@@ -139,7 +130,8 @@ If any of these fail, fix the SVG (step 2 and 3), not the CSS.
 - **Source:** GitHub `neonephos/artwork` repo
 - **Fetched:** 2026-10-26
 - **Licence:** NeoNephos trademark usage guidelines
-- **Trademark owner:** NeoNephos Foundation
+- **Notes:** viewBox cropped from `0 0 595.3 170.1` to `46 0 502 170.1` to
+  remove ~24 px of internal padding on each side. No path data changed.
 
 ### Konfidence
 
@@ -147,7 +139,8 @@ If any of these fail, fix the SVG (step 2 and 3), not the CSS.
 - **Source:** konfidence.cloud
 - **Fetched:** 2026-10-26
 - **Licence:** Editorial use (no explicit licence)
-- **Trademark owner:** SAP SE / Konfidence project
+- **Notes:** viewBox cropped from `0 0 3440 400` to `78 0 3283 400` to
+  remove ~80 px of internal padding on each side. No path data changed.
 
 ### Kyma
 
@@ -155,7 +148,8 @@ If any of these fail, fix the SVG (step 2 and 3), not the CSS.
 - **Source:** kyma-project.io
 - **Fetched:** 2026-10-26
 - **Licence:** Editorial use (no explicit licence)
-- **Trademark owner:** SAP SE / Kyma project
+- **Notes:** viewBox cropped from `0 0 150 60` to `0 0 126 60` to remove
+  ~24 px of internal padding on the right side. No path data changed.
 
 ### Open Control Plane (OCP)
 
@@ -163,8 +157,10 @@ If any of these fail, fix the SVG (step 2 and 3), not the CSS.
 - **Source:** open-control-plane.io
 - **Fetched:** 2026-10-26
 - **Licence:** NeoNephos trademark usage guidelines
-- **Trademark owner:** NeoNephos Foundation
-- **Note:** `ocp-dark.svg` remaps the original dark blues to lighter tones for dark-mode visibility; stroke colour switched from `#221f20` to `#f5f5f7`.
+- **Notes:** `ocp-dark.svg` remaps the original dark blues to lighter tones for
+  dark-mode visibility; stroke colour switched from `#221f20` to `#f5f5f7`.
+  viewBox cropped from `0 0 350 60` to `0 0 284 60` on both files to remove
+  ~67 px of internal padding on the right side. No path data changed.
 
 ### Platform Mesh
 
@@ -189,7 +185,10 @@ If any of these fail, fix the SVG (step 2 and 3), not the CSS.
 - **Fetched:** 2026-10-26
 - **Licence:** Editorial use (official brand asset in project repo)
 - **Trademark owner:** STACKIT GmbH & Co. KG
-- **Note:** Dark variant derived from the official light SVG by replacing the fill colour with white.
+- **Notes:** Dark variant derived from the official light SVG by replacing the
+  fill colour with white. viewBox cropped from
+  `0 0 1612.0708246 546.8535461` to `111 0 1385 546.8535461` on both files to
+  remove ~21 px of internal padding on each side. No path data changed.
 
 ### IronCore
 
