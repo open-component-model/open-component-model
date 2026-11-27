@@ -35,10 +35,12 @@ Go bindings for the Open Component Model.
 | **rsa** | Provides RSA key handling and RSA signing and verification for OCM component descriptors |
 | **runtime** | Provides the core type system of the bindings, including typed objects, schemes, conversion, and JSON/YAML serialization |
 | **s3** | Provides access to OCM resources stored as objects in an S3 or S3-compatible bucket |
+| **scan** | Provides resource identities, finding types and the scanner contract used to scan OCM resources for compliance findings |
 | **signing** | Defines the interface for signing and verification of Component Descriptors |
 | **sigstore** | Provides a signing handler for the Open Component Model that implements Sigstore-based keyless signing and verification by delegating to the cosign CLI tool |
 | **transfer** | Provides functionality for transferring OCM component versions between repositories |
 | **transform** | Provides transformation and localization of component versions when moving them between environments |
+| **triage** | Provides finding categorisation, CVSS-based rescoring rules and rescoring scopes for assessing scan findings |
 | **wget** | Provides HTTP(S) access to OCM resources, both as an access type and as a component-constructor input method |
 
 <!-- GENERATED PACKAGES TABLE:END -->

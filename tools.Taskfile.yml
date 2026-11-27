@@ -2,6 +2,8 @@ version: '3'
 
 vars:
   DEEPCOPY_GEN_TARGET_VERSION: '${DEEPCOPY_GEN_VERSION}'
+  OAPI_CODEGEN_TARGET_VERSION: '${OAPI_CODEGEN_VERSION}'
+  BENCHSTAT_TARGET_VERSION: '${BENCHSTAT_VERSION}'
   GOLANGCI_LINT_TARGET_VERSION: '${GOLANGCI_LINT_VERSION}'
   MARKDOWNLINT_CLI2_TARGET_VERSION: '${MARKDOWNLINT_CLI2_VERSION}'
 
@@ -51,6 +53,72 @@ tasks:
       - go install {{ .PKG }}@{{ .DEEPCOPY_GEN_TARGET_VERSION }}
       - mv {{ .ROOT_DIR }}/tmp/bin/deepcopy-gen {{ .BIN }}
 
+
+  oapi-codegen/generate:
+    desc: "Generate Go code from the OpenAPI contracts (one oapi-codegen run per config file)"
+    deps: [oapi-codegen/install]
+    cmds:
+      # Each run reads YAML only, never the other package's Go code, so the order is arbitrary.
+      - for:
+          - bindings/go/scan/service
+          - bindings/go/kubernetes/controller/api/odg/v2
+        task: oapi-codegen/config
+        vars: { ITEM: '{{ .ITEM }}' }
+
+  oapi-codegen/config:
+    desc: "Run oapi-codegen for the oapi-codegen.yaml in ITEM; a directory without one is skipped"
+    internal: true
+    silent: true
+    prefix: '{{.ITEM}}'
+    # No `dir:` here: Task creates a missing task directory, and a contract
+    # directory may not exist yet.
+    cmd: |
+      if [ ! -f '{{ .ROOT_DIR }}/{{.ITEM}}/oapi-codegen.yaml' ]; then
+        echo "no oapi-codegen.yaml, skipped"
+        exit 0
+      fi
+      cd '{{ .ROOT_DIR }}/{{.ITEM}}'
+      {{ .ROOT_DIR }}/tmp/bin/oapi-codegen-{{ .OAPI_CODEGEN_TARGET_VERSION }} -config oapi-codegen.yaml openapi.yaml
+
+  oapi-codegen/install:
+    desc: "Install {{.PKG}} at {{ .OAPI_CODEGEN_TARGET_VERSION }} into tmp ({{ .ROOT_DIR }}/tmp/bin) if not already present"
+    vars:
+      PKG: github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen
+      BIN: '{{ .ROOT_DIR }}/tmp/bin/oapi-codegen-{{ .OAPI_CODEGEN_TARGET_VERSION }}'
+      # Build the generator with the toolchain that bindings/go/go.mod pins
+      GO_TOOLCHAIN:
+        sh: go mod edit -json {{ .ROOT_DIR }}/bindings/go/go.mod | jq -r '.Toolchain // "go" + .Go'
+      BUILT_WITH:
+        sh: 'if [ -x {{ .BIN }} ]; then go version -m {{ .BIN }} | head -1 | grep -o "go[0-9.]*"; else echo "absent"; fi'
+    status:
+      - 'test -x {{ .BIN }}'
+      - '[ "{{ .BUILT_WITH }}" = "{{ .GO_TOOLCHAIN }}" ]'
+    env:
+      GOBIN: '{{ .ROOT_DIR }}/tmp/bin'
+      GOTOOLCHAIN: '{{ .GO_TOOLCHAIN }}'
+    cmds:
+      - go install {{ .PKG }}@{{ .OAPI_CODEGEN_TARGET_VERSION }}
+      - mv {{ .ROOT_DIR }}/tmp/bin/oapi-codegen {{ .BIN }}
+
+  benchstat/install:
+    desc: "Install {{.PKG}} at {{ .BENCHSTAT_TARGET_VERSION }} into tmp ({{ .ROOT_DIR }}/tmp/bin) if not already present"
+    vars:
+      PKG: golang.org/x/perf/cmd/benchstat
+      BIN: '{{ .ROOT_DIR }}/tmp/bin/benchstat-{{ .BENCHSTAT_TARGET_VERSION }}'
+      # Build the tool with the toolchain that bindings/go/go.mod pins
+      GO_TOOLCHAIN:
+        sh: go mod edit -json {{ .ROOT_DIR }}/bindings/go/go.mod | jq -r '.Toolchain // "go" + .Go'
+      BUILT_WITH:
+        sh: 'if [ -x {{ .BIN }} ]; then go version -m {{ .BIN }} | head -1 | grep -o "go[0-9.]*"; else echo "absent"; fi'
+    status:
+      - 'test -x {{ .BIN }}'
+      - '[ "{{ .BUILT_WITH }}" = "{{ .GO_TOOLCHAIN }}" ]'
+    env:
+      GOBIN: '{{ .ROOT_DIR }}/tmp/bin'
+      GOTOOLCHAIN: '{{ .GO_TOOLCHAIN }}'
+    cmds:
+      - go install {{ .PKG }}@{{ .BENCHSTAT_TARGET_VERSION }}
+      - mv {{ .ROOT_DIR }}/tmp/bin/benchstat {{ .BIN }}
 
   golangci-lint/run:
     desc: "Run golangci-lint on all go modules"

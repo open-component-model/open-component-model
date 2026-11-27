@@ -1,0 +1,194 @@
+# Open Delivery Gear in Go inside the OCM Monorepo
+
+* **Status**: proposed
+* **Deciders**: OCM Maintainer Team
+* **Date**: 2026-11-27
+
+**Technical Story**: Open Delivery Gear (ODG) is a Python system (`odg-core`, `odg-ui`) that scans the resources of OCM component versions and keeps findings and their triage. It is rewritten in Go inside this repository so that scanning and triage become OCM libraries, a CLI command and a service that share one implementation.
+
+## Context and Problem Statement
+
+ODG today consists of `odg-core` (an aiohttp API, one generic `artefact_metadata` PostgreSQL table, an artefact-enumerator CronJob that creates `BacklogItem` custom resources, and extension pods scaled by a backlog controller) and the React application `odg-ui`.
+
+That design has four problems:
+
+* The work queue and the scheduling state are Kubernetes objects. One object per scan does not scale with the inventory and ties the system to a cluster.
+* Findings are stored per component version and resource, so the same image used by many component versions is scanned and stored many times.
+* The scan and triage logic is only reachable through the running service. A developer or a CI job cannot scan a component version locally with the same rules.
+* It is a second language, a second build and a second configuration and credential model beside OCM.
+
+The rewrite has to keep the assessment data (findings, rescorings, discovery dates), the legacy HTTP surface used by `odg-ui`, `odg-client` and the Python extensions, and it must not weaken the layering of `bindings/go`.
+
+## Decision Drivers
+
+* One implementation of "resolve, scan, triage" for the CLI and the service.
+* Scale with the number of distinct artifacts, not with the number of usages or Kubernetes objects.
+* Assessment data is kept: nothing a person decided or a scanner reported is deleted by default.
+* Reuse the OCM subsystems (typed configuration, credential graph, HTTP client, resolvers, plugin manager) instead of ODG-specific mechanisms.
+* A scanner is replaceable and can be written in any language.
+* Performance is measured, with budgets, from the first package on.
+
+## Considered Options
+
+* Option 1: Keep the Python system and its Kubernetes-based job model.
+* Option 2: Go rewrite with a Kubernetes-free service as the central API, scan and triage as libraries (chosen).
+* Option 3: Go rewrite as a Kubernetes operator with custom resources as the source of truth.
+
+## Decision Outcome
+
+Chosen [Option 2](#option-2-service-central-go-rewrite): "Go rewrite with a Kubernetes-free service as the central API, scan and triage as libraries".
+
+Justification:
+
+* The libraries make `ocm scan` possible without a service or a database, and the service is the same pipeline plus persistence, scheduling and history.
+* A queue in PostgreSQL and goroutine workers remove every per-scan Kubernetes object.
+* The artifact digest as the scan unit removes duplicate scans and duplicate findings.
+
+### Option 2: Service-central Go rewrite
+
+#### Description
+
+* **The service is the central API.** A Kubernetes-free ODG service (REST API, UI, PostgreSQL, scheduler, dispatcher) owns inventory, queue, findings, triage and retention. The UI, CI, `ocm scan` (later), pushing scanners, the OCM Kubernetes controller and the aggregated API server are clients of its OpenAPI contract. Custom resources are one way to drive the service and never its source of truth; deleting them never deletes assessment data.
+* **Coarse intent, fine data.** What to scan is a `ScanPolicy` (an API object, optionally mirrored from a `ScanPolicy` custom resource). The service expands a policy into inventory rows. Per-resource detail lives in PostgreSQL and the API; the custom resource status carries only counts and worst severities.
+* **Content-addressed scanning, every platform.** The scan unit is the artifact digest. Findings belong to the artifact, triage belongs to the usage (a resource in a component version). A multi-arch image is always scanned on all its platforms; no platform can be selected anywhere. The first scan stores one SBOM per platform; later re-checks match the stored SBOMs when a scanner's vulnerability database refreshes, without touching the registry.
+* **Two libraries without "odg" in the path.** `bindings/go/scan` (resolve to target, scanner contract, drivers) and `bindings/go/triage` (categorisation, rescoring precedence, due dates). Neither may import `kubernetes/controller`, a database driver or the generated service API; depguard rules enforce it.
+* **`ocm scan` runs locally**, like the Trivy CLI: it resolves, scans and triages in one process with the CLI's OCM configuration. It reads from and writes to no ODG service.
+* **Any scanner plugs in the same way.** A scanner is a driver behind one contract plus a few lines of binary. It declares its finding types, inputs and refresh signal. Trivy, Black Duck, Grype and a licence scanner are built that way; a scanner in another language implements the OpenAPI contract.
+* **Black Duck is the first external triage source.** Its remediation states are kept as external assessments beside ODG's own rescorings, never converted into one, and interpreted through the versioned triage policy. Own rescorings always win. ODG never writes states back.
+* **Assessments are kept.** Findings are append-only with resolution history, every change is an event, the triage policy is versioned, due dates are stored at assessment time and discovery dates live in a lineage table that is never collected. Garbage collection removes only queue rows, expired login state and temporary files. Retention of scan and event history is an explicit configuration that defaults to keeping everything.
+* **No job scheduling model.** No CronJob, `BacklogItem`, backlog controller or operator. The queue is in PostgreSQL; workers are goroutines in dispatcher processes that stream content to scanner services over plain HTTP. Kubernetes Jobs exist only for one-shot administration (schema migration hook, optional legacy import).
+* **Configuration is OCM configuration.** Typed entries of `generic.config.ocm.software`, secrets through the credential graph, outbound HTTP through `bindings/go/http`. No ODG flags or environment variables.
+* **Observability is built in.** OpenTelemetry traces and metrics over OTLP/HTTP, the same metrics scrapeable by Prometheus, shipped alerts, and long-running work as `operations` rows with progress and resume.
+* **Read-only `kubectl` view.** A small `odg-apiserver` registers `scan.delivery.ocm.software/v1alpha1` as an APIService and serves reports, tasks, scanners and operations straight from the service API. Nothing is stored in etcd and nothing can be written through it.
+* **Legacy surface and UI.** The `odg-core` HTTP surface stays available; `odg-ui` is ported 1:1 onto it and embedded. Login is OIDC only.
+* **Triage policy changes are explicit.** A changed configuration only proposes a policy; activation is a separate, resumable operation that re-assesses.
+* **Tenancy** is a string on policies and rescorings with regex-scoped role bindings.
+* **Rescoring precedence** is "most specific scope, then newest" (legacy: newest). The importer records the legacy effective state as events so earlier reports stay reproducible.
+
+Dropped legacy features: search DSL and Query tab, diff, DORA, sprints, special components, tests, upgrade PRs, legacy SBOM download and blob store, runtime-artefact routes, issue-replicator trigger, GitHub OAuth and App login, custom RBAC secrets, profiles.
+
+#### High-level Architecture
+
+```mermaid
+flowchart LR
+    subgraph clients [Clients of the API]
+        UI[odg-ui]
+        CI[CI / scripts]
+        PY[legacy Python extensions]
+        CTRL[OCM controller: ScanPolicy reconciler]
+        PUSH[scanners pushing updates]
+        AGG[odg-apiserver: aggregated API, read-only]
+    end
+    subgraph odg [ODG service - Kubernetes-free]
+        API[role api: /api/v2 + legacy + UI]
+        SCHED[role scheduler]
+        DISP[role dispatcher]
+        PG[(PostgreSQL)]
+    end
+    REG[(OCM repositories / registries)]
+    SCAN[Scanner services]
+    UI --> API
+    CI --> API
+    PY --> API
+    CTRL --> API
+    PUSH --> API
+    AGG --> API
+    API --> PG
+    SCHED --> PG
+    DISP --> PG
+    SCHED -->|descriptors| REG
+    DISP -->|content, first scan only| REG
+    DISP -->|POST /v1/scans| SCAN
+```
+
+#### Contract
+
+* Two OpenAPI 3.0.3 documents are the source of truth: `bindings/go/scan/service/openapi.yaml` (scanner contract) and `bindings/go/kubernetes/controller/api/odg/v2/openapi.yaml` (`/api/v2`). Go code is generated with `oapi-codegen` into `zz_generated.oapi.go`.
+* Transport is HTTP/1.1 and HTTP/2 with JSON bodies and multipart uploads.
+* Typed OCM configuration: `odg.config`, `odg.client.config`, `scan.config`, `triage.config`, `telemetry.config` and one `<name>.scanner.config` per scanner, all `…ocm.software/v1alpha1`. Credential consumer identities: `PostgreSQL/v1`, `OIDCClient/v1`, `ODG/v1`, `BlackDuck/v1`.
+* One custom resource kind `ScanPolicy` in `delivery.ocm.software/v1alpha1`, and the aggregated, read-only group `scan.delivery.ocm.software/v1alpha1`.
+* Dependency layering: the `scan` and `triage` depguard rules in `golangci.yml`.
+
+## Pros and Cons of the Options
+
+### [Option 1] Keep the Python system
+
+Pros:
+
+* No migration.
+
+Cons:
+
+* The problems of the context section stay: one Kubernetes object per scan, duplicate scans, no local scanning, a second configuration and credential model.
+
+### [Option 2] Service-central Go rewrite
+
+Pros:
+
+* One pipeline for CLI and service; scanning scales with distinct digests.
+* The service runs and is tested without Kubernetes.
+* Assessment history survives the removal of any client, including the cluster.
+
+Cons:
+
+* A large rewrite with a data migration.
+* New dependencies (pgx, the OpenTelemetry SDK, `oapi-codegen`, `k8s.io/apiserver` for one binary) and new public surface (a CRD kind, config types, a CLI command).
+* PostgreSQL becomes a required component of a deployment.
+
+### [Option 3] Operator with custom resources as the source of truth
+
+Pros:
+
+* Familiar Kubernetes model; `kubectl` works without an aggregated API.
+
+Cons:
+
+* Inventory and findings in etcd do not scale to the row counts involved, and status writes per finding or rescoring load the API server.
+* Deleting a custom resource or a cluster would delete assessment data.
+* `ocm scan`, CI and non-cluster clients would need a second path.
+
+### Rejected alternatives inside Option 2
+
+* **Per-task Kubernetes Jobs or custom resources** (the legacy `BacklogItem` model): one object per scan, claimed and scaled through the API server. Rejected for a PostgreSQL queue with `FOR UPDATE SKIP LOCKED` and goroutine workers. The 202 path of the scanner contract still allows a Job-backed scanner later without core changes.
+* **`kubectl` plugin instead of an aggregated API**: needs installation on every workstation, its own authentication against the service and cannot use Kubernetes RBAC. Rejected; the aggregated API costs one Deployment and has no watch.
+* **Hand-written aggregated API server**: avoids `k8s.io/apiserver` (and the etcd client and CEL it links unused) but reimplements discovery, content negotiation, Table conversion and delegated authentication. Rejected.
+* **gRPC, protobuf or Connect contracts**: a second toolchain and no benefit for a contract whose large payloads are streamed file uploads. Rejected for OpenAPI over plain HTTP, which also keeps scanners in other languages trivial.
+* **Valkey (or another broker) for the queue, rate limits or notifications**: a second stateful component with weaker transactional guarantees than the database the findings are committed to. Rejected; queue, token buckets and coordination records live in PostgreSQL, workers poll, and `LISTEN/NOTIFY` is not used.
+* **sqlc, an ORM, a migration tool, a router, a CycloneDX library, `kin-openapi`**: rejected for hand-written pgx SQL, a small own migrator, `http.ServeMux` and minimal own CycloneDX structs.
+* **Platform selection for multi-arch images**: rejected; a finding records the platforms it was seen on.
+* **Converting Black Duck remediation states into ODG rescorings**: rejected; they stay external assessments so their origin, automation and history remain visible.
+* **Per-namespace registry credentials forwarded from the `ScanPolicy`**: not built; repository access belongs to the service.
+
+## Discovery and Distribution
+
+* The work is done in ordered packages (P0 spike to P18 verification), one commit each. Every package re-aligns on this architecture before it writes code. A boundary that exists on `main`, a frozen contract, a package move or a new dependency changes only after confirmation.
+* Libraries: `bindings/go/scan`, `bindings/go/triage`. CLI: `ocm scan component-version`. Service and scanner binaries, the reconciler and the aggregated API server live under `bindings/go/kubernetes/controller`; the chart deploys them when `odg.enabled` is set.
+* Benchmarks with explicit budgets run in every package (`task bindings/go/kubernetes/controller:bench/odg`). A missed budget or a regression becomes a design change chosen from measured alternatives and is recorded in the decision log below.
+* Existing data is migrated with `odg import-legacy`.
+
+## Conclusion
+
+ODG becomes a set of OCM libraries, a CLI command and a Kubernetes-free service that share one scan and triage implementation. Scans are content-addressed, assessment data is permanent, and every client, the Kubernetes controller included, uses the same OpenAPI contract.
+
+## Decision log
+
+One entry per design change accepted during execution, oldest first. Format: `- YYYY-MM-DD P<n>: <decision>. Why: <evidence>.`
+
+- 2026-11-27 P0: Generated scanner-contract code lives in its own package `bindings/go/scan/service/v1` (`servicev1`); hand-written handler, client and remote adapter stay in package `service`. Why: the generated `Client`, `NewClient` and `Error` collide with the hand-written identifiers.
+- 2026-11-27 P0: Generated routes are mounted with `HandlerWithOptions`, not `HandlerFromMux`, and handlers validate required fields, enums, ranges and defaults themselves. Why: `HandlerFromMux` cannot set the error handler (the default answers `text/plain`), and `oapi-codegen` v2.9.0 generates no validation.
+- 2026-11-27 P0: A Go dependency is added by the package that first imports it, with `go get <module>@<version>` before `task tidy`; the scaffolding package adds none. Why: `go mod tidy` drops requirements no package imports, and tidy alone resolves the OpenTelemetry exporters to stale versions from the module graph.
+- 2026-11-27 P0: The metric attribute `job` of `maintenance_last_success_timestamp` is named `task`. Why: a scraped label `job` collides with the Prometheus target label.
+- 2026-11-27 P0: OpenTelemetry server spans are created by wrapping handlers registered inside a mux pattern; the Prometheus reader runs without scope and target info; otelhttp metrics drop `server.address` and `server.port`; histograms set explicit second-shaped buckets. Why: otelhttp v0.72.0 names spans `<METHOD> <r.Pattern>`, the Host header gives unbounded label cardinality, and the default buckets are millisecond-shaped.
+- 2026-11-27 P0: The scanner client is HTTP/1.1 only; scanner servers still serve HTTP/2 to other clients. Why: under HTTP/2 with `DisableKeepAlives`, overlapping streamed requests fail sporadically with `net/http: cannot rewind body after connection loss` (go 1.27.4).
+- 2026-11-27 P0: The scanner client has no retry layer; retries are the dispatcher's. Why: the default `bindings/go/http` client retries GETs five times on 429 and 503, longer than the 5 s capability timeout.
+- 2026-11-27 P0: `store.Open` sets `RequireAuth = "!md5,!password"`; there is no md5 exemption. Why: a server requesting md5 makes pgx v5.13.0 panic in a pool goroutine under `fips140=only`; scram-sha-256 works in that mode.
+- 2026-11-27 P0: ODG resolves credentials with unversioned identity types (`PostgreSQL`, `OIDCClient`, `ODG`, `BlackDuck`) once at startup; the session key identity is spelled `RSA/v1` exactly. Why: the credential graph canonicalises registered identity types to the unversioned form, logs a warning on every `Credentials/v1` result, and RSA has no registered identity scheme.
+- 2026-11-27 P0: SBOMs are not portable between scanners. Grype scans content itself and re-matches its own stored SBOM (`sbomFrom: ""`); `sbomFrom: trivy` stays for the licence scanner and Black Duck; a driver's content scan and the re-match of the SBOM it returned must give the same findings (asserted by `scantest`). Why: Trivy finds 136 vulnerabilities in an image's content and in its own SBOM, 76 in Grype's SBOM and 62 in the image's buildkit SPDX attestation; Grype finds 249 in content and 62 in Trivy's SBOM.
+- 2026-11-27 P0: The default scan mode is `binary`; `sbom` and `sbom_with_binary_fallback` stay as explicit opt-ins (user decision). Why: a producer SBOM attestation gives Trivy 62 findings where the content gives 136.
+- 2026-11-27 P0: gRPC code linked through the official OTLP/HTTP exporters is accepted; no hand-written exporter is built, and ODG's own contracts stay plain HTTP and OpenAPI (user decision). Why: the exporters bring `google.golang.org/grpc` into `go.mod` as an indirect module and link about 66 unused gRPC packages (about 0.5 MB) into every binary importing `internal/odg/telemetry`; the manager and the CLI never import that package.
+- 2026-11-27 P0: Vulnerabilities without a CVSS score are reported, categorised by the scanner's severity literal (user decision). Why: 5 of 220 vulnerabilities in real Trivy output (new CVEs, `GO-…` ids) carry only a severity; the legacy behaviour dropped them.
+- 2026-11-27 P0: Black Duck uses one project (`projectName`, default `odg`) with one project version per artifact digest, and the per-platform SBOMs of a digest are merged into one document before upload (user decision). Why: licences may cap the number of projects, Black Duck attributes nothing to platforms, and several scans per version can be unmapped by Scan Auto-Unmapping.
+- 2026-11-27 P0: Black Duck readiness is checked per scan (`bom-status/<scanId>`); a remediation counts as automated when its comment matches `automatedCommentPatterns`, it was never edited, or its last editor is one of `systemUsers`; remediation edits by people reach ODG only with the resync; the Vulnerability Update report is not built. Why: vendor documentation and samples show that version-level `bom-status` is not a safe signal and that notifications announce only added or removed vulnerabilities; no server was reachable, so the opt-in real-server test must confirm it.
+- 2026-11-27 P0: Trivy's database refresh downloads into a staging directory and renames into place; every invocation passes `--skip-db-update`, `--skip-java-db-update`, `--skip-version-check`, `--disable-telemetry` and an explicit `--timeout`; platform and manifest digest come from the index descriptor. Why: `--download-db-only` on the live cache directory does nothing until 24 h after the database build, Trivy's own timeout defaults to 5 min, and neither Trivy nor Grype reports a platform.
+- 2026-11-27 P0: The aggregated API registers the same Go types under the external and the internal group version and builds the OpenAPI definition namer from a second, external-only scheme. Why: the prototype on `k8s.io/apiserver` v0.37.2 works without conversion code, but a shared scheme publishes `__internal` in the spec.
+- 2026-11-27 P1: `tools:oapi-codegen/generate` skips a contract directory without `oapi-codegen.yaml` and does not use a task `dir:`. Why: the contracts arrive in later packages, and Task creates a missing task directory.

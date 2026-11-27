@@ -145,6 +145,30 @@ tasks:
         vars:
           CLI_ARGS: '{{.CLI_ARGS}}'
 
+  bench/odg:
+    desc: "Run the Open Delivery Gear benchmarks into bindings/go/tmp/bench/<LABEL>-<TIER>.txt (TIER=s: CPU and memory only; m, l: also the database benchmarks, need Docker)"
+    dir: '{{.TASKFILE_DIR}}/../..'
+    # GOFIPS140 (root .env): benchmarks measure the shipped FIPS module.
+    dotenv: ['{{.TASKFILE_DIR}}/../../../../.env']
+    # Without pipefail the exit status of `go test` is lost behind `tee`.
+    set: [pipefail]
+    vars:
+      TIER: '{{.TIER | default "s"}}'
+      LABEL: '{{.LABEL | default "head"}}'
+      PKGS: '{{.PKGS | default (eq .TIER "s" | ternary "./scan/... ./triage/..." "./scan/... ./triage/... ./kubernetes/controller/integration/odg/bench/...")}}'
+    cmds:
+      - mkdir -p tmp/bench
+      - ODG_BENCH_TIER={{.TIER}} go test -run '^$' -bench . -benchmem -count {{if eq .TIER "l"}}3{{else}}6{{end}} -timeout 120m {{.PKGS}} | tee tmp/bench/{{.LABEL}}-{{.TIER}}.txt
+
+  bench/odg/compare:
+    desc: "Compare two benchmark results of bench/odg with benchstat, e.g. OLD=p7-base-m NEW=p7-head-m"
+    dir: '{{.TASKFILE_DIR}}/../..'
+    dotenv: ['{{.TASKFILE_DIR}}/../../../../.env']
+    deps: [':tools:benchstat/install']
+    requires:
+      vars: [OLD, NEW]
+    cmd: '"{{.PROJECT_ROOT}}/tmp/bin/benchstat-${BENCHSTAT_VERSION}" tmp/bench/{{.OLD}}.txt tmp/bench/{{.NEW}}.txt'
+
   # Build
   build:
     desc: "Build the controller manager binary"
