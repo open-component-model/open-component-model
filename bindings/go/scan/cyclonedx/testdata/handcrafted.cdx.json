@@ -1,0 +1,108 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "bom-ref": "root",
+      "type": "container",
+      "name": "example.org/app"
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "pkg:apk/alpine/openssl@1.1.1?arch=x86_64",
+      "type": "library",
+      "name": "openssl",
+      "version": "1.1.1",
+      "purl": "pkg:apk/alpine/openssl@1.1.1"
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/libssl@1.1.1?arch=x86_64",
+      "type": "library",
+      "name": "libssl",
+      "version": "1.1.1",
+      "purl": "pkg:apk/alpine/libssl@1.1.1"
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/zlib@1.2.11?arch=x86_64",
+      "type": "library",
+      "name": "zlib",
+      "version": "1.2.11",
+      "purl": "pkg:apk/alpine/zlib@1.2.11"
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "id": "CVE-2024-0001",
+      "source": {
+        "name": "alpine"
+      },
+      "ratings": [
+        {
+          "source": {
+            "name": "nvd"
+          },
+          "score": 9.8,
+          "severity": "critical",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        }
+      ],
+      "description": "Buffer overflow in the handshake.",
+      "recommendation": "Upgrade openssl to version 1.1.1a",
+      "advisories": [
+        {
+          "url": "https://advisories.example.org/CVE-2024-0001"
+        }
+      ],
+      "affects": [
+        {
+          "ref": "pkg:apk/alpine/openssl@1.1.1?arch=x86_64"
+        },
+        {
+          "ref": "pkg:apk/alpine/libssl@1.1.1?arch=x86_64"
+        }
+      ]
+    },
+    {
+      "id": "CVE-2024-0002",
+      "ratings": [
+        {
+          "source": {
+            "name": "nvd"
+          },
+          "score": 7.5,
+          "severity": "high",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+        }
+      ],
+      "analysis": {
+        "state": "not_affected"
+      },
+      "affects": [
+        {
+          "ref": "pkg:apk/alpine/zlib@1.2.11?arch=x86_64"
+        }
+      ]
+    },
+    {
+      "id": "CVE-2024-0003",
+      "ratings": [
+        {
+          "source": {
+            "name": "FIRST"
+          },
+          "score": 0.5,
+          "method": "other"
+        }
+      ],
+      "affects": [
+        {
+          "ref": "pkg:apk/alpine/zlib@1.2.11?arch=x86_64"
+        }
+      ]
+    }
+  ]
+}

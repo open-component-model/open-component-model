@@ -1,0 +1,205 @@
+package scan
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"ocm.software/open-component-model/bindings/go/blob"
+)
+
+// Mode selects what of a resource is handed to a scanner. The zero value means DefaultMode.
+type Mode string
+
+const (
+	// ModeBinary scans the content of the resource. Attached SBOMs are not looked at.
+	ModeBinary Mode = "binary"
+	// ModeSBOM scans the SBOMs attached to the resource and never its content. It fails
+	// with ErrSBOMNotAvailable unless an SBOM exists for every platform of the resource.
+	ModeSBOM Mode = "sbom"
+	// ModeSBOMWithBinaryFallback scans the SBOMs attached to the resource when they cover
+	// every platform of it, and its content otherwise.
+	ModeSBOMWithBinaryFallback Mode = "sbom_with_binary_fallback"
+
+	// DefaultMode is the mode used when none is chosen. SBOMs are not portable between
+	// scanners: an attached SBOM gives a scanner noticeably fewer findings than the
+	// content, so scanning SBOMs is an explicit choice.
+	DefaultMode = ModeBinary
+)
+
+// ParseMode returns the Mode named s. An empty s is DefaultMode.
+func ParseMode(s string) (Mode, error) {
+	switch mode := Mode(s); mode {
+	case "":
+		return DefaultMode, nil
+	case ModeBinary, ModeSBOM, ModeSBOMWithBinaryFallback:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("unknown scan mode %q, must be one of %q, %q, %q",
+			s, ModeBinary, ModeSBOM, ModeSBOMWithBinaryFallback)
+	}
+}
+
+// TargetKind names the form in which a resource is handed to a scanner.
+type TargetKind string
+
+const (
+	// TargetKindSBOM is a set of SBOM documents, one per platform.
+	TargetKindSBOM TargetKind = "sbom"
+	// TargetKindOCILayout is an OCI image layout holding every platform of the artifact.
+	TargetKindOCILayout TargetKind = "oci_layout"
+	// TargetKindArchive is a tar archive, compressed or not.
+	TargetKindArchive TargetKind = "archive"
+	// TargetKindFile is a single file of any other content.
+	TargetKindFile TargetKind = "file"
+)
+
+// Valid reports whether k is one of the defined target kinds.
+func (k TargetKind) Valid() bool {
+	switch k {
+	case TargetKindSBOM, TargetKindOCILayout, TargetKindArchive, TargetKindFile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Part is one piece of content of a Target.
+type Part struct {
+	// Platform is the platform an SBOM document describes, as "os/arch[/variant]". It is ""
+	// when the part is not specific to a platform: an OCI layout part holds every platform.
+	Platform string
+	// MediaType is the media type of Content, "" when unknown.
+	MediaType string
+	// Content is the part itself.
+	Content blob.ReadOnlyBlob
+}
+
+// Target is what a scanner scans: a resource reduced to content. A scanner never sees a
+// component, a repository or a credential.
+type Target struct {
+	// Kind is the form of the content.
+	Kind TargetKind
+	// Parts holds the content. An sbom target has one part per platform, ordered by
+	// platform; every other kind has exactly one part.
+	Parts []Part
+}
+
+// Request asks a scanner to scan one target.
+type Request struct {
+	// Resource names a usage of the content. It is context for the scanner, not something
+	// it can resolve.
+	Resource Resource
+	// Target is the content to scan.
+	Target Target
+}
+
+// Capabilities is what a scanner declares about itself.
+type Capabilities struct {
+	// Name is the scanner's name. It becomes the datasource of its findings.
+	Name string
+	// Version is the version of the scanner.
+	Version string
+	// DBUpdatedAt is when the scanner's vulnerability database was last updated. Zero when
+	// the scanner has no such database.
+	DBUpdatedAt time.Time
+	// FindingTypes are the types of finding the scanner reports.
+	FindingTypes []FindingType
+	// ResourceTypes are the resource types the scanner scans. Empty means any.
+	ResourceTypes []string
+	// TargetKinds are the target kinds the scanner accepts. Empty means any; a scanner that
+	// only matches SBOMs lists TargetKindSBOM.
+	TargetKinds []TargetKind
+	// ChangeFeed reports that the scanner implements ChangeFeed.
+	ChangeFeed bool
+}
+
+// AcceptsTarget reports whether the scanner accepts targets of the given kind.
+func (c Capabilities) AcceptsTarget(kind TargetKind) bool {
+	return len(c.TargetKinds) == 0 || slices.Contains(c.TargetKinds, kind)
+}
+
+// AcceptsResourceType reports whether the scanner scans resources of the given type.
+func (c Capabilities) AcceptsResourceType(resourceType string) bool {
+	return len(c.ResourceTypes) == 0 || slices.Contains(c.ResourceTypes, resourceType)
+}
+
+// SBOMOnly reports whether the scanner accepts nothing but SBOMs, so that it is never
+// given content.
+func (c Capabilities) SBOMOnly() bool {
+	return len(c.TargetKinds) == 1 && c.TargetKinds[0] == TargetKindSBOM
+}
+
+const (
+	// SBOMFormatCycloneDX is the SBOM.Format of a CycloneDX JSON document.
+	SBOMFormatCycloneDX = "cyclonedx"
+	// SBOMFormatSPDX is the SBOM.Format of an SPDX JSON document.
+	SBOMFormatSPDX = "spdx"
+)
+
+// SBOM is the inventory a scanner took of scanned content.
+type SBOM struct {
+	// Format is SBOMFormatCycloneDX or SBOMFormatSPDX.
+	Format string
+	// Document is the SBOM as JSON.
+	Document []byte
+}
+
+// PlatformResult is what a scan found for one platform of the target.
+type PlatformResult struct {
+	// Platform is the platform as "os/arch[/variant]". It is "" when the artifact has no
+	// platforms or the scanner cannot attribute findings to one.
+	Platform string
+	// Digest is the manifest digest of the platform's image, "" when unknown.
+	Digest string
+	// Vulnerabilities are the findings of type FindingTypeVulnerability.
+	Vulnerabilities []VulnerabilityFinding
+	// Other are the findings of every other type.
+	Other []Finding
+	// SBOM is the inventory a content scan produced. It is nil for sbom targets and for
+	// scanners that take none.
+	SBOM *SBOM
+}
+
+// Report is the result of a successful scan.
+//
+// A scanner returns one result per image manifest of an OCI layout (attestation manifests
+// excluded) and one per part of an sbom target; an archive or file target gives exactly
+// one. A failure on any platform fails the whole scan.
+type Report struct {
+	// Target is the kind of target that was scanned.
+	Target TargetKind
+	// Results holds one result per platform. It is never empty.
+	Results []PlatformResult
+	// DBUpdatedAt is the state of the scanner's vulnerability database the scan ran with.
+	// Zero when the scanner has none.
+	DBUpdatedAt time.Time
+	// Details are scanner-specific facts about the scan.
+	Details map[string]string
+	// StartedAt is when the scan started.
+	StartedAt time.Time
+	// FinishedAt is when the scan finished.
+	FinishedAt time.Time
+}
+
+// Scanner scans targets for findings.
+//
+// Implementations are safe for concurrent use.
+type Scanner interface {
+	// Capabilities returns what the scanner declares about itself. It fails while the
+	// scanner is not ready to scan.
+	Capabilities(ctx context.Context) (Capabilities, error)
+	// Scan scans the target of req. It returns an error matching ErrUnsupported for a
+	// target or resource the scanner does not scan and one matching ErrBusy when it
+	// cannot take the scan right now.
+	Scan(ctx context.Context, req Request) (*Report, error)
+}
+
+// ChangeFeed is implemented by scanners whose findings change without a scan request,
+// because their source is not controlled by the caller.
+type ChangeFeed interface {
+	// Changes returns the artifact digests whose state may have changed since cursor and
+	// the cursor to use next. An empty cursor returns no digests and a cursor meaning "now".
+	Changes(ctx context.Context, cursor string) (digests []string, next string, err error)
+}

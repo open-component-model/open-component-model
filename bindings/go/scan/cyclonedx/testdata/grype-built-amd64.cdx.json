@@ -1,0 +1,354 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "serialNumber": "urn:uuid:fa8b10ae-1d88-477c-a26d-39e54f1bd450",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-27T14:49:39+01:00",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "author": "anchore",
+          "name": "grype",
+          "version": "0.122.1"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "67625a55d6afbc28",
+      "type": "container",
+      "name": "layouts/built-amd64",
+      "version": "sha256:3b2f84d6f1a8438f3ab0b999793b60bf96f7939986d96ad45f1406f6d18fdf44"
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "pkg:apk/alpine/alpine-baselayout@3.2.0-r18?arch=x86_64&distro=alpine-3.15.0&package-id=99c9d5a4bbdab821",
+      "type": "library",
+      "name": "alpine-baselayout",
+      "version": "3.2.0-r18",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ],
+      "cpe": "cpe:2.3:a:alpine-baselayout:alpine-baselayout:3.2.0-r18:*:*:*:*:*:*:*",
+      "purl": "pkg:apk/alpine/alpine-baselayout@3.2.0-r18?arch=x86_64&distro=alpine-3.15.0"
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/alpine-keys@2.4-r1?arch=x86_64&distro=alpine-3.15.0&package-id=9d03435ed81eb788",
+      "type": "library",
+      "name": "alpine-keys",
+      "version": "2.4-r1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "cpe": "cpe:2.3:a:alpine-keys:alpine-keys:2.4-r1:*:*:*:*:*:*:*",
+      "purl": "pkg:apk/alpine/alpine-keys@2.4-r1?arch=x86_64&distro=alpine-3.15.0"
+    },
+    {
+      "bom-ref": "pkg:pypi/django@2.0?package-id=11e8beb7e79ed360",
+      "type": "library",
+      "name": "django",
+      "version": "2.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD"
+          }
+        }
+      ],
+      "cpe": "cpe:2.3:a:python-django:python-django:2.0:*:*:*:*:*:*:*",
+      "purl": "pkg:pypi/django@2.0"
+    },
+    {
+      "bom-ref": "pkg:npm/lodash@4.17.4?package-id=cb998a01887a06bc",
+      "type": "library",
+      "name": "lodash",
+      "version": "4.17.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "cpe": "cpe:2.3:a:lodash:lodash:4.17.4:*:*:*:*:node.js:*:*",
+      "purl": "pkg:npm/lodash@4.17.4"
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:apk/alpine/alpine-baselayout@3.2.0-r18?arch=x86_64&distro=alpine-3.15.0&package-id=99c9d5a4bbdab821",
+      "dependsOn": []
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "bom-ref": "urn:uuid:d1c939d1-683e-41ea-8da9-7c813eb42eb6",
+      "id": "CVE-2020-7471",
+      "source": {
+        "name": "github-language-python",
+        "url": "https://github.com/advisories/GHSA-hmr4-m2h5-33qx"
+      },
+      "references": [
+        {
+          "id": "CVE-2020-7471",
+          "source": {
+            "name": "github-language-python",
+            "url": "https://github.com/advisories/GHSA-hmr4-m2h5-33qx"
+          }
+        }
+      ],
+      "ratings": [
+        {
+          "score": 9.8,
+          "severity": "critical",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        },
+        {
+          "score": 9.3,
+          "severity": "critical",
+          "method": "other",
+          "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+        },
+        {
+          "source": {
+            "name": "FIRST",
+            "url": "https://www.first.org/epss/"
+          },
+          "score": 0.65575,
+          "method": "other"
+        }
+      ],
+      "description": "SQL injection in Django",
+      "advisories": [
+        {
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2020-7471"
+        },
+        {
+          "url": "https://github.com/django/django/commit/eb31d845323618d688ad429479c6dda973056136"
+        },
+        {
+          "url": "https://groups.google.com/forum/#!topic/django-announce/X45S86X5bZI"
+        }
+      ],
+      "affects": [
+        {
+          "ref": "pkg:pypi/django@2.0?package-id=11e8beb7e79ed360",
+          "versions": [
+            {
+              "version": "2.0",
+              "status": "affected"
+            },
+            {
+              "range": "vers:pypi/>=2.2.10",
+              "status": "unaffected"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "bom-ref": "urn:uuid:ac7fddba-ff00-4c3a-935f-ef2793a215f7",
+      "id": "CVE-2018-16487",
+      "source": {
+        "name": "github-language-javascript",
+        "url": "https://github.com/advisories/GHSA-4xc9-xhrj-v574"
+      },
+      "references": [
+        {
+          "id": "CVE-2018-16487",
+          "source": {
+            "name": "github-language-javascript",
+            "url": "https://github.com/advisories/GHSA-4xc9-xhrj-v574"
+          }
+        }
+      ],
+      "ratings": [
+        {
+          "severity": "high",
+          "method": "other"
+        },
+        {
+          "source": {
+            "name": "FIRST",
+            "url": "https://www.first.org/epss/"
+          },
+          "score": 0.01491,
+          "method": "other"
+        }
+      ],
+      "description": "Prototype Pollution in lodash",
+      "advisories": [
+        {
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2018-16487"
+        },
+        {
+          "url": "https://hackerone.com/reports/380873"
+        },
+        {
+          "url": "https://github.com/lodash/lodash/commit/90e6199a161b6445b01454517b40ef65ebecd2ad"
+        }
+      ],
+      "affects": [
+        {
+          "ref": "pkg:npm/lodash@4.17.4?package-id=cb998a01887a06bc",
+          "versions": [
+            {
+              "version": "4.17.4",
+              "status": "affected"
+            },
+            {
+              "range": "vers:npm/>=4.17.11",
+              "status": "unaffected"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "bom-ref": "urn:uuid:0572d043-69a7-4074-b286-510315b95216",
+      "id": "CVE-2025-57833",
+      "source": {
+        "name": "nvd-language-python",
+        "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-57833"
+      },
+      "references": [
+        {
+          "id": "CVE-2025-57833",
+          "source": {
+            "name": "nvd-language-python",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-57833"
+          }
+        }
+      ],
+      "ratings": [
+        {
+          "score": 8.1,
+          "severity": "high",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        },
+        {
+          "score": 7.1,
+          "severity": "high",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:L/A:N"
+        },
+        {
+          "source": {
+            "name": "FIRST",
+            "url": "https://www.first.org/epss/"
+          },
+          "score": 0.00836,
+          "method": "other"
+        }
+      ],
+      "description": "An issue was discovered in Django 4.2 before 4.2.24, 5.1 before 5.1.12, and 5.2 before 5.2.6. FilteredRelation is subject to SQL injection in column aliases, using a suitably crafted dictionary, with dictionary expansion, as the **kwargs pa ...",
+      "advisories": [
+        {
+          "url": "https://docs.djangoproject.com/en/dev/releases/security/"
+        },
+        {
+          "url": "https://groups.google.com/g/django-announce"
+        },
+        {
+          "url": "https://medium.com/@EyalSec/django-unauthenticated-0-click-rce-and-sql-injection-using-default-configuration-059964f3f898"
+        }
+      ],
+      "affects": [
+        {
+          "ref": "pkg:pypi/django@2.0?package-id=11e8beb7e79ed360",
+          "versions": [
+            {
+              "version": "2.0",
+              "status": "affected"
+            },
+            {
+              "range": "vers:pypi/>=4.2.24",
+              "status": "unaffected"
+            },
+            {
+              "range": "vers:pypi/>=5.1.12",
+              "status": "unaffected"
+            },
+            {
+              "range": "vers:pypi/>=5.2.6",
+              "status": "unaffected"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "bom-ref": "urn:uuid:08549c8e-9f9a-4545-ba73-7bbcb321dd45",
+      "id": "CVE-2025-57833",
+      "source": {
+        "name": "github-language-python",
+        "url": "https://github.com/advisories/GHSA-6w2r-r2m5-xq5w"
+      },
+      "references": [
+        {
+          "id": "CVE-2025-57833",
+          "source": {
+            "name": "github-language-python",
+            "url": "https://github.com/advisories/GHSA-6w2r-r2m5-xq5w"
+          }
+        }
+      ],
+      "ratings": [
+        {
+          "score": 7.1,
+          "severity": "high",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:L/A:N"
+        },
+        {
+          "source": {
+            "name": "FIRST",
+            "url": "https://www.first.org/epss/"
+          },
+          "score": 0.00836,
+          "method": "other"
+        }
+      ],
+      "description": "Django is subject to SQL injection through its column aliases",
+      "advisories": [
+        {
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-57833"
+        },
+        {
+          "url": "https://docs.djangoproject.com/en/dev/releases/security"
+        },
+        {
+          "url": "https://groups.google.com/g/django-announce"
+        }
+      ],
+      "affects": [
+        {
+          "ref": "pkg:pypi/django@2.0?package-id=11e8beb7e79ed360",
+          "versions": [
+            {
+              "version": "2.0",
+              "status": "affected"
+            },
+            {
+              "range": "vers:pypi/>=4.2.24",
+              "status": "unaffected"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

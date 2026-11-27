@@ -1,0 +1,110 @@
+package scan
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+)
+
+// Resource identifies a usage: one resource of one component version.
+//
+// The same content (Digest) can be used by many resources. Findings belong to the
+// content, their assessment to the usage.
+type Resource struct {
+	// ComponentName is the name of the component the resource is part of.
+	ComponentName string
+	// ComponentVersion is the version of that component.
+	ComponentVersion string
+	// Name is the resource name.
+	Name string
+	// Version is the resource version.
+	Version string
+	// Type is the resource type, for example "ociImage".
+	Type string
+	// ExtraIdentity is the extra identity of the resource, without the "name" attribute.
+	ExtraIdentity map[string]string
+	// Digest is the artifact digest in the form "<algorithm>:<hex>" (see DigestString).
+	// Empty when the descriptor carries none.
+	Digest string
+}
+
+// FromDescriptor builds the Resource of a descriptor resource in the given component version.
+// A nil resource yields a Resource that only names the component version.
+func FromDescriptor(component, version string, r *descriptor.Resource) Resource {
+	res := Resource{ComponentName: component, ComponentVersion: version}
+	if r == nil {
+		return res
+	}
+	res.Name = r.Name
+	res.Version = r.Version
+	res.Type = r.Type
+	res.Digest = DigestString(r.Digest)
+	if len(r.ExtraIdentity) > 0 {
+		res.ExtraIdentity = maps.Clone(map[string]string(r.ExtraIdentity))
+		// The name is not an extra identity attribute; a descriptor that repeats it there
+		// must not produce another lineage than one that does not.
+		delete(res.ExtraIdentity, "name")
+		if len(res.ExtraIdentity) == 0 {
+			res.ExtraIdentity = nil
+		}
+	}
+	return res
+}
+
+// DigestString renders a descriptor digest as "sha256:<hex>" or "sha512:<hex>".
+//
+// It returns "" for a nil digest, a digest without value and any hash algorithm other than
+// SHA-256 and SHA-512. The algorithm name is matched the way descriptors spell it today
+// ("SHA-256") and the way older descriptors do ("sha256").
+func DigestString(d *descriptor.Digest) string {
+	if d == nil || d.Value == "" {
+		return ""
+	}
+	switch strings.ToUpper(d.HashAlgorithm) {
+	case "SHA-256", "SHA256":
+		return "sha256:" + d.Value
+	case "SHA-512", "SHA512":
+		return "sha512:" + d.Value
+	default:
+		return ""
+	}
+}
+
+// NormaliseExtraIdentity renders an extra identity as "k1:v1_k2:v2" with the keys in
+// alphabetical order. With omitVersion the "version" attribute is left out, which gives
+// a key that is stable across the versions of a resource.
+func NormaliseExtraIdentity(id map[string]string, omitVersion bool) string {
+	if len(id) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(id))
+	size := 0
+	for key, value := range id {
+		if omitVersion && key == "version" {
+			continue
+		}
+		keys = append(keys, key)
+		size += len(key) + len(value) + 2
+	}
+	slices.Sort(keys)
+
+	var b strings.Builder
+	b.Grow(size)
+	for i, key := range keys {
+		if i > 0 {
+			b.WriteByte('_')
+		}
+		b.WriteString(key)
+		b.WriteByte(':')
+		b.WriteString(id[key])
+	}
+	return b.String()
+}
+
+// LineageKey identifies the lineage a usage belongs to across component and resource
+// versions: "component_name|name|type|<version-less extra identity>".
+func (r Resource) LineageKey() string {
+	return r.ComponentName + "|" + r.Name + "|" + r.Type + "|" + NormaliseExtraIdentity(r.ExtraIdentity, true)
+}
