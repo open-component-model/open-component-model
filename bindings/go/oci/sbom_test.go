@@ -201,9 +201,8 @@ func TestRepository_DiscoverLocalSBOM(t *testing.T) {
 		repo := localBlobComponentVersion(t, component, version, "application/spdx+json")
 
 		_, err := repo.DiscoverLocalSBOM(t.Context(), component, version, runtime.Identity{"name": "image"})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "is not an image index")
-		assert.Contains(t, err.Error(), "application/spdx+json")
+		require.ErrorIs(t, err, repository.ErrSBOMNotFound, "a blob that cannot carry attestations has no sbom attached")
+		assert.Equal(t, `the local blob has media type "application/spdx+json" and is not an image index`, err.Error())
 	})
 
 	t.Run("reports an unknown resource identity", func(t *testing.T) {

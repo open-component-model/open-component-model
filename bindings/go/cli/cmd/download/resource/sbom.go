@@ -15,6 +15,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
+	scansbom "ocm.software/open-component-model/bindings/go/scan/sbom"
 )
 
 // downloadContext defines all the items needed to fetch the SBOM.
@@ -41,7 +42,7 @@ func downloadSBOMs(cmd *cobra.Command, dc downloadContext) error {
 		localSBOMDiscoverer = discoverer
 	}
 
-	discovered, err := sbom.Discover(ctx, sbom.Request{
+	discovered, err := scansbom.Discover(ctx, scansbom.Request{
 		Descriptor:    dc.descriptor,
 		Resource:      dc.resource,
 		PluginManager: dc.pluginManager,

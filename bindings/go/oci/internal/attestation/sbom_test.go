@@ -3,6 +3,7 @@ package attestation_test
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"os"
 	goruntime "runtime"
@@ -588,5 +589,275 @@ func TestDiscoverSBOMs_Errors(t *testing.T) {
 
 		_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, linuxARM64())
 		require.ErrorIs(t, err, attestation.ErrNoAttestation)
+	})
+}
+
+// completeCoverage is how a caller asks for proof that every platform is described.
+func completeCoverage() []repository.SBOMOption {
+	return []repository.SBOMOption{repository.WithAllSBOMPlatforms(), repository.WithCompleteSBOMCoverage()}
+}
+
+func TestDiscoverSBOMs_CompleteCoverage(t *testing.T) {
+	linux := func(architecture string) ociImageSpecV1.Platform {
+		return ociImageSpecV1.Platform{OS: "linux", Architecture: architecture}
+	}
+
+	t.Run("reports the platform carrying no attestation", func(t *testing.T) {
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			amd64, arm64,
+			attestationFor(t, store, amd64, repository.PredicateTypeSPDX),
+		)
+
+		_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, completeCoverage()...)
+		require.ErrorIs(t, err, repository.ErrIncompleteSBOMCoverage)
+		var coverage *repository.IncompleteSBOMCoverageError
+		require.ErrorAs(t, err, &coverage)
+		assert.Equal(t, []repository.Platform{{OS: "linux", Architecture: "arm64"}}, coverage.Missing)
+		assert.Equal(t, "sbom coverage is incomplete: no sbom for linux/arm64", err.Error())
+
+		sboms, err := attestation.DiscoverSBOMs(t.Context(), store, ref, repository.WithAllSBOMPlatforms())
+		require.NoError(t, err, "without the option the unattested platform is still left out")
+		require.Len(t, sboms, 1)
+		assert.Equal(t, amd64.Digest.String(), sboms[0].Digest)
+	})
+
+	t.Run("returns the sboms of every platform when all are attested", func(t *testing.T) {
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			amd64, arm64,
+			attestationFor(t, store, amd64, repository.PredicateTypeSPDX),
+			attestationFor(t, store, arm64, repository.PredicateTypeSPDX),
+		)
+
+		for name, opts := range map[string][]repository.SBOMOption{
+			"all platforms":     {repository.WithAllSBOMPlatforms()},
+			"complete coverage": completeCoverage(),
+		} {
+			sboms, err := attestation.DiscoverSBOMs(t.Context(), store, ref, opts...)
+			require.NoError(t, err, name)
+			require.Len(t, sboms, 2, name)
+			assert.Equal(t, amd64.Digest.String(), sboms[0].Digest, name)
+			assert.Equal(t, arm64.Digest.String(), sboms[1].Digest, name)
+		}
+	})
+
+	t.Run("counts an image entry without a platform as missing", func(t *testing.T) {
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		anonymous := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		anonymous.Platform = nil
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			amd64, anonymous,
+			attestationFor(t, store, amd64, repository.PredicateTypeSPDX),
+			attestationFor(t, store, anonymous, repository.PredicateTypeSPDX),
+		)
+
+		_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, completeCoverage()...)
+		var coverage *repository.IncompleteSBOMCoverageError
+		require.ErrorAs(t, err, &coverage)
+		assert.Equal(t, []repository.Platform{{}}, coverage.Missing)
+		assert.Equal(t, "sbom coverage is incomplete: no sbom for unknown", err.Error())
+
+		sboms, err := attestation.DiscoverSBOMs(t.Context(), store, ref, repository.WithAllSBOMPlatforms())
+		require.NoError(t, err, "without the option the entry is still dropped silently")
+		require.Len(t, sboms, 1)
+	})
+
+	t.Run("reports the platform whose attestation has no sbom of the requested types", func(t *testing.T) {
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			amd64, arm64,
+			attestationFor(t, store, amd64, repository.PredicateTypeSPDX),
+			attestationFor(t, store, arm64, slsaProvenance),
+		)
+
+		_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, completeCoverage()...)
+		var coverage *repository.IncompleteSBOMCoverageError
+		require.ErrorAs(t, err, &coverage)
+		assert.Equal(t, []repository.Platform{{OS: "linux", Architecture: "arm64"}}, coverage.Missing)
+
+		sboms, err := attestation.DiscoverSBOMs(t.Context(), store, ref, repository.WithAllSBOMPlatforms())
+		require.NoError(t, err)
+		require.Len(t, sboms, 1)
+	})
+
+	t.Run("lists entries without a platform first, then the missing platforms in index order", func(t *testing.T) {
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		armv7 := image(t, store, ociImageSpecV1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		anonymous := image(t, store, linux("riscv64"), ociImageSpecV1.MediaTypeImageManifest)
+		anonymous.Platform = nil
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			armv7, amd64, arm64, anonymous,
+			attestationFor(t, store, amd64, repository.PredicateTypeSPDX),
+		)
+
+		_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, completeCoverage()...)
+		require.ErrorIs(t, err, repository.ErrIncompleteSBOMCoverage)
+		assert.Equal(t, "sbom coverage is incomplete: no sbom for unknown, linux/arm/v7, linux/arm64", err.Error())
+	})
+
+	t.Run("reports an index whose attestations carry no sbom at all as having none", func(t *testing.T) {
+		// What buildx produces by default: a provenance attestation on every image.
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			amd64, arm64,
+			attestationFor(t, store, amd64, slsaProvenance),
+			attestationFor(t, store, arm64, slsaProvenance),
+		)
+
+		_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, completeCoverage()...)
+		require.ErrorIs(t, err, attestation.ErrNoAttestation)
+		require.ErrorIs(t, err, repository.ErrSBOMNotFound)
+		require.NotErrorIs(t, err, repository.ErrIncompleteSBOMCoverage, "no coverage at all is not partial coverage")
+
+		_, plain := attestation.DiscoverSBOMs(t.Context(), store, ref, repository.WithAllSBOMPlatforms())
+		require.Error(t, plain)
+		assert.Equal(t, plain.Error(), err.Error(), "the option changes nothing when there is no sbom")
+	})
+
+	t.Run("keeps reporting an index in which nothing is attested as such", func(t *testing.T) {
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest", amd64, arm64)
+
+		_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, completeCoverage()...)
+		require.ErrorIs(t, err, attestation.ErrNoAttestation)
+		require.NotErrorIs(t, err, repository.ErrIncompleteSBOMCoverage)
+	})
+
+	t.Run("has no effect without all platforms", func(t *testing.T) {
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			amd64, arm64,
+			attestationFor(t, store, amd64, repository.PredicateTypeSPDX),
+		)
+
+		sboms, err := attestation.DiscoverSBOMs(t.Context(), store, ref,
+			repository.WithSBOMPlatform(want(linux("amd64"))), repository.WithCompleteSBOMCoverage())
+		require.NoError(t, err)
+		require.Len(t, sboms, 1)
+	})
+
+	t.Run("accepts the index shape buildx really produces", func(t *testing.T) {
+		// Shape of a real `buildx build --sbom=true --platform linux/amd64,linux/arm64`
+		// index: two image manifests followed by one unknown/unknown attestation
+		// manifest each, carrying an SPDX and a provenance statement.
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			amd64, arm64,
+			attestationFor(t, store, amd64, repository.PredicateTypeSPDX, slsaProvenance),
+			attestationFor(t, store, arm64, repository.PredicateTypeSPDX, slsaProvenance),
+		)
+
+		sboms, err := attestation.DiscoverSBOMs(t.Context(), store, ref, completeCoverage()...)
+		require.NoError(t, err, "the attestation manifests are not images that need an sbom of their own")
+		require.Len(t, sboms, 2)
+		assert.Equal(t, "linux/amd64", sboms[0].Platform.String())
+		assert.Equal(t, "linux/arm64", sboms[1].Platform.String())
+	})
+}
+
+func TestDiscoverSBOMs_NotFoundErrors(t *testing.T) {
+	linux := func(architecture string) ociImageSpecV1.Platform {
+		return ociImageSpecV1.Platform{OS: "linux", Architecture: architecture}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		sentinel error
+		text     string
+		discover func(t *testing.T, store spec.Store) error
+		message  string
+	}{
+		{
+			name:     "not an index",
+			sentinel: attestation.ErrNotAnIndex,
+			text:     "reference does not resolve to an image index",
+			discover: func(t *testing.T, store spec.Store) error {
+				t.Helper()
+				img := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+				require.NoError(t, store.Tag(t.Context(), img, "latest"))
+				_, err := attestation.DiscoverSBOMs(t.Context(), store, testRepository+":latest", linuxARM64())
+				return err
+			},
+			message: `reference does not resolve to an image index: "` + testRepository + `:latest" has media type "` + ociImageSpecV1.MediaTypeImageManifest + `"`,
+		},
+		{
+			name:     "platform not found",
+			sentinel: attestation.ErrPlatformNotFound,
+			text:     "platform not present in index",
+			discover: func(t *testing.T, store spec.Store) error {
+				t.Helper()
+				amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+				ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+					amd64, attestationFor(t, store, amd64, repository.PredicateTypeSPDX))
+				_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, linuxARM64())
+				return err
+			},
+			message: `platform not present in index: "` + testRepository + `:latest"`,
+		},
+		{
+			name:     "no attestation",
+			sentinel: attestation.ErrNoAttestation,
+			text:     "no buildx SBOM attestation found",
+			discover: func(t *testing.T, store spec.Store) error {
+				t.Helper()
+				arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+				ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest", arm64)
+				_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, linuxARM64())
+				return err
+			},
+			message: `no buildx SBOM attestation found: "` + testRepository + `:latest"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.text, tc.sentinel.Error(), "the message of the sentinel is part of what users read")
+			require.ErrorIs(t, tc.sentinel, repository.ErrSBOMNotFound)
+
+			err := tc.discover(t, newStore(t))
+			require.ErrorIs(t, err, tc.sentinel)
+			require.ErrorIs(t, err, repository.ErrSBOMNotFound)
+			assert.Equal(t, tc.message, err.Error())
+			for _, other := range []error{attestation.ErrNotAnIndex, attestation.ErrPlatformNotFound, attestation.ErrNoAttestation} {
+				if !errors.Is(other, tc.sentinel) {
+					require.NotErrorIs(t, err, other, "each sentinel keeps its own identity")
+				}
+			}
+		})
+	}
+
+	t.Run("incomplete coverage is not an absent sbom", func(t *testing.T) {
+		store := newStore(t)
+		amd64 := image(t, store, linux("amd64"), ociImageSpecV1.MediaTypeImageManifest)
+		arm64 := image(t, store, linux("arm64"), ociImageSpecV1.MediaTypeImageManifest)
+		ref := tagIndex(t, store, ociImageSpecV1.MediaTypeImageIndex, "latest",
+			amd64, arm64, attestationFor(t, store, amd64, repository.PredicateTypeSPDX))
+
+		_, err := attestation.DiscoverSBOMs(t.Context(), store, ref, completeCoverage()...)
+		require.ErrorIs(t, err, repository.ErrIncompleteSBOMCoverage)
+		require.NotErrorIs(t, err, repository.ErrSBOMNotFound)
+	})
+
+	t.Run("a reference that cannot be resolved is not an absent sbom", func(t *testing.T) {
+		store := newStore(t)
+		_, err := attestation.DiscoverSBOMs(t.Context(), store, testRepository+":missing", linuxARM64())
+		require.Error(t, err)
+		require.NotErrorIs(t, err, repository.ErrSBOMNotFound, "a reference that cannot be resolved is a failure to find out")
 	})
 }

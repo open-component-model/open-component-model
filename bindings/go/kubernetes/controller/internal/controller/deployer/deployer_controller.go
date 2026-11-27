@@ -34,12 +34,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
-	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	deliveryv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/applyset"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/deployer/cache"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/deployer/dynamic"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/download"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/event"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
@@ -48,10 +49,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/util"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/verification"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/pkg/configuration"
-	ociaccess "ocm.software/open-component-model/bindings/go/oci/spec/access"
-	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
-	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
 	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
@@ -682,7 +680,7 @@ func (r *Reconciler) DownloadResourceWithOCM(
 	cfg *configuration.Configuration,
 	pm *manager.PluginManager,
 ) (objs []*unstructured.Unstructured, err error) {
-	resourceBlob, err := r.downloadResourceBlob(ctx, repoResolver, componentDescriptor, resource, cfg, pm)
+	resourceBlob, err := download.Resource(ctx, repoResolver, componentDescriptor, resource, newConfigCredentials(cfg, pm), pm)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download resource: %w", err)
 	}
@@ -717,6 +715,36 @@ func (r *Reconciler) DownloadResourceWithOCM(
 	return decodeObjectsFromManifest(limitedReader)
 }
 
+// configCredentials resolves credentials from the OCM configuration of a deployer. The
+// credential graph is built when credentials are asked for, which only happens for
+// resources that are not stored by value in the component repository.
+type configCredentials struct {
+	cfg *configuration.Configuration
+	pm  *manager.PluginManager
+}
+
+// newConfigCredentials returns the credential resolver for a deployer's OCM configuration.
+// A missing configuration means there are no credentials to resolve: the resolver is nil.
+func newConfigCredentials(cfg *configuration.Configuration, pm *manager.PluginManager) credentials.Resolver {
+	if cfg == nil || cfg.Config == nil {
+		return nil
+	}
+	return &configCredentials{cfg: cfg, pm: pm}
+}
+
+func (c *configCredentials) Resolve(ctx context.Context, identity ocmruntime.Identity) (ocmruntime.Typed, error) {
+	logger := log.FromContext(ctx)
+	credGraph, err := setup.NewCredentialGraph(ctx, c.cfg.Config, setup.CredentialGraphOptions{
+		PluginManager: c.pm,
+		Logger:        &logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create credential graph: %w", err)
+	}
+
+	return credGraph.Resolve(ctx, identity)
+}
+
 func decodeObjectsFromManifest(manifest io.ReadCloser) (_ []*unstructured.Unstructured, err error) {
 	const bufferSize = 4096
 	decoder := yaml.NewYAMLOrJSONDecoder(manifest, bufferSize)
@@ -738,108 +766,6 @@ func decodeObjectsFromManifest(manifest io.ReadCloser) (_ []*unstructured.Unstru
 	}
 
 	return objs, nil
-}
-
-// localAccessScheme classifies the access types the component repository resolves locally
-// (by value): local blobs and the v1 compatibility relativeOciReference. It deliberately
-// does NOT register OCIImage or other remote accesses, which must go through the plugin
-// manager instead.
-var localAccessScheme = ocmruntime.NewScheme()
-
-func init() {
-	v2.MustAddToScheme(localAccessScheme)
-	ociaccess.MustAddRelativeOCIReferenceToScheme(localAccessScheme)
-}
-
-// downloadResourceBlob downloads a resource blob using either the repository (for local blobs)
-// or the plugin manager (for external access types like OCI images).
-func (r *Reconciler) downloadResourceBlob(
-	ctx context.Context,
-	repoResolver resolvers.ComponentVersionRepositoryResolver,
-	componentDescriptor *descriptor.Descriptor,
-	resource *descriptor.Resource,
-	cfg *configuration.Configuration,
-	pm *manager.PluginManager,
-) (blob.ReadOnlyBlob, error) {
-	typed, err := localAccessScheme.NewObject(resource.Access.GetType())
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve access type: %w", err)
-	}
-
-	switch typed.(type) {
-	// Both are local, repository-local accesses resolved by the component repository.
-	// relativeOciReference is a v1 compatibility access migrated into v2 descriptors.
-	case *v2.LocalBlob, *ociv1.RelativeOCIReference:
-		repo, err := repoResolver.GetComponentVersionRepositoryForComponent(ctx,
-			componentDescriptor.Component.Name,
-			componentDescriptor.Component.Version)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get repository for component %s:%s: %w",
-				componentDescriptor.Component.Name, componentDescriptor.Component.Version, err)
-		}
-		// The component version is read again by version, so the local resource must record
-		// the digest of the resolved one; otherwise a moved tag could substitute content.
-		blob, err := repository.GetLocalResource(ctx, repo,
-			componentDescriptor.Component.Name,
-			componentDescriptor.Component.Version,
-			resource)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get local resource: %w", err)
-		}
-
-		return blob, nil
-	}
-
-	// non-local access types use the plugin manager
-	resourcePlugin, err := pm.ResourcePluginRegistry.GetResourcePlugin(ctx, resource.Access)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get resource plugin: %w", err)
-	}
-
-	creds, err := resolveResourceCredentials(ctx, pm, resource, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve credentials: %w", err)
-	}
-
-	return resourcePlugin.DownloadResource(ctx, resource, creds)
-}
-
-// resolveResourceCredentials resolves credentials for accessing a resource.
-func resolveResourceCredentials(
-	ctx context.Context,
-	pm *manager.PluginManager,
-	resource *descriptor.Resource,
-	cfg *configuration.Configuration,
-) (ocmruntime.Typed, error) {
-	if cfg == nil {
-		return nil, nil
-	}
-
-	resourcePlugin, err := pm.ResourcePluginRegistry.GetResourcePlugin(ctx, resource.Access)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get resource plugin: %w", err)
-	}
-
-	id, err := resourcePlugin.GetResourceCredentialConsumerIdentity(ctx, resource)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get resource credential consumer identity: %w", err)
-	}
-
-	logger := log.FromContext(ctx)
-	credGraph, err := setup.NewCredentialGraph(ctx, cfg.Config, setup.CredentialGraphOptions{
-		PluginManager: pm,
-		Logger:        &logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create credential graph: %w", err)
-	}
-
-	creds, err := credGraph.Resolve(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve credentials: %w", err)
-	}
-
-	return creds, nil
 }
 
 // buildResourceCacheKey computes the cache key used to store/retrieve downloaded resource objects.

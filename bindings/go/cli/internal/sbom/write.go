@@ -1,3 +1,4 @@
+// Package sbom writes discovered SBOM documents to the file system.
 package sbom
 
 import (

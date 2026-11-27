@@ -3,6 +3,7 @@ package repository
 import (
 	"cmp"
 	"context"
+	"errors"
 	goruntime "runtime"
 	"strings"
 
@@ -22,12 +23,19 @@ const (
 	MediaTypeCycloneDXJSON = "application/vnd.cyclonedx+json"
 )
 
+// ErrSBOMNotFound is matched (errors.Is) by the discovery errors that mean "the resource
+// has no SBOM attached": for example no attestation, an artifact that is not an image
+// index, or a requested platform that is not part of the index. Transport, authentication
+// and parse failures do not match it, and neither does ErrIncompleteSBOMCoverage.
+var ErrSBOMNotFound = errors.New("sbom not found")
+
 // SBOMDiscoverer is an optional capability of a ResourceRepository that can retrieve
 // the SBOMs describing a resource. How those SBOMs are attached to the resource is up
 // to the implementation.
 type SBOMDiscoverer interface {
 	// DiscoverSBOM returns every SBOM describing the resource that satisfies opts,
-	// authenticating against the repository with the given credentials.
+	// authenticating against the repository with the given credentials. A resource
+	// without an attached SBOM is an error matching ErrSBOMNotFound.
 	DiscoverSBOM(ctx context.Context, resource *descriptor.Resource, credentials runtime.Typed, opts ...SBOMOption) ([]SBOM, error)
 }
 
@@ -38,7 +46,8 @@ type SBOMDiscoverer interface {
 // authenticated. See https://github.com/open-component-model/ocm-project/issues/1168.
 type LocalSBOMDiscoverer interface {
 	// DiscoverLocalSBOM returns every SBOM describing the local resource identified by
-	// identity in the given component version.
+	// identity in the given component version. A resource without an attached SBOM is
+	// an error matching ErrSBOMNotFound.
 	DiscoverLocalSBOM(ctx context.Context, component, version string, identity runtime.Identity, opts ...SBOMOption) ([]SBOM, error)
 }
 
@@ -116,6 +125,37 @@ type SBOMOptions struct {
 	AllPlatforms bool
 	// PredicateTypes narrows the discovery to documents of these types.
 	PredicateTypes []string
+	// CompleteCoverage makes discovery fail when some platforms of the resource have an
+	// SBOM and others have none. Only meaningful together with AllPlatforms.
+	CompleteCoverage bool
+}
+
+// ErrIncompleteSBOMCoverage is returned by a discovery run with CompleteCoverage when
+// at least one platform of the resource has an SBOM and at least one has none. A
+// resource without any SBOM is not incomplete coverage: it is reported as without
+// CompleteCoverage, with an error matching ErrSBOMNotFound.
+var ErrIncompleteSBOMCoverage = errors.New("sbom coverage is incomplete")
+
+// IncompleteSBOMCoverageError names the platforms of a resource that have no SBOM while
+// other platforms of it have one. It unwraps to ErrIncompleteSBOMCoverage.
+type IncompleteSBOMCoverageError struct {
+	// Missing lists the platforms without an SBOM. A zero platform stands for an
+	// artifact of the resource that declares no platform.
+	Missing []Platform
+}
+
+// Error names the platforms without an SBOM, a zero platform as "unknown".
+func (e *IncompleteSBOMCoverageError) Error() string {
+	names := make([]string, 0, len(e.Missing))
+	for _, platform := range e.Missing {
+		names = append(names, cmp.Or(platform.String(), "unknown"))
+	}
+	return ErrIncompleteSBOMCoverage.Error() + ": no sbom for " + strings.Join(names, ", ")
+}
+
+// Unwrap returns ErrIncompleteSBOMCoverage.
+func (e *IncompleteSBOMCoverageError) Unwrap() error {
+	return ErrIncompleteSBOMCoverage
 }
 
 // SBOMOption configures SBOM discovery.
@@ -126,6 +166,16 @@ type SBOMOption func(*SBOMOptions)
 func WithAllSBOMPlatforms() SBOMOption {
 	return func(o *SBOMOptions) {
 		o.AllPlatforms = true
+	}
+}
+
+// WithCompleteSBOMCoverage makes the discovery fail with an error matching
+// ErrIncompleteSBOMCoverage when some platforms of the resource have an SBOM and others
+// have none, instead of leaving those out. Only meaningful together with
+// WithAllSBOMPlatforms.
+func WithCompleteSBOMCoverage() SBOMOption {
+	return func(o *SBOMOptions) {
+		o.CompleteCoverage = true
 	}
 }
 

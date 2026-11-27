@@ -22,7 +22,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -37,22 +36,44 @@ import (
 	"ocm.software/open-component-model/bindings/go/repository"
 )
 
+// Each of these errors also matches repository.ErrSBOMNotFound: they all mean that the
+// artifact has no SBOM attached, as opposed to a failure to find out.
 var (
 	// ErrNotAnIndex is returned when the reference does not resolve to an image index.
-	ErrNotAnIndex = errors.New("reference does not resolve to an image index")
+	ErrNotAnIndex error = &notFoundError{"reference does not resolve to an image index"}
 	// ErrNoAttestation is returned when the index has no SBOM attestation for the
 	// requested platform.
-	ErrNoAttestation = errors.New("no buildx SBOM attestation found")
+	ErrNoAttestation error = &notFoundError{"no buildx SBOM attestation found"}
 	// ErrPlatformNotFound is returned when the index has no image for the requested
 	// platform.
-	ErrPlatformNotFound = errors.New("platform not present in index")
+	ErrPlatformNotFound error = &notFoundError{"platform not present in index"}
 )
+
+// notFoundError is a sentinel that keeps its own identity and additionally matches
+// repository.ErrSBOMNotFound.
+type notFoundError struct {
+	message string
+}
+
+func (e *notFoundError) Error() string {
+	return e.message
+}
+
+func (e *notFoundError) Is(target error) bool {
+	return target == repository.ErrSBOMNotFound
+}
+
+// NotFoundErrorf formats an error that matches repository.ErrSBOMNotFound, for callers
+// that find out on their own that an artifact has no SBOM attached.
+func NotFoundErrorf(format string, args ...any) error {
+	return &notFoundError{fmt.Sprintf(format, args...)}
+}
 
 // DiscoverSBOMs resolves reference in store and returns every SBOM attestation attached
 // to the images matching the requested platform, or to every platform in the index when
 // WithAllSBOMPlatforms is given.
 //
-// Returns the following set of errors:
+// Returns the following set of errors, each of them matching repository.ErrSBOMNotFound:
 // - ErrNotAnIndex if the reference is a plain manifest
 // - ErrPlatformNotFound if there was no platform for the given value
 // - ErrNoAttestation if there was no SBOM.
@@ -77,6 +98,12 @@ func DiscoverSBOMs(ctx context.Context, store spec.Store, reference string, opts
 // DiscoverSBOMsFromRoot can be used once the index for the sbom is fetched.
 // This function is called by DiscoverSBOMs once root is obtained. It's also called
 // by LocalSBOM discoverer once it found the index that holds the sboms.
+//
+// With WithAllSBOMPlatforms and WithCompleteSBOMCoverage together, partial coverage is an
+// error: when at least one image has an SBOM of the requested predicate types and another
+// has none, a repository.IncompleteSBOMCoverageError names the platforms without one. An
+// image entry without a platform counts as such a platform. An index in which no image
+// has an SBOM is reported exactly as without the options.
 func DiscoverSBOMsFromRoot(ctx context.Context, store spec.Store, root ociImageSpecV1.Descriptor, name string, opts ...repository.SBOMOption) ([]repository.SBOM, error) {
 	o := repository.NewSBOMOptions(opts...)
 	reference := name
@@ -101,6 +128,20 @@ func DiscoverSBOMsFromRoot(ctx context.Context, store spec.Store, root ociImageS
 		return nil, fmt.Errorf("%w: %q", ErrPlatformNotFound, reference)
 	}
 
+	// complete asks for proof that every image of the index is described: an image
+	// without an SBOM is then reported instead of being left out.
+	complete := o.AllPlatforms && o.CompleteCoverage
+
+	var missing []repository.Platform
+	if complete {
+		for _, image := range images {
+			// selectPlatforms drops these, so nothing below would notice them.
+			if image.Platform == nil {
+				missing = append(missing, repository.Platform{})
+			}
+		}
+	}
+
 	var sboms []repository.SBOM
 	var attested int
 	for _, image := range selected {
@@ -114,16 +155,23 @@ func DiscoverSBOMsFromRoot(ctx context.Context, store spec.Store, root ociImageS
 			slog.DebugContext(ctx, "skipping image without an attestation",
 				slog.String("image", image.Digest.String()),
 				slog.Any("platform", image.Platform))
+			if complete {
+				missing = append(missing, identity.ToRepositoryPlatform(*image.Platform))
+			}
 			continue
 		}
 		attested++
 
+		described := len(sboms)
 		for _, manifest := range manifests {
 			found, err := sbomsFromAttestation(ctx, store, o, image, manifest)
 			if err != nil {
 				return nil, err
 			}
 			sboms = append(sboms, found...)
+		}
+		if complete && len(sboms) == described {
+			missing = append(missing, identity.ToRepositoryPlatform(*image.Platform))
 		}
 	}
 
@@ -133,6 +181,11 @@ func DiscoverSBOMsFromRoot(ctx context.Context, store spec.Store, root ociImageS
 
 	if len(sboms) == 0 {
 		return nil, fmt.Errorf("%w: %q has no attestation of predicate types %v", ErrNoAttestation, reference, o.PredicateTypes)
+	}
+
+	// Only partial coverage is incomplete: nothing found at all is reported above.
+	if len(missing) > 0 {
+		return nil, &repository.IncompleteSBOMCoverageError{Missing: missing}
 	}
 
 	return sboms, nil

@@ -1,14 +1,3 @@
-// Package sbom is a reusable set of functions that a command can use to
-// discover SBOMs for a given reference.
-//
-// There are two strategies currently:
-//
-//  1. "ocm.software/artifact-references" label resolution to find SBOMs pointing
-//     at the given resource.
-//  2. For OCI Artifacts, we offer discovering and listing SBOMs attached and generated
-//     via "docker buildx build --sbom=true". This covers artifacts still referenced in
-//     their origin registry as well as ones a by-value transfer has copied into the
-//     component version as a local blob.
 package sbom
 
 import (
@@ -38,9 +27,31 @@ const (
 	attributeVariant      = "variant"
 )
 
+// ErrNoSBOM is returned when no SBOM describing the requested resource was found.
+var ErrNoSBOM = errors.New("no sbom found")
+
+// noSBOMError marks the error of a discoverer that found no SBOM attached to the artifact
+// (repository.ErrSBOMNotFound) as ErrNoSBOM. It reads exactly like its cause and keeps
+// it in the chain.
+type noSBOMError struct {
+	cause error
+}
+
+func (e *noSBOMError) Error() string {
+	return e.cause.Error()
+}
+
+func (e *noSBOMError) Unwrap() []error {
+	return []error{ErrNoSBOM, e.cause}
+}
+
 // errNoReference signals that no resource of the component version describes the
 // target. This is an internal error only.
 var errNoReference = errors.New("no resource references the target")
+
+// errUnprovenCoverage signals that the resources describing the target name a platform
+// each, so that they cannot prove to cover every platform. This is an internal error only.
+var errUnprovenCoverage = errors.New("sbom resources do not prove complete coverage")
 
 // Downloader reads the raw bytes of a resource. This is taken as to avoid
 // dependencies on cmd.
@@ -61,24 +72,42 @@ type Request struct {
 
 // Discover returns every SBOM describing the requested resource. The first strategy to
 // produce anything wins.
+//
+// With repository.WithCompleteSBOMCoverage among the options, SBOM resources referencing
+// the requested resource count only when none of them names a platform: the component
+// version then declares them for the artifact as a whole. Platform specific ones cannot
+// prove that every platform is covered, so the artifact itself is inspected instead, and
+// an error matching repository.ErrIncompleteSBOMCoverage from that inspection is returned
+// unchanged. It does not match ErrNoSBOM.
+//
+// The two ways of inspecting an artifact differ in what counts as ErrNoSBOM: for a local
+// blob any discovery error other than incomplete coverage does, also a transport or parse
+// failure; for any other access only an error matching repository.ErrSBOMNotFound does,
+// every other error is returned unchanged.
 func Discover(ctx context.Context, req Request) ([]repository.SBOM, error) {
-	sboms, err := fromArtifactReferences(ctx, req)
-	if err == nil {
+	complete := repository.NewSBOMOptions(req.Options...).CompleteCoverage
+
+	sboms, err := fromArtifactReferences(ctx, req, complete)
+	switch {
+	case err == nil:
 		return sboms, nil
-	}
-	if !errors.Is(err, errNoReference) {
+	case errors.Is(err, errNoReference):
+		req.Logger.Debug("no sbom resource references the requested resource, inspecting its artifact",
+			slog.String("resource", req.Resource.ToIdentity().String()))
+	case errors.Is(err, errUnprovenCoverage):
+		req.Logger.Debug("the sbom resources referencing the requested resource name a platform and cannot prove complete coverage, inspecting its artifact",
+			slog.String("resource", req.Resource.ToIdentity().String()))
+	default:
 		return nil, err
 	}
-
-	req.Logger.Debug("no sbom resource references the requested resource, inspecting its artifact",
-		slog.String("resource", req.Resource.ToIdentity().String()))
 
 	return fromAttestations(ctx, req)
 }
 
 // fromArtifactReferences collects every resource of the component version declaring,
-// through the artifact reference label, that it describes the target.
-func fromArtifactReferences(ctx context.Context, req Request) ([]repository.SBOM, error) {
+// through the artifact reference label, that it describes the target. With complete
+// set, resources naming a platform are no proof of coverage and nothing is collected.
+func fromArtifactReferences(ctx context.Context, req Request, complete bool) ([]repository.SBOM, error) {
 	targetIdentity := req.Resource.ToIdentity()
 
 	referring, err := artifactref.FindDescribingResources(req.Descriptor, targetIdentity)
@@ -99,6 +128,14 @@ func fromArtifactReferences(ctx context.Context, req Request) ([]repository.SBOM
 
 	if len(describing) == 0 {
 		return nil, fmt.Errorf("%w: no resource of type %q describes %q", errNoReference, ResourceTypeSBOM, targetIdentity)
+	}
+
+	if complete {
+		for _, candidate := range describing {
+			if candidate.ExtraIdentity[attributeOS] != "" || candidate.ExtraIdentity[attributeArchitecture] != "" {
+				return nil, fmt.Errorf("%w: %q describes %q for one platform only", errUnprovenCoverage, candidate.ToIdentity(), targetIdentity)
+			}
+		}
 	}
 
 	sboms := make([]repository.SBOM, 0, len(describing))
@@ -141,12 +178,12 @@ func fromAttestations(ctx context.Context, req Request) ([]repository.SBOM, erro
 
 	access := req.Resource.GetAccess()
 	if access == nil {
-		return nil, fmt.Errorf("no sbom found for resource %q: nothing in the component version references it, and it has no access to inspect for an attached one", targetIdentity)
+		return nil, fmt.Errorf("%w for resource %q: nothing in the component version references it, and it has no access to inspect for an attached one", ErrNoSBOM, targetIdentity)
 	}
 
 	notInspectable := func(reason error) error {
-		return fmt.Errorf("no sbom found for resource %q: nothing in the component version references it, and its access type %q cannot be inspected for an attached sbom (%w)",
-			targetIdentity, access.GetType(), reason)
+		return fmt.Errorf("%w for resource %q: nothing in the component version references it, and its access type %q cannot be inspected for an attached sbom (%w)",
+			ErrNoSBOM, targetIdentity, access.GetType(), reason)
 	}
 
 	if v2.IsLocalBlob(access) {
@@ -154,6 +191,9 @@ func fromAttestations(ctx context.Context, req Request) ([]repository.SBOM, erro
 			return nil, notInspectable(errors.New("repository does not support local sbom discovery"))
 		}
 		sboms, err := req.DiscoverLocal.DiscoverLocalSBOM(ctx, req.Descriptor.Component.Name, req.Descriptor.Component.Version, targetIdentity, req.Options...)
+		if errors.Is(err, repository.ErrIncompleteSBOMCoverage) {
+			return nil, err
+		}
 		if err != nil {
 			return nil, notInspectable(err)
 		}
@@ -185,6 +225,9 @@ func fromAttestations(ctx context.Context, req Request) ([]repository.SBOM, erro
 	}
 
 	sboms, err := discoverer.DiscoverSBOM(ctx, req.Resource, creds, req.Options...)
+	if errors.Is(err, repository.ErrSBOMNotFound) {
+		return nil, &noSBOMError{cause: err}
+	}
 	if err != nil {
 		return nil, err
 	}

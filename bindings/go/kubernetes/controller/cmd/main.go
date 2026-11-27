@@ -78,7 +78,7 @@ func main() {
 		enableHTTP2               bool
 		deployerDownloadCacheSize int
 		deployerMaxResourceSize   string
-		ocmConfigPath             string
+		ocmConfigPaths            []string
 		repositoryConcurrency     int
 		componentConcurrency      int
 		resourceConcurrency       int
@@ -120,8 +120,16 @@ func main() {
 		"The maximum size of the deployer download object LRU cache.")
 	flag.StringVar(&deployerMaxResourceSize, "deployer-download-max-resource-size", defaultMaxResourceSize,
 		"Maximum size of a single downloadable resource as a Kubernetes resource.Quantity (e.g. \"2Mi\", \"512Ki\"). \"0\" disables the limit.")
-	flag.StringVar(&ocmConfigPath, "ocm-config", "",
-		"Path to an OCM configuration file read once at startup. Only oci.cache.config.ocm.software is accepted.")
+	flag.Func("ocm-config",
+		"Path to an OCM configuration file read once at startup. Only oci.cache.config.ocm.software is accepted. "+
+			"Can be repeated, later files win.",
+		func(path string) error {
+			// An empty value means "no file", as it did when the flag took a single path.
+			if path != "" {
+				ocmConfigPaths = append(ocmConfigPaths, path)
+			}
+			return nil
+		})
 	flag.IntVar(&repositoryConcurrency, "repository-controller-concurrency", 4, //nolint:mnd // no magic number
 		"The repository controller concurrency. This is the number of active repository controller workers that can be kept alive.")
 	flag.IntVar(&componentConcurrency, "component-controller-concurrency", 4, //nolint:mnd // no magic number
@@ -215,14 +223,14 @@ func main() {
 	namespacedDeployerRateLimit.QPS = parseRateLimit("namespaced-deployer", namespacedDeployerRateLimitQPS, namespacedDeployerRateLimit.Burst)
 
 	var ociCacheConfig *ocicachev1alpha1.Config
-	if ocmConfigPath != "" {
-		startupConfig, err := setup.LoadStartupConfig(ocmConfigPath)
+	if len(ocmConfigPaths) > 0 {
+		startupConfig, err := setup.LoadStartupConfig(ocmConfigPaths...)
 		if err != nil {
-			setupLog.Error(err, "invalid flag value", "flag", "ocm-config", "value", ocmConfigPath)
+			setupLog.Error(err, "invalid flag value", "flag", "ocm-config", "value", ocmConfigPaths)
 			os.Exit(1)
 		}
 		if ociCacheConfig, err = ocicachev1alpha1.LookupConfig(startupConfig); err != nil {
-			setupLog.Error(err, "invalid flag value", "flag", "ocm-config", "value", ocmConfigPath)
+			setupLog.Error(err, "invalid flag value", "flag", "ocm-config", "value", ocmConfigPaths)
 			os.Exit(1)
 		}
 	}
