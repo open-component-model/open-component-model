@@ -29,7 +29,7 @@ const (
 	FindingTypeInventory scan.FindingType = "finding/inventory"
 	FindingTypeIP        scan.FindingType = "finding/ip"
 	FindingTypeKyverno   scan.FindingType = "finding/kyverno"
-	FindingTypeLicense   scan.FindingType = "finding/license"
+	FindingTypeLicense                    = scan.FindingTypeLicense
 	FindingTypeMalware   scan.FindingType = "finding/malware"
 	FindingTypeOSID      scan.FindingType = "finding/osid"
 	FindingTypeSAST      scan.FindingType = "finding/sast"

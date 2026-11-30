@@ -26,7 +26,9 @@ type Unit struct {
 	Digest string
 	// Path is what the tool is pointed at: a file for an sbom and a file unit, a
 	// directory for an oci_layout and an archive unit. The images of one layout share
-	// one directory.
+	// one directory. Path is absolute, whatever the directory the target was laid out
+	// under: given a relative path, a tool may resolve it against something other than
+	// the working directory of this process.
 	Path string
 	// Activate prepares Path for the unit and is called right before the tool runs on
 	// it: it narrows a layout to the unit's image. It does nothing for other units, and
@@ -35,7 +37,8 @@ type Unit struct {
 }
 
 // Units lays the target t out in a new directory under tempDir ("" is the system's) and
-// returns the units to run a tool on, in the order results are reported in:
+// returns the units to run a tool on, in the order results are reported in. The paths
+// of the units are absolute, also when tempDir is not:
 //
 //   - sbom: one file per part, in part order.
 //   - oci_layout: the layout unpacked once; one unit per image, sorted by platform,
@@ -66,8 +69,13 @@ func Units(ctx context.Context, t scan.Target, tempDir string, opts ...ocilayout
 		}
 	}
 
-	dir, err := os.MkdirTemp(tempDir, "scan-units-")
+	created, err := os.MkdirTemp(tempDir, "scan-units-")
 	if err != nil {
+		return nil, nothing, fmt.Errorf("lay out %s target: %w", t.Kind, err)
+	}
+	dir, err := filepath.Abs(created)
+	if err != nil {
+		_ = os.RemoveAll(created)
 		return nil, nothing, fmt.Errorf("lay out %s target: %w", t.Kind, err)
 	}
 	remove := func() { _ = os.RemoveAll(dir) }

@@ -56,3 +56,24 @@ func BenchmarkStripVulnerabilities(b *testing.B) {
 		b.ReportMetric(float64(len(doc)), "doc-bytes")
 	})
 }
+
+// BenchmarkParseLicenses tracks the reading of licences out of an inventory, what the
+// licence scanner does with every SBOM. It has no budget.
+func BenchmarkParseLicenses(b *testing.B) {
+	const components = 100_000
+	b.Run("components="+strconv.Itoa(components), func(b *testing.B) {
+		doc := benchdata.CycloneDX(components, 0)
+		b.SetBytes(int64(len(doc)))
+		b.ReportAllocs()
+		for b.Loop() {
+			statements, err := cyclonedx.ParseLicenses(bytes.NewReader(doc))
+			if err != nil {
+				b.Fatal(err)
+			}
+			if len(statements) != components {
+				b.Fatalf("got %d licence statements for %d components", len(statements), components)
+			}
+		}
+		b.ReportMetric(float64(len(doc)), "doc-bytes")
+	})
+}

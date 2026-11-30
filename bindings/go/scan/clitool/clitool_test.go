@@ -418,3 +418,35 @@ func TestCycloneDXResult(t *testing.T) {
 		require.ErrorContains(t, err, "output for file")
 	})
 }
+
+// A tool may resolve a relative path against something other than the working
+// directory, so units have absolute paths also when they are laid out under a relative
+// directory.
+func TestUnitsHaveAbsolutePaths(t *testing.T) {
+	layoutContent, _ := layoutBlob(t, 2)
+	targets := []scan.Target{
+		{Kind: scan.TargetKindSBOM, Parts: []scan.Part{{Content: direct.NewFromBytes([]byte(`{}`))}, {Content: direct.NewFromBytes([]byte(`{}`))}}},
+		{Kind: scan.TargetKindOCILayout, Parts: []scan.Part{{Content: layoutContent}}},
+		{Kind: scan.TargetKindArchive, Parts: []scan.Part{{Content: archiveBlob(t, false, map[string]string{"bin/tool": "tool"})}}},
+		{Kind: scan.TargetKindFile, Parts: []scan.Part{{Content: direct.NewFromBytes([]byte("tool"))}}},
+	}
+
+	base := t.TempDir()
+	t.Chdir(base)
+	require.NoError(t, os.Mkdir("work", 0o750))
+	for _, target := range targets {
+		t.Run(string(target.Kind), func(t *testing.T) {
+			units, cleanup, err := Units(t.Context(), target, "work")
+			require.NoError(t, err)
+			require.NotEmpty(t, units)
+			for _, unit := range units {
+				require.True(t, filepath.IsAbs(unit.Path), unit.Path)
+				require.NoError(t, unit.Activate())
+				_, err := os.Stat(unit.Path)
+				require.NoError(t, err)
+			}
+			cleanup()
+			requireEmpty(t, filepath.Join(base, "work"))
+		})
+	}
+}

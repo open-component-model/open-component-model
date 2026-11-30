@@ -104,3 +104,18 @@ func TestSBOMMediaType(t *testing.T) {
 	require.Empty(t, scan.SBOM{}.MediaType())
 	require.Equal(t, "unrated_vulnerabilities", scan.DetailUnratedVulnerabilities, "the key is part of stored scan details")
 }
+
+// The list is what the scanners that take content declare, and what resources are
+// selected by.
+func TestContentResourceTypes(t *testing.T) {
+	types := scan.ContentResourceTypes()
+	require.Equal(t, []string{"blob", "directoryTree", "executable", "ociArtifact", "ociImage", "sbom"}, types)
+
+	// Every call gives a slice of its own.
+	types[0] = "changed"
+	require.Equal(t, "blob", scan.ContentResourceTypes()[0])
+
+	declared := scan.Capabilities{ResourceTypes: scan.ContentResourceTypes()}
+	require.True(t, declared.AcceptsResourceType("ociImage"))
+	require.False(t, declared.AcceptsResourceType("helmChart"))
+}

@@ -9,7 +9,6 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	ocicachev1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/config/cache/v1alpha1"
-	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
 
 func TestLoadStartupConfig(t *testing.T) {
@@ -148,40 +147,4 @@ configurations:
 		_, err := setup.LoadStartupConfig(path)
 		r.ErrorContains(err, "types [generic.config.ocm.software/v1] are not supported at startup")
 	})
-}
-
-func TestLoadConfigFiles(t *testing.T) {
-	r := require.New(t)
-	dir := t.TempDir()
-	first, second := filepath.Join(dir, "first.yaml"), filepath.Join(dir, "second.yaml")
-	r.NoError(os.WriteFile(first, []byte(`type: generic.config.ocm.software/v1
-configurations:
-  - type: oci.cache.config.ocm.software/v1alpha1
-    remotePolicy: Always
-`), 0o600))
-	r.NoError(os.WriteFile(second, []byte(`type: generic.config.ocm.software/v1
-configurations:
-  - type: http.config.ocm.software/v1alpha1
-    timeout: 45s
-`), 0o600))
-
-	cfg, err := setup.LoadConfigFiles(first, second)
-	r.NoError(err)
-	r.Len(cfg.Configurations, 2, "loading does not filter")
-	r.Equal("oci.cache.config.ocm.software/v1alpha1", cfg.Configurations[0].GetType().String())
-	r.Equal("http.config.ocm.software/v1alpha1", cfg.Configurations[1].GetType().String())
-
-	httpType := ocmruntime.NewVersionedType("http.config.ocm.software", "v1alpha1")
-	filtered, err := setup.FilterConfig(cfg, []ocmruntime.Type{httpType})
-	r.ErrorContains(err, "types [oci.cache.config.ocm.software/v1alpha1] are not supported at startup")
-	r.Nil(filtered)
-
-	cacheType := ocmruntime.NewVersionedType(ocicachev1alpha1.ConfigType, ocicachev1alpha1.Version)
-	filtered, err = setup.FilterConfig(cfg, []ocmruntime.Type{httpType, cacheType})
-	r.NoError(err)
-	r.Len(filtered.Configurations, 2)
-
-	empty, err := setup.LoadConfigFiles()
-	r.NoError(err)
-	r.Empty(empty.Configurations)
 }

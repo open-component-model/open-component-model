@@ -1,0 +1,115 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "sbom",
+  "documentNamespace": "https://anchore.com/syft/dir/sbom-6b943c5a-679d-425d-8425-4660a5cae287",
+  "creationInfo": {
+    "licenseListVersion": "3.28",
+    "creators": [
+      "Organization: Anchore, Inc",
+      "Tool: syft-v1.51.0",
+      "Tool: buildkit-v0.30.0"
+    ],
+    "created": "2026-11-27T13:49:22Z"
+  },
+  "packages": [
+    {
+      "name": "alpine-baselayout",
+      "SPDXID": "SPDXRef-Package-apk-alpine-baselayout-99c9d5a4bbdab821",
+      "versionInfo": "3.2.0-r18",
+      "downloadLocation": "https://git.alpinelinux.org/cgit/aports/tree/main/alpine-baselayout",
+      "filesAnalyzed": true,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "GPL-2.0-only",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "ca-certificates-bundle",
+      "SPDXID": "SPDXRef-Package-apk-ca-certificates-bundle-78f0cab9c89fd5cf",
+      "versionInfo": "20191127-r7",
+      "downloadLocation": "https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/",
+      "filesAnalyzed": true,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "(MPL-2.0 AND MIT)",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "django",
+      "SPDXID": "SPDXRef-Package-python-django-11e8beb7e79ed360",
+      "versionInfo": "2.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "LicenseRef-BSD",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "libretls",
+      "SPDXID": "SPDXRef-Package-apk-libretls-d2647542ebc6ed7f",
+      "versionInfo": "3.3.4-r2",
+      "downloadLocation": "https://git.causal.agency/libretls/",
+      "filesAnalyzed": true,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "ISC AND (BSD-3-Clause OR MIT)",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "musl-utils",
+      "SPDXID": "SPDXRef-Package-apk-musl-utils-0ae1b9402fb5ce68",
+      "versionInfo": "1.2.2-r7",
+      "downloadLocation": "https://musl.libc.org/",
+      "filesAnalyzed": true,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "LicenseRef-BSD AND GPL-2.0-or-later AND MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "zlib",
+      "SPDXID": "SPDXRef-Package-apk-zlib-8e45d4fcf0d21daa",
+      "versionInfo": "1.2.11-r3",
+      "downloadLocation": "https://zlib.net/",
+      "filesAnalyzed": true,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "Zlib",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "sbom",
+      "SPDXID": "SPDXRef-DocumentRoot-Directory-sbom",
+      "versionInfo": null,
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": ".postgresql-rundeps",
+      "SPDXID": "SPDXRef-Package-d0d298ca7c7d6089d52077225fd5a878",
+      "versionInfo": "20251022.174438",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": true,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": null,
+      "copyrightText": null
+    },
+    {
+      "name": "xz-libs",
+      "SPDXID": "SPDXRef-Package-07f6828590ba4d11bd5b82d2c89416f1",
+      "versionInfo": "5.8.1-r0",
+      "downloadLocation": "https://tukaani.org/xz/",
+      "filesAnalyzed": true,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "0BSD OR GPL-2.0-or-later OR LGPL-2.1-or-later",
+      "copyrightText": null
+    }
+  ],
+  "hasExtractedLicensingInfos": [
+    {
+      "licenseId": "LicenseRef-BSD",
+      "extractedText": "NOASSERTION",
+      "name": "BSD"
+    }
+  ]
+}

@@ -12,6 +12,10 @@ type FindingType string
 // FindingTypeVulnerability is the type of a VulnerabilityFinding.
 const FindingTypeVulnerability FindingType = "finding/vulnerability"
 
+// FindingTypeLicense is the type of a finding that says a package is under a licence.
+// Its data is {"package_name", "package_version", "license": {"name"}}.
+const FindingTypeLicense FindingType = "finding/license"
+
 // VulnerabilityFinding is one vulnerability of one package, as a scanner reported it.
 //
 // The JSON form of a VulnerabilityFinding is the data object of a finding of type

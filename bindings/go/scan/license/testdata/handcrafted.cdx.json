@@ -1,0 +1,31 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "bom-ref": "app",
+      "type": "application",
+      "name": "example.org/app"
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "pkg:npm/dual@2.1.0",
+      "type": "library",
+      "name": "dual",
+      "version": "2.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        },
+        {
+          "expression": "(Apache-2.0 OR GPL-2.0-only)"
+        }
+      ],
+      "purl": "pkg:npm/dual@2.1.0"
+    }
+  ]
+}

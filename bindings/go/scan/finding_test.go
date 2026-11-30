@@ -82,3 +82,10 @@ func TestVulnerabilityFinding_JSON(t *testing.T) {
 		})
 	}
 }
+
+// The names of the finding types are stored with every finding and are part of the
+// triage configuration: they do not change.
+func TestFindingTypes(t *testing.T) {
+	require.Equal(t, "finding/vulnerability", string(scan.FindingTypeVulnerability))
+	require.Equal(t, "finding/license", string(scan.FindingTypeLicense))
+}

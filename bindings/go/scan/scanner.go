@@ -126,6 +126,13 @@ func (c Capabilities) AcceptsResourceType(resourceType string) bool {
 	return len(c.ResourceTypes) == 0 || slices.Contains(c.ResourceTypes, resourceType)
 }
 
+// ContentResourceTypes returns the types of the resources a scanner declares that scans
+// content of any form, images, archives and files, as well as SBOMs: the ResourceTypes
+// of its Capabilities. The caller owns the slice.
+func ContentResourceTypes() []string {
+	return []string{"blob", "directoryTree", "executable", "ociArtifact", "ociImage", "sbom"}
+}
+
 // SBOMOnly reports whether the scanner accepts nothing but SBOMs, so that it is never
 // given content.
 func (c Capabilities) SBOMOnly() bool {
