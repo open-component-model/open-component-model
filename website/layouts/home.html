@@ -101,7 +101,7 @@
     <section class="lp-section lp-section--try" aria-labelledby="quickstart-title">
       <div class="cli-demo-head">
         <h2 id="quickstart-title" class="cli-demo-title">Try it out</h2>
-        <p class="cli-demo-subtitle">Follow the four steps — pack, sign, transport, deploy. Watch what each command does, then copy it and run it yourself.</p>
+        <p class="cli-demo-subtitle">Use tabs to see what each command does, then copy it and run it yourself.</p>
       </div>
       <div class="cli-demo" data-cli-demo data-cli-default="pack">
         <div class="cli-demo__bar">
@@ -176,7 +176,7 @@
               <div class="cli-demo__step" data-step="1">
                 <span class="cli-demo__n">1</span>
                 <div class="cli-demo__body">
-                  <span class="cli-demo__what">Sign the component version <span class="cli-demo__hint">adds an RSASSA-PSS signature over the component digest (keys and <code>.ocmconfig</code> from the signing tutorial)</span></span>
+                  <span class="cli-demo__what">Sign the component version <span class="cli-demo__hint">adds a signature (default is RSASSA-PSS. Keys and <code>.ocmconfig</code> see the signing guides)</span></span>
                   <code class="cli-demo__cmd">{{ $signCmd }}</code>
                 </div>
                 <button type="button" class="cli-demo__copy" data-copy="{{ $signCmd }}">
@@ -200,7 +200,7 @@
                 <div class="cli-demo__body">
                   <span class="cli-demo__what">Set up keys and verification <span class="cli-demo__hint">generate keys, configure credentials, and verify with GPG, PEM chains or sigstore</span></span>
                   <div class="cli-demo__links">
-                    <a href='{{ "docs/guides/sign/" | relLangURL }}'>Signing guide <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
+                    <a href='{{ "docs/guides/sign/" | relLangURL }}'>Signing Guides <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
                   </div>
                 </div>
               </div>

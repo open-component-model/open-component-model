@@ -163,9 +163,13 @@ async function runPack({ term, cfg, cancelled, setActive }) {
     await finish(term, setActive, cancelled);
 }
 
-// Sign: add an RSASSA-PSS signature, then show it on the descriptor.
+// Sign: show the keys on disk, add an RSASSA-PSS signature, then show it on the
+// descriptor. Digest is the full SHA-256; the RSA signature is ~1024 hex chars,
+// so it is abbreviated the way the signing guide abbreviates it.
 async function runSign({ term, cfg, cancelled, setActive }) {
     setActive(1);
+    await typeCommand(term, "ls keys/", cancelled);
+    await printLine(term, `${c("blue", "private-key.pem")}  ${c("blue", "public-key.pem")}`, 220, cancelled);
     await typeCommand(term, cfg.sign, cancelled);
     await printLine(term, `${c("dim", "level=INFO")} ${c("dim", "msg=\"no signer configured, using default\"")}  ${c("cyan", "algorithm=RSASSA-PSS")}`, 320, cancelled);
     await printBlank(term, cancelled);
@@ -173,11 +177,11 @@ async function runSign({ term, cfg, cancelled, setActive }) {
         "digest:",
         `  hashAlgorithm: ${c("bold", "SHA-256")}`,
         "  normalisationAlgorithm: jsonNormalisation/v4alpha3",
-        `  value: ${c("cyan", "4e376182b3d5…c355606f")}`,
+        `  value: ${c("cyan", "4e376182b3d535143e8e009b1e467df3a5b0c1f912c71ae432200654c355606f")}`,
         "signature:",
         `  algorithm: ${c("violet", "RSASSA-PSS")}`,
         "  mediaType: application/vnd.ocm.signature.rsa.pss",
-        `  value: ${c("dim", "9cafe48d6633…(512 bytes)")}`
+        `  value: ${c("dim", "9cafe48d6633b3889c445ac06e6b9d1e108126de28ea8e8c33a0821907f3933b…")}`
     ], 120, cancelled);
     await printBlank(term, cancelled);
     await printLine(term, `${c("green", "✔")} signed successfully  ${c("dim", "name=default")}`, 340, cancelled);
@@ -199,9 +203,19 @@ async function runSign({ term, cfg, cancelled, setActive }) {
     await finish(term, setActive, cancelled);
 }
 
-// Transport: copy the component version into an OCI registry, then read it back.
+// Transport: show the local CTF on disk, read it locally, copy it into an OCI
+// registry, then read it back from there — the local → remote story.
 async function runTransport({ term, cfg, cancelled, setActive }) {
+    const tree = [
+        c("dim", " NESTING  COMPONENT                            VERSION  PROVIDER"),
+        ` ${c("cyan", "└─")}       ${c("bold", "ocm.software/ocm-k8s-toolkit/simple")}  ${c("bold", "1.0.0")}    ocm.software`
+    ];
     setActive(1);
+    await typeCommand(term, "ls transport-archive/", cancelled);
+    await printLine(term, `${c("blue", "artifact-index.json")}  ${c("blue", "blobs/")}`, 220, cancelled);
+    await typeCommand(term, "ocm get cv transport-archive//ocm.software/ocm-k8s-toolkit/simple:1.0.0", cancelled);
+    await printLines(term, tree, 150, cancelled);
+    await printBlank(term, cancelled);
     await typeCommand(term, cfg.transfer, cancelled);
     await printLine(term, "Transferring component versions...", 300, cancelled);
     await printProgress(term, `  ${c("dim", "uploading")}`, cancelled);
@@ -211,45 +225,55 @@ async function runTransport({ term, cfg, cancelled, setActive }) {
 
     setActive(2);
     await typeCommand(term, cfg.get, cancelled);
+    await printLines(term, tree, 150, cancelled);
     await printBlank(term, cancelled);
-    await printLines(term, [
-        c("dim", " NESTING  COMPONENT                            VERSION  PROVIDER      IDENTITY"),
-        ` ${c("cyan", "└─")}       ${c("bold", "ocm.software/ocm-k8s-toolkit/simple")}  ${c("bold", "1.0.0")}    ocm.software  ${c("dim", "name=…,version=1.0.0")}`
-    ], 160, cancelled);
-    await printBlank(term, cancelled);
-    await printLine(term, `${c("green", "✓")} now in your registry  ${c("dim", "— pull it anywhere, even air-gapped")}`, 220, cancelled);
+    await printLine(term, `${c("green", "✓")} local CTF → your registry  ${c("dim", "— pull it anywhere, even air-gapped")}`, 220, cancelled);
     await finish(term, setActive, cancelled);
 }
 
-// Deploy: apply the resource graph, create an instance, watch it reconcile.
+// Deploy: read the resource graph, apply it and an instance, then show the OCM
+// controller's Component and Resource turning Ready in-cluster before the
+// workload comes up — so the component version is visibly verified in-cluster.
 async function runDeploy({ term, cfg, cancelled, setActive }) {
     setActive(1);
+    await typeCommand(term, "cat rgd.yaml", cancelled);
+    await printLines(term, [
+        `${c("violet", "kind:")} ResourceGraphDefinition   ${c("dim", "# one graph, linked nodes:")}`,
+        "resources:",
+        `  - id: repository     ${c("dim", "# the OCM repo to pull from")}`,
+        `  - id: component      ${c("dim", "# resolves + verifies the component version")}`,
+        `  - id: resourceChart  ${c("dim", "# extracts the Helm chart resource")}`,
+        `  - id: deployment     ${c("dim", "# applies the chart (Flux / Argo CD)")}`
+    ], 130, cancelled);
+    await printBlank(term, cancelled);
     await typeCommand(term, cfg.applyRgd, cancelled);
     await printLine(term, `${c("violet", "resourcegraphdefinition.kro.run/simple")} created`, 300, cancelled);
-    await printBlank(term, cancelled);
-    await typeCommand(term, "kubectl get rgd", cancelled);
-    await printLines(term, [
-        c("dim", "NAME     APIVERSION   KIND     STATE    AGE"),
-        `simple   v1alpha1     Simple   ${c("green", "Active")}   19s`
-    ], 150, cancelled);
     await printBlank(term, cancelled);
 
     setActive(2);
     await typeCommand(term, cfg.applyInstance, cancelled);
     await printLine(term, `${c("violet", "simple.kro.run/simple")} created`, 300, cancelled);
     await printBlank(term, cancelled);
-    await typeCommand(term, "kubectl get simple -w", cancelled);
-    await printLine(term, c("dim", "NAME     STATE      SYNCED   AGE"), 120, cancelled);
-    await printLine(term, `simple   ${c("cyan", "PENDING")}    False    8s`, 800, cancelled);
-    await printLine(term, `simple   ${c("green", "ACTIVE")}     True     2m`, 500, cancelled);
+    await printLine(term, c("dim", "# the OCM controller pulls and verifies the component version in-cluster"), 260, cancelled);
+    await typeCommand(term, "kubectl get components.delivery.ocm.software", cancelled);
+    await printLines(term, [
+        c("dim", "NAME               COMPONENT                            VERSION  READY"),
+        `simple-component   ocm.software/ocm-k8s-toolkit/simple  1.0.0    ${c("green", "True")}`
+    ], 150, cancelled);
+    await printBlank(term, cancelled);
+    await typeCommand(term, "kubectl get resources.delivery.ocm.software", cancelled);
+    await printLines(term, [
+        c("dim", "NAME              RESOURCE       VERSION  READY"),
+        `simple-resource   helm-resource  1.0.0    ${c("green", "True")}`
+    ], 150, cancelled);
     await printBlank(term, cancelled);
     await typeCommand(term, "kubectl get deployments", cancelled);
     await printLines(term, [
-        c("dim", "NAME             READY   UP-TO-DATE   AVAILABLE   AGE"),
-        `simple-podinfo   ${c("green", "1/1")}     1            1           3m`
+        c("dim", "NAME             READY   UP-TO-DATE   AVAILABLE"),
+        `simple-podinfo   ${c("green", "1/1")}     1            1`
     ], 150, cancelled);
     await printBlank(term, cancelled);
-    await printLine(term, `${c("green", "✔")} Deployed with OCM!`, 300, cancelled);
+    await printLine(term, `${c("green", "✔")} verified in-cluster & deployed  ${c("dim", "— Deployed with OCM!")}`, 300, cancelled);
     await finish(term, setActive, cancelled);
 }
 
