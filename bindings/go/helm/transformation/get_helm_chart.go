@@ -7,14 +7,13 @@ import (
 	"log/slog"
 	"os"
 
-	"helm.sh/helm/v4/pkg/chart/v2/loader"
-
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helmblob "ocm.software/open-component-model/bindings/go/helm/blob"
+	"ocm.software/open-component-model/bindings/go/helm/internal/chartfile"
 	"ocm.software/open-component-model/bindings/go/helm/spec/access"
 	"ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/helm/transformation/spec/v1alpha1"
@@ -193,9 +192,9 @@ func readChartMetadata(ctx context.Context, chartArchive blob.ReadOnlyBlob) (nam
 		}
 	}()
 
-	loadedChart, err := loader.LoadArchive(closer)
+	chart, err := chartfile.LoadArchive(closer)
 	if err != nil {
 		return "", "", fmt.Errorf("failed loading downloaded chart to read metadata: %w", err)
 	}
-	return loadedChart.Name(), loadedChart.Metadata.Version, nil
+	return chart.Name, chart.Version, nil
 }

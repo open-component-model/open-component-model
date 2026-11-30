@@ -761,3 +761,21 @@ linters:
           deny:
             - pkg: "ocm.software/open-component-model/bindings/go/testutils"
               desc: "testutils is a test-only helper library; import it only from _test.go files"
+        # helm's chart model (helm.sh/helm/v4/pkg/chart) reads its default capabilities from
+        # the client-go scheme at package initialisation, and helm's getter imports the helm
+        # CLI environment. Importing either one, or anything built on them (loader, util,
+        # downloader, repo, registry), links all of k8s.io/api, client-go, cli-runtime and
+        # kustomize into the ocm CLI: roughly a third of the binary, for code OCM never runs.
+        # Only the helm packages without Kubernetes dependencies are allowed. Chart metadata,
+        # packaging and downloads live in bindings/go/helm/internal instead. Test files may
+        # still use helm as a reference implementation.
+        helm-kubernetes-free:
+          list-mode: lax
+          files: ["$all", "!$test", "!**/integration/**"]
+          allow:
+            - "helm.sh/helm/v4/pkg/chart/loader/archive"
+            - "helm.sh/helm/v4/pkg/ignore"
+            - "helm.sh/helm/v4/pkg/provenance"
+          deny:
+            - pkg: "helm.sh/helm/v4"
+              desc: "this helm package links the Kubernetes client stack into the ocm CLI; use bindings/go/helm/internal (chartfile, download) instead"
