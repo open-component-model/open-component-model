@@ -600,8 +600,6 @@ func Test_RSA_Handler(t *testing.T) {
 									Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: rootPEM,
 								}
 							},
-							// Credentials provide [interm, root] from the same chain as the
-							// signature.
 						},
 						{
 							// Credentials contain only a non-self-signed intermediate (no root).
