@@ -256,6 +256,17 @@ async function runDeploy({ term, cfg, cancelled, setActive }) {
     await printBlank(term, cancelled);
 
     setActive(2);
+    await typeCommand(term, "cat instance.yaml", cancelled);
+    await printLines(term, [
+        "apiVersion: kro.run/v1alpha1",
+        `${c("violet", "kind:")} Simple`,
+        "metadata:",
+        "  name: simple",
+        "  namespace: default",
+        "spec:",
+        `  message: ${c("cyan", "\"Deployed with OCM!\"")}`
+    ], 110, cancelled);
+    await printBlank(term, cancelled);
     await typeCommand(term, cfg.applyInstance, cancelled);
     await printLine(term, `${c("violet", "simple.kro.run/simple")} created`, 300, cancelled);
     await printBlank(term, cancelled);
