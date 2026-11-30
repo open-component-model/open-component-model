@@ -768,8 +768,8 @@ func (repo *Repository) getStore(ctx context.Context, component string, version 
 
 // UploadResource uploads a [*descriptor.Resource] to the repository.
 // The target access image reference may carry a tag, a digest, or neither:
-// a tag is applied on upload, a digest-only reference is preserved as-is,
-// and a reference carrying neither is pinned to the pushed digest. Uploads
+// a tag is applied on upload, a digest is validated against the pushed artifact,
+// and a reference without a digest is pinned to the pushed digest. Uploads
 // without a tag are logged as a warning because retention of the artifact
 // then depends on the target registry's garbage collection policy.
 func (repo *Repository) UploadResource(ctx context.Context, res *descriptor.Resource, b blob.ReadOnlyBlob) (newRes *descriptor.Resource, err error) {
@@ -880,8 +880,8 @@ func (repo *Repository) uploadOCIImage(ctx context.Context, newAccess runtime.Ty
 			"imageReference", access.ImageReference)
 	}
 
-	// if we don't have a pinned access we can pin it now.
-	if ref.GetReference() == "" {
+	// A tag can move to another artifact, so the access is pinned to the pushed digest.
+	if ref.Digest == "" {
 		ref.Digest = main.Digest.String()
 		access.ImageReference = ref.String()
 	}
@@ -1411,8 +1411,8 @@ func (repo *Repository) UploadResourceStream(ctx context.Context, res *descripto
 			"imageReference", access.ImageReference)
 	}
 
-	// if we don't have a pinned access we can pin it now.
-	if ref.GetReference() == "" {
+	// A tag can move to another artifact, so the access is pinned to the pushed digest.
+	if ref.Digest == "" {
 		ref.Digest = rs.Root().Digest.String()
 	}
 
