@@ -42,8 +42,6 @@ except for the cases listed under [Data Compatibility](#data-compatibility). Mov
 7. **Update scripts and pipelines.** Check output formats and exit codes, see
    [Scripts and CI pipelines](#scripts-and-ci-pipelines). In GitHub Actions, use
    `open-component-model/ocm-setup-action@v2`.
-8. **Move Kubernetes deployments.** See
-   [Migrate from the Legacy OCM Controller]({{< docref "docs/changelog/migrate-from-legacy-ocm-controller.md" >}}).
 
 ## Your OCM v1 Tasks in OCM v2
 
@@ -76,7 +74,6 @@ These changes can break a pipeline or change data without an error. Check them f
 | Most other OCM v1 configuration types are ignored without a message | For example `transport` with `recursive: true`: `ocm transfer cv` is then no longer recursive | Pass `--recursive` or use the v2 transfer configuration, see [Configuration](#configuration) |
 | Credential matching is stricter | A consumer without `port` no longer matches a request with a port, and one without `hostname` matches nothing | See [Credentials](#credentials) |
 | Script-facing output changed | `get cv` output formats, sort order and exit codes differ | See [Scripts and CI pipelines](#scripts-and-ci-pipelines) |
-| The legacy controller and the new controllers cannot share a cluster | Both define `resources.delivery.ocm.software` | See [Migrate from the Legacy OCM Controller]({{< docref "docs/changelog/migrate-from-legacy-ocm-controller.md" >}}) |
 
 ## Specification Support
 
@@ -333,25 +330,6 @@ commands have no plugin counterpart. The v1 JFrog plugin is replaced by the buil
 [Artifactory uploader]({{< docref "docs/reference/configuration/transfer-configuration/artifactory-uploader.md" >}}).
 The ECR plugin has no counterpart. The plugin directory moved from `~/.ocm/plugins` to `~/.config/ocm/plugins`. See
 [Plugin System]({{< docref "docs/concepts/plugin-system.md" >}}).
-
-## Controllers
-
-The new controllers replace the legacy `ocm-controller`. Both use the API group `delivery.ocm.software` and define a
-`Resource` kind with different schemas, so remove the legacy controller and its CRDs before you install the new one.
-
-| Legacy kind | New kind |
-| ----------- | -------- |
-| `ComponentVersion` | `Repository` and `Component` |
-| `ComponentVersion` with `destination` | `Replication` |
-| `Resource` | `Resource`, with a new schema |
-| `FluxDeployer` | `NamespacedDeployer` for plain YAML or JSON manifests, not tar archives. Helm charts stay with a Flux `HelmRelease`. |
-| `ComponentDescriptor`, `Snapshot` | None. The `Component` status holds only the resolved version and its digest, and there is no in-cluster OCI registry. |
-| `Configuration`, `Localization` | None. Localize at build time or in the `HelmRelease` values. |
-
-`Discovery` is new, and the cluster-scoped `Deployer` is deprecated in favor of `NamespacedDeployer`. For the steps,
-see [Migrate from the Legacy OCM Controller]({{< docref "docs/changelog/migrate-from-legacy-ocm-controller.md" >}}).
-For the concepts, see [Kubernetes Controllers]({{< docref "docs/concepts/ocm-controllers.md" >}}) and the
-[Controller CRDs]({{< docref "docs/reference/kubernetes-api/_index.md" >}}).
 
 ## Installation
 
