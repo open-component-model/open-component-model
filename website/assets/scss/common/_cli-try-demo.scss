@@ -100,11 +100,43 @@
     &--g { background: #28c840; }
 }
 
-.lp-home .cli-demo__title {
+/* Tab strip sits right of the macOS traffic lights; the active tab blends into
+   the terminal body below it. Scrolls sideways if it runs out of room. */
+.lp-home .cli-demo__tabs {
     flex: 1;
-    margin-left: 8px;
+    display: flex;
+    gap: 2px;
+    margin-left: 6px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar { display: none; }
+}
+
+.lp-home .cli-demo__tab {
+    flex: 0 0 auto;
+    padding: 5px 12px;
     color: var(--cli-muted);
+    font-family: var(--bs-font-sans-serif);
     font-size: 13px;
+    font-weight: 600;
+    background: transparent;
+    border: 0;
+    border-radius: 7px 7px 0 0;
+    cursor: pointer;
+
+    &:hover { color: var(--cli-strong); }
+
+    &[aria-selected="true"] {
+        color: var(--cli-strong);
+        background: var(--cli-term-bg);
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--brand-cyan);
+        outline-offset: 1px;
+    }
 }
 
 .lp-home .cli-demo__replay {
@@ -201,6 +233,12 @@
    title bar's .cli-demo__bar so it does not inherit its flex/padding/border) */
 .lp-home .cli-demo__progress { color: var(--cli-bar-fill); letter-spacing: -1px; }
 .lp-home .cli-demo__bar-todo { color: var(--cli-bar-todo); }
+
+/* Only the active tab's panel shows; the rest are [hidden] by the JS. Assert it
+   in CSS too, since the theme sets display on many elements. */
+.lp-home .cli-demo__panel[hidden] {
+    display: none;
+}
 
 /* --- integrated copyable command rows --- */
 .lp-home .cli-demo__steps {
@@ -398,6 +436,11 @@
 
     .lp-home .cli-demo__bar {
         padding: 10px 12px;
+    }
+
+    .lp-home .cli-demo__tab {
+        padding: 5px 9px;
+        font-size: 12.5px;
     }
 
     .lp-home .cli-demo__term {
