@@ -790,7 +790,12 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 				return nil
 			}
 			if len(versions) == 0 {
-				err := errors.New("no matching versions")
+				// With a constraint, no match is a valid result, not a read failure.
+				if params.constraint != "" {
+					listPhase.emit(name, progress.Completed, nil)
+					return nil
+				}
+				err := errors.New("no readable component versions")
 				skip(name, err)
 				listPhase.emit(name, progress.Failed, err)
 				return nil

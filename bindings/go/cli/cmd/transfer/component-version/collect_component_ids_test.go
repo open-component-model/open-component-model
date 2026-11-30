@@ -11,6 +11,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
+	"ocm.software/open-component-model/bindings/go/transfer"
 )
 
 // fakeCVRepo implements the one repository.ComponentVersionRepository method
@@ -85,3 +86,40 @@ func TestCollectComponentIDs_SingleComponentIsHardFailure(t *testing.T) {
 type unauthorizedError struct{}
 
 func (*unauthorizedError) Error() string { return "401 unauthorized" }
+
+func TestCollectComponentIDs_RepositorySourceFailsOnComponentWithoutVersions(t *testing.T) {
+	// Version listing drops tags that are not OCM descriptors, so a catalog
+	// entry with no readable version comes back as an empty list, not an error.
+	resolver := &fakeResolver{
+		repos: map[string]repository.ComponentVersionRepository{
+			"ok/component":    &fakeCVRepo{versions: []string{"v1.0.0"}},
+			"empty/component": &fakeCVRepo{versions: nil},
+		},
+	}
+
+	ids, err := collectComponentIDs(t.Context(), newTransferFlags(), nil, resolver,
+		&compref.Ref{}, []string{"ok/component", "empty/component"})
+
+	require.Error(t, err)
+	assert.Nil(t, ids)
+	assert.Contains(t, err.Error(), "empty/component")
+	assert.Contains(t, err.Error(), "no readable component versions")
+	assert.Contains(t, err.Error(), "no transfer was started")
+}
+
+func TestCollectComponentIDs_RepositorySourceConstraintWithoutMatchIsNotAFailure(t *testing.T) {
+	resolver := &fakeResolver{
+		repos: map[string]repository.ComponentVersionRepository{
+			"new/component": &fakeCVRepo{versions: []string{"v2.1.0"}},
+			"old/component": &fakeCVRepo{versions: []string{"v1.0.0"}},
+		},
+	}
+	flags := newTransferFlags()
+	require.NoError(t, flags.Flags().Set(FlagConstraint, ">=2.0.0"))
+
+	ids, err := collectComponentIDs(t.Context(), flags, nil, resolver,
+		&compref.Ref{}, []string{"new/component", "old/component"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []transfer.ComponentID{{Component: "new/component", Version: "v2.1.0"}}, ids)
+}

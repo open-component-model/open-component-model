@@ -235,3 +235,66 @@ func TestGetIDsForComponentsFromRepository_OrdersByNameThenCustomScheme(t *testi
 		assert.Contains(t, roots[3], "1.2")
 	}
 }
+
+// A catalog entry whose tags are not OCM descriptors lists as an empty version
+// list without an error. Without a constraint it is skipped as unreadable; with a
+// constraint, no match is a valid result and must not be reported as skipped.
+func TestListingRepository_ComponentWithoutVersions(t *testing.T) {
+	// Each listing level returns the component names it produced.
+	levels := map[string]func(t *testing.T, resolver *fakeResolver, params Params) []string{
+		"full": func(t *testing.T, resolver *fakeResolver, params Params) []string {
+			t.Helper()
+			roots, err := getIDsForComponentsFromRepository(t.Context(), nil, resolver,
+				[]string{"ok/component", "empty/component"}, params, versioning.Default())
+			require.NoError(t, err)
+			return roots
+		},
+		"versions": func(t *testing.T, resolver *fakeResolver, params Params) []string {
+			t.Helper()
+			entries, err := collectComponentVersions(t.Context(), nil, resolver,
+				[]string{"ok/component", "empty/component"}, params, versioning.Default())
+			require.NoError(t, err)
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				names = append(names, e.Component)
+			}
+			return names
+		},
+	}
+
+	tests := []struct {
+		name        string
+		params      Params
+		wantSkipped bool
+	}{
+		{name: "without constraint skips as unreadable", params: Params{latestOnly: true}, wantSkipped: true},
+		{name: "with constraint omits without skip", params: Params{constraint: ">=1.0.0"}, wantSkipped: false},
+	}
+
+	for level, list := range levels {
+		for _, tc := range tests {
+			t.Run(level+"/"+tc.name, func(t *testing.T) {
+				logs := captureLogs(t)
+				resolver := &fakeResolver{
+					repos: map[string]repository.ComponentVersionRepository{
+						"ok/component":    &fakeCVRepo{versions: []string{"v1.0.0"}},
+						"empty/component": &fakeCVRepo{versions: nil},
+					},
+				}
+
+				got := list(t, resolver, tc.params)
+				require.Len(t, got, 1)
+				assert.Contains(t, got[0], "ok/component")
+
+				out := logs.String()
+				if tc.wantSkipped {
+					assert.Contains(t, out, "no readable component versions")
+					assert.Contains(t, out, "skipped 1 of 2 components")
+				} else {
+					assert.NotContains(t, out, "empty/component")
+					assert.NotContains(t, out, "skipped")
+				}
+			})
+		}
+	}
+}

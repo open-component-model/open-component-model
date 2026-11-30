@@ -623,6 +623,15 @@ func collectComponentIDs(
 			unreadable = append(unreadable, fmt.Errorf("%s: %w", component, err))
 			continue
 		}
+		// Version listing drops tags that are not OCM descriptors, so a catalog
+		// entry with no readable version returns an empty list, not an error.
+		// Without a constraint that empty list means the component is unreadable.
+		if repositorySource && len(versions) == 0 && constraint == "" {
+			err := errors.New("no readable component versions")
+			slog.ErrorContext(ctx, "component in source repository could not be read", "component", component, "error", err)
+			unreadable = append(unreadable, fmt.Errorf("%s: %w", component, err))
+			continue
+		}
 		for _, v := range versions {
 			componentIDs = append(componentIDs, transfer.ComponentID{Component: component, Version: v})
 		}
