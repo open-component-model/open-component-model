@@ -30,7 +30,7 @@ components:
           path: ./component/rgd-${VERSION}.yaml
 ```
 
-The `Component` picks up every version that matches its semver constraint and applies the [bootstrap pattern]({{< relref "/docs/guides/deploy/deploy-helm-chart-with-kro-and-gitops.md" >}}).
+The `Component` picks up every version that matches its semver constraint and applies the [bootstrap pattern]({{< relref "docs/guides/deploy/deploy-helm-chart-with-kro-and-gitops.md" >}}).
 
 ```yaml
 apiVersion: delivery.ocm.software/v1alpha1
@@ -287,7 +287,8 @@ prod      1       1         ACTIVE  1.0.0
 
 Once this RGD is in place, updates won't be rolled out automatically.
 
-Let's do that now. We push a new version of our component, 3.0.0, and observe the environments.
+Let's do that now. We push a new version of our component, 3.0.0 that contains some new changes to the spec so kro creates
+a new revision, and observe the environments.
 
 ```console
 $ VERSION=3.0.0 ocm add cv --repository <registry> --constructor component-constructor.yaml
@@ -441,12 +442,7 @@ resources:
       metadata:
         name: ${schema.metadata.name}-chart
       spec:
-        componentRef:
-          name: ${component.metadata.name}
-        resource:
-          byReference:
-            resource:
-              name: chart
+        ...
 ```
 
 ## Conclusion and Further Reading
