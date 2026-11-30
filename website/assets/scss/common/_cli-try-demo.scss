@@ -280,8 +280,13 @@
     height: 26px;
     border-radius: 50%;
     color: var(--lp-c-text-2);
+    /* UI badge, not terminal text: use the sans UI font (the inherited monospace
+       fallback varies across systems) and line-height 1 so the single digit
+       centres consistently in the circle everywhere, not just on macOS. */
+    font-family: var(--bs-font-sans-serif);
     font-size: 13px;
     font-weight: 700;
+    line-height: 1;
     border: 1.5px solid var(--ocm-card-border);
     transition: color 0.25s, border-color 0.25s, background 0.25s;
 }
