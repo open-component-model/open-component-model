@@ -374,16 +374,18 @@ OCM uses a double-slash (`//`) notation to separate the repository from the comp
 ### List available versions in a CTF
 
 ```shell
-ocm get cv ./transport-archive
+ocm get cv ./transport-archive --detail versions
 ```
 
 Output:
 
 ```text
-COMPONENT                      │ VERSION │ PROVIDER
-───────────────────────────────┼─────────┼──────────
-github.com/acme.org/helloworld │ 1.0.0   │ acme.org
+ COMPONENT                      │ VERSION
+────────────────────────────────┼─────────
+ github.com/acme.org/helloworld │ 1.0.0
 ```
+
+Without `--detail`, the command lists only the component names. Use `--detail full` to show the full component descriptors.
 
 #### View the component descriptor
 
