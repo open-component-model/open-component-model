@@ -28,6 +28,41 @@ type Resource struct {
 	// Digest is the artifact digest in the form "<algorithm>:<hex>" (see DigestString).
 	// Empty when the descriptor carries none.
 	Digest string
+	// Kind is the kind of artefact: KindResource, KindSource or KindRuntime. Empty means
+	// KindResource; read it through EffectiveKind.
+	Kind string
+}
+
+// Kinds of artefact a Resource can be. Scans are about resources. Sources and runtime
+// artefacts only carry findings that were reported from outside, and they are told
+// apart because findings of some types are assessed for one kind only.
+const (
+	// KindResource is a resource of a component version.
+	KindResource = "resource"
+	// KindSource is a source of a component version.
+	KindSource = "source"
+	// KindRuntime is something that runs and is described by no component version.
+	KindRuntime = "runtime"
+)
+
+// ValidKind reports whether kind is a kind of artefact, or empty and therefore
+// KindResource.
+func ValidKind(kind string) bool {
+	switch kind {
+	case "", KindResource, KindSource, KindRuntime:
+		return true
+	default:
+		return false
+	}
+}
+
+// EffectiveKind returns the kind of the artefact: Kind, or KindResource when it is
+// not set.
+func (r Resource) EffectiveKind() string {
+	if r.Kind == "" {
+		return KindResource
+	}
+	return r.Kind
 }
 
 // FromDescriptor builds the Resource of a descriptor resource in the given component version.
@@ -37,6 +72,7 @@ func FromDescriptor(component, version string, r *descriptor.Resource) Resource 
 	if r == nil {
 		return res
 	}
+	res.Kind = KindResource
 	res.Name = r.Name
 	res.Version = r.Version
 	res.Type = r.Type
@@ -104,7 +140,13 @@ func NormaliseExtraIdentity(id map[string]string, omitVersion bool) string {
 }
 
 // LineageKey identifies the lineage a usage belongs to across component and resource
-// versions: "component_name|name|type|<version-less extra identity>".
+// versions: "component_name|name|type|<version-less extra identity>". For an artefact
+// that is not a resource the key is prefixed with its kind, "<kind>|": a source and a
+// resource of the same name are not one lineage.
 func (r Resource) LineageKey() string {
-	return r.ComponentName + "|" + r.Name + "|" + r.Type + "|" + NormaliseExtraIdentity(r.ExtraIdentity, true)
+	key := r.ComponentName + "|" + r.Name + "|" + r.Type + "|" + NormaliseExtraIdentity(r.ExtraIdentity, true)
+	if kind := r.EffectiveKind(); kind != KindResource {
+		return kind + "|" + key
+	}
+	return key
 }

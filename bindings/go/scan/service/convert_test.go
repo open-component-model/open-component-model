@@ -117,6 +117,48 @@ func TestSBOMDocumentIsCompactedOnTheWire(t *testing.T) {
 	require.NotContains(t, document, "\n")
 }
 
+// TestResourceKindOnTheWire: the kind of an artefact travels as it is given, and a
+// resource without one is written without the member, which means a resource.
+func TestResourceKindOnTheWire(t *testing.T) {
+	tests := []struct {
+		kind     string
+		wantWire string
+	}{
+		{kind: "", wantWire: ""},
+		{kind: scan.KindResource, wantWire: `"kind":"resource"`},
+		{kind: scan.KindSource, wantWire: `"kind":"source"`},
+		{kind: scan.KindRuntime, wantWire: `"kind":"runtime"`},
+	}
+	for _, tt := range tests {
+		t.Run("kind="+tt.kind, func(t *testing.T) {
+			request := fileRequest([]byte("content"))
+			request.Resource.Kind = tt.kind
+
+			wire, err := toWireRequest(request)
+			require.NoError(t, err)
+			require.True(t, wire.Resource.Kind == "" || wire.Resource.Kind.Valid())
+			data, err := plugins.MarshalJSON(wire.Resource)
+			require.NoError(t, err)
+			if tt.wantWire == "" {
+				require.NotContains(t, string(data), `"kind"`)
+			} else {
+				require.Contains(t, string(data), tt.wantWire)
+			}
+
+			var back servicev1.Resource
+			require.NoError(t, json.Unmarshal(data, &back, json.RejectUnknownMembers(true)))
+			got := fromWireResource(back)
+			require.Equal(t, request.Resource, got)
+			require.Equal(t, request.Resource.EffectiveKind(), got.EffectiveKind())
+		})
+	}
+
+	request := fileRequest([]byte("content"))
+	request.Resource.Kind = "binary"
+	_, err := toWireRequest(request)
+	require.ErrorContains(t, err, `unknown resource kind "binary"`)
+}
+
 func TestInvalidReports(t *testing.T) {
 	tests := []struct {
 		name        string

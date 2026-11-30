@@ -150,6 +150,14 @@ components:
           type: string
           description: The artifact digest as `<algorithm>:<hex>`; absent when unknown
           x-go-type-skip-optional-pointer: true
+        kind:
+          type: string
+          description: |
+            The kind of artefact the usage is: a `resource` or a `source` of a component
+            version, or a `runtime` artefact that no component version describes. Absent
+            means `resource`.
+          enum: [resource, source, runtime]
+          x-go-type-skip-optional-pointer: true
     TargetKind:
       type: string
       description: |

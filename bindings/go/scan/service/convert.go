@@ -32,16 +32,20 @@ func validateTarget(kind scan.TargetKind, parts int) error {
 	}
 }
 
-// validateResource checks the members of a resource the contract requires.
-func validateResource(name, resourceType string) error {
+// validateResource checks the members of a resource the contract requires, on both ends
+// of the contract. A kind that is not given means a resource.
+func validateResource(name, resourceType, kind string) error {
 	if name == "" || resourceType == "" {
 		return errors.New("resource name and type are required")
+	}
+	if !scan.ValidKind(kind) {
+		return fmt.Errorf("unknown resource kind %q, must be one of %q, %q, %q", kind, scan.KindResource, scan.KindSource, scan.KindRuntime)
 	}
 	return nil
 }
 
 func toWireRequest(req scan.Request) (servicev1.ScanRequest, error) {
-	if err := validateResource(req.Resource.Name, req.Resource.Type); err != nil {
+	if err := validateResource(req.Resource.Name, req.Resource.Type, req.Resource.Kind); err != nil {
 		return servicev1.ScanRequest{}, err
 	}
 	if err := validateTarget(req.Target.Kind, len(req.Target.Parts)); err != nil {
@@ -63,6 +67,7 @@ func toWireRequest(req scan.Request) (servicev1.ScanRequest, error) {
 			Type:             req.Resource.Type,
 			ExtraIdentity:    req.Resource.ExtraIdentity,
 			Digest:           req.Resource.Digest,
+			Kind:             servicev1.ResourceKind(req.Resource.Kind),
 		},
 		Target: servicev1.ScanTarget{Kind: servicev1.TargetKind(req.Target.Kind), Parts: parts},
 	}, nil
@@ -77,6 +82,7 @@ func fromWireResource(r servicev1.Resource) scan.Resource {
 		Type:             r.Type,
 		ExtraIdentity:    r.ExtraIdentity,
 		Digest:           r.Digest,
+		Kind:             string(r.Kind),
 	}
 }
 

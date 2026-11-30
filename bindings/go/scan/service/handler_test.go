@@ -68,6 +68,7 @@ func TestScanRoundTrip(t *testing.T) {
 			Type:             "ociImage",
 			ExtraIdentity:    map[string]string{"flavour": "slim"},
 			Digest:           "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+			Kind:             scan.KindSource,
 		},
 		Target: scan.Target{Kind: scan.TargetKindSBOM, Parts: []scan.Part{
 			{Platform: "linux/amd64", MediaType: repository.MediaTypeCycloneDXJSON, Content: direct.NewFromBytes(amd64)},
@@ -377,6 +378,11 @@ func TestInvalidUploads(t *testing.T) {
 			name:        "resource without type",
 			parts:       []rawPart{request(`{"resource":{"name":"app"},"target":{"kind":"file","parts":[{}]}}`), content},
 			wantMessage: "resource name and type are required",
+		},
+		{
+			name:        "unknown resource kind",
+			parts:       []rawPart{request(`{"resource":{"name":"app","type":"blob","kind":"binary"},"target":{"kind":"file","parts":[{}]}}`), content},
+			wantMessage: `unknown resource kind "binary"`,
 		},
 		{
 			name:        "unknown target kind",

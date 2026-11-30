@@ -21,6 +21,27 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ResourceKind.
+const (
+	ResourceKindResource ResourceKind = "resource"
+	ResourceKindRuntime  ResourceKind = "runtime"
+	ResourceKindSource   ResourceKind = "source"
+)
+
+// Valid indicates whether the value is a known member of the ResourceKind enum.
+func (e ResourceKind) Valid() bool {
+	switch e {
+	case ResourceKindResource:
+		return true
+	case ResourceKindRuntime:
+		return true
+	case ResourceKindSource:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SBOMFormat.
 const (
 	SBOMFormatCyclonedx SBOMFormat = "cyclonedx"
@@ -150,10 +171,20 @@ type Resource struct {
 
 	// ExtraIdentity The extra identity of the resource, without `name`
 	ExtraIdentity map[string]string `json:"extra_identity,omitempty"`
-	Name          string            `json:"name"`
-	Type          string            `json:"type"`
-	Version       string            `json:"version,omitempty"`
+
+	// Kind The kind of artefact the usage is: a `resource` or a `source` of a component
+	// version, or a `runtime` artefact that no component version describes. Absent
+	// means `resource`.
+	Kind    ResourceKind `json:"kind,omitempty"`
+	Name    string       `json:"name"`
+	Type    string       `json:"type"`
+	Version string       `json:"version,omitempty"`
 }
+
+// ResourceKind The kind of artefact the usage is: a `resource` or a `source` of a component
+// version, or a `runtime` artefact that no component version describes. Absent
+// means `resource`.
+type ResourceKind string
 
 // SBOM The inventory a scanner took of scanned content
 type SBOM struct {

@@ -1,0 +1,331 @@
+package triage
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+
+	"ocm.software/open-component-model/bindings/go/runtime"
+	"ocm.software/open-component-model/bindings/go/scan"
+)
+
+// Observation is one finding of an artifact, merged over the platforms that reported it.
+type Observation struct {
+	// Finding is the type of the finding and its data in the shape odg-core stores.
+	Finding
+	// Key identifies the finding among the findings of its type that one source reports
+	// for one artifact. See ObservationKey.
+	Key string
+	// Platforms are the platforms the finding was reported for, sorted and without
+	// duplicates. Empty when the scanner attributes findings to no platform.
+	Platforms []string
+	// Assessment is the triage state the scanner's source holds for the finding, nil for
+	// scanners without triage.
+	Assessment *scan.SourceAssessment
+}
+
+// observationID is what makes two findings of a report the same observation.
+type observationID struct {
+	findingType scan.FindingType
+	key         string
+}
+
+// Observations turns the results of a scan report into the findings of the artifact.
+//
+// A vulnerability becomes the data
+//
+//	{package_name, package_version, cve, aliases, purl, cvss_score, cvss, rating_source,
+//	 summary, recommendation, urls}
+//
+// where cvss is the object form of the CVSS v3 vector (CVSSv3) or null, and what the
+// scanner does not give is null. A vulnerability without a score has a null cvss_score
+// and in addition the member severity, the literal of its scanner. A finding of another
+// type keeps its data.
+//
+// Findings of the same type and key (ObservationKey) are one observation: its data and
+// assessment are the ones of the first platform in alphabetical order that reports it,
+// its platforms are all that do. The observations are ordered by type and key.
+//
+// skipped counts the findings no policy can categorise and that are therefore left out:
+// vulnerabilities with neither score nor severity, and findings of other types that
+// carry what is needed to categorise them neither (FindingConfig.Categorise). A finding
+// is counted once per platform that reports it.
+//
+// It is an error when a finding has no key, or data that is not a JSON object.
+func Observations(r *scan.Report) (obs []Observation, skipped int, err error) {
+	if r == nil {
+		return nil, 0, nil
+	}
+	// Results are visited in the order of their platform, so that the first report of a
+	// finding is the one of its first platform and platforms are collected in order.
+	order := make([]int, len(r.Results))
+	largest := 0
+	for i := range r.Results {
+		order[i] = i
+		largest = max(largest, len(r.Results[i].Vulnerabilities)+len(r.Results[i].Other))
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(r.Results[a].Platform, r.Results[b].Platform)
+	})
+
+	index := make(map[observationID]int, largest)
+	obs = make([]Observation, 0, largest)
+	observe := func(id observationID, platform string) (seen bool) {
+		i, seen := index[id]
+		if !seen {
+			index[id] = len(obs)
+			return false
+		}
+		if platforms := obs[i].Platforms; platform != "" && (len(platforms) == 0 || platforms[len(platforms)-1] != platform) {
+			obs[i].Platforms = append(obs[i].Platforms, platform)
+		}
+		return true
+	}
+	platforms := func(platform string) []string {
+		if platform == "" {
+			return nil
+		}
+		return []string{platform}
+	}
+
+	for _, ri := range order {
+		result := &r.Results[ri]
+		for vi := range result.Vulnerabilities {
+			v := &result.Vulnerabilities[vi]
+			if v.CVSSScore == nil && v.Severity == "" {
+				skipped++
+				continue
+			}
+			if v.PackageName == "" || v.CVE == "" {
+				return nil, 0, fmt.Errorf("result %d: vulnerability %d has no key: package name %q, id %q", ri, vi, v.PackageName, v.CVE)
+			}
+			id := observationID{scan.FindingTypeVulnerability, v.Key()}
+			if observe(id, result.Platform) {
+				continue
+			}
+			obs = append(obs, Observation{
+				Finding:    Finding{Type: scan.FindingTypeVulnerability, Data: vulnerabilityData(v)},
+				Key:        id.key,
+				Platforms:  platforms(result.Platform),
+				Assessment: v.Assessment,
+			})
+		}
+		for fi := range result.Other {
+			f := &result.Other[fi]
+			if f.Type == "" {
+				return nil, 0, fmt.Errorf("result %d: finding %d has no type", ri, fi)
+			}
+			var data map[string]any
+			if err := json.Unmarshal(f.Data, &data); err != nil || data == nil {
+				return nil, 0, errors.Join(fmt.Errorf("result %d: the data of finding %d of type %s is not a JSON object", ri, fi, f.Type), err)
+			}
+			if !categorisable(f.Type, data) {
+				skipped++
+				continue
+			}
+			key, err := ObservationKey(f.Type, data)
+			if err != nil {
+				return nil, 0, fmt.Errorf("result %d: finding %d of type %s: %w", ri, fi, f.Type, err)
+			}
+			if key == "" {
+				return nil, 0, fmt.Errorf("result %d: finding %d of type %s has no key", ri, fi, f.Type)
+			}
+			id := observationID{f.Type, key}
+			if observe(id, result.Platform) {
+				continue
+			}
+			obs = append(obs, Observation{
+				Finding:    Finding{Type: f.Type, Data: data},
+				Key:        key,
+				Platforms:  platforms(result.Platform),
+				Assessment: f.Assessment,
+			})
+		}
+	}
+
+	slices.SortFunc(obs, compareObservations)
+	return obs, skipped, nil
+}
+
+func compareObservations(a, b Observation) int {
+	if c := cmp.Compare(a.Type, b.Type); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.Key, b.Key)
+}
+
+// noStrings is the empty list every vulnerability without aliases or URLs shares.
+var noStrings = []any{}
+
+// vulnerabilityData returns the data of a vulnerability in the shape odg-core stores.
+func vulnerabilityData(v *scan.VulnerabilityFinding) map[string]any {
+	data := make(map[string]any, 12)
+	data[memberPackageName] = v.PackageName
+	data[memberPackageVersion] = v.PackageVersion
+	data[memberCVE] = v.CVE
+	data[memberAliases] = anyList(v.Aliases)
+	data[memberPURL] = optional(v.PURL)
+	if v.CVSSScore != nil {
+		data[memberCVSSScore] = *v.CVSSScore
+	} else {
+		data[memberCVSSScore] = nil
+		data[memberSeverity] = v.Severity
+	}
+	data[memberCVSS] = nil
+	if v.CVSSVector != "" {
+		if cvss, err := ParseCVSSv3(v.CVSSVector); err == nil {
+			data[memberCVSS] = cvss.data()
+		}
+	}
+	data["rating_source"] = optional(v.RatingSource)
+	data["summary"] = optional(v.Summary)
+	data["recommendation"] = optional(v.Recommendation)
+	data["urls"] = anyList(v.URLs)
+	return data
+}
+
+// optional returns s, or nil for a string that says nothing.
+func optional(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// anyList returns a list of strings as the list a JSON array decodes to.
+func anyList(list []string) []any {
+	if len(list) == 0 {
+		return noStrings
+	}
+	out := make([]any, len(list))
+	for i, s := range list {
+		out[i] = s
+	}
+	return out
+}
+
+// ReportHash returns a hash over observations that is the same for the same findings and
+// differs when anything changes that is recorded about them: SHA-256 over the
+// observations ordered by type and key, each with its type, key, platforms, data and,
+// of its assessment, status, comment, automated and updated_at. Neither the order of
+// the observations nor the order of the members of their data matters.
+//
+// Two reports of one scanner for one artifact with equal hashes say the same.
+func ReportHash(obs []Observation) [32]byte {
+	if !slices.IsSortedFunc(obs, compareObservations) {
+		obs = slices.Clone(obs)
+		slices.SortStableFunc(obs, compareObservations)
+	}
+	hash := sha256.New()
+	var w canonicalWriter
+	for i := range obs {
+		o := &obs[i]
+		w.buf = w.buf[:0]
+		w.string(string(o.Type))
+		w.string(o.Key)
+		w.count(len(o.Platforms))
+		for _, platform := range o.Platforms {
+			w.string(platform)
+		}
+		w.value(o.Data)
+		if a := o.Assessment; a != nil {
+			w.buf = append(w.buf, 'A')
+			w.string(a.Status)
+			w.string(a.Comment)
+			w.value(a.Automated)
+			if a.UpdatedAt.IsZero() {
+				w.value(nil)
+			} else {
+				w.buf = append(w.buf, 'T')
+				w.value(float64(a.UpdatedAt.Unix()))
+				w.value(float64(a.UpdatedAt.Nanosecond()))
+			}
+		} else {
+			w.value(nil)
+		}
+		hash.Write(w.buf)
+	}
+	var sum [32]byte
+	hash.Sum(sum[:0])
+	return sum
+}
+
+// canonicalWriter writes values in a form that is the same for equal JSON values: every
+// value is tagged with its kind, strings and lists carry their length, and the members
+// of an object are written in the order of their names.
+type canonicalWriter struct {
+	buf []byte
+	// names is scratch space for the member names of the objects being written.
+	names []string
+}
+
+func (w *canonicalWriter) count(n int) {
+	w.buf = binary.AppendVarint(w.buf, int64(n))
+}
+
+func (w *canonicalWriter) string(s string) {
+	w.buf = append(w.buf, 's')
+	w.count(len(s))
+	w.buf = append(w.buf, s...)
+}
+
+func (w *canonicalWriter) value(value any) {
+	switch v := value.(type) {
+	case nil:
+		w.buf = append(w.buf, 'n')
+	case bool:
+		if v {
+			w.buf = append(w.buf, 't')
+		} else {
+			w.buf = append(w.buf, 'f')
+		}
+	case string:
+		w.string(v)
+	case float64:
+		w.buf = binary.BigEndian.AppendUint64(append(w.buf, 'd'), math.Float64bits(v))
+	case []any:
+		w.buf = append(w.buf, 'a')
+		w.count(len(v))
+		for _, item := range v {
+			w.value(item)
+		}
+	case []string:
+		w.buf = append(w.buf, 'a')
+		w.count(len(v))
+		for _, item := range v {
+			w.string(item)
+		}
+	case map[string]any:
+		w.buf = append(w.buf, 'o')
+		w.count(len(v))
+		base := len(w.names)
+		for name := range v {
+			w.names = append(w.names, name)
+		}
+		slices.Sort(w.names[base:])
+		for i := base; i < base+len(v); i++ {
+			w.string(w.names[i])
+			w.value(v[w.names[i]])
+		}
+		w.names = w.names[:base]
+	default:
+		if n, ok := number(value); ok {
+			w.value(n)
+			return
+		}
+		// Not something a JSON value decodes to. What it is written as in JSON, or why
+		// it cannot be, still tells two such values apart.
+		data, err := json.Marshal(value, runtime.JSONOptions)
+		if err != nil {
+			data = []byte(err.Error())
+		}
+		w.buf = append(w.buf, 'j')
+		w.count(len(data))
+		w.buf = append(w.buf, data...)
+	}
+}

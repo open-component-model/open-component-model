@@ -264,7 +264,7 @@ func readRequestPart(parts *multipart.Reader) (*servicev1.ScanRequest, error) {
 	if err := json.Unmarshal(data, &request, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("part %q: %w", partRequest, err)
 	}
-	if err := validateResource(request.Resource.Name, request.Resource.Type); err != nil {
+	if err := validateResource(request.Resource.Name, request.Resource.Type, string(request.Resource.Kind)); err != nil {
 		return nil, err
 	}
 	if err := validateTarget(scan.TargetKind(request.Target.Kind), len(request.Target.Parts)); err != nil {

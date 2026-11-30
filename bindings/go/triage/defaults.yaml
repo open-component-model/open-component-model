@@ -1,0 +1,120 @@
+# The built-in triage configuration: the vulnerability categorisations and the rescoring
+# rule set "gardener" of odg-core's src/odg/defaults.yaml, spelled out.
+- type: finding/vulnerability
+  categorisations:
+    - id: NONE
+      display_name: Not Exploitable / Accept
+      value: 0
+      rescoring: manual
+    - id: postpone
+      display_name: Postpone
+      value: 1
+      allowed_processing_time: input
+      rescoring: manual
+    - id: LOW
+      display_name: Low
+      value: 1
+      allowed_processing_time: 120
+      rescoring: [manual, automatic]
+      selector:
+        cve_score_range:
+          min: 0.0
+          max: 3.9
+    - id: MEDIUM
+      display_name: Medium
+      value: 2
+      allowed_processing_time: 90
+      rescoring: [manual, automatic]
+      selector:
+        cve_score_range:
+          min: 4.0
+          max: 6.9
+    - id: HIGH
+      display_name: High
+      value: 4
+      allowed_processing_time: 30
+      rescoring: manual
+      selector:
+        cve_score_range:
+          min: 7.0
+          max: 8.9
+    - id: CRITICAL
+      display_name: Critical
+      value: 8
+      allowed_processing_time: 30
+      rescoring: manual
+      selector:
+        cve_score_range:
+          min: 9.0
+          max: 10.0
+  rescoring_ruleset:
+    name: vulnerability-rescoring-v1
+    operations:
+      reduce:
+        order: [CRITICAL, HIGH, MEDIUM, LOW, NONE]
+        value: 1
+    rules:
+      - category_value: network_exposure:public
+        name: network-exposure-public
+        rules:
+          - cve_values:
+              - AV:A
+            operation: reduce
+          - cve_values:
+              - AV:L
+              - AV:P
+            operation: set-to-NONE
+      - category_value: network_exposure:protected
+        name: network-exposure-protected
+        rules:
+          - cve_values:
+              - AV:N
+            operation: reduce
+          - cve_values:
+              - AV:A
+              - AV:L
+              - AV:P
+            operation: set-to-NONE
+      - category_value: network_exposure:private
+        name: network-exposure-private
+        rules:
+          - cve_values:
+              - AV:N
+              - AV:A
+              - AV:L
+              - AV:P
+            operation: set-to-NONE
+      - category_value: authentication_enforced:true
+        name: authentication-enforced
+        rules:
+          - cve_values:
+              - PR:L
+              - PR:H
+            operation: reduce
+      - category_value: user_interaction:operator
+        name: user-interaction-operator
+        rules:
+          - cve_values:
+              - UI:R
+            operation: reduce
+      - category_value: confidentiality_requirement:none
+        name: confidentiality-requirement-none
+        rules:
+          - cve_values:
+              - C:H
+              - C:L
+            operation: reduce
+      - category_value: integrity_requirement:none
+        name: integrity-requirement-none
+        rules:
+          - cve_values:
+              - I:H
+              - I:L
+            operation: reduce
+      - category_value: availability_requirement:none
+        name: availability-requirement-none
+        rules:
+          - cve_values:
+              - A:H
+              - A:L
+            operation: reduce

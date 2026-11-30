@@ -332,6 +332,11 @@ func TestClientValidatesTheRequest(t *testing.T) {
 			wantMessage: "resource name and type are required",
 		},
 		{
+			name:        "unknown resource kind",
+			request:     scan.Request{Resource: scan.Resource{Name: "app", Type: "blob", Kind: "binary"}, Target: scan.Target{Kind: scan.TargetKindFile, Parts: []scan.Part{content}}},
+			wantMessage: `unknown resource kind "binary"`,
+		},
+		{
 			name:        "unknown kind",
 			request:     scan.Request{Resource: scan.Resource{Name: "app", Type: "blob"}, Target: scan.Target{Kind: "directory", Parts: []scan.Part{content}}},
 			wantMessage: `unknown target kind "directory"`,

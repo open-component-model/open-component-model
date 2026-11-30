@@ -33,6 +33,7 @@ func TestFromDescriptor(t *testing.T) {
 		Type:             "ociImage",
 		ExtraIdentity:    map[string]string{"architecture": "arm64", "os": "linux"},
 		Digest:           "sha256:" + hex64,
+		Kind:             scan.KindResource,
 	}, got)
 
 	got.ExtraIdentity["os"] = "windows"
@@ -48,7 +49,7 @@ func TestFromDescriptor(t *testing.T) {
 			},
 			Type: "blob",
 		})
-		r.Equal(scan.Resource{ComponentName: "c", ComponentVersion: "1", Name: "blob", Type: "blob"}, got)
+		r.Equal(scan.Resource{ComponentName: "c", ComponentVersion: "1", Name: "blob", Type: "blob", Kind: scan.KindResource}, got)
 	})
 
 	t.Run("nil resource", func(t *testing.T) {
@@ -129,4 +130,28 @@ func TestResource_LineageKey(t *testing.T) {
 	r.Equal(res.LineageKey(), next.LineageKey(), "versions and content do not change the lineage")
 
 	r.Equal("c|n|t|", scan.Resource{ComponentName: "c", Name: "n", Type: "t"}.LineageKey())
+
+	// A resource has the same lineage whether its kind is spelled out or not; a source
+	// and a runtime artefact of the same name have lineages of their own.
+	artefact := scan.Resource{ComponentName: "c", Name: "n", Type: "t", ExtraIdentity: map[string]string{"os": "linux"}}
+	for kind, want := range map[string]string{
+		"":                "c|n|t|os:linux",
+		scan.KindResource: "c|n|t|os:linux",
+		scan.KindSource:   "source|c|n|t|os:linux",
+		scan.KindRuntime:  "runtime|c|n|t|os:linux",
+	} {
+		artefact.Kind = kind
+		r.Equal(want, artefact.LineageKey(), "kind %q", kind)
+	}
+}
+
+func TestResource_Kind(t *testing.T) {
+	r := require.New(t)
+	r.Equal(scan.KindResource, scan.Resource{}.EffectiveKind(), "a kind that is not set means a resource")
+	r.Equal(scan.KindSource, scan.Resource{Kind: scan.KindSource}.EffectiveKind())
+	for _, kind := range []string{"", scan.KindResource, scan.KindSource, scan.KindRuntime} {
+		r.True(scan.ValidKind(kind), kind)
+	}
+	r.False(scan.ValidKind("artefact"))
+	r.False(scan.ValidKind("Resource"))
 }
