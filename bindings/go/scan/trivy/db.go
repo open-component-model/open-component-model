@@ -46,9 +46,10 @@ type databases struct {
 	version string
 	// updatedAt is when the vulnerability database was built.
 	updatedAt time.Time
-	// downloadedAt is when the older of the two downloads happened.
+	// downloadedAt is when the older of the downloads happened that a refresh repeats.
 	downloadedAt time.Time
-	// missing is nil when both databases are there, else an error matching ErrNotReady.
+	// missing is nil when the databases the scanner needs are there, else an error
+	// matching ErrNotReady.
 	missing error
 }
 
@@ -79,9 +80,10 @@ func (s *Scanner) ready() (*databases, error) {
 }
 
 // LoadDB looks at the databases that are in the cache directory, without downloading
-// anything: afterwards the scanner is ready when both are there. A scanner whose
-// databases are provided by other means, or were downloaded by an earlier process, is
-// made ready this way.
+// anything: afterwards the scanner is ready when those it needs are there (both, or
+// with [WithOptionalJavaDB] the vulnerability database). A scanner whose databases are
+// provided by other means, or were downloaded by an earlier process, is made ready this
+// way.
 //
 // The error matches [ErrNotReady] when a database is missing, and [ErrNoExecutable]
 // when trivy cannot be started.
@@ -111,13 +113,14 @@ func (s *Scanner) load(ctx context.Context) error {
 	switch {
 	case info.VulnerabilityDB == nil:
 		current.missing = fmt.Errorf("%w: there is no %s%s", ErrNotReady, vulnerabilityDB.name, s.where())
-	case info.JavaDB == nil:
+	case info.JavaDB == nil && !s.optionalJavaDB:
 		// Without it trivy fails on the first Java archive it meets.
 		current.missing = fmt.Errorf("%w: there is no %s%s", ErrNotReady, javaDB.name, s.where())
 	default:
 		current.updatedAt = info.VulnerabilityDB.UpdatedAt
 		current.downloadedAt = info.VulnerabilityDB.DownloadedAt
-		if info.JavaDB.DownloadedAt.Before(current.downloadedAt) {
+		// A Java index database the scanner does not refresh does not make a refresh due.
+		if !s.optionalJavaDB && info.JavaDB.DownloadedAt.Before(current.downloadedAt) {
 			current.downloadedAt = info.JavaDB.DownloadedAt
 		}
 	}
@@ -132,7 +135,8 @@ func (s *Scanner) where() string {
 	return " in " + s.cacheDir
 }
 
-// RefreshDB downloads both databases and makes the scanner use them.
+// RefreshDB downloads the databases and makes the scanner use them: both, or with
+// [WithOptionalJavaDB] the vulnerability database alone.
 //
 // With a cache directory ([WithCacheDir]) every call downloads: into a staging directory
 // first, so that running scans keep their database, and a failed download leaves the
@@ -177,7 +181,7 @@ func (s *Scanner) RefreshDB(ctx context.Context) error {
 		downloaded []database
 		errs       []error
 	)
-	for _, db := range []database{vulnerabilityDB, javaDB} {
+	for _, db := range s.refreshed() {
 		if err := s.download(ctx, db, staging); err != nil {
 			errs = append(errs, err)
 			continue
@@ -210,7 +214,7 @@ func (s *Scanner) refreshInPlace(ctx context.Context) error {
 	s.files.Lock()
 	defer s.files.Unlock()
 	var errs []error
-	for _, db := range []database{vulnerabilityDB, javaDB} {
+	for _, db := range s.refreshed() {
 		errs = append(errs, s.download(ctx, db, ""))
 	}
 	if err := s.load(ctx); err != nil {
@@ -239,6 +243,31 @@ func (s *Scanner) repository(db database) string {
 	return s.dbRepository
 }
 
+// refreshed returns the databases a refresh downloads.
+func (s *Scanner) refreshed() []database {
+	if s.optionalJavaDB {
+		return []database{vulnerabilityDB}
+	}
+	return []database{vulnerabilityDB, javaDB}
+}
+
+// RefreshDue reports whether it is time for [Scanner.RefreshDB]: a database the scanner
+// needs is missing, the databases have not been looked at yet ([Scanner.LoadDB]), or
+// the interval of [WithDBRefreshInterval] has passed since they were downloaded.
+//
+// It is for callers that refresh on their own account instead of having [Scanner.Run]
+// do it, and that do not want to download what is fresh: with a cache directory every
+// RefreshDB downloads.
+func (s *Scanner) RefreshDue() bool {
+	current, err := s.ready()
+	return err != nil || s.untilRefresh(current) <= 0
+}
+
+// untilRefresh returns how long the databases in place are still fresh, at least zero.
+func (s *Scanner) untilRefresh(current *databases) time.Duration {
+	return max(0, s.refreshInterval-time.Since(current.downloadedAt))
+}
+
 // Run keeps the databases fresh until ctx is done, and returns nil then.
 //
 // It first looks at the databases that are in the cache directory, so that a scanner
@@ -255,7 +284,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 	wait := time.Duration(0)
 	switch err := s.LoadDB(ctx); {
 	case err == nil:
-		wait = max(0, s.refreshInterval-time.Since(s.databases.Load().downloadedAt))
+		wait = s.untilRefresh(s.databases.Load())
 		slog.InfoContext(ctx, "trivy databases found", "cache_dir", s.cacheDir, "next_refresh_in", wait.String())
 	case errors.Is(err, ErrNoExecutable):
 		return err

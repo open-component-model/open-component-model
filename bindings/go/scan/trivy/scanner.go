@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,22 @@ var ErrNotReady = errors.New("trivy is not ready")
 // was looked up on PATH the error matches ErrNotFound of os/exec as well.
 var ErrNoExecutable = errors.New("the trivy executable cannot be run")
 
+// ErrJavaDBRequired is matched by the error of a scan that needs the Java index
+// database of Trivy while there is none: the content holds a Java archive. That happens
+// to a scanner made with [WithOptionalJavaDB] only; the others are not ready without
+// that database.
+var ErrJavaDBRequired = errors.New("the scan needs the Java index database of trivy")
+
+// javaDBRequiredOutput is what the error output of trivy contains when a scan needs the
+// Java index database and there is none, the scan being run with --skip-java-db-update:
+//
+//	FATAL Fatal error run error: rootfs scan error: scan error: scan failed: failed
+//	analysis: post analysis error: post analysis error: Unable to initialize the Java
+//	DB: Java DB update failed: '--skip-java-db-update' cannot be specified on the first run
+//
+// Verified with Trivy 0.76.2.
+const javaDBRequiredOutput = "'--skip-java-db-update' cannot be specified on the first run"
+
 // Attributes of the span "trivy.scan", which covers one run of trivy.
 const (
 	spanScan            = "trivy.scan"
@@ -49,6 +66,7 @@ type Scanner struct {
 	timeout          time.Duration
 	refreshInterval  time.Duration
 	downloadTimeout  time.Duration
+	optionalJavaDB   bool
 
 	// files guards the database files. A scan holds it shared from its first to its
 	// last run of trivy, so that it sees one database; a refresh holds it exclusively
@@ -131,6 +149,18 @@ func WithDBDownloadTimeout(timeout time.Duration) Option {
 	}
 }
 
+// WithOptionalJavaDB makes the scanner work without the Java index database, for use
+// where downloading its gigabyte up front is not acceptable. The scanner is then ready
+// with the vulnerability database alone, and a refresh downloads only that one.
+//
+// A scan that meets a Java archive needs the Java index database and fails with an
+// error matching [ErrJavaDBRequired] when there is none. One that is in the cache
+// directory all the same, downloaded by a scanner without this option, is used by
+// scans but not refreshed.
+func WithOptionalJavaDB() Option {
+	return func(s *Scanner) { s.optionalJavaDB = true }
+}
+
 // WithConfig applies a Trivy scanner configuration: executable, cache directory,
 // database repositories, timeouts and refresh interval. Settings the configuration
 // leaves open keep their value.
@@ -177,8 +207,9 @@ func New(opts ...Option) *Scanner {
 }
 
 // Capabilities returns what the scanner scans and the version of its vulnerability
-// database. It fails with an error matching [ErrNotReady] until both databases are in
-// place. It runs no command: it answers from what the last refresh found.
+// database. It fails with an error matching [ErrNotReady] until the databases it needs
+// are in place: both, or with [WithOptionalJavaDB] the vulnerability database. It runs
+// no command: it answers from what the last refresh found.
 func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 	current, err := s.ready()
 	if err != nil {
@@ -204,6 +235,8 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 // The error matches [scan.ErrUnsupported] for a target kind that does not exist and
 // [ErrNotReady] without databases. A run of trivy that fails or exceeds the timeout of
 // [WithTimeout] fails the scan with a [*scan.ToolError]; there are no partial reports.
+// The error matches [ErrJavaDBRequired] as well when the run failed for want of the
+// Java index database.
 func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, error) {
 	if _, err := s.ready(); err != nil {
 		return nil, err
@@ -266,7 +299,12 @@ func (s *Scanner) scanUnit(ctx context.Context, unit clitool.Unit) (_ scan.Platf
 	}
 	stdout, err := s.run(ctx, s.timeout, args...)
 	if err != nil {
-		return scan.PlatformResult{}, 0, fmt.Errorf("trivy %s%s: %w", args[0], onPlatform(unit), err)
+		err = fmt.Errorf("trivy %s%s: %w", args[0], onPlatform(unit), err)
+		var failed *scan.ToolError
+		if errors.As(err, &failed) && strings.Contains(failed.Stderr, javaDBRequiredOutput) {
+			err = fmt.Errorf("%w: %w", ErrJavaDBRequired, err)
+		}
+		return scan.PlatformResult{}, 0, err
 	}
 	result, unrated, err := clitool.CycloneDXResult(unit, stdout)
 	if err != nil {

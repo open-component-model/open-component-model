@@ -1,13 +1,11 @@
 package resource
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 
 	"github.com/spf13/cobra"
 
-	ocmblob "ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/download/shared"
 	"ocm.software/open-component-model/bindings/go/cli/internal/sbom"
 	"ocm.software/open-component-model/bindings/go/credentials"
@@ -15,7 +13,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
-	scansbom "ocm.software/open-component-model/bindings/go/scan/sbom"
 )
 
 // downloadContext defines all the items needed to fetch the SBOM.
@@ -37,23 +34,8 @@ func downloadSBOMs(cmd *cobra.Command, dc downloadContext) error {
 
 	dc.logger.Warn("--sbom is experimental: the set of SBOMs discovered, the layout written and the flags themselves may change in a future release")
 
-	var localSBOMDiscoverer repository.LocalSBOMDiscoverer
-	if discoverer, ok := dc.repo.(repository.LocalSBOMDiscoverer); ok {
-		localSBOMDiscoverer = discoverer
-	}
-
-	discovered, err := scansbom.Discover(ctx, scansbom.Request{
-		Descriptor:    dc.descriptor,
-		Resource:      dc.resource,
-		PluginManager: dc.pluginManager,
-		Credentials:   dc.credentialGraph,
-		Logger:        dc.logger,
-		Download: func(ctx context.Context, res *descriptor.Resource, _ runtime.Identity) (ocmblob.ReadOnlyBlob, error) {
-			return shared.DownloadResourceData(ctx, dc.pluginManager, dc.credentialGraph, dc.descriptor, dc.repo, res)
-		},
-		DiscoverLocal: localSBOMDiscoverer,
-		Options:       []repository.SBOMOption{repository.WithAllSBOMPlatforms()},
-	})
+	discovered, err := shared.DiscoverSBOMs(ctx, dc.pluginManager, dc.credentialGraph, dc.logger,
+		dc.repo, dc.descriptor, dc.resource, repository.WithAllSBOMPlatforms())
 	if err != nil {
 		return err
 	}

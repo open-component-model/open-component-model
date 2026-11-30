@@ -21,6 +21,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
+	"ocm.software/open-component-model/bindings/go/scan/sbom"
 )
 
 // GetContextItems extracts common dependencies from cobra command
@@ -68,6 +69,33 @@ func DownloadResourceData(ctx context.Context, pluginManager *manager.PluginMana
 		}
 	}
 	return plugin.DownloadResource(ctx, res, creds)
+}
+
+// DiscoverSBOMs returns the SBOMs describing res, a resource of desc read through repo:
+// those of resources of the component version that declare to describe it, else those
+// attached to its artifact (see [sbom.Discover]). opts say which SBOMs are wanted, for
+// example [repository.WithAllSBOMPlatforms].
+//
+// The error matches [sbom.ErrNoSBOM] when nothing describes the resource.
+func DiscoverSBOMs(ctx context.Context, pluginManager *manager.PluginManager, credentialGraph credentials.Resolver, logger *slog.Logger,
+	repo repository.ComponentVersionRepository, desc *descriptor.Descriptor, res *descriptor.Resource,
+	opts ...repository.SBOMOption,
+) ([]repository.SBOM, error) {
+	// A repository that stores the artifact itself is asked first; not every one can.
+	localSBOMDiscoverer, _ := repo.(repository.LocalSBOMDiscoverer)
+
+	return sbom.Discover(ctx, sbom.Request{
+		Descriptor:    desc,
+		Resource:      res,
+		PluginManager: pluginManager,
+		Credentials:   credentialGraph,
+		Logger:        logger,
+		Download: func(ctx context.Context, res *descriptor.Resource, _ runtime.Identity) (blob.ReadOnlyBlob, error) {
+			return DownloadResourceData(ctx, pluginManager, credentialGraph, desc, repo, res)
+		},
+		DiscoverLocal: localSBOMDiscoverer,
+		Options:       opts,
+	})
 }
 
 // SaveBlobToFile writes blob data to file with directory creation

@@ -14,6 +14,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/cmd/get"
 	ocmcmd "ocm.software/open-component-model/bindings/go/cli/cmd/internal/cmd"
 	pluginregistry "ocm.software/open-component-model/bindings/go/cli/cmd/plugins"
+	"ocm.software/open-component-model/bindings/go/cli/cmd/scan"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/setup/hooks"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/sign"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/transfer"
@@ -79,6 +80,7 @@ func New() *cobra.Command {
 	cmd.AddCommand(pluginregistry.New())
 	cmd.AddCommand(transfer.New())
 	cmd.AddCommand(describe.New())
+	cmd.AddCommand(scan.New())
 	return cmd
 }
 

@@ -41,6 +41,14 @@ const (
 	fakeOutput = "TRIVY_TEST_FAKE_OUTPUT"
 	// fakeDefaultCache is the cache directory the fake uses without --cache-dir.
 	fakeDefaultCache = "TRIVY_TEST_FAKE_DEFAULT_CACHE"
+	// fakeJavaArchive, when set, says that what is scanned holds a Java archive: the
+	// scan needs the Java index database, as with the real tool.
+	fakeJavaArchive = "TRIVY_TEST_FAKE_JAVA_ARCHIVE"
+	// fakeNoJavaDB is what trivy 0.76.2 writes when a scan needs the Java index database
+	// and there is none (after its timestamp and "FATAL").
+	fakeNoJavaDB = "Fatal error\trun error: rootfs scan error: scan error: scan failed: failed analysis: " +
+		"post analysis error: post analysis error: Unable to initialize the Java DB: Java DB update failed: " +
+		"'--skip-java-db-update' cannot be specified on the first run"
 
 	fakeVersion = "0.76.2"
 )
@@ -100,6 +108,11 @@ func fakeTrivy(args []string) error {
 
 	if _, err := os.Stat(filepath.Join(cacheDir, "db", "metadata.json")); err != nil {
 		return errors.New("--skip-db-update cannot be specified on the first run")
+	}
+	if os.Getenv(fakeJavaArchive) != "" {
+		if _, err := os.Stat(filepath.Join(cacheDir, "java-db", "metadata.json")); err != nil {
+			return errors.New(fakeNoJavaDB)
+		}
 	}
 	if output := os.Getenv(fakeOutput); output != "" {
 		_, err := os.Stdout.WriteString(output)
