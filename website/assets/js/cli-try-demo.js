@@ -235,61 +235,47 @@ async function runTransport({ term, cfg, cancelled, setActive }) {
     await finish(term, setActive, cancelled);
 }
 
-// Deploy: read the resource graph, apply it and an instance, then show the OCM
-// controller's Component and Resource turning Ready in-cluster before the
-// workload comes up — so the component version is visibly verified in-cluster.
+// Deploy: in the cluster you don't roll out by hand. The platform defined a
+// reusable type once; you declare one small instance and the OCM controller
+// pulls, verifies and reconciles your component. We show the instance, the
+// controller's Component turning Ready (your exact version), then the workload.
 async function runDeploy({ term, cfg, cancelled, setActive }) {
     setActive(1);
-    await printLine(term, c("dim", "# rgd.yaml wires one graph: an OCM Repository → Component → Resource,"), 160, cancelled);
-    await printLine(term, c("dim", "# then a Flux OCIRepository + HelmRelease that deploys the chart"), 160, cancelled);
-    await typeCommand(term, "grep 'id:' rgd.yaml", cancelled);
-    await printLines(term, [
-        "    - id: repository",
-        "    - id: component",
-        "    - id: resourceChart",
-        "    - id: ocirepository",
-        "    - id: helmrelease"
-    ], 130, cancelled);
+    await printLine(term, c("dim", "# no manual rollout — an OCM controller watches your registry, pulls the"), 150, cancelled);
+    await printLine(term, c("dim", "# component, verifies its signature and reconciles it into the cluster"), 150, cancelled);
     await printBlank(term, cancelled);
-    await typeCommand(term, cfg.applyRgd, cancelled);
-    await printLine(term, `${c("violet", "resourcegraphdefinition.kro.run/simple")} created`, 300, cancelled);
-    await printBlank(term, cancelled);
-
-    setActive(2);
-    await typeCommand(term, "cat instance.yaml", cancelled);
+    await printLine(term, c("dim", "# the platform defined a reusable \"Simple\" type once (a kro graph);"), 150, cancelled);
+    await printLine(term, c("dim", "# you just declare an instance of it:"), 150, cancelled);
+    await typeCommand(term, "cat simple.yaml", cancelled);
     await printLines(term, [
         "apiVersion: kro.run/v1alpha1",
         `${c("violet", "kind:")} Simple`,
         "metadata:",
         "  name: simple",
-        "  namespace: default",
         "spec:",
         `  message: ${c("cyan", "\"Deployed with OCM!\"")}`
     ], 110, cancelled);
-    await printBlank(term, cancelled);
-    await typeCommand(term, cfg.applyInstance, cancelled);
+    await typeCommand(term, cfg.apply, cancelled);
     await printLine(term, `${c("violet", "simple.kro.run/simple")} created`, 300, cancelled);
     await printBlank(term, cancelled);
-    await printLine(term, c("dim", "# the OCM controller pulls and verifies the component version in-cluster"), 260, cancelled);
-    await typeCommand(term, "kubectl get components.delivery.ocm.software", cancelled);
+
+    setActive(2);
+    await printLine(term, c("dim", "# the controller resolves and verifies your exact component version in-cluster:"), 260, cancelled);
+    await typeCommand(term, cfg.verify, cancelled);
     await printLines(term, [
         c("dim", "NAME               COMPONENT                            VERSION  READY"),
         `simple-component   ocm.software/ocm-k8s-toolkit/simple  1.0.0    ${c("green", "True")}`
     ], 150, cancelled);
     await printBlank(term, cancelled);
-    await typeCommand(term, "kubectl get resources.delivery.ocm.software", cancelled);
-    await printLines(term, [
-        c("dim", "NAME              RESOURCE       VERSION  READY"),
-        `simple-resource   helm-resource  1.0.0    ${c("green", "True")}`
-    ], 150, cancelled);
-    await printBlank(term, cancelled);
+    await printLine(term, c("dim", "# simple-component's Helm chart is rolled out as a Deployment:"), 220, cancelled);
     await typeCommand(term, "kubectl get deployments", cancelled);
     await printLines(term, [
         c("dim", "NAME             READY   UP-TO-DATE   AVAILABLE"),
         `simple-podinfo   ${c("green", "1/1")}     1            1`
     ], 150, cancelled);
+    await printLine(term, c("dim", "# simple-podinfo runs the Helm chart from component ocm.software/ocm-k8s-toolkit/simple:1.0.0"), 240, cancelled);
     await printBlank(term, cancelled);
-    await printLine(term, `${c("green", "✔")} verified in-cluster & deployed  ${c("dim", "— Deployed with OCM!")}`, 300, cancelled);
+    await printLine(term, `${c("green", "✔")} your signed component is running  ${c("dim", "— pulled & verified by the controller, no manual deploy")}`, 300, cancelled);
     await finish(term, setActive, cancelled);
 }
 

@@ -91,8 +91,8 @@
   {{- $xferComponent := "ocm.software/ocm-k8s-toolkit/simple:1.0.0" }}
   {{- $xferCmd := printf "ocm transfer cv transport-archive//%s %s" $xferComponent $xferRepo }}
   {{- $xferInspect := printf "ocm get cv %s//ocm.software/ocm-k8s-toolkit/simple:1.0.0" $xferRepo }}
-  {{- $deployRgd := "kubectl apply -f rgd.yaml" }}
-  {{- $deployInstance := "kubectl apply -f instance.yaml" }}
+  {{- $deployApply := "kubectl apply -f simple.yaml" }}
+  {{- $deployVerify := "kubectl get components.delivery.ocm.software" }}
   <div class="container">
     <section class="lp-section lp-section--try" aria-labelledby="quickstart-title">
       <div class="cli-demo-head">
@@ -247,17 +247,17 @@
           {{- /* --- Deploy (from getting-started/deploy-helm-chart.md, kro + OCM controller) --- */ -}}
           <div class="cli-demo__panel" id="cli-panel-deploy" role="tabpanel" aria-labelledby="cli-tab-deploy"
                data-cli-panel="deploy"
-               data-apply-rgd="{{ $deployRgd }}"
-               data-apply-instance="{{ $deployInstance }}"
+               data-apply="{{ $deployApply }}"
+               data-verify="{{ $deployVerify }}"
                hidden>
             <div class="cli-demo__steps">
               <div class="cli-demo__step" data-step="1">
                 <span class="cli-demo__n">1</span>
                 <div class="cli-demo__body">
-                  <span class="cli-demo__what">Apply the resource graph <span class="cli-demo__hint">the OCM controller resolves, verifies and watches the component from your registry</span></span>
-                  <code class="cli-demo__cmd">{{ $deployRgd }}</code>
+                  <span class="cli-demo__what">Declare an instance <span class="cli-demo__hint">a small manifest of the reusable <code>Simple</code> type your platform team defined once with a kro graph</span></span>
+                  <code class="cli-demo__cmd">{{ $deployApply }}</code>
                 </div>
-                <button type="button" class="cli-demo__copy" data-copy="{{ $deployRgd }}">
+                <button type="button" class="cli-demo__copy" data-copy="{{ $deployApply }}">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   Copy
                 </button>
@@ -265,10 +265,10 @@
               <div class="cli-demo__step" data-step="2">
                 <span class="cli-demo__n">2</span>
                 <div class="cli-demo__body">
-                  <span class="cli-demo__what">Create an instance <span class="cli-demo__hint">the Helm chart is deployed and reconciled; here it serves podinfo with your message</span></span>
-                  <code class="cli-demo__cmd">{{ $deployInstance }}</code>
+                  <span class="cli-demo__what">Verify it is live <span class="cli-demo__hint">the OCM controller pulled and verified your exact component version in-cluster, then rolled out its Helm chart</span></span>
+                  <code class="cli-demo__cmd">{{ $deployVerify }}</code>
                 </div>
-                <button type="button" class="cli-demo__copy" data-copy="{{ $deployInstance }}">
+                <button type="button" class="cli-demo__copy" data-copy="{{ $deployVerify }}">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   Copy
                 </button>
@@ -276,7 +276,7 @@
               <div class="cli-demo__step" data-step="3">
                 <span class="cli-demo__n">3</span>
                 <div class="cli-demo__body">
-                  <span class="cli-demo__what">Deploy a Helm chart end to end <span class="cli-demo__hint">the full walkthrough: controller setup, the resource graph definition, and GitOps with Flux or Argo CD</span></span>
+                  <span class="cli-demo__what">Deploy end to end <span class="cli-demo__hint">the full walkthrough: controller setup, the kro resource graph, and GitOps with Flux or Argo CD</span></span>
                   <div class="cli-demo__links">
                     <a href='{{ relref $ "docs/getting-started/deploy-helm-chart.md" }}'>Deploy guide <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
                   </div>
