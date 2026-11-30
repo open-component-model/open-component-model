@@ -1,6 +1,6 @@
 ---
 title: "Deliver Once, Promote When Ready: Controlled Rollouts on Shared Clusters with OCM and kro"
-description: "One kro ResourceGraphDefinition, three environments, one cluster: OCM delivers a new component version once, and each environment moves to it only when you say so."
+description: "One cluster with three environment a new OCM component version: Rollout happens when a human selects a revision."
 date: 2026-11-25T19:00:00+01:00
 contributors: []
 tags: ["ocm", "kro", "versioning", "rgd", "instances"]
@@ -30,7 +30,7 @@ components:
           path: ./component/rgd-${VERSION}.yaml
 ```
 
-The `Component` picks up every version that matches its semver constraint and applies the [bootstrap pattern]({{< relref "docs/guides/deploy/deploy-helm-chart-with-kro-and-gitops.md" >}}).
+The `Component` picks up every version that matches its semver constraint and applies the [bootstrap pattern](/docs/guides/deploy/deploy-a-helm-chart-with-kro-and-gitops/).
 
 ```yaml
 apiVersion: delivery.ocm.software/v1alpha1
