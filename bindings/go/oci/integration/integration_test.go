@@ -639,7 +639,8 @@ func uploadDownloadBarebonesOCIImage(t *testing.T, repo *oci.Repository, from, t
 	store, err := orasoci.NewFromFS(ctx, datafs)
 	r.NoError(err)
 
-	downloadedManifest, err := store.Resolve(ctx, to)
+	// The downloaded layout is tagged with the access reference, which the upload pinned.
+	downloadedManifest, err := store.Resolve(ctx, resource.Access.(*v1.OCIImage).ImageReference)
 	r.NoError(err)
 
 	dataStreamFromManifest, err := store.Fetch(ctx, downloadedManifest)
@@ -1253,10 +1254,10 @@ func transformAddOCIArtifact(t *testing.T, repo repository.ResourceRepository, u
 	r.NoError(err)
 	r.NotNil(resultAccess)
 
-	r.Equal(fmt.Sprintf("http://%s", to), resultAccess.ImageReference)
+	r.NotNil(addOutput.Output.Resource.Digest)
+	r.Equal(fmt.Sprintf("http://%s@sha256:%s", to, addOutput.Output.Resource.Digest.Value), resultAccess.ImageReference)
 	r.Equal("ociArtifact", resultAccess.Type.Name)
 	r.Equal("v1", resultAccess.Type.Version)
-	r.Equal(fmt.Sprintf("http://%s", to), resultAccess.ImageReference)
 }
 
 func Test_Integration_OCIRepository_Ownership(t *testing.T) {

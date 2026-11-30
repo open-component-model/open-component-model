@@ -3428,7 +3428,11 @@ func TestRepository_UploadDigestControls(t *testing.T) {
 			} else {
 				r.NoError(err)
 				r.Equal(wantDigest, result.Digest)
-				r.Equal(ref, result.Access.(*v1.OCIImage).ImageReference, "the target reference, including a matching pin, must be preserved")
+				wantRef := ref
+				if tt.pin == "" {
+					wantRef += "@" + root.Digest.String()
+				}
+				r.Equal(wantRef, result.Access.(*v1.OCIImage).ImageReference, "a matching pin must be preserved, a reference without one must be pinned to the uploaded root")
 			}
 			tagged, err := dst.Resolve(ctx, "stable")
 			r.NoError(err)
@@ -3474,13 +3478,13 @@ func TestRepository_UploadResourceStream(t *testing.T) {
 		checkResult func(t *testing.T, res *descriptor.Resource, manifestDesc ociImageSpecV1.Descriptor)
 	}{
 		{
-			name:     "tag-only reference uploads and preserves tag",
+			name:     "tag-only reference uploads, preserves tag and is pinned",
 			imageRef: "test-repo:v1.0.0",
 			checkResult: func(t *testing.T, res *descriptor.Resource, manifestDesc ociImageSpecV1.Descriptor) {
 				t.Helper()
 				r := require.New(t)
 				access := res.Access.(*v1.OCIImage)
-				r.Equal("test-repo:v1.0.0", access.ImageReference, "tag preserved, no digest added for tag-only form")
+				r.Equal("test-repo:v1.0.0@"+manifestDesc.Digest.String(), access.ImageReference, "tag preserved, pinned to the uploaded digest")
 				r.NotNil(res.Digest)
 				r.NotEmpty(res.Digest.Value)
 			},
@@ -4434,7 +4438,7 @@ func TestRepository_AddOwnership_RawBlobSubjectSkipped(t *testing.T) {
 // materialized upload path accepts digest-only and bare image references
 // (mirroring UploadResourceStream): no tag is applied, a warning is logged,
 // and the resulting access is pinned to the pushed digest when the reference
-// did not already carry one.
+// did not already carry one, with or without a tag.
 func TestRepository_UploadResource_DigestOnlyAccess(t *testing.T) {
 	r := require.New(t)
 
@@ -4443,13 +4447,13 @@ func TestRepository_UploadResource_DigestOnlyAccess(t *testing.T) {
 	store := ocictf.NewFromCTF(ctf.NewFileSystemCTF(fs))
 	repo := Repository(t, oci.WithResolver(store))
 
-	newLayoutBlob := func(t *testing.T) (blob.ReadOnlyBlob, ociImageSpecV1.Descriptor) {
+	newLayoutBlob := func(t *testing.T, layerContent string) (blob.ReadOnlyBlob, ociImageSpecV1.Descriptor) {
 		t.Helper()
 		var buf bytes.Buffer
 		w, err := tar.NewOCILayoutWriterWithTempFile(&buf, t.TempDir())
 		require.NoError(t, err)
-		layer := content.NewDescriptorFromBytes(ociImageSpecV1.MediaTypeImageLayer, []byte("layer"))
-		require.NoError(t, w.Push(t.Context(), layer, bytes.NewReader([]byte("layer"))))
+		layer := content.NewDescriptorFromBytes(ociImageSpecV1.MediaTypeImageLayer, []byte(layerContent))
+		require.NoError(t, w.Push(t.Context(), layer, bytes.NewReader([]byte(layerContent))))
 		manifest, err := oras.PackManifest(t.Context(), w, oras.PackManifestVersion1_1, "application/artifact", oras.PackManifestOptions{
 			Layers: []ociImageSpecV1.Descriptor{layer},
 		})
@@ -4472,7 +4476,7 @@ func TestRepository_UploadResource_DigestOnlyAccess(t *testing.T) {
 
 	t.Run("bare reference uploads untagged and pins the pushed digest", func(t *testing.T) {
 		r := require.New(t)
-		b, manifest := newLayoutBlob(t)
+		b, manifest := newLayoutBlob(t, "layer")
 
 		updated, err := repo.UploadResource(t.Context(), newResource("ghcr.io/acme/dst"), b)
 		r.NoError(err)
@@ -4493,7 +4497,7 @@ func TestRepository_UploadResource_DigestOnlyAccess(t *testing.T) {
 
 	t.Run("digest-only reference is preserved as-is and not tagged", func(t *testing.T) {
 		r := require.New(t)
-		b, manifest := newLayoutBlob(t)
+		b, manifest := newLayoutBlob(t, "layer")
 
 		ref := "ghcr.io/acme/dst-digest@" + manifest.Digest.String()
 		updated, err := repo.UploadResource(t.Context(), newResource(ref), b)
@@ -4510,19 +4514,43 @@ func TestRepository_UploadResource_DigestOnlyAccess(t *testing.T) {
 		r.ErrorIs(err, errdef.ErrNotFound, "no tag must be created for a digest-only upload")
 	})
 
-	t.Run("tagged access is applied as a tag and not re-pinned", func(t *testing.T) {
+	t.Run("tagged access is applied as a tag and pinned to the pushed digest", func(t *testing.T) {
 		r := require.New(t)
-		b, manifest := newLayoutBlob(t)
+		b, manifest := newLayoutBlob(t, "layer")
 
 		updated, err := repo.UploadResource(t.Context(), newResource("ghcr.io/acme/dst-tagged:v1"), b)
 		r.NoError(err)
-		r.Equal("ghcr.io/acme/dst-tagged:v1", updated.Access.(*v1.OCIImage).ImageReference)
+		r.Equal("ghcr.io/acme/dst-tagged:v1@"+manifest.Digest.String(), updated.Access.(*v1.OCIImage).ImageReference)
 
 		dstStore, err := store.StoreForReference(t.Context(), "ghcr.io/acme/dst-tagged")
 		r.NoError(err)
 		resolved, err := dstStore.Resolve(t.Context(), "v1")
 		r.NoError(err)
 		r.Equal(manifest.Digest, resolved.Digest, "the tag must point at the pushed root")
+	})
+
+	t.Run("a tag moved by a later upload leaves the earlier access on its own digest", func(t *testing.T) {
+		r := require.New(t)
+		const ref = "ghcr.io/acme/dst-moved:v1"
+
+		blobA, manifestA := newLayoutBlob(t, "a")
+		first, err := repo.UploadResource(t.Context(), newResource(ref), blobA)
+		r.NoError(err)
+		blobB, manifestB := newLayoutBlob(t, "b")
+		second, err := repo.UploadResource(t.Context(), newResource(ref), blobB)
+		r.NoError(err)
+		r.NotEqual(manifestA.Digest, manifestB.Digest)
+
+		dstStore, err := store.StoreForReference(t.Context(), ref)
+		r.NoError(err)
+		resolved, err := dstStore.Resolve(t.Context(), "v1")
+		r.NoError(err)
+		r.Equal(manifestB.Digest, resolved.Digest, "the tag must follow the later upload")
+
+		r.Equal(ref+"@"+manifestA.Digest.String(), first.Access.(*v1.OCIImage).ImageReference)
+		r.Equal(ref+"@"+manifestB.Digest.String(), second.Access.(*v1.OCIImage).ImageReference)
+		_, err = repo.DownloadResource(t.Context(), first)
+		r.NoError(err, "the earlier resource must still download as its own digest")
 	})
 }
 
