@@ -133,8 +133,8 @@ function treeLines(version) {
 // --- Tab transcripts. Each receives { term, cfg, cancelled, setActive }, where
 // cfg is the panel's dataset (the commands rendered by Hugo). ---
 
-// Pack: install the CLI, then inspect the public CLI component. Runs as-is.
-async function runPack({ term, cfg, cancelled, setActive }) {
+// Install CLI: install the binary, then inspect the public CLI component. Runs as-is.
+async function runInstall({ term, cfg, cancelled, setActive }) {
     setActive(1);
     await typeCommand(term, cfg.install, cancelled);
     await printLine(term, `${c("dim", "==&gt;")} Detecting platform  ${c("cyan", "darwin/arm64")}`, 240, cancelled);
@@ -160,6 +160,47 @@ async function runPack({ term, cfg, cancelled, setActive }) {
     await printLines(term, treeLines(cfg.version), 140, cancelled);
     await printBlank(term, cancelled);
     await printLine(term, `${c("green", "✓")} 1 component, 6 resources  ${c("dim", "— signed &amp; transportable anywhere")}`, 200, cancelled);
+    await finish(term, setActive, cancelled);
+}
+
+// Pack: describe one local file in a component-constructor.yaml and build a CTF
+// archive with `ocm add cv`, then read the component version back from disk.
+async function runPack({ term, cfg, cancelled, setActive }) {
+    setActive(1);
+    await printLine(term, c("dim", "# describe what to pack: one local file becomes a resource"), 180, cancelled);
+    await typeCommand(term, "echo \"hello from OCM\" > my-local-resource.txt", cancelled);
+    await typeCommand(term, "cat component-constructor.yaml", cancelled);
+    await printLines(term, [
+        "components:",
+        "- name: github.com/acme.org/helloworld",
+        "  version: 1.0.0",
+        "  provider:",
+        "    name: acme.org",
+        "  resources:",
+        `    - name: ${c("blue", "mylocalfile")}`,
+        "      type: blob",
+        "      input:",
+        "        type: File/v1",
+        "        path: ./my-local-resource.txt"
+    ], 85, cancelled);
+    await typeCommand(term, cfg.add, cancelled);
+    await printLines(term, [
+        c("dim", " COMPONENT                      │ VERSION │ PROVIDER"),
+        c("dim", "────────────────────────────────┼─────────┼──────────"),
+        ` ${c("bold", "github.com/acme.org/helloworld")} │ ${c("bold", "1.0.0")}   │ acme.org`
+    ], 140, cancelled);
+    await printBlank(term, cancelled);
+
+    setActive(2);
+    await printLine(term, c("dim", "# the component version now lives in a CTF archive on disk:"), 240, cancelled);
+    await typeCommand(term, cfg.get, cancelled);
+    await printLines(term, [
+        c("dim", "COMPONENT                      │ VERSION │ PROVIDER"),
+        c("dim", "───────────────────────────────┼─────────┼──────────"),
+        `${c("bold", "github.com/acme.org/helloworld")} │ ${c("bold", "1.0.0")}   │ acme.org`
+    ], 140, cancelled);
+    await printBlank(term, cancelled);
+    await printLine(term, `${c("green", "✔")} packed into a CTF archive  ${c("dim", "— ready to sign and transport")}`, 260, cancelled);
     await finish(term, setActive, cancelled);
 }
 
@@ -280,6 +321,7 @@ async function runDeploy({ term, cfg, cancelled, setActive }) {
 }
 
 const TRANSCRIPTS = {
+    install: runInstall,
     pack: runPack,
     sign: runSign,
     transport: runTransport,

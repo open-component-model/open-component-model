@@ -91,6 +91,7 @@
   {{- $xferComponent := "ocm.software/ocm-k8s-toolkit/simple:1.0.0" }}
   {{- $xferCmd := printf "ocm transfer cv transport-archive//%s %s" $xferComponent $xferRepo }}
   {{- $xferInspect := printf "ocm get cv %s//ocm.software/ocm-k8s-toolkit/simple:1.0.0" $xferRepo }}
+  {{- $packGet := printf "ocm get cv %s" $signArchive }}
   {{- $deployApply := "kubectl apply -f simple.yaml" }}
   {{- $deployVerify := "kubectl get components.delivery.ocm.software" }}
   <div class="container">
@@ -99,13 +100,14 @@
         <h2 id="quickstart-title" class="cli-demo-title">Try it out</h2>
         <p class="cli-demo-subtitle">Use tabs to see what each command does, then copy it and run it yourself.</p>
       </div>
-      <div class="cli-demo" data-cli-demo data-cli-default="pack">
+      <div class="cli-demo" data-cli-demo data-cli-default="install">
         <div class="cli-demo__bar">
           <span class="cli-demo__dot cli-demo__dot--r"></span>
           <span class="cli-demo__dot cli-demo__dot--y"></span>
           <span class="cli-demo__dot cli-demo__dot--g"></span>
           <div class="cli-demo__tabs" role="tablist" aria-label="OCM workflow">
-            <button type="button" role="tab" id="cli-tab-pack" class="cli-demo__tab" data-cli-tab="pack" aria-controls="cli-panel-pack" aria-selected="true" tabindex="0">Pack</button>
+            <button type="button" role="tab" id="cli-tab-install" class="cli-demo__tab" data-cli-tab="install" aria-controls="cli-panel-install" aria-selected="true" tabindex="0">Install CLI</button>
+            <button type="button" role="tab" id="cli-tab-pack" class="cli-demo__tab" data-cli-tab="pack" aria-controls="cli-panel-pack" aria-selected="false" tabindex="-1">Pack</button>
             <button type="button" role="tab" id="cli-tab-sign" class="cli-demo__tab" data-cli-tab="sign" aria-controls="cli-panel-sign" aria-selected="false" tabindex="-1">Sign</button>
             <button type="button" role="tab" id="cli-tab-transport" class="cli-demo__tab" data-cli-tab="transport" aria-controls="cli-panel-transport" aria-selected="false" tabindex="-1">Transport</button>
             <button type="button" role="tab" id="cli-tab-deploy" class="cli-demo__tab" data-cli-tab="deploy" aria-controls="cli-panel-deploy" aria-selected="false" tabindex="-1">Deploy</button>
@@ -119,9 +121,9 @@
         <div class="cli-demo__term" data-cli-term aria-hidden="true"></div>
 
         <div class="cli-demo__panels">
-          {{- /* --- Pack: install the CLI, then inspect the public component (runs as-is) --- */ -}}
-          <div class="cli-demo__panel" id="cli-panel-pack" role="tabpanel" aria-labelledby="cli-tab-pack"
-               data-cli-panel="pack"
+          {{- /* --- Install CLI: install the binary, then inspect the public CLI component (runs as-is) --- */ -}}
+          <div class="cli-demo__panel" id="cli-panel-install" role="tabpanel" aria-labelledby="cli-tab-install"
+               data-cli-panel="install"
                data-version="{{ $version }}"
                data-install="{{ $installCurl }}"
                data-path="{{ $pathExport }}"
@@ -154,6 +156,47 @@
                 <span class="cli-demo__n">3</span>
                 <div class="cli-demo__body">
                   <span class="cli-demo__what">Pack your own component <span class="cli-demo__hint">describe resources in a <code>component-constructor.yaml</code> and build a transportable archive with <code>ocm add cv</code></span></span>
+                  <div class="cli-demo__links">
+                    <a href='{{ relref $ "docs/getting-started/create-component-version.md" }}'>Create a component version <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {{- /* --- Pack: build a component version from a constructor (ocm add cv) --- */ -}}
+          <div class="cli-demo__panel" id="cli-panel-pack" role="tabpanel" aria-labelledby="cli-tab-pack"
+               data-cli-panel="pack"
+               data-add="ocm add cv"
+               data-get="{{ $packGet }}"
+               hidden>
+            <div class="cli-demo__steps">
+              <div class="cli-demo__step" data-step="1">
+                <span class="cli-demo__n">1</span>
+                <div class="cli-demo__body">
+                  <span class="cli-demo__what">Pack a component <span class="cli-demo__hint">describe resources in a <code>component-constructor.yaml</code> (here one local file) and build a CTF archive</span></span>
+                  <code class="cli-demo__cmd">ocm add cv</code>
+                </div>
+                <button type="button" class="cli-demo__copy" data-copy="ocm add cv">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  Copy
+                </button>
+              </div>
+              <div class="cli-demo__step" data-step="2">
+                <span class="cli-demo__n">2</span>
+                <div class="cli-demo__body">
+                  <span class="cli-demo__what">Inspect the archive <span class="cli-demo__hint">read the component version back from the CTF archive on disk</span></span>
+                  <code class="cli-demo__cmd">{{ $packGet }}</code>
+                </div>
+                <button type="button" class="cli-demo__copy" data-copy="{{ $packGet }}">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  Copy
+                </button>
+              </div>
+              <div class="cli-demo__step" data-step="3">
+                <span class="cli-demo__n">3</span>
+                <div class="cli-demo__body">
+                  <span class="cli-demo__what">Pack more into it <span class="cli-demo__hint">add container images, references to other components, and rich lifecycle metadata</span></span>
                   <div class="cli-demo__links">
                     <a href='{{ relref $ "docs/getting-started/create-component-version.md" }}'>Create a component version <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
                   </div>
