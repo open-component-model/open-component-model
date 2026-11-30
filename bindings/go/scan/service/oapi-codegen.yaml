@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/v2.9.0/configuration-schema.json
+package: servicev1
+output: v1/zz_generated.oapi.go
+generate:
+  std-http-server: true
+  client: true
+  models: true
+compatibility:
+  # TargetKindSbom instead of Sbom: constant names do not change when another enum gains the same value.
+  always-prefix-enum-values: true
+output-options:
+  # Keep schemas that only api/odg/v2/openapi.yaml references (import-mapping): pruning would drop them here.
+  skip-prune: true
+  # ID, DBUpdatedAt, URL instead of Id, DbUpdatedAt, Url.
+  name-normalizer: ToCamelCaseWithInitialisms

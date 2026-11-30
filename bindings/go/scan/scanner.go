@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/repository"
 )
 
 // Mode selects what of a resource is handed to a scanner. The zero value means DefaultMode.
@@ -146,10 +147,25 @@ type SBOM struct {
 	Document []byte
 }
 
-// PlatformResult is what a scan found for one platform of the target.
+// MediaType returns the media type of Document, the one a Part carries when the SBOM is
+// scanned again. It is "" for a format that is not known.
+func (s SBOM) MediaType() string {
+	switch s.Format {
+	case SBOMFormatCycloneDX:
+		return repository.MediaTypeCycloneDXJSON
+	case SBOMFormatSPDX:
+		return repository.MediaTypeSPDXJSON
+	default:
+		return ""
+	}
+}
+
+// PlatformResult is what a scan found for one platform of the target, or for the target
+// as a whole when the scanner cannot tell platforms apart.
 type PlatformResult struct {
 	// Platform is the platform as "os/arch[/variant]". It is "" when the artifact has no
-	// platforms or the scanner cannot attribute findings to one.
+	// platforms or the scanner cannot attribute findings to one; a report with such a
+	// result for a target of several platforms has no other result.
 	Platform string
 	// Digest is the manifest digest of the platform's image, "" when unknown.
 	Digest string
@@ -162,11 +178,27 @@ type PlatformResult struct {
 	SBOM *SBOM
 }
 
+// DetailUnratedVulnerabilities is the key of Report.Details under which a scanner says
+// how many vulnerabilities its source listed without anything to rate them by, neither a
+// score nor a severity. They are in no result. The value is the sum over the results of
+// the scan as a decimal number; the key is absent when the sum is zero.
+const DetailUnratedVulnerabilities = "unrated_vulnerabilities"
+
 // Report is the result of a successful scan.
 //
-// A scanner returns one result per image manifest of an OCI layout (attestation manifests
-// excluded) and one per part of an sbom target; an archive or file target gives exactly
-// one. A failure on any platform fails the whole scan.
+// The results of a report follow the target:
+//
+//   - OCI layout: one result per image manifest (attestation manifests excluded), each
+//     with the platform of its image.
+//   - sbom: one result per part, in part order, each with the platform of its part. A
+//     scanner that cannot attribute findings to platforms, for example one whose source
+//     keeps a single inventory per artifact, returns exactly one result with an empty
+//     Platform instead; it covers every part.
+//   - archive, file: exactly one result.
+//
+// There is no third shape: one result with a platform for a target of several parts, or
+// any other number of results, breaks the contract. A failure on any platform fails the
+// whole scan.
 type Report struct {
 	// Target is the kind of target that was scanned.
 	Target TargetKind

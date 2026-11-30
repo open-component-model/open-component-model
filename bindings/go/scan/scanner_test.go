@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/scan"
 )
 
@@ -94,4 +95,12 @@ func TestCapabilities(t *testing.T) {
 			r.Equal(tt.sbomOnly, tt.capabilities.SBOMOnly())
 		})
 	}
+}
+
+func TestSBOMMediaType(t *testing.T) {
+	require.Equal(t, repository.MediaTypeCycloneDXJSON, scan.SBOM{Format: scan.SBOMFormatCycloneDX}.MediaType())
+	require.Equal(t, repository.MediaTypeSPDXJSON, scan.SBOM{Format: scan.SBOMFormatSPDX}.MediaType())
+	require.Empty(t, scan.SBOM{Format: "syft"}.MediaType())
+	require.Empty(t, scan.SBOM{}.MediaType())
+	require.Equal(t, "unrated_vulnerabilities", scan.DetailUnratedVulnerabilities, "the key is part of stored scan details")
 }

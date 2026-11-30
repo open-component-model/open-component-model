@@ -1,0 +1,378 @@
+openapi: 3.0.3
+info:
+  title: Scanner contract
+  version: v1
+  description: |
+    The HTTP contract between a caller that wants content scanned and a scanner service.
+
+    A scanner never sees a component, a repository or a credential: it is sent content
+    (SBOM documents, an OCI image layout, an archive or a file) and answers with findings.
+    A multi-platform artifact is sent as a whole and answered with one result per platform.
+
+    Rules for every implementation:
+
+    * Unknown members of the `request` part are rejected with 400.
+    * Arrays and objects marked required are never `null`.
+    * A scanner that cannot take another scan answers 429; the request can be repeated unchanged.
+paths:
+  /v1/capabilities:
+    get:
+      operationId: getCapabilities
+      summary: What the scanner declares about itself
+      description: Answers 503 while the scanner is not ready to scan.
+      responses:
+        "200":
+          description: The capabilities of the scanner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Capabilities' }
+        "503": { $ref: '#/components/responses/Error' }
+  /v1/scans:
+    post:
+      operationId: createScan
+      summary: Scan one target
+      description: |
+        The body is `multipart/form-data`. Its first part is named `request` and holds a
+        ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
+        per entry of `target.parts`, in the same order.
+
+        A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
+        the report is then fetched with getScan.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/ScanUpload' }
+            encoding:
+              request: { contentType: application/json }
+              content: { contentType: application/octet-stream }
+      responses:
+        "200":
+          description: The report of the finished scan
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanReport' }
+        "202":
+          description: The scan was accepted and is running
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanAccepted' }
+        "400": { $ref: '#/components/responses/Error' }
+        "422": { $ref: '#/components/responses/Error' }
+        "429":
+          description: The scanner cannot take another scan right now (`busy`)
+          headers:
+            Retry-After:
+              description: Seconds after which the request can be repeated
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500": { $ref: '#/components/responses/Error' }
+        "503": { $ref: '#/components/responses/Error' }
+        "504": { $ref: '#/components/responses/Error' }
+  /v1/scans/{id}:
+    get:
+      operationId: getScan
+      summary: Fetch the report of an accepted scan
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id createScan answered with
+          schema: { type: string }
+      responses:
+        "200":
+          description: The report of the finished scan
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanReport' }
+        "202":
+          description: The scan is still running
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanAccepted' }
+        "404": { $ref: '#/components/responses/Error' }
+        "500": { $ref: '#/components/responses/Error' }
+  /v1/changes:
+    get:
+      operationId: getChanges
+      summary: Artifacts whose findings may have changed without a scan
+      description: Answers 404 when the scanner has no change feed.
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          description: |
+            The `next_cursor` of the previous answer. Empty or absent: no digests are returned
+            and `next_cursor` means "now".
+          schema: { type: string }
+      responses:
+        "200":
+          description: The changes since the cursor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Changes' }
+        "404": { $ref: '#/components/responses/Error' }
+        "503": { $ref: '#/components/responses/Error' }
+components:
+  responses:
+    Error:
+      description: The request failed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Resource:
+      type: object
+      description: |
+        A usage of the scanned content: one resource of one component version. It is context
+        for the scanner, not something it can resolve.
+      required: [name, type]
+      properties:
+        component_name:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        component_version:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        name: { type: string }
+        version:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        type: { type: string }
+        extra_identity:
+          type: object
+          description: The extra identity of the resource, without `name`
+          additionalProperties: { type: string }
+          x-go-type-skip-optional-pointer: true
+        digest:
+          type: string
+          description: The artifact digest as `<algorithm>:<hex>`; absent when unknown
+          x-go-type-skip-optional-pointer: true
+    TargetKind:
+      type: string
+      description: |
+        The form in which content is handed to a scanner. `sbom`: SBOM documents, one part per
+        platform. `oci_layout`: one part holding an OCI image layout as tar with every platform
+        of the artifact. `archive`: one part holding a tar archive. `file`: one part holding
+        any other file.
+      enum: [sbom, oci_layout, archive, file]
+    TargetPart:
+      type: object
+      description: Describes one `content` part of a scan upload
+      properties:
+        platform:
+          type: string
+          description: |
+            The platform an SBOM document describes, as `os/arch[/variant]`. Absent when the
+            part is not specific to a platform.
+          x-go-type-skip-optional-pointer: true
+        media_type:
+          type: string
+          description: The media type of the part's content; absent when unknown
+          x-go-type-skip-optional-pointer: true
+    ScanTarget:
+      type: object
+      description: What to scan. No platform can be selected; an `oci_layout` part is the complete artifact.
+      required: [kind, parts]
+      properties:
+        kind: { $ref: '#/components/schemas/TargetKind' }
+        parts:
+          type: array
+          description: One entry per `content` part of the upload, in upload order. Never empty.
+          items: { $ref: '#/components/schemas/TargetPart' }
+    ScanRequest:
+      type: object
+      description: The `request` part of a scan upload
+      required: [resource, target]
+      properties:
+        resource: { $ref: '#/components/schemas/Resource' }
+        target: { $ref: '#/components/schemas/ScanTarget' }
+    ScanUpload:
+      type: object
+      description: The multipart body of createScan
+      required: [request]
+      properties:
+        request: { $ref: '#/components/schemas/ScanRequest' }
+        content:
+          type: array
+          items: { type: string, format: binary }
+    SourceAssessment:
+      type: object
+      description: What the source of a finding itself says about it, for example a remediation state
+      required: [status]
+      properties:
+        status:
+          type: string
+          description: The source's own status literal
+        comment:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        automated:
+          type: boolean
+          description: The status was set by the source's automation, not by a person
+          x-go-type-skip-optional-pointer: true
+        updated_at:
+          type: string
+          format: date-time
+          description: When the source says the status was set; absent when it gives none
+        raw:
+          type: object
+          description: The source's payload, kept so it can be normalised again
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+          x-go-type-skip-optional-pointer: true
+    Finding:
+      type: object
+      description: |
+        One finding. A finding of type `finding/vulnerability` has the data members
+        `package_name`, `package_version`, `cve` (required) and `purl`, `aliases`, `cvss_score`,
+        `cvss_vector`, `severity`, `rating_source`, `summary`, `recommendation`, `urls`
+        (optional). `cvss_score` is absent when the scanner has no score; such a finding
+        carries `severity`.
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          description: The finding type, `finding/<name>`
+        data:
+          type: object
+          description: The finding in the shape of its type
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+        assessment: { $ref: '#/components/schemas/SourceAssessment' }
+    SBOMFormat:
+      type: string
+      enum: [cyclonedx, spdx]
+    SBOM:
+      type: object
+      description: The inventory a scanner took of scanned content
+      required: [format, document]
+      properties:
+        format: { $ref: '#/components/schemas/SBOMFormat' }
+        document:
+          type: object
+          description: The SBOM document
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+    PlatformResult:
+      type: object
+      description: What a scan found for one platform of the target
+      required: [findings]
+      properties:
+        platform:
+          type: string
+          description: |
+            The platform as `os/arch[/variant]`. Absent when the artifact has no platforms or
+            the scanner cannot attribute findings to one; a report with such a result for a
+            target of several platforms has no other result.
+          x-go-type-skip-optional-pointer: true
+        digest:
+          type: string
+          description: The manifest digest of the platform's image; absent when unknown
+          x-go-type-skip-optional-pointer: true
+        findings:
+          type: array
+          items: { $ref: '#/components/schemas/Finding' }
+        sbom: { $ref: '#/components/schemas/SBOM' }
+    ScanReport:
+      type: object
+      description: |
+        The result of a successful scan. Its results follow the target. `oci_layout`: one
+        result per image (attestation manifests excluded), each with the platform of its
+        image. `sbom`: one result per part, in part order, each with the platform of its part;
+        or, from a scanner that cannot attribute findings to platforms, exactly one result
+        without a platform that covers every part. `archive`, `file`: exactly one result.
+        A failure on any platform fails the whole scan.
+      required: [target, results, started_at, finished_at]
+      properties:
+        target: { $ref: '#/components/schemas/TargetKind' }
+        results:
+          type: array
+          description: Never empty
+          items: { $ref: '#/components/schemas/PlatformResult' }
+        db_updated_at:
+          type: string
+          format: date-time
+          description: The state of the vulnerability database the scan ran with; absent when the scanner has none
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        details:
+          type: object
+          description: Scanner-specific facts about the scan
+          additionalProperties: { type: string }
+          x-go-type-skip-optional-pointer: true
+    ScanAccepted:
+      type: object
+      required: [id, retry_after_seconds]
+      properties:
+        id:
+          type: string
+          description: The id to fetch the report with
+        retry_after_seconds:
+          type: integer
+          format: int64
+          description: Seconds after which the report should be asked for
+    Capabilities:
+      type: object
+      required: [name, version, finding_types]
+      properties:
+        name:
+          type: string
+          description: The scanner's name; it becomes the datasource of its findings
+        version: { type: string }
+        db_updated_at:
+          type: string
+          format: date-time
+          description: When the vulnerability database was last updated; absent when the scanner has none
+        finding_types:
+          type: array
+          items: { type: string }
+        resource_types:
+          type: array
+          description: The resource types the scanner scans; absent or empty means any
+          items: { type: string }
+          x-go-type-skip-optional-pointer: true
+        target_kinds:
+          type: array
+          description: The target kinds the scanner accepts; absent or empty means any
+          items: { type: string }
+          x-go-type-skip-optional-pointer: true
+        change_feed:
+          type: boolean
+          description: The scanner answers getChanges
+          x-go-type-skip-optional-pointer: true
+        max_concurrent_scans:
+          type: integer
+          description: The number of scans the scanner runs at once before it answers 429
+          x-go-type-skip-optional-pointer: true
+    Changes:
+      type: object
+      required: [digests, next_cursor]
+      properties:
+        digests:
+          type: array
+          description: The artifact digests whose state may have changed since the cursor
+          items: { type: string }
+        next_cursor:
+          type: string
+          description: The cursor to ask with next
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            One of `invalid_argument` (400), `not_found` (404), `unsupported` (422), `busy` (429),
+            `internal` (500), `not_ready` (503), `timeout` (504)
+        message: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/ErrorDetail' }
