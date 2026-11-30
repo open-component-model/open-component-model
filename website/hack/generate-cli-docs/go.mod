@@ -4,12 +4,12 @@ go 1.27.3
 
 toolchain go1.27.4
 
-// Pin kube-openapi to the v0.37.0 k8s release line (structured-merge-diff v6).
-// apimachinery v0.37.0 compiles against smd/v6; newer kube-openapi pseudo-versions
-// moved to smd/v7, which breaks the managedfields typeconverter (PR #3770 recurrence).
+// Pin kube-openapi to a structured-merge-diff/v7 commit. The k8s.io modules sit on
+// v0.38.0-beta.0 because apimachinery v0.37.x still compiles against smd/v6 and fails
+// in the managedfields typeconverter with this kube-openapi (PR #3770 recurrence).
 // go mod tidy never downgrades, so a plain require pin can't unstick a bad bump; this
 // replace holds through the workflow's `go get ocm@TAG && go mod tidy`.
-// Remove once apimachinery itself ships on smd/v7 (v0.38.0-alpha.1+).
+// Move the k8s.io modules to v0.38.0 once it is released.
 replace k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20261104182252-5bee61fc5225
 
 require (
@@ -128,8 +128,8 @@ require (
 	github.com/extism/go-sdk v1.7.1 // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
-	github.com/fluxcd/cli-utils v1.4.0 // indirect
-	github.com/fluxcd/pkg/ssa v0.85.0 // indirect
+	github.com/fluxcd/cli-utils v1.5.0 // indirect
+	github.com/fluxcd/pkg/ssa v0.86.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/fvbommel/sortorder v1.2.1 // indirect
 	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
@@ -249,7 +249,7 @@ require (
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pborman/uuid v1.2.1 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
-	github.com/peterbourgon/diskv v2.0.1+incompatible // indirect
+	github.com/peterbourgon/diskv/v3 v3.0.1 // indirect
 	github.com/phuslu/lru v1.0.25 // indirect
 	github.com/pjbgf/sha1cd v0.7.0 // indirect
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
@@ -362,15 +362,16 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	helm.sh/helm/v4 v4.3.2 // indirect
-	k8s.io/api v0.37.2 // indirect
-	k8s.io/apiextensions-apiserver v0.37.2 // indirect
-	k8s.io/apimachinery v0.37.2 // indirect
-	k8s.io/cli-runtime v0.37.2 // indirect
-	k8s.io/client-go v0.37.2 // indirect
-	k8s.io/component-base v0.37.2 // indirect
+	k8s.io/api v0.38.0-beta.0 // indirect
+	k8s.io/apiextensions-api v0.38.0-beta.0 // indirect
+	k8s.io/apiextensions-apiserver v0.38.0-beta.0 // indirect
+	k8s.io/apimachinery v0.38.0-beta.0 // indirect
+	k8s.io/cli-runtime v0.38.0-beta.0 // indirect
+	k8s.io/client-go v0.38.0-beta.0 // indirect
+	k8s.io/component-base v0.38.0-beta.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20261104182252-5bee61fc5225 // indirect
-	k8s.io/kubectl v0.37.2 // indirect
+	k8s.io/kubectl v0.38.0-beta.0 // indirect
 	k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab // indirect
 	oras.land/oras-go/v2 v2.7.0 // indirect
 	sigs.k8s.io/controller-runtime v0.25.3 // indirect
