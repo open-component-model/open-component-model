@@ -90,7 +90,7 @@
          component. The JS animation replays exactly these strings. */ -}}
   {{- $signArchive := "./transport-archive//github.com/acme.org/helloworld:1.0.0" }}
   {{- $signCmd := printf "ocm sign cv %s" $signArchive }}
-  {{- $signInspect := printf "ocm get cv %s -o yaml" $signArchive }}
+  {{- $signInspect := printf "ocm get cv %s -o yaml | grep -A 10 signatures:" $signArchive }}
   {{- $xferRepo := "ghcr.io/acme/ocm-tutorial" }}
   {{- $xferComponent := "ocm.software/ocm-k8s-toolkit/simple:1.0.0" }}
   {{- $xferCmd := printf "ocm transfer cv transport-archive//%s %s" $xferComponent $xferRepo }}

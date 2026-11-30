@@ -192,12 +192,16 @@ async function runSign({ term, cfg, cancelled, setActive }) {
     await printBlank(term, cancelled);
     await printLines(term, [
         "  signatures:",
-        `  - name: ${c("bold", "default")}`,
-        "    digest:",
-        `      value: ${c("cyan", "4e376182…c355606f")}`,
+        "  - digest:",
+        `      hashAlgorithm: ${c("bold", "SHA-256")}`,
+        "      normalisationAlgorithm: jsonNormalisation/v4alpha3",
+        `      value: ${c("cyan", "4e376182b3d535143e8e009b1e467df3a5b0c1f912c71ae432200654c355606f")}`,
+        `    name: ${c("bold", "default")}`,
         "    signature:",
-        `      algorithm: ${c("violet", "RSASSA-PSS")}`
-    ], 130, cancelled);
+        `      algorithm: ${c("violet", "RSASSA-PSS")}`,
+        "      mediaType: application/vnd.ocm.signature.rsa.pss",
+        `      value: ${c("dim", "9cafe48d6633b3889c445ac06e6b9d1e108126de28ea8e8c33a0821907f3933b…")}`
+    ], 120, cancelled);
     await printBlank(term, cancelled);
     await printLine(term, `${c("green", "✓")} signature travels inside the component  ${c("dim", "— verify it anywhere")}`, 220, cancelled);
     await finish(term, setActive, cancelled);
@@ -236,14 +240,15 @@ async function runTransport({ term, cfg, cancelled, setActive }) {
 // workload comes up — so the component version is visibly verified in-cluster.
 async function runDeploy({ term, cfg, cancelled, setActive }) {
     setActive(1);
-    await typeCommand(term, "cat rgd.yaml", cancelled);
+    await printLine(term, c("dim", "# rgd.yaml wires one graph: an OCM Repository → Component → Resource,"), 160, cancelled);
+    await printLine(term, c("dim", "# then a Flux OCIRepository + HelmRelease that deploys the chart"), 160, cancelled);
+    await typeCommand(term, "grep 'id:' rgd.yaml", cancelled);
     await printLines(term, [
-        `${c("violet", "kind:")} ResourceGraphDefinition   ${c("dim", "# one graph, linked nodes:")}`,
-        "resources:",
-        `  - id: repository     ${c("dim", "# the OCM repo to pull from")}`,
-        `  - id: component      ${c("dim", "# resolves + verifies the component version")}`,
-        `  - id: resourceChart  ${c("dim", "# extracts the Helm chart resource")}`,
-        `  - id: deployment     ${c("dim", "# applies the chart (Flux / Argo CD)")}`
+        "    - id: repository",
+        "    - id: component",
+        "    - id: resourceChart",
+        "    - id: ocirepository",
+        "    - id: helmrelease"
     ], 130, cancelled);
     await printBlank(term, cancelled);
     await typeCommand(term, cfg.applyRgd, cancelled);
