@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,6 +30,8 @@ const (
 	hashAlgorithmSHA256 = "SHA-256"
 	genericBlobDigestV1 = "genericBlobDigest/v1"
 )
+
+var errDigestMismatch = errors.New("git archive digest mismatch")
 
 type ResourceRepository struct {
 	maxArchiveSize *int64
@@ -119,6 +122,10 @@ func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(_ context.Con
 // is pinned here to the commit the ref names (see [download.Pin]), so every read serves
 // the same snapshot; a ref that cannot be resolved fails here. Reads are verified against
 // res.Digest and bound to ctx (see package repository). Errors of the fetch surface on read.
+//
+// A legacy access type with a digest is hashed here before the blob is returned (see
+// [isLegacyType]), so a digest recorded by OCM v1 fails up front with an error that names
+// the type, before a caller writes any of the content.
 func (r *ResourceRepository) DownloadResource(ctx context.Context, res *descriptor.Resource, creds runtime.Typed) (blob.ReadOnlyBlob, error) {
 	spec, err := accessFrom(res)
 	if err != nil {
@@ -134,13 +141,20 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, res *descript
 	if err != nil {
 		return nil, fmt.Errorf("resource %q: %w", res.Name, err)
 	}
+	if isLegacyType(res.Access.GetType()) && res.Digest != nil {
+		downloaded, err := download.Stream(ctx, pinned, typed, io.Discard, opts)
+		if err != nil {
+			return nil, fmt.Errorf("resource %q: %w", res.Name, err)
+		}
+		if err := verifyDigest(res.Digest, downloaded.Digest); err != nil {
+			return nil, fmt.Errorf("resource %q: %w", res.Name, legacyHint(res.Access.GetType(), err))
+		}
+	}
+	// Every read fetches the archive again, so it is verified on read even after the check above.
 	archive := download.NewBlob(ctx, pinned, typed, opts)
 	b, err := integrity.Verify(ctx, res.Digest, archive, integrity.WithLogAttrs(slog.Any("resource", res.ToIdentity())))
 	if err != nil {
 		return nil, fmt.Errorf("resource %q: %w", res.Name, err)
-	}
-	if isLegacyType(res.Access.GetType()) && res.Digest != nil {
-		return &legacyBlob{base: b, typ: res.Access.GetType()}, nil
 	}
 	return b, nil
 }
@@ -167,10 +181,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, res *des
 		return nil, err
 	}
 	if err := verifyDigest(res.Digest, downloaded.Digest); err != nil {
-		if isLegacyType(res.Access.GetType()) {
-			err = legacyHint(res.Access.GetType(), err)
-		}
-		return nil, err
+		return nil, legacyHint(res.Access.GetType(), err)
 	}
 
 	// A set commit is authoritative, only a ref-only access gets pinned.
@@ -238,8 +249,28 @@ func verifyDigest(expected *descriptor.Digest, actual digest.Digest) error {
 	}
 
 	if !strings.EqualFold(expected.Value, actual.Encoded()) {
-		return fmt.Errorf("git archive digest mismatch: expected %s, got %s", expected.Value, actual.Encoded())
+		return fmt.Errorf("%w: expected %s, got %s", errDigestMismatch, expected.Value, actual.Encoded())
 	}
 
 	return nil
+}
+
+// isLegacyType reports the access type spellings OCM v1 builds a files-only archive
+// for (git, git/v1alpha1, Git/v1alpha1). v1 keeps that archive so existing digests stay
+// valid, and it carries file owners, so v2 cannot reproduce it: v2 archives the files
+// together with the Git history.
+func isLegacyType(t runtime.Type) bool {
+	return t.GetName() == "git" || t.GetVersion() == "v1alpha1"
+}
+
+// legacyHint adds the legacy access type to a digest mismatch of a legacy type. The digest
+// may have been recorded by OCM v1 or by OCM v2 (which keeps the legacy type), and the two
+// cannot be told apart, so the hint is conditional: a mismatch can also mean the content changed.
+func legacyHint(t runtime.Type, err error) error {
+	if !isLegacyType(t) || !errors.Is(err, errDigestMismatch) {
+		return err
+	}
+	return fmt.Errorf("%w: the resource uses the legacy git access type %q; if OCM v1 recorded its digest, the digest "+
+		"covers a files-only archive that OCM v2 cannot reproduce, so re-add the resource with access type Git/v1; "+
+		"otherwise the content does not match the recorded digest", err, t.String())
 }

@@ -65,7 +65,7 @@ func SingleFileDecodeDescriptor(raw io.Reader, mediaType string, unmarshal Unmar
 
 // ErrUnsupportedSchemaV3Alpha1 is returned when a descriptor is serialized in the
 // deprecated ocm.software/v3alpha1 schema, which OCM v2 cannot read.
-var ErrUnsupportedSchemaV3Alpha1 = errors.New("component descriptor uses the deprecated schema \"ocm.software/v3alpha1\", which is not supported; re-create it with the v2 schema (e.g. omit --scheme in OCM v1)")
+var ErrUnsupportedSchemaV3Alpha1 = errors.New("component descriptor uses the deprecated schema \"ocm.software/v3alpha1\", which is not supported; re-create it with the v2 schema")
 
 const schemaV3Alpha1 = "ocm.software/v3alpha1"
 
