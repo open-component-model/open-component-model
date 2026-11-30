@@ -351,18 +351,6 @@
       enabled: false,
     },
     {
-      // Batch all bumps (incl. majors) for the Hugo CLI-docs generator module.
-      // separateMinorPatch overridden so minor+patch share one branch; majors
-      // still get their own branches via separateMultipleMajor (global).
-      matchFileNames: ['website/hack/generate-cli-docs/**'],
-      groupName: 'Website CLI-docs generator dependencies',
-      groupSlug: 'website-cli-docs-deps',
-      separateMinorPatch: false,
-      schedule: [
-        '* * * * 0' // At every minute on Sunday it is allowed to create branches
-      ],
-    },
-    {
       // Go mod updates are disabled as we are using go toolchain directives instead.
       matchManagers: ['gomod'],
       matchDepTypes: ['golang'],

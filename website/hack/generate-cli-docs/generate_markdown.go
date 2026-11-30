@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"ocm.software/ocm/api/utils/cobrautils"
 )
 
@@ -215,7 +216,7 @@ func genMarkdownCustom(cmd *cobra.Command, w io.Writer, cmdToLink map[string]str
 
 // Writes the options section for a command, including inherited flags.
 func printOptions(buf *bytes.Buffer, cmd *cobra.Command) error {
-	flags := cmd.NonInheritedFlags()
+	flags := usageFlagSet(cmd.NonInheritedFlags())
 
 	flags.SetOutput(buf)
 
@@ -225,7 +226,7 @@ func printOptions(buf *bytes.Buffer, cmd *cobra.Command) error {
 		buf.WriteString("```\n\n")
 	}
 
-	parentFlags := cmd.InheritedFlags()
+	parentFlags := usageFlagSet(cmd.InheritedFlags())
 
 	parentFlags.SetOutput(buf)
 
@@ -236,6 +237,32 @@ func printOptions(buf *bytes.Buffer, cmd *cobra.Command) error {
 	}
 
 	return nil
+}
+
+// boolFlag mirrors pflag's unexported interface for flags that need no value.
+type boolFlag interface {
+	pflag.Value
+	IsBoolFlag() bool
+}
+
+// plainValue hides IsBoolFlag, so pflag >= v1.1.0 does not append
+// "[=true|false]" to bool flags and the options keep the format of
+// pflag v1.0.x, as the ocm CLI help does (ocm.software/ocm cobrautils/groups).
+type plainValue struct{ pflag.Value }
+
+// usageFlagSet returns a copy of f for rendering only, with its bool flags
+// wrapped into plainValue. f itself is not modified.
+func usageFlagSet(f *pflag.FlagSet) *pflag.FlagSet {
+	fs := pflag.NewFlagSet("", pflag.ContinueOnError)
+	fs.SortFlags = f.SortFlags
+	f.VisitAll(func(flag *pflag.Flag) {
+		c := *flag
+		if b, ok := flag.Value.(boolFlag); ok && b.IsBoolFlag() && b.Type() == "bool" {
+			c.Value = plainValue{flag.Value}
+		}
+		fs.AddFlag(&c)
+	})
+	return fs
 }
 
 // Builds a formatted usage line for the command.
