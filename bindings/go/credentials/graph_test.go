@@ -507,13 +507,12 @@ func TestResolveCredentials(t *testing.T) {
 	}
 }
 
-// TestResolveOverlappingEntriesPrefersLaterConfigEntry verifies that when a
+// TestResolveOverlappingEntriesPrefersFirstConfigEntry verifies that when a
 // path-bearing lookup matches both a hostname-only entry and a path-scoped entry,
-// resolution returns the credentials of the later entry in the config, in both
+// resolution returns the credentials of the first entry in the config, in both
 // declaration orders and on every run. Previously the first match in Go map order won,
-// so the result changed between runs. The docs do not promise this order for the
-// existing credential config type; the test pins the implementation.
-func TestResolveOverlappingEntriesPrefersLaterConfigEntry(t *testing.T) {
+// so the result changed between runs.
+func TestResolveOverlappingEntriesPrefersFirstConfigEntry(t *testing.T) {
 	const catchAll = `
   - identities:
       - type: OCIRegistry
@@ -547,10 +546,10 @@ consumers:`
 		yaml string
 		want string
 	}{
-		{"path-scoped entry last", header + catchAll + orgScoped, "org-user"},
-		{"hostname-only entry last", header + orgScoped + catchAll, "catchall-user"},
-		// The repeated hostname-only identity keeps its last position, so it wins.
-		{"repeated identity keeps its last position", header + catchAll + orgScoped + catchAll, "catchall-user"},
+		{"path-scoped entry first", header + orgScoped + catchAll, "org-user"},
+		{"hostname-only entry first", header + catchAll + orgScoped, "catchall-user"},
+		// The repeated hostname-only identity is ignored, so the path-scoped entry is first.
+		{"repeated identity keeps its first position", header + orgScoped + catchAll + catchAll, "org-user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A fresh graph per run gives a fresh map iteration order.
@@ -571,7 +570,8 @@ consumers:`
 // hostname-only consumer entry plus the same host scoped to port 443 still
 // builds a graph (no DAG cycle) and resolves credentials. The one-directional
 // well-known-port scheme inference in IdentityMatchesURL must not make the two
-// entries match each other both ways.
+// entries match each other both ways. Where a lookup matches both entries, the first
+// entry in the config wins.
 func TestResolveOverlappingHostAndPortEntriesLoad(t *testing.T) {
 	const overlapYAML = `
 type: credentials.config.ocm.software
@@ -647,25 +647,35 @@ consumers:
 		return dc.Properties
 	}
 
+	hostLookup := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "port": "443"}
+	broad := map[string]string{"username": "broad", "password": "abc"}
+	specific := map[string]string{"username": "specific", "password": "xyz"}
+
 	t.Run("loads and resolves, both insertion orders", func(t *testing.T) {
-		for name, y := range map[string]string{"host first": overlapYAML, "port first": overlapYAMLReversed} {
-			t.Run(name, func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			yaml        string
+			wantHost443 map[string]string
+		}{
+			// A scheme-less host:443 lookup matches both entries (the hostname-only
+			// entry via well-known-port inference), so the first entry wins.
+			{"host first", overlapYAML, broad},
+			{"port first", overlapYAMLReversed, specific},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
 				r := require.New(t)
-				graph, err := GetGraph(t, y)
+				graph, err := GetGraph(t, tc.yaml)
 				r.NoError(err, "overlapping hostname-only and port-scoped entries must not form a cycle")
 
-				// A scheme-less host:443 lookup is an exact match for the port entry,
-				// so the exact-identity fast path in matchAnyNode returns it.
-				typed, err := graph.Resolve(t.Context(), runtime.Identity{
-					"type": "OCIRegistry", "hostname": "ghcr.io", "port": "443",
-				})
-				r.Equal(map[string]string{"username": "specific", "password": "xyz"}, props(t, typed, err))
+				typed, err := graph.Resolve(t.Context(), hostLookup)
+				r.Equal(tc.wantHost443, props(t, typed, err))
 
-				// A port-less lookup is an exact match for the hostname-only entry.
+				// A port-less lookup matches only the hostname-only entry: an entry
+				// with port 443 and no scheme does not match a request without a port.
 				typed, err = graph.Resolve(t.Context(), runtime.Identity{
 					"type": "OCIRegistry", "hostname": "ghcr.io",
 				})
-				r.Equal(map[string]string{"username": "broad", "password": "abc"}, props(t, typed, err))
+				r.Equal(broad, props(t, typed, err))
 			})
 		}
 	})
@@ -674,31 +684,30 @@ consumers:
 		r := require.New(t)
 		graph, err := GetGraph(t, overlapYAMLPort80)
 		r.NoError(err)
+		// Both entries match registry.local:80; the hostname-only entry is first.
 		typed, err := graph.Resolve(t.Context(), runtime.Identity{
 			"type": "OCIRegistry", "hostname": "registry.local", "port": "80",
 		})
-		r.Equal(map[string]string{"username": "specific", "password": "xyz"}, props(t, typed, err))
+		r.Equal(broad, props(t, typed, err))
 	})
 
-	t.Run("path-bearing lookup resolves one of the overlapping entries", func(t *testing.T) {
-		// A lookup that also carries a path (a sub-path registry reference) is not
-		// an exact match for either entry, so matchAnyNode falls back to its
-		// unordered fuzzy search. Both entries can match it (the hostname-only
-		// entry via well-known-port inference, proven in the runtime matcher test,
-		// and the port entry by exact port). First match wins and map iteration is
-		// unordered, so this asserts only that resolution succeeds with one of the
-		// two valid sets. This is why overlapping entries should not carry
-		// different credentials.
+	t.Run("path-bearing lookup resolves the first overlapping entry", func(t *testing.T) {
 		r := require.New(t)
-		graph, err := GetGraph(t, overlapYAML)
-		r.NoError(err)
-		typed, err := graph.Resolve(t.Context(), runtime.Identity{
+		pathLookup := runtime.Identity{
 			"type": "OCIRegistry", "hostname": "ghcr.io", "port": "443", "path": "some-org",
-		})
-		r.Contains([]map[string]string{
-			{"username": "specific", "password": "xyz"},
-			{"username": "broad", "password": "abc"},
-		}, props(t, typed, err))
+		}
+		for _, tc := range []struct {
+			yaml string
+			want map[string]string
+		}{
+			{overlapYAML, broad},
+			{overlapYAMLReversed, specific},
+		} {
+			graph, err := GetGraph(t, tc.yaml)
+			r.NoError(err)
+			typed, err := graph.Resolve(t.Context(), pathLookup)
+			r.Equal(tc.want, props(t, typed, err))
+		}
 	})
 }
 
@@ -997,8 +1006,8 @@ func TestResolveOverlappingPluginAndDirectConsumersUseConfigOrder(t *testing.T) 
 		consumers []credentialruntime.Consumer
 		want      string
 	}{
-		{"plugin-based consumer last", []credentialruntime.Consumer{vault, direct, pluginBased}, "from-plugin"},
-		{"direct consumer last", []credentialruntime.Consumer{vault, pluginBased, direct}, "direct"},
+		{"plugin-based consumer first", []credentialruntime.Consumer{vault, pluginBased, direct}, "from-plugin"},
+		{"direct consumer first", []credentialruntime.Consumer{vault, direct, pluginBased}, "direct"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
@@ -1025,4 +1034,165 @@ func TestResolveOverlappingPluginAndDirectConsumersUseConfigOrder(t *testing.T) 
 			}
 		})
 	}
+}
+
+// TestResolveLaterConfigOverridesEarlierConfig checks that merging prepends the
+// consumers of a config that loads later, so they win over the consumers of an earlier
+// config, both for the same identity and for overlapping identities.
+func TestResolveLaterConfigOverridesEarlierConfig(t *testing.T) {
+	const catchAll = `
+type: credentials.config.ocm.software
+consumers:
+  - identities:
+      - type: OCIRegistry
+        hostname: ghcr.io
+    credentials:
+      - type: Credentials/v1
+        properties:
+          username: %s
+`
+	const orgScoped = `
+type: credentials.config.ocm.software
+consumers:
+  - identities:
+      - type: OCIRegistry
+        hostname: ghcr.io
+        path: my-org/*
+    credentials:
+      - type: Credentials/v1
+        properties:
+          username: org-user
+`
+	lookup := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/repo"}
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"same identity", fmt.Sprintf(catchAll, "global-user") + "---" + fmt.Sprintf(catchAll, "project-user"), "project-user"},
+		{"later config overlaps", orgScoped + "---" + fmt.Sprintf(catchAll, "project-user"), "project-user"},
+		{"earlier config overlaps", fmt.Sprintf(catchAll, "global-user") + "---" + orgScoped, "org-user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graph, err := GetGraph(t, tc.yaml)
+			require.NoError(t, err)
+			typed, err := graph.Resolve(t.Context(), lookup)
+			require.NoError(t, err)
+			dc, ok := typed.(*v1.DirectCredentials)
+			require.True(t, ok, "expected *v1.DirectCredentials, got %T", typed)
+			require.Equal(t, tc.want, dc.Properties["username"])
+		})
+	}
+}
+
+// TestResolveDuplicateIdentityUsesFirstEntry checks that a later consumer entry for an
+// identity that an earlier entry already configures is ignored, whether the entries use
+// direct or plugin-based credentials.
+func TestResolveDuplicateIdentityUsesFirstEntry(t *testing.T) {
+	credsType := runtime.NewVersionedType(v1.CredentialsType, v1.Version)
+	refType := runtime.NewVersionedType("VaultRef", "v1")
+	identity := runtime.Identity{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"}
+
+	plugin := CredentialPlugin{
+		ConsumerIdentityTypeAttributes: map[runtime.Type]map[string]func(v any) (string, string){
+			refType: {"vault": func(v any) (string, string) { return runtime.IdentityAttributeHostname, v.(string) }},
+		},
+		CredentialFunc: func(context.Context, runtime.Identity, runtime.Typed) (runtime.Typed, error) {
+			return &v1.DirectCredentials{Type: credsType, Properties: map[string]string{"username": "from-plugin"}}, nil
+		},
+	}
+	pluginBased := credentialruntime.Consumer{
+		Identities:  []runtime.Identity{identity},
+		Credentials: []runtime.Typed{&runtime.Raw{Type: refType, Data: []byte(`{"type":"VaultRef/v1","vault":"vault.example.com"}`)}},
+	}
+	direct := func(username string) credentialruntime.Consumer {
+		return credentialruntime.Consumer{
+			Identities:  []runtime.Identity{identity},
+			Credentials: []runtime.Typed{&v1.DirectCredentials{Type: credsType, Properties: map[string]string{"username": username}}},
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		consumers []credentialruntime.Consumer
+		want      string
+	}{
+		{"direct then direct", []credentialruntime.Consumer{direct("first"), direct("second")}, "first"},
+		{"plugin then direct", []credentialruntime.Consumer{pluginBased, direct("second")}, "from-plugin"},
+		{"direct then plugin", []credentialruntime.Consumer{direct("first"), pluginBased}, "first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			graph, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{Consumers: tc.consumers}, credentials.Options{
+				CredentialPluginProvider: credentials.GetCredentialPluginFn(func(context.Context, runtime.Typed) (credentials.CredentialPlugin, error) {
+					return plugin, nil
+				}),
+			})
+			r.NoError(err)
+			resolved, err := graph.Resolve(t.Context(), identity)
+			r.NoError(err)
+			r.Equal(tc.want, resolved.(*v1.DirectCredentials).Properties["username"])
+		})
+	}
+}
+
+// TestResolvePluginEdgeFollowsTargetVertex checks that a plugin edge resolves the
+// credentials of its target vertex, even if an earlier consumer entry also matches the
+// target identity. Here the hostname-only Vault entry matches the port-scoped plugin
+// identity through well-known-port inference and comes first in the config.
+func TestResolvePluginEdgeFollowsTargetVertex(t *testing.T) {
+	credsType := runtime.NewVersionedType(v1.CredentialsType, v1.Version)
+	refType := runtime.NewVersionedType("VaultRef", "v1")
+
+	var gotToken string
+	plugin := CredentialPlugin{
+		ConsumerIdentityTypeAttributes: map[runtime.Type]map[string]func(v any) (string, string){
+			refType: {
+				"vault": func(v any) (string, string) { return runtime.IdentityAttributeHostname, v.(string) },
+				"port":  func(v any) (string, string) { return runtime.IdentityAttributePort, v.(string) },
+			},
+		},
+		CredentialFunc: func(_ context.Context, _ runtime.Identity, creds runtime.Typed) (runtime.Typed, error) {
+			if dc, ok := creds.(*v1.DirectCredentials); ok {
+				gotToken = dc.Properties["token"]
+			}
+			return &v1.DirectCredentials{Type: credsType, Properties: map[string]string{"username": "from-plugin"}}, nil
+		},
+	}
+	vaultIdentity := func(port bool) runtime.Identity {
+		id := runtime.Identity{runtime.IdentityAttributeType: refType.String(), runtime.IdentityAttributeHostname: "vault.example.com"}
+		if port {
+			id[runtime.IdentityAttributePort] = "443"
+		}
+		return id
+	}
+	token := func(value string) []runtime.Typed {
+		return []runtime.Typed{&v1.DirectCredentials{Type: credsType, Properties: map[string]string{"token": value}}}
+	}
+
+	graph, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{Consumers: []credentialruntime.Consumer{
+		{Identities: []runtime.Identity{vaultIdentity(false)}, Credentials: token("hostname-only-token")},
+		{
+			Identities:  []runtime.Identity{{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"}},
+			Credentials: []runtime.Typed{&runtime.Raw{Type: refType, Data: []byte(`{"type":"VaultRef/v1","vault":"vault.example.com","port":"443"}`)}},
+		},
+		{Identities: []runtime.Identity{vaultIdentity(true)}, Credentials: token("target-token")},
+	}}, credentials.Options{
+		CredentialPluginProvider: credentials.GetCredentialPluginFn(func(context.Context, runtime.Typed) (credentials.CredentialPlugin, error) {
+			return plugin, nil
+		}),
+	})
+	require.NoError(t, err)
+
+	// Guard the premise: a direct lookup of the target identity selects the earlier
+	// hostname-only entry, so only traversal by vertex ID reaches the target.
+	direct, err := graph.Resolve(t.Context(), vaultIdentity(true))
+	require.NoError(t, err)
+	require.Equal(t, "hostname-only-token", direct.(*v1.DirectCredentials).Properties["token"])
+
+	resolved, err := graph.Resolve(t.Context(), runtime.Identity{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"})
+	require.NoError(t, err)
+	require.Equal(t, "from-plugin", resolved.(*v1.DirectCredentials).Properties["username"])
+	require.Equal(t, "target-token", gotToken)
 }

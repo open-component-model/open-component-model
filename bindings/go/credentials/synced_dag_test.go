@@ -90,8 +90,8 @@ func Test_matchAnyNode_PrefersVertexThatCanSupplyCredentials(t *testing.T) {
 	}
 }
 
-func Test_matchAnyNode_PrefersLaterConfigEntry(t *testing.T) {
-	// Two overlapping entries with a config position: the later entry wins, whatever
+func Test_matchAnyNode_PrefersFirstConfigEntry(t *testing.T) {
+	// Two overlapping entries with a config position: the first entry wins, whatever
 	// the lexical order of the IDs.
 	glob := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/*"}
 	literal := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/r*"}
@@ -104,8 +104,8 @@ func Test_matchAnyNode_PrefersLaterConfigEntry(t *testing.T) {
 		first runtime.Identity
 		last  runtime.Identity
 	}{
-		{"lexically smaller entry last", literal, glob},
-		{"lexically larger entry last", glob, literal},
+		{"lexically smaller entry first", glob, literal},
+		{"lexically larger entry first", literal, glob},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for range 50 {
@@ -117,7 +117,7 @@ func Test_matchAnyNode_PrefersLaterConfigEntry(t *testing.T) {
 
 				vertex, err := dag.matchAnyNode(lookup)
 				require.NoError(t, err)
-				assert.Equal(t, tc.last.String(), vertex.ID)
+				assert.Equal(t, tc.first.String(), vertex.ID)
 			}
 		})
 	}
@@ -143,19 +143,19 @@ func Test_matchAnyNode_PrefersVertexWithConfigPosition(t *testing.T) {
 	}
 }
 
-func Test_setOrder_KeepsHighestPosition(t *testing.T) {
+func Test_setOrder_KeepsLowestPosition(t *testing.T) {
 	dag := newSyncedDag()
 	id := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io"}
 	require.NoError(t, dag.addIdentity(id))
 
 	dag.setOrder(id.String(), 2)
-	dag.setOrder(id.String(), 1)
+	dag.setOrder(id.String(), 5)
 	v, ok := dag.getVertex(id.String())
 	require.True(t, ok)
 	assert.Equal(t, 2, v.Attributes[attributeOrder])
 
-	dag.setOrder(id.String(), 5)
-	assert.Equal(t, 5, v.Attributes[attributeOrder])
+	dag.setOrder(id.String(), 1)
+	assert.Equal(t, 1, v.Attributes[attributeOrder])
 
 	// An unknown ID is ignored.
 	dag.setOrder("unknown", 1)

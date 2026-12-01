@@ -61,8 +61,7 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: credentials.config.ocm.software
     consumers:
-      # ... other consumers
-      # Hostname + exact path identity
+      # Hostname + exact path identity, before the hostname-only consumer
       - identities:
           - type: OCIRegistry/v1
             hostname: ghcr.io
@@ -71,11 +70,12 @@ configurations:
           - type: OCICredentials/v1
             username: prod-user
             password: ghp_production_token
+      # ... other consumers
 ```
 
 **Identity:** `hostname: ghcr.io` + `path: my-org/production`  
 **Matches:** Only `ghcr.io/my-org/production` (exact match)  
-**Differs from step 1:** This consumer matches only one specific path. The hostname-only consumer from step 1 also matches `ghcr.io/my-org/production`. OCM selects one of the two in a stable way, but does not define which one, so do not give overlapping consumers different credentials.
+**Differs from step 1:** This consumer matches only one specific path. The hostname-only consumer from step 1 also matches `ghcr.io/my-org/production`. The first matching consumer wins, so add this consumer **before** the hostname-only consumer.
 {{< /step >}}
 
 {{< step >}}
@@ -88,8 +88,8 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: credentials.config.ocm.software
     consumers:
-      # ... other consumers
-      # Hostname + path glob identity
+      # ... the my-org/production consumer from step 2
+      # Hostname + path glob identity, before the hostname-only consumer
       - identities:
           - type: OCIRegistry/v1
             hostname: ghcr.io
@@ -102,7 +102,7 @@ configurations:
 
 **Identity:** `hostname: ghcr.io` + `path: my-org/*`  
 **Matches:** `ghcr.io/my-org/staging`, `ghcr.io/my-org/dev`, etc. — any single segment after `my-org/`  
-**Differs from step 2:** Uses a glob pattern (`*`) instead of an exact path. This pattern also matches `my-org/production` from step 2, and OCM does not define which of the overlapping consumers it selects.
+**Differs from step 2:** Uses a glob pattern (`*`) instead of an exact path. This pattern also matches `my-org/production` from step 2, so add it after the step 2 consumer and before the hostname-only consumer.
 {{< /step >}}
 
 {{< step >}}
@@ -162,6 +162,15 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: credentials.config.ocm.software
     consumers:
+      # Exact path: matches only ghcr.io/my-org/production (first, so it wins over the glob)
+      - identities:
+          - type: OCIRegistry/v1
+            hostname: ghcr.io
+            path: my-org/production
+        credentials:
+          - type: OCICredentials/v1
+            username: prod-user
+            password: ghp_production_token
       # Path glob: matches ghcr.io/my-org/staging, ghcr.io/my-org/dev, etc.
       - identities:
           - type: OCIRegistry/v1
@@ -171,15 +180,6 @@ configurations:
           - type: OCICredentials/v1
             username: org-user
             password: ghp_org_token
-      # Exact path: matches only ghcr.io/my-org/production (takes precedence over glob)
-      - identities:
-          - type: OCIRegistry/v1
-            hostname: ghcr.io
-            path: my-org/production
-        credentials:
-          - type: OCICredentials/v1
-            username: prod-user
-            password: ghp_production_token
       # Hostname only: matches all other paths on ghcr.io
       - identities:
           - type: OCIRegistry/v1
@@ -195,7 +195,7 @@ configurations:
           dockerConfigFile: "~/.docker/config.json"
 ```
 
-**Resolution order** (see [Credential Resolution Tutorial]({{< relref "/docs/concepts/credential-resolution.md" >}}) for details):
+**Resolution order** (the first matching consumer wins; see [Credential Resolution Tutorial]({{< relref "/docs/concepts/credential-resolution.md" >}}) for details):
 
 1. `ghcr.io/my-org/production` → uses `prod-user` (exact path match)
 2. `ghcr.io/my-org/staging` → uses `org-user` (glob `my-org/*` match)

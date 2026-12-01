@@ -68,9 +68,8 @@ func (g *syncedDag) setCredentials(id string, credentials runtime.Typed) {
 	v.Attributes[attributeCredentials] = credentials
 }
 
-// setOrder records the position of the consumer entry that configured the vertex. If the
-// same identity is configured more than once, the highest position is kept, in line with
-// the last-wins handling of credentials for a repeated identity.
+// setOrder records the position of the consumer entry that configured the vertex. The
+// lowest position is kept, because the first matching entry wins.
 func (g *syncedDag) setOrder(id string, order int) {
 	g.dagMu.Lock()
 	defer g.dagMu.Unlock()
@@ -78,7 +77,7 @@ func (g *syncedDag) setOrder(id string, order int) {
 	if !ok {
 		return
 	}
-	if existing, ok := v.Attributes[attributeOrder].(int); ok && existing >= order {
+	if existing, ok := v.Attributes[attributeOrder].(int); ok && existing <= order {
 		return
 	}
 	v.Attributes[attributeOrder] = order
@@ -90,23 +89,13 @@ func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error
 	return g.dag.AddEdge(from, to, attributes...)
 }
 
-// matchAnyNode attempts to locate the graph vertex corresponding to the provided node ID.
-// It first tries an exact identity-string match and returns it immediately when found.
-// If no exact match exists, it falls back to a wildcard search by comparing identities
-// using the Identity.Match method.
+// matchAnyNode returns the vertex whose identity matches the provided identity, using
+// the Identity.Match method. If more than one vertex matches, the first matching consumer
+// entry in the merged credential config wins; see matchRank.beats for the full order.
 // This wildcard search is the reason there can be undiscovered cycles at runtime.
-//
-// When more than one vertex matches in the wildcard fallback, the vertices are kept in an
-// unordered map, so matchAnyNode must select one explicitly to keep resolution stable
-// across runs. The selection is an implementation detail and not a documented contract
-// for overlapping consumer entries; see matchRank.beats for the order.
 func (g *syncedDag) matchAnyNode(identity runtime.Identity) (*dag.Vertex[string], error) {
 	g.dagMu.RLock()
 	defer g.dagMu.RUnlock()
-	node := identity.String()
-	if vertex, ok := g.dag.Vertices[node]; ok {
-		return vertex, nil
-	}
 
 	var best *dag.Vertex[string]
 	var bestRank matchRank
@@ -168,8 +157,8 @@ func (g *syncedDag) rankMatch(v *dag.Vertex[string]) matchRank {
 //     credential-less vertex cannot hide a matching consumer.
 //  2. A vertex from a consumer entry beats a vertex without a config position (for
 //     example a credential plugin identity).
-//  3. The later consumer entry in the merged config wins, which agrees with the
-//     last-wins handling of repeated identities and of config files that load later.
+//  3. The earlier consumer entry in the merged config wins. Merging prepends the
+//     configs that load later, so their entries come first.
 //  4. The lexicographically smaller ID wins, for vertices without a config position and
 //     for identities of the same consumer entry.
 func (r matchRank) beats(b matchRank) bool {
@@ -180,7 +169,7 @@ func (r matchRank) beats(b matchRank) bool {
 		return r.hasOrder
 	}
 	if r.hasOrder && r.order != b.order {
-		return r.order > b.order
+		return r.order < b.order
 	}
 	return r.id < b.id
 }

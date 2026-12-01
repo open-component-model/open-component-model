@@ -82,7 +82,7 @@ For every identity type, the `scheme` and `port` attributes are compared by the 
 - When neither side sets a `scheme`, a well-known port on the request supplies it (`443` implies `https`, `80` implies `http`), so a scheme-less `host:443` request matches an entry with no port just like `https://host` does. This inference is request-side only, so an entry that sets `port: "443"` without a scheme does not match a request that omits the port; use a hostname-only entry to cover the default ports (443/80) on a host.
 - A non-standard port has no implied scheme and must be configured explicitly.
 
-Most identities are derived from a URL that already carries a scheme, so the well-known-port inference mainly affects scheme-less references such as OCM OCI references like `host:443//component`. Avoid giving a hostname-only entry and the same host scoped to `port: "443"` different credentials: a path-bearing `host:443` request can match either, and OCM does not define which of the overlapping entries it selects.
+Most identities are derived from a URL that already carries a scheme, so the well-known-port inference mainly affects scheme-less references such as OCM OCI references like `host:443//component`. A hostname-only entry and the same host scoped to `port: "443"` both match a scheme-less `host:443` request, and the entry that comes first in the config wins.
 
 ---
 
@@ -120,7 +120,7 @@ Matching runs three chained checks — all must pass:
 2. **URL matcher** — compares `scheme`, `hostname`, and `port` as described in [Scheme and Port Matching](#scheme-and-port).
 3. **Equality matcher** — all remaining attributes (like `type`) must be exactly equal.
 
-An exact match on the full identity string always takes precedence. If there is no exact match and more than one entry matches, OCM selects one of them. The selection is stable: the same configuration always resolves the same entry for a request. But OCM does not define which of the overlapping entries it selects, so do not give overlapping entries different credentials.
+**First match wins**: OCM checks the consumer entries in config order and uses the first entry that matches, so put specific entries before general entries. If more than one configuration file defines credentials, the entries of a file that loads later come before the entries of earlier files, so a later file overrides an earlier one. If the same identity occurs in more than one entry, OCM uses the first entry, ignores the later ones, and logs a warning.
 
 For detailed matching examples and edge cases, see [Tutorial: Understand Credential Resolution]({{< relref "docs/concepts/credential-resolution.md" >}}).
 

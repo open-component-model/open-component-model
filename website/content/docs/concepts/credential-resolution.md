@@ -48,11 +48,9 @@ When OCM needs credentials for an operation (e.g., pushing to `ghcr.io/my-org/my
 flowchart TB
     req(["Request to ghcr.io/my-org/repo"])
     req --> lookup["Construct lookup identity<br>type + hostname + path"]
-    lookup --> exact{"Exact string<br>match?"}
-    exact -->|"yes"| creds["Use consumer credentials"]
-    exact -->|"no"| wild{"Wildcard match?<br>path glob, hostname-only"}
-    wild -->|"yes"| creds
-    wild -->|"no"| repos{"Repository<br>match?"}
+    lookup --> match{"First matching consumer<br>in config order?"}
+    match -->|"yes"| creds["Use consumer credentials"]
+    match -->|"no"| repos{"Repository<br>match?"}
     repos -->|"yes"| fallback["Use repository credentials"]
     repos -->|"no"| fail["No credentials"]
 
@@ -64,7 +62,7 @@ Matching runs three chained matchers **in order** — all three must pass:
 2. **URL matcher** — compares `scheme`, `hostname`, and `port`. Applies default ports: `https` → `443`, `http` → `80`. Schemes match unless both sides set a different one, so an omitted scheme on either side still matches. When neither side sets a scheme, a well-known port **on the request** supplies the one used for port defaulting (`443` → `https`, `80` → `http`), so a scheme-less `host:443` request matches an entry that omits the port, just like `https://host` does. This inference is request-side only, so an entry with `port: "443"` and no scheme does not match a request that omits the port. An inferred scheme is only used for defaulting, never to override an explicit scheme, so `ssh://host:443` still matches an entry with only `port: "443"`.
 3. **Equality matcher** — all remaining attributes (like `type`) must be exactly equal.
 
-If any matcher fails, the entry is skipped. OCM first tries an exact match on the full identity string and uses it when present. If there is no exact match and more than one entry matches, OCM selects one of them. The selection is stable: the same configuration always resolves the same entry for a request. But OCM does not define which of the overlapping entries it selects, so do not give overlapping entries different credentials. For example, a hostname-only entry and the same host scoped to `port: "443"` both match a sub-path reference such as `host:443/org//...`, while a bare `host:443` request resolves to the port entry by exact match.
+If any matcher fails, the entry is skipped. **First match wins**: OCM checks the consumer entries in config order and uses the first entry that matches, so put specific entries before general entries. If more than one configuration file defines credentials, the entries of a file that loads later come before the entries of earlier files, so a later file overrides an earlier one. If the same identity occurs in more than one entry, OCM uses the first entry, ignores the later ones, and logs a warning. For example, a hostname-only entry and the same host scoped to `port: "443"` both match a scheme-less `host:443` request, and the entry that comes first wins.
 
 Quick reference:
 
@@ -159,11 +157,13 @@ configurations:
 | `ghcr.io/my-org/team/repo` | ❌ | ❌ | ✅ | `*` matches **one** segment — `team/repo` has two. Only C matches |
 | `ghcr.io/other-org/repo` | ❌ | ❌ | ✅ | `other-org` ≠ `my-org`; only the hostname catch-all matches |
 
+Because the first match wins, `ghcr.io/my-org/production` uses `prod-user` (A), `ghcr.io/my-org/staging` uses `org-user` (B), and the other requests use `catchall-user` (C). If C came first, it would match every request.
+
 {{< callout context="note" >}}
 `*` matches exactly one path segment. It does **not** match across `/` separators. To match two levels like `my-org/team/repo`, use `my-org/*/*`, or `my-org/**` for any depth.
 {{< /callout >}}
 
-**Takeaway:** OCM first tries an exact string match on the full identity. If that fails, it checks all configured entries for a wildcard match. If more than one entry matches, the selection is stable but not defined.
+**Takeaway:** OCM uses the first entry in config order that matches the request. Order the entries from specific to general.
 
 ### Example B2: Two-Level Wildcard Matching (`*/*`)
 
@@ -174,6 +174,16 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: credentials.config.ocm.software
     consumers:
+      # Consumer B: single-level wildcard, listed first so it wins for my-org
+      - identities:
+          - type: OCIRegistry/v1
+            hostname: ghcr.io
+            path: "my-org/*"
+        credentials:
+          - type: Credentials/v1
+            properties:
+              username: my-org-user
+              password: ghp_my_org_token
       # Consumer A: two-level wildcard for any org/repo
       - identities:
           - type: OCIRegistry/v1
@@ -184,21 +194,11 @@ configurations:
             properties:
               username: org-user
               password: ghp_org_token
-      # Consumer B: single-level wildcard (overlaps with A for my-org/*)
-      - identities:
-          - type: OCIRegistry/v1
-            hostname: ghcr.io
-            path: "my-org/*"
-        credentials:
-          - type: Credentials/v1
-            properties:
-              username: my-org-user
-              password: ghp_my_org_token
 ```
 
 | Request | Consumer A (`*/*`) | Consumer B (`my-org/*`) | Result | Why |
 | --- | --- | --- | --- | --- |
-| `ghcr.io/my-org/repo` | ✅ | ✅ | ⚠️ Not defined | A and B both match. OCM selects one of them in a stable way, but does not define which one |
+| `ghcr.io/my-org/repo` | ✅ | ✅ | ✅ `my-org-user` | A and B both match; B comes first in the config |
 | `ghcr.io/other-org/project` | ✅ | ❌ | ✅ `org-user` | Only A matches (two-level wildcard) |
 | `ghcr.io/my-org/team/subteam/repo` | ❌ | ❌ | ❌ No credentials | Path has 4 segments, `*/*` only matches 2 |
 | `ghcr.io/singlelevel` | ❌ | ❌ | ❌ No credentials | Path has 1 segment, `*/*` requires exactly 2 |
@@ -207,7 +207,7 @@ configurations:
 `*/*` matches **exactly** two path segments. For three levels, use `*/*/*`, and so on. Each `*` matches one segment between `/` separators. To match any depth, use `**`.
 {{< /callout >}}
 
-**Takeaway:** Use `*/*` when you want to match any two-segment path structure (like organization/repository). Do not combine it with an overlapping entry such as `my-org/*` that has different credentials, because OCM does not define which of the two entries it selects.
+**Takeaway:** Use `*/*` when you want to match any two-segment path structure (like organization/repository). Put more specific entries such as `my-org/*` before it, because the first matching entry wins.
 
 ### Example C: URL Normalization — Scheme and Port Defaults
 

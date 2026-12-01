@@ -7,22 +7,29 @@ import (
 	"maps"
 
 	v1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
+	"ocm.software/open-component-model/bindings/go/dag"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 // resolveFromGraph resolves credentials for a given identity by traversing the graph.
 // Returns a runtime.Typed credential stored on the matching node.
 func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity) (runtime.Typed, error) {
+	vertex, err := g.matchAnyNode(identity)
+	if err != nil {
+		return nil, err
+	}
+	return g.resolveVertex(ctx, vertex, identity)
+}
+
+// resolveVertex resolves credentials for identity from the given vertex. Plugin edges
+// are followed by vertex ID: the edge already names its target, and matching the child
+// identity again could select a different, earlier consumer entry.
+func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], identity runtime.Identity) (runtime.Typed, error) {
 	// Check for cancellation to exit early
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	default:
-	}
-
-	vertex, err := g.matchAnyNode(identity)
-	if err != nil {
-		return nil, err
 	}
 
 	// Leaf node: return the credentials directly.
@@ -39,11 +46,15 @@ func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity)
 		if edgeAttributes["kind"] == "cyclic-only" {
 			continue
 		}
-		childID, ok := g.getIdentity(edgeID)
+		childVertex, ok := g.getVertex(edgeID)
 		if !ok {
 			return nil, fmt.Errorf("no credentials for node %q available: child node %q not found", vertex.ID, edgeID)
 		}
-		childCredentials, err := g.resolveFromGraph(ctx, childID)
+		childID, ok := g.getIdentity(edgeID)
+		if !ok {
+			return nil, fmt.Errorf("no credentials for node %q available: child node %q has no identity", vertex.ID, edgeID)
+		}
+		childCredentials, err := g.resolveVertex(ctx, childVertex, childID)
 		if err != nil {
 			return nil, err
 		}

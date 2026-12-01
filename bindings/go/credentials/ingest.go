@@ -3,6 +3,7 @@ package credentials
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 
 	cfgRuntime "ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
@@ -21,12 +22,14 @@ import (
 // - Direct credentials are stored on their respective identity nodes inside the vertex
 // - Repository configurations are stored in the Graph for later use
 func ingest(ctx context.Context, g *Graph, config *cfgRuntime.Config, repoTypeScheme *runtime.Scheme) error {
-	consumers, err := processDirectCredentials(ctx, g, config)
+	consumers := orderConsumers(ctx, g, config)
+
+	remaining, err := processDirectCredentials(ctx, g, consumers)
 	if err != nil {
 		return fmt.Errorf("failed to process direct credentials: %w", err)
 	}
 
-	if err := processPluginBasedEdges(ctx, g, consumers); err != nil {
+	if err := processPluginBasedEdges(ctx, g, remaining); err != nil {
 		return fmt.Errorf("failed to process edges based on plugins: %w", err)
 	}
 
@@ -37,11 +40,39 @@ func ingest(ctx context.Context, g *Graph, config *cfgRuntime.Config, repoTypeSc
 	return nil
 }
 
-// indexedConsumer is a consumer that still needs plugin-based processing, together with
-// its position in the merged config. The position orders overlapping matches.
-type indexedConsumer struct {
-	index int
+// orderedConsumer is a consumer entry with its position in the merged config and the
+// canonical identities that this entry is the first to configure.
+type orderedConsumer struct {
+	index      int
+	identities []runtime.Identity
 	cfgRuntime.Consumer
+}
+
+// orderConsumers canonicalizes the identities of all consumer entries and keeps each
+// identity only on the first entry that configures it. Credential lookup uses the first
+// matching entry, so a later entry for the same identity can never be selected. It is
+// dropped with a warning instead of being merged.
+func orderConsumers(ctx context.Context, g *Graph, config *cfgRuntime.Config) []orderedConsumer {
+	first := make(map[string]int)
+	consumers := make([]orderedConsumer, 0, len(config.Consumers))
+	for index, consumer := range config.Consumers {
+		ordered := orderedConsumer{index: index, Consumer: consumer}
+		for _, identity := range consumer.Identities {
+			identity = pathPrefixToPath(ctx, g.canonicalizeConsumerIdentity(identity))
+			node := identity.String()
+			if firstIndex, seen := first[node]; seen {
+				if firstIndex != index {
+					slog.WarnContext(ctx, "credential consumer identity is configured more than once; the first entry wins and the later entry is ignored",
+						slog.String("identity", node), slog.Int("first", firstIndex), slog.Int("ignored", index))
+				}
+				continue
+			}
+			first[node] = index
+			ordered.identities = append(ordered.identities, identity)
+		}
+		consumers = append(consumers, ordered)
+	}
+	return consumers
 }
 
 // processDirectCredentials handles the first phase of credential processing:
@@ -49,71 +80,40 @@ type indexedConsumer struct {
 // 2. Separates them from credentials requiring plugin-based resolution
 // 3. Stores resolved credentials as runtime.Typed on their identity nodes
 // 4. Returns remaining consumers with plugin-based credentials
-func processDirectCredentials(ctx context.Context, g *Graph, config *cfgRuntime.Config) ([]indexedConsumer, error) {
-	typedPerIdentity := make(map[string]runtime.Typed)
-	directPerIdentity := make(map[string]*v1.DirectCredentials)
-	consumers := make([]indexedConsumer, 0, len(config.Consumers))
+func processDirectCredentials(ctx context.Context, g *Graph, consumers []orderedConsumer) ([]orderedConsumer, error) {
+	remaining := make([]orderedConsumer, 0, len(consumers))
 
-	for index, consumer := range config.Consumers {
-		resolved, remaining, err := extractResolvable(ctx, g, consumer.Credentials)
+	for _, consumer := range consumers {
+		resolved, unresolved, err := extractResolvable(ctx, g, consumer.Credentials)
 		if err != nil {
 			return nil, fmt.Errorf("extracting credentials for consumer identities %v failed: %w", consumer.Identities, err)
 		}
-		consumer.Credentials = remaining
+		consumer.Credentials = unresolved
 
 		if resolved != nil {
-			for _, identity := range consumer.Identities {
-				identity = pathPrefixToPath(ctx, g.canonicalizeConsumerIdentity(identity))
+			for _, identity := range consumer.identities {
 				node := identity.String()
-
-				if resolvedDC, ok := resolved.(*v1.DirectCredentials); ok {
-					// Accumulate DirectCredentials separately; they serve as fallback only.
-					if existing, ok := directPerIdentity[node]; ok {
-						maps.Copy(existing.Properties, resolvedDC.Properties)
-					} else {
-						clone := *resolvedDC
-						clone.Properties = make(map[string]string, len(resolvedDC.Properties))
-						maps.Copy(clone.Properties, resolvedDC.Properties)
-						directPerIdentity[node] = &clone
-					}
-				} else {
-					// Concrete typed credential — last typed credential wins.
-					typedPerIdentity[node] = resolved
-				}
-
 				if err := g.addIdentity(identity); err != nil {
 					return nil, err
 				}
-				g.setOrder(node, index)
+				g.setOrder(node, consumer.index)
+				g.setCredentials(node, resolved)
 			}
 		}
 
 		if len(consumer.Credentials) > 0 {
-			consumers = append(consumers, indexedConsumer{index: index, Consumer: consumer})
+			remaining = append(remaining, consumer)
 		}
 	}
 
-	// Typed credentials take priority; use DirectCredentials only for identities
-	// that have no concrete typed credential.
-	for node, dc := range directPerIdentity {
-		if _, hasTyped := typedPerIdentity[node]; !hasTyped {
-			typedPerIdentity[node] = dc
-		}
-	}
-
-	for node, typed := range typedPerIdentity {
-		g.setCredentials(node, typed)
-	}
-
-	return consumers, nil
+	return remaining, nil
 }
 
 // processPluginBasedEdges handles the second phase of credential processing:
 // For each consumer identity that has plugin-based credentials, call processConsumerCredential
-func processPluginBasedEdges(ctx context.Context, g *Graph, consumers []indexedConsumer) error {
+func processPluginBasedEdges(ctx context.Context, g *Graph, consumers []orderedConsumer) error {
 	for _, consumer := range consumers {
-		for _, identity := range consumer.Identities {
-			identity = pathPrefixToPath(ctx, g.canonicalizeConsumerIdentity(identity))
+		for _, identity := range consumer.identities {
 			node := identity.String()
 			if err := g.addIdentity(identity); err != nil {
 				return err
