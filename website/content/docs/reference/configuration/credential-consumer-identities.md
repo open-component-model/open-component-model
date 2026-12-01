@@ -82,7 +82,7 @@ For every identity type, the `scheme` and `port` attributes are compared by the 
 - When neither side sets a `scheme`, a well-known port on the request supplies it (`443` implies `https`, `80` implies `http`), so a scheme-less `host:443` request matches an entry with no port just like `https://host` does. This inference is request-side only, so an entry that sets `port: "443"` without a scheme does not match a request that omits the port; use a hostname-only entry to cover the default ports (443/80) on a host.
 - A non-standard port has no implied scheme and must be configured explicitly.
 
-Most identities are derived from a URL that already carries a scheme, so the well-known-port inference mainly affects scheme-less references such as OCM OCI references like `host:443//component`. Avoid giving a hostname-only entry and the same host scoped to `port: "443"` different credentials: a path-bearing `host:443` request can match either, and resolution between overlapping entries is not ordered.
+Most identities are derived from a URL that already carries a scheme, so the well-known-port inference mainly affects scheme-less references such as OCM OCI references like `host:443//component`. Avoid giving a hostname-only entry and the same host scoped to `port: "443"` different credentials: a path-bearing `host:443` request can match either, and OCM does not define which of the overlapping entries it selects.
 
 ---
 
@@ -120,7 +120,7 @@ Matching runs three chained checks — all must pass:
 2. **URL matcher** — compares `scheme`, `hostname`, and `port` as described in [Scheme and Port Matching](#scheme-and-port).
 3. **Equality matcher** — all remaining attributes (like `type`) must be exactly equal.
 
-When more than one entry matches a request, OCM selects the most specific one deterministically. An exact match on the full identity string always takes precedence. Otherwise OCM ranks the matches: first by more scope attributes (for example an explicit `port` or `path`; an empty `path` does not count), then, for an equal attribute count, by fewer path-glob wildcards, and finally by the lexicographically smaller identity string as a stable tie-break. The same request always resolves the same entry.
+An exact match on the full identity string always takes precedence. If there is no exact match and more than one entry matches, OCM selects one of them. The selection is stable: the same configuration always resolves the same entry for a request. But OCM does not define which of the overlapping entries it selects, so do not give overlapping entries different credentials.
 
 For detailed matching examples and edge cases, see [Tutorial: Understand Credential Resolution]({{< relref "docs/concepts/credential-resolution.md" >}}).
 

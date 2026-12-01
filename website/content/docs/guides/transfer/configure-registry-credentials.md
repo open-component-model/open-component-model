@@ -75,7 +75,7 @@ configurations:
 
 **Identity:** `hostname: ghcr.io` + `path: my-org/production`  
 **Matches:** Only `ghcr.io/my-org/production` (exact match)  
-**Differs from step 1:** The first consumer now matches only one specific path. The second consumer (hostname-only) catches everything else on `ghcr.io`.
+**Differs from step 1:** This consumer matches only one specific path. The hostname-only consumer from step 1 also matches `ghcr.io/my-org/production`. OCM selects one of the two in a stable way, but does not define which one, so do not give overlapping consumers different credentials.
 {{< /step >}}
 
 {{< step >}}
@@ -102,7 +102,7 @@ configurations:
 
 **Identity:** `hostname: ghcr.io` + `path: my-org/*`  
 **Matches:** `ghcr.io/my-org/staging`, `ghcr.io/my-org/dev`, etc. — any single segment after `my-org/`  
-**Differs from step 2:** Uses a glob pattern (`*`) instead of an exact path. More specific identities (like `path: my-org/production`) are checked first.
+**Differs from step 2:** Uses a glob pattern (`*`) instead of an exact path. This pattern also matches `my-org/production` from step 2, and OCM does not define which of the overlapping consumers it selects.
 {{< /step >}}
 
 {{< step >}}
