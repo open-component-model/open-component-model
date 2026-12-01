@@ -112,8 +112,8 @@ func TestDownloadResourceVerifiesWhileStreaming(t *testing.T) {
 }
 
 // OCM v1 records the digest of a files-only archive for the legacy spellings, which v2
-// cannot reproduce, so a mismatch fails the download itself, before the blob is read, and
-// names the legacy type. Git/v1 keeps its plain error.
+// cannot reproduce, so a mismatch on read names the legacy type. The archive is fetched
+// only by the read, never up front. Git/v1 keeps its plain error.
 func TestLegacyAccessDigestMismatchNamesType(t *testing.T) {
 	fixture := newRepository(t)
 	dir := t.TempDir()
@@ -130,6 +130,9 @@ func TestLegacyAccessDigestMismatchNamesType(t *testing.T) {
 			res := &descriptor.Resource{Access: &v1.Git{Type: typ, Repository: fixture.URL, Commit: fixture.First.String()}, Digest: wrong}
 
 			_, err := repo.DownloadResource(t.Context(), res, nil)
+			r.NoError(err)
+
+			_, err = readResource(t.Context(), repo, res)
 			r.ErrorContains(err, "digest mismatch")
 			r.ErrorContains(err, "legacy git access type")
 			r.ErrorContains(err, typ.String())
@@ -152,7 +155,7 @@ func TestLegacyAccessDigestMismatchNamesType(t *testing.T) {
 
 		pinned.Access = &v1.Git{Type: runtime.NewUnversionedType("git"), Repository: fixture.URL, Commit: fixture.Second.String()}
 		for _, read := range []func() error{
-			func() error { _, err := repo.DownloadResource(t.Context(), pinned, nil); return err },
+			func() error { _, err := readResource(t.Context(), repo, pinned); return err },
 			func() error { _, err := repo.ProcessResourceDigest(t.Context(), pinned, nil); return err },
 		} {
 			err := read()
