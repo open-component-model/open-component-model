@@ -263,7 +263,7 @@ For the full version constraint syntax, see
 
 ## Key Differences
 
-|                      | Fallback (`ocm.config.ocm.software`)                              | Glob-based (`resolvers.config.ocm.software/v1`)                                  |
+|                      | Fallback (`ocm.config.ocm.software`)                              | Glob-based (`resolvers.config.ocm.software/v1`)                                        |
 |----------------------|-------------------------------------------------------------------|----------------------------------------------------------------------------------------|
 | **Matching**         | String prefix on component name                                   | Glob pattern (`*`, `?`, `[...]`) on component name, optional semver version constraint |
 | **Resolution order** | Priority-based (highest first), then fallback through all matches | First match wins (list order)                                                          |
