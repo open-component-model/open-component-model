@@ -1,4 +1,4 @@
-package catalog
+package docker
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
+	slogcontext "github.com/veqryn/slog-context"
 )
 
 // ErrCatalogUnsupported reports that a registry does not implement the
@@ -19,22 +20,27 @@ import (
 var ErrCatalogUnsupported = errors.New("registry does not support the distribution catalog endpoint")
 
 // defaultRepositoryListPageSize is the catalog page size the distribution
-// cataloger requests. A registry may return fewer entries per page.
+// catalog requests. A registry may return fewer entries per page.
 const defaultRepositoryListPageSize = 100
 
-// DistributionCataloger lists repository names through the standard
+// DistributionCatalog lists repository names through the standard
 // Distribution catalog endpoint (GET /v2/_catalog) with n and last pagination
-// and Link header following. It is the only cataloger this package provides.
-type DistributionCataloger struct {
+// and Link header following. It is the only catalog this package provides.
+//
+// Catalog API: https://distribution.github.io/distribution/spec/api/#catalog
+type DistributionCatalog struct {
 	registry *remote.Registry
-	logger   *slog.Logger
+	// logger is the configured logger. When it is nil, the logger from the
+	// context is used.
+	logger *slog.Logger
+	host   string
 }
 
-var _ RepositoryCataloger = (*DistributionCataloger)(nil)
+var _ RepositoryCatalog = (*DistributionCatalog)(nil)
 
-// NewDistributionCataloger builds a DistributionCataloger from the given
+// NewDistributionCatalog builds a DistributionCatalog from the given
 // options.
-func NewDistributionCataloger(opts CatalogerOptions) (RepositoryCataloger, error) {
+func NewDistributionCatalog(opts CatalogOptions) (RepositoryCatalog, error) {
 	reg, err := remote.NewRegistry(opts.Host)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create registry client for host %q: %w", opts.Host, err)
@@ -54,14 +60,14 @@ func NewDistributionCataloger(opts CatalogerOptions) (RepositoryCataloger, error
 	}
 
 	logger := opts.Logger
-	if logger == nil {
-		logger = slog.Default()
+	if logger != nil {
+		logger = logger.With(slog.String("host", opts.Host))
 	}
-	logger = logger.With(slog.String("realm", "distribution-cataloger"), slog.String("host", opts.Host))
 
-	return &DistributionCataloger{
+	return &DistributionCatalog{
 		registry: reg,
 		logger:   logger,
+		host:     opts.Host,
 	}, nil
 }
 
@@ -71,8 +77,8 @@ func NewDistributionCataloger(opts CatalogerOptions) (RepositoryCataloger, error
 // UNSUPPORTED) to ErrCatalogUnsupported. Errors returned by fn are passed
 // through unchanged, so a callback failure is never reported as a catalog
 // problem.
-func (c *DistributionCataloger) Repositories(ctx context.Context, last string, fn func(repos []string) error) error {
-	c.logger.DebugContext(ctx, "listing repositories via distribution catalog", "last", last)
+func (c *DistributionCatalog) Repositories(ctx context.Context, last string, fn func(repos []string) error) error {
+	c.loggerFor(ctx).DebugContext(ctx, "listing repositories via distribution catalog", "last", last)
 
 	var callbackErr error
 	err := c.registry.Repositories(ctx, last, func(repos []string) error {
@@ -137,4 +143,12 @@ func isCatalogUnsupported(err error) bool {
 	}
 
 	return false
+}
+
+// loggerFor returns the configured logger, or the logger from the context.
+func (c *DistributionCatalog) loggerFor(ctx context.Context) *slog.Logger {
+	if c.logger != nil {
+		return c.logger
+	}
+	return slogcontext.FromCtx(ctx).With(slog.String("host", c.host))
 }

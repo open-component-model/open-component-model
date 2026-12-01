@@ -1,11 +1,12 @@
-package catalog
+package docker
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
+
+	slogcontext "github.com/veqryn/slog-context"
 
 	ocipath "ocm.software/open-component-model/bindings/go/oci/spec/repository/path"
 	repo "ocm.software/open-component-model/bindings/go/repository"
@@ -25,13 +26,13 @@ var ErrCatalogScanLimit = errors.New("catalog scan limit reached")
 const defaultScanPageLimit = 20
 
 // ComponentLister implements repository.ComponentLister for remote OCI
-// registries. It gets raw repository names from a RepositoryCataloger and maps
+// registries. It gets raw repository names from a RepositoryCatalog and maps
 // them to OCM component names. The mapping keeps repositories that contain the
 // component-descriptors/ segment, strips the optional subPath prefix and the
 // component-descriptors/ prefix, and returns the remainder as the component
 // name.
 type ComponentLister struct {
-	cataloger     RepositoryCataloger
+	catalog       RepositoryCatalog
 	subPath       string
 	scanPageLimit int
 }
@@ -52,11 +53,11 @@ func WithScanPageLimit(pages int) ComponentListerOption {
 	}
 }
 
-// NewComponentLister creates a ComponentLister for the given cataloger and
+// NewComponentLister creates a ComponentLister for the given catalog and
 // subPath. subPath is the OCM repository prefix and may be empty.
-func NewComponentLister(c RepositoryCataloger, subPath string, opts ...ComponentListerOption) *ComponentLister {
+func NewComponentLister(c RepositoryCatalog, subPath string, opts ...ComponentListerOption) *ComponentLister {
 	l := &ComponentLister{
-		cataloger:     c,
+		catalog:       c,
 		subPath:       subPath,
 		scanPageLimit: defaultScanPageLimit,
 	}
@@ -123,7 +124,7 @@ func (l *ComponentLister) ListComponents(ctx context.Context, last string, fn fu
 	pages := 0
 	scanLimitHit := false
 
-	err := l.cataloger.Repositories(ctx, cursor, func(repos []string) error {
+	err := l.catalog.Repositories(ctx, cursor, func(repos []string) error {
 		pages++
 
 		names := make([]string, 0, len(repos))
@@ -134,7 +135,7 @@ func (l *ComponentLister) ListComponents(ctx context.Context, last string, fn fu
 				// scan everything so no match is dropped.
 				if state == afterBlock {
 					if earlyStop {
-						getLogger().DebugContext(ctx, "catalog block is not contiguous; disabling early stop and scanning the full catalog")
+						slogcontext.FromCtx(ctx).DebugContext(ctx, "catalog block is not contiguous; disabling early stop and scanning the full catalog")
 						earlyStop = false
 					}
 				} else {
@@ -175,10 +176,6 @@ func (l *ComponentLister) ListComponents(ctx context.Context, last string, fn fu
 		return err
 	}
 	return nil
-}
-
-func getLogger() *slog.Logger {
-	return slog.Default().With(slog.String("realm", "oci-catalog-lister"))
 }
 
 // componentDescriptorPrefix returns the repository prefix that OCM component

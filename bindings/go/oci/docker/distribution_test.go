@@ -1,4 +1,4 @@
-package catalog
+package docker
 
 import (
 	"encoding/json/v2"
@@ -56,7 +56,7 @@ func writeCatalogPage(w http.ResponseWriter, repos []string) {
 	_, _ = w.Write(body)
 }
 
-func TestDistributionCataloger_ListComponentsAcrossPages(t *testing.T) {
+func TestDistributionCatalog_ListComponentsAcrossPages(t *testing.T) {
 	// The server sorts these. With a small page size the matching block spans
 	// several pages, so the test drives cursor pagination and the early stop
 	// once the scan passes the block.
@@ -71,13 +71,13 @@ func TestDistributionCataloger_ListComponentsAcrossPages(t *testing.T) {
 	srv := sortedCatalogServer(t, repos, 2)
 	defer srv.Close()
 
-	cataloger, err := NewDistributionCataloger(CatalogerOptions{
+	catalog, err := NewDistributionCatalog(CatalogOptions{
 		Host:      strings.TrimPrefix(srv.URL, "http://"),
 		PlainHTTP: true,
 	})
 	require.NoError(t, err)
 
-	lister := NewComponentLister(cataloger, "")
+	lister := NewComponentLister(catalog, "")
 
 	var result []string
 	err = lister.ListComponents(t.Context(), "", func(names []string) error {
@@ -88,7 +88,7 @@ func TestDistributionCataloger_ListComponentsAcrossPages(t *testing.T) {
 	assert.Equal(t, []string{"componentA", "componentB", "componentC", "componentD"}, result)
 }
 
-func TestDistributionCataloger_SubPathStripping(t *testing.T) {
+func TestDistributionCatalog_SubPathStripping(t *testing.T) {
 	repos := []string{
 		"component-descriptors/componentB",
 		"my/sub/component-descriptors/componentA",
@@ -98,13 +98,13 @@ func TestDistributionCataloger_SubPathStripping(t *testing.T) {
 	srv := sortedCatalogServer(t, repos, 2)
 	defer srv.Close()
 
-	cataloger, err := NewDistributionCataloger(CatalogerOptions{
+	catalog, err := NewDistributionCatalog(CatalogOptions{
 		Host:      strings.TrimPrefix(srv.URL, "http://"),
 		PlainHTTP: true,
 	})
 	require.NoError(t, err)
 
-	lister := NewComponentLister(cataloger, "my/sub")
+	lister := NewComponentLister(catalog, "my/sub")
 
 	var result []string
 	err = lister.ListComponents(t.Context(), "", func(names []string) error {
@@ -115,28 +115,28 @@ func TestDistributionCataloger_SubPathStripping(t *testing.T) {
 	assert.Equal(t, []string{"componentA", "componentC"}, result)
 }
 
-func TestDistributionCataloger_NotFoundMapsToUnsupported(t *testing.T) {
+func TestDistributionCatalog_NotFoundMapsToUnsupported(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 	}))
 	defer srv.Close()
 
-	cataloger, err := NewDistributionCataloger(CatalogerOptions{
+	catalog, err := NewDistributionCatalog(CatalogOptions{
 		Host:      strings.TrimPrefix(srv.URL, "http://"),
 		PlainHTTP: true,
 	})
 	require.NoError(t, err)
 
-	err = cataloger.Repositories(t.Context(), "", func(repos []string) error { return nil })
+	err = catalog.Repositories(t.Context(), "", func(repos []string) error { return nil })
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrCatalogUnsupported, "expected ErrCatalogUnsupported, got: %v", err)
 }
 
-func TestDistributionCataloger_CallbackErrorIsNotCatalogUnsupported(t *testing.T) {
+func TestDistributionCatalog_CallbackErrorIsNotCatalogUnsupported(t *testing.T) {
 	srv := sortedCatalogServer(t, []string{"component-descriptors/componentA"}, 100)
 	defer srv.Close()
 
-	cataloger, err := NewDistributionCataloger(CatalogerOptions{
+	catalog, err := NewDistributionCatalog(CatalogOptions{
 		Host:      strings.TrimPrefix(srv.URL, "http://"),
 		PlainHTTP: true,
 	})
@@ -145,7 +145,7 @@ func TestDistributionCataloger_CallbackErrorIsNotCatalogUnsupported(t *testing.T
 	// A callback that fails with a not-found error must surface as the
 	// callback's own error, not as ErrCatalogUnsupported.
 	sentinel := errors.New("callback failed")
-	err = cataloger.Repositories(t.Context(), "", func(repos []string) error {
+	err = catalog.Repositories(t.Context(), "", func(repos []string) error {
 		return errors.Join(sentinel, &errcode.ErrorResponse{StatusCode: http.StatusNotFound})
 	})
 	require.Error(t, err)
@@ -153,12 +153,12 @@ func TestDistributionCataloger_CallbackErrorIsNotCatalogUnsupported(t *testing.T
 	assert.NotErrorIs(t, err, ErrCatalogUnsupported)
 }
 
-func TestDistributionCataloger_UsesHTTPClientWhenNoAuthClient(t *testing.T) {
+func TestDistributionCatalog_UsesHTTPClientWhenNoAuthClient(t *testing.T) {
 	var count int
 	srv := sortedCatalogServer(t, []string{"component-descriptors/componentA"}, 100)
 	defer srv.Close()
 
-	// A custom client with a counting transport proves the cataloger uses the
+	// A custom client with a counting transport proves the catalog uses the
 	// provided HTTP client rather than the ORAS default when no auth client is
 	// given.
 	httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -166,14 +166,14 @@ func TestDistributionCataloger_UsesHTTPClientWhenNoAuthClient(t *testing.T) {
 		return http.DefaultTransport.RoundTrip(req)
 	})}
 
-	cataloger, err := NewDistributionCataloger(CatalogerOptions{
+	catalog, err := NewDistributionCatalog(CatalogOptions{
 		Host:       strings.TrimPrefix(srv.URL, "http://"),
 		PlainHTTP:  true,
 		HTTPClient: httpClient,
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, cataloger.Repositories(t.Context(), "", func(repos []string) error { return nil }))
+	require.NoError(t, catalog.Repositories(t.Context(), "", func(repos []string) error { return nil }))
 	assert.Positive(t, count, "the provided HTTP client must be used")
 }
 
@@ -182,23 +182,23 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func TestDistributionCataloger_DoesNotMutateCallerAuthClient(t *testing.T) {
+func TestDistributionCatalog_DoesNotMutateCallerAuthClient(t *testing.T) {
 	srv := sortedCatalogServer(t, []string{"component-descriptors/componentA"}, 100)
 	defer srv.Close()
 
-	// The caller owns this auth client and leaves Client nil. The cataloger must
+	// The caller owns this auth client and leaves Client nil. The catalog must
 	// use it as is and must not modify the caller's instance.
 	authClient := &auth.Client{}
 	httpClient := &http.Client{}
 
-	cataloger, err := NewDistributionCataloger(CatalogerOptions{
+	catalog, err := NewDistributionCatalog(CatalogOptions{
 		Host:       strings.TrimPrefix(srv.URL, "http://"),
 		PlainHTTP:  true,
 		AuthClient: authClient,
 		HTTPClient: httpClient,
 	})
 	require.NoError(t, err)
-	require.NotNil(t, cataloger)
+	require.NotNil(t, catalog)
 
 	assert.Nil(t, authClient.Client, "the caller's auth client must not be modified")
 }

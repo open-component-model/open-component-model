@@ -11,9 +11,9 @@ import (
 	"ocm.software/open-component-model/bindings/go/ctf"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/oci/catalog"
 	ocicreds "ocm.software/open-component-model/bindings/go/oci/credentials"
 	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
+	"ocm.software/open-component-model/bindings/go/oci/docker"
 	credsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	identityv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
 	ocirepository "ocm.software/open-component-model/bindings/go/oci/spec/repository"
@@ -34,7 +34,7 @@ type OCIComponentListerPlugin struct {
 	httpConfig *httpv1alpha1.Config
 	// httpClient is the shared HTTP client used for remote registry requests.
 	httpClient *http.Client
-	// logger is passed to the remote cataloger. It may be nil.
+	// logger is passed to the remote catalog. It may be nil.
 	logger *slog.Logger
 }
 
@@ -141,7 +141,7 @@ func (l *OCIComponentListerPlugin) remoteComponentLister(ctx context.Context, sp
 		return nil, fmt.Errorf("%w and drop the prefix (see %s)", err, httpPrefixMigrationGuide)
 	}
 
-	cataloger, err := catalog.NewDistributionCataloger(catalog.CatalogerOptions{
+	repoCatalog, err := docker.NewDistributionCatalog(docker.CatalogOptions{
 		Host:       host,
 		HTTPClient: l.httpClient,
 		AuthClient: ocicreds.AuthClient(l.httpClient, identity, ociCredentials, userAgent),
@@ -149,10 +149,10 @@ func (l *OCIComponentListerPlugin) remoteComponentLister(ctx context.Context, sp
 		Logger:     l.logger,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("error creating cataloger for host %q: %w", host, err)
+		return nil, fmt.Errorf("error creating catalog for host %q: %w", host, err)
 	}
 
-	return catalog.NewComponentLister(cataloger, subPath), nil
+	return docker.NewComponentLister(repoCatalog, subPath), nil
 }
 
 // GetComponentListerCredentialConsumerIdentity retrieves the consumer identity

@@ -29,7 +29,6 @@ import (
 	syncdag "ocm.software/open-component-model/bindings/go/dag/sync"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
-	"ocm.software/open-component-model/bindings/go/oci/catalog"
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
@@ -49,9 +48,6 @@ const (
 	FlagRecursive        = "recursive"
 	FlagDetail           = "detail"
 )
-
-// errNoComponentsFound reports that a repository reference held no components.
-var errNoComponentsFound = errors.New("no components found")
 
 func New() *cobra.Command {
 	cmd := &cobra.Command{
@@ -252,16 +248,7 @@ func GetComponentVersion(cmd *cobra.Command, args []string) error {
 		}
 		slog.DebugContext(cmd.Context(), "parsed repository reference", "reference", reference, "parsed", repository)
 
-		if err := processRepositoryReference(cmd, pluginManager, credentialGraph, config, params, repository, reference); err != nil {
-			// A repository reference that finds nothing, or gives up scanning, very
-			// likely meant a component reference missing its "//".
-			if hint := componentlister.ComponentHint(reference); hint != "" &&
-				(errors.Is(err, errNoComponentsFound) || errors.Is(err, catalog.ErrCatalogScanLimit)) {
-				return fmt.Errorf("%w; did you mean %q?", err, hint)
-			}
-			return err
-		}
-		return nil
+		return processRepositoryReference(cmd, pluginManager, credentialGraph, config, params, repository, reference)
 	}
 	slog.DebugContext(cmd.Context(), "parsed component reference", "reference", reference, "parsed", ref)
 
@@ -661,10 +648,6 @@ func processRepositoryReference(cmd *cobra.Command,
 		return err
 	}
 	slog.DebugContext(ctx, "listed components from repository", "repository", repository, "components", componentNames, "detail", level)
-
-	if len(componentNames) == 0 {
-		return fmt.Errorf("%w in repository %q", errNoComponentsFound, reference)
-	}
 
 	// The names level is a single catalog request; print the names and stop.
 	if level == detailNames {

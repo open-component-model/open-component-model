@@ -18,8 +18,8 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/registry"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
-	"ocm.software/open-component-model/bindings/go/oci/catalog"
 	ocicreds "ocm.software/open-component-model/bindings/go/oci/credentials"
+	"ocm.software/open-component-model/bindings/go/oci/docker"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	identityv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
@@ -100,7 +100,7 @@ func Test_Integration_OCIRepository_Lister(t *testing.T) {
 	identity, err := identityv1.OCIRegistryIdentityFromOCIRepository(repoSpec)
 	r.NoError(err)
 
-	cataloger, err := catalog.NewDistributionCataloger(catalog.CatalogerOptions{
+	repoCatalog, err := docker.NewDistributionCatalog(docker.CatalogOptions{
 		Host:       parsed.Host,
 		HTTPClient: http.DefaultClient,
 		AuthClient: ocicreds.AuthClient(http.DefaultClient, identity, creds, userAgent),
@@ -108,7 +108,7 @@ func Test_Integration_OCIRepository_Lister(t *testing.T) {
 	})
 	r.NoError(err)
 
-	lister := catalog.NewComponentLister(cataloger, "")
+	lister := docker.NewComponentLister(repoCatalog, "")
 
 	var names []string
 	r.NoError(lister.ListComponents(ctx, "", func(found []string) error {

@@ -168,23 +168,15 @@ func ListComponentVersions(ctx context.Context, repo repository.ComponentVersion
 // The registry must be the one built from the OCM configuration so custom
 // version schemes apply.
 func SortDescriptorsDescending(reg *versioning.Registry, descs []*descriptor.Descriptor) error {
-	var cmpErr error
+	compare, cmpErr := reg.Comparator()
 	slices.SortStableFunc(descs, func(a, b *descriptor.Descriptor) int {
-		if cmpErr != nil {
-			return 0
-		}
-		c, err := reg.Compare(b.Component.Version, a.Component.Version)
-		if err != nil {
-			cmpErr = err
-			return 0
-		}
-		if c != 0 {
+		if c := compare(b.Component.Version, a.Component.Version); c != 0 {
 			return c
 		}
 		return strings.Compare(a.Component.Name, b.Component.Name)
 	})
-	if cmpErr != nil {
-		return fmt.Errorf("sorting component versions failed: %w", cmpErr)
+	if err := cmpErr(); err != nil {
+		return fmt.Errorf("sorting component versions failed: %w", err)
 	}
 	return nil
 }
@@ -195,25 +187,17 @@ func SortDescriptorsDescending(reg *versioning.Registry, descs []*descriptor.Des
 // keep their input order on every run. The registry must be the one built from
 // the OCM configuration so custom version schemes apply.
 func SortByComponentThenVersion[T any](reg *versioning.Registry, items []T, key func(T) (name, version string)) error {
-	var cmpErr error
+	compare, cmpErr := reg.Comparator()
 	slices.SortStableFunc(items, func(a, b T) int {
 		aName, aVersion := key(a)
 		bName, bVersion := key(b)
-		if aName != bName {
-			return strings.Compare(aName, bName)
+		if c := strings.Compare(aName, bName); c != 0 {
+			return c
 		}
-		if cmpErr != nil {
-			return 0
-		}
-		c, err := reg.Compare(bVersion, aVersion)
-		if err != nil {
-			cmpErr = err
-			return 0
-		}
-		return c
+		return compare(bVersion, aVersion)
 	})
-	if cmpErr != nil {
-		return fmt.Errorf("sorting component versions failed: %w", cmpErr)
+	if err := cmpErr(); err != nil {
+		return fmt.Errorf("sorting component versions failed: %w", err)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package componentversion
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"regexp"
 	"sync/atomic"
@@ -12,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
-	ocidescriptor "ocm.software/open-component-model/bindings/go/oci/spec/descriptor"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
 	"ocm.software/open-component-model/bindings/go/runtime/versioning"
@@ -82,13 +82,16 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 	return buf
 }
 
+// errUnsupportedSchema stands in for a descriptor that cannot be decoded.
+var errUnsupportedSchema = errors.New("unsupported component descriptor schema")
+
 func TestGetIDsForComponentsFromRepository_SkipsUnreadable(t *testing.T) {
 	logs := captureLogs(t)
 
 	resolver := &fakeResolver{
 		repos: map[string]repository.ComponentVersionRepository{
 			"ok/component":   &fakeCVRepo{versions: []string{"v1.0.0"}, descriptor: descFor("ok/component", "v1.0.0")},
-			"broken/schema":  &fakeCVRepo{versions: []string{"v1.0.0"}, getErr: ocidescriptor.ErrUnsupportedDescriptorSchema},
+			"broken/schema":  &fakeCVRepo{versions: []string{"v1.0.0"}, getErr: errUnsupportedSchema},
 			"empty/identity": &fakeCVRepo{versions: []string{"v1.0.0"}, descriptor: descFor("", "")},
 		},
 		errs: map[string]error{
@@ -116,7 +119,7 @@ func TestGetIDsForComponentsFromRepository_AllFail(t *testing.T) {
 	resolver := &fakeResolver{
 		errs: map[string]error{
 			"a": &unauthorizedError{},
-			"b": ocidescriptor.ErrUnsupportedDescriptorSchema,
+			"b": errUnsupportedSchema,
 		},
 	}
 
@@ -125,7 +128,7 @@ func TestGetIDsForComponentsFromRepository_AllFail(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "a:")
 	assert.Contains(t, err.Error(), "b:")
-	assert.ErrorIs(t, err, ocidescriptor.ErrUnsupportedDescriptorSchema)
+	assert.ErrorIs(t, err, errUnsupportedSchema)
 }
 
 // unauthorizedError stands in for a 401/403 pull error.

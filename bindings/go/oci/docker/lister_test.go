@@ -1,4 +1,4 @@
-package catalog
+package docker
 
 import (
 	"context"
@@ -11,9 +11,9 @@ import (
 	repo "ocm.software/open-component-model/bindings/go/repository"
 )
 
-// fakeCataloger is a RepositoryCataloger that returns preconfigured pages of
+// fakeCatalog is a RepositoryCatalog that returns preconfigured pages of
 // raw repository names. Each element of pages is one catalog page.
-type fakeCataloger struct {
+type fakeCatalog struct {
 	pages [][]string
 	// last records the last cursor the lister passed in.
 	last string
@@ -22,9 +22,9 @@ type fakeCataloger struct {
 	served int
 }
 
-var _ RepositoryCataloger = (*fakeCataloger)(nil)
+var _ RepositoryCatalog = (*fakeCatalog)(nil)
 
-func (f *fakeCataloger) Repositories(ctx context.Context, last string, fn func(repos []string) error) error {
+func (f *fakeCatalog) Repositories(ctx context.Context, last string, fn func(repos []string) error) error {
 	f.last = last
 	for _, page := range f.pages {
 		f.served++
@@ -95,8 +95,8 @@ func TestComponentLister_ListComponents(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cataloger := &fakeCataloger{pages: tt.pages}
-			var lister repo.ComponentLister = NewComponentLister(cataloger, tt.subPath)
+			catalog := &fakeCatalog{pages: tt.pages}
+			var lister repo.ComponentLister = NewComponentLister(catalog, tt.subPath)
 
 			result := []string{}
 			err := lister.ListComponents(t.Context(), "", func(names []string) error {
@@ -113,11 +113,11 @@ func TestComponentLister_ListComponents(t *testing.T) {
 func TestComponentLister_StopsScanAfterTheBlock(t *testing.T) {
 	// A page that sorts entirely after the block must stop the scan, so a later
 	// page is never requested.
-	cataloger := &fakeCataloger{pages: [][]string{
+	catalog := &fakeCatalog{pages: [][]string{
 		{"component-descriptors/componentA", "zzz-after-the-block"},
 		{"component-descriptors/componentB"},
 	}}
-	lister := NewComponentLister(cataloger, "")
+	lister := NewComponentLister(catalog, "")
 
 	var names []string
 	require.NoError(t, lister.ListComponents(t.Context(), "", func(found []string) error {
@@ -127,18 +127,18 @@ func TestComponentLister_StopsScanAfterTheBlock(t *testing.T) {
 
 	// componentB from the second page is not listed because the scan stopped.
 	assert.Equal(t, []string{"componentA"}, names)
-	assert.Equal(t, 1, cataloger.served, "the second page must not be requested")
+	assert.Equal(t, 1, catalog.served, "the second page must not be requested")
 }
 
 func TestComponentLister_UnsortedCatalogFallsBackToFullScan(t *testing.T) {
 	// The first page is not byte-sorted ("helm/chart" sorts after a later
 	// component-descriptors entry), so early stopping is turned off and every
 	// page is scanned. No match may be dropped.
-	cataloger := &fakeCataloger{pages: [][]string{
+	catalog := &fakeCatalog{pages: [][]string{
 		{"component-descriptors/a", "helm/chart", "component-descriptors/b"},
 		{"component-descriptors/c"},
 	}}
-	lister := NewComponentLister(cataloger, "")
+	lister := NewComponentLister(catalog, "")
 
 	var names []string
 	require.NoError(t, lister.ListComponents(t.Context(), "", func(found []string) error {
@@ -147,17 +147,17 @@ func TestComponentLister_UnsortedCatalogFallsBackToFullScan(t *testing.T) {
 	}))
 
 	assert.Equal(t, []string{"a", "b", "c"}, names)
-	assert.Equal(t, 2, cataloger.served, "every page must be scanned when a page is unsorted")
+	assert.Equal(t, 2, catalog.served, "every page must be scanned when a page is unsorted")
 }
 
 func TestComponentLister_BlockEndsExactlyAtPageEnd(t *testing.T) {
 	// The block ends exactly at the end of the first page, so the next page is
 	// requested and proves the block is over. All matches are returned.
-	cataloger := &fakeCataloger{pages: [][]string{
+	catalog := &fakeCatalog{pages: [][]string{
 		{"component-descriptors/a", "component-descriptors/b"},
 		{"zzz-after-the-block"},
 	}}
-	lister := NewComponentLister(cataloger, "")
+	lister := NewComponentLister(catalog, "")
 
 	var names []string
 	require.NoError(t, lister.ListComponents(t.Context(), "", func(found []string) error {
@@ -166,19 +166,19 @@ func TestComponentLister_BlockEndsExactlyAtPageEnd(t *testing.T) {
 	}))
 
 	assert.Equal(t, []string{"a", "b"}, names)
-	assert.Equal(t, 2, cataloger.served)
+	assert.Equal(t, 2, catalog.served)
 }
 
 func TestComponentLister_SinglePageWithEverything(t *testing.T) {
-	// A cataloger that ignores last and returns the whole catalog in one sorted
+	// A catalog that ignores last and returns the whole catalog in one sorted
 	// page must still produce the correct, duplicate-free result.
-	cataloger := &fakeCataloger{pages: [][]string{{
+	catalog := &fakeCatalog{pages: [][]string{{
 		"aaa/before-the-block",
 		"component-descriptors/a",
 		"component-descriptors/b",
 		"zzz-after-the-block",
 	}}}
-	lister := NewComponentLister(cataloger, "")
+	lister := NewComponentLister(catalog, "")
 
 	var names []string
 	require.NoError(t, lister.ListComponents(t.Context(), "", func(found []string) error {
@@ -187,12 +187,12 @@ func TestComponentLister_SinglePageWithEverything(t *testing.T) {
 	}))
 
 	assert.Equal(t, []string{"a", "b"}, names)
-	assert.Equal(t, 1, cataloger.served)
+	assert.Equal(t, 1, catalog.served)
 }
 
 func TestComponentLister_ListComponentsFnNil(t *testing.T) {
-	cataloger := &fakeCataloger{}
-	var lister repo.ComponentLister = NewComponentLister(cataloger, "")
+	catalog := &fakeCatalog{}
+	var lister repo.ComponentLister = NewComponentLister(catalog, "")
 	err := lister.ListComponents(t.Context(), "", nil)
 	assert.EqualError(t, err, ErrFnNil.Error())
 }
@@ -229,20 +229,20 @@ func TestComponentLister_StartCursorBeginsAtThePrefix(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cataloger := &fakeCataloger{pages: [][]string{{}}}
-			lister := NewComponentLister(cataloger, tt.subPath)
+			catalog := &fakeCatalog{pages: [][]string{{}}}
+			lister := NewComponentLister(catalog, tt.subPath)
 			err := lister.ListComponents(t.Context(), tt.last, func(names []string) error { return nil })
 			require.NoError(t, err)
-			assert.Equal(t, tt.expected, cataloger.last)
+			assert.Equal(t, tt.expected, catalog.last)
 		})
 	}
 }
 
-// endlessCataloger returns non-matching pages forever (ignoring last) until the
+// endlessCatalog returns non-matching pages forever (ignoring last) until the
 // callback stops it, to exercise the scan page cap.
-type endlessCataloger struct{ served int }
+type endlessCatalog struct{ served int }
 
-func (e *endlessCataloger) Repositories(ctx context.Context, last string, fn func(repos []string) error) error {
+func (e *endlessCatalog) Repositories(ctx context.Context, last string, fn func(repos []string) error) error {
 	for {
 		e.served++
 		if err := fn([]string{fmt.Sprintf("other/repo-%d", e.served)}); err != nil {
@@ -255,12 +255,12 @@ func TestComponentLister_OwnerFirstOrderStopsAfterBlock(t *testing.T) {
 	// The pages are in a registry's owner-first order, which is not byte sorted
 	// ("open-contracting/x" before "open-contracting-automator/y"), but the
 	// matching repositories are contiguous, so early stopping still works.
-	cataloger := &fakeCataloger{pages: [][]string{
+	catalog := &fakeCatalog{pages: [][]string{
 		{"open-contracting/x", "open-contracting-automator/y"},
 		{"org/component-descriptors/a", "org/component-descriptors/b"},
 		{"zzz/after-the-block"},
 	}}
-	lister := NewComponentLister(cataloger, "org")
+	lister := NewComponentLister(catalog, "org")
 
 	var names []string
 	require.NoError(t, lister.ListComponents(t.Context(), "", func(found []string) error {
@@ -269,17 +269,17 @@ func TestComponentLister_OwnerFirstOrderStopsAfterBlock(t *testing.T) {
 	}))
 
 	assert.Equal(t, []string{"a", "b"}, names)
-	assert.Equal(t, 3, cataloger.served, "scan must stop on the page that ends the block")
+	assert.Equal(t, 3, catalog.served, "scan must stop on the page that ends the block")
 }
 
 func TestComponentLister_NonContiguousBlockFullScan(t *testing.T) {
 	// A match appears after a non-match, so the block is not contiguous. No
 	// match may be dropped and the scan continues through every page.
-	cataloger := &fakeCataloger{pages: [][]string{
+	catalog := &fakeCatalog{pages: [][]string{
 		{"org/component-descriptors/a", "other/x", "org/component-descriptors/b"},
 		{"org/component-descriptors/c"},
 	}}
-	lister := NewComponentLister(cataloger, "org")
+	lister := NewComponentLister(catalog, "org")
 
 	var names []string
 	require.NoError(t, lister.ListComponents(t.Context(), "", func(found []string) error {
@@ -288,27 +288,27 @@ func TestComponentLister_NonContiguousBlockFullScan(t *testing.T) {
 	}))
 
 	assert.Equal(t, []string{"a", "b", "c"}, names)
-	assert.Equal(t, 2, cataloger.served)
+	assert.Equal(t, 2, catalog.served)
 }
 
 func TestComponentLister_ScanLimitWhenNothingMatches(t *testing.T) {
-	cataloger := &endlessCataloger{}
-	lister := NewComponentLister(cataloger, "org", WithScanPageLimit(3))
+	catalog := &endlessCatalog{}
+	lister := NewComponentLister(catalog, "org", WithScanPageLimit(3))
 
 	err := lister.ListComponents(t.Context(), "", func(found []string) error { return nil })
 	require.ErrorIs(t, err, ErrCatalogScanLimit)
-	assert.Equal(t, 3, cataloger.served, "scan must stop at the page cap")
+	assert.Equal(t, 3, catalog.served, "scan must stop at the page cap")
 }
 
-func TestComponentLister_BlockFoundWhenCatalogerIgnoresLast(t *testing.T) {
-	// The fake cataloger ignores last and returns from the top; the block is
+func TestComponentLister_BlockFoundWhenCatalogIgnoresLast(t *testing.T) {
+	// The fake catalog ignores last and returns from the top; the block is
 	// still found as long as it is within the cap.
-	cataloger := &fakeCataloger{pages: [][]string{
+	catalog := &fakeCatalog{pages: [][]string{
 		{"aaa/before"},
 		{"org/component-descriptors/a"},
 		{"zzz/after"},
 	}}
-	lister := NewComponentLister(cataloger, "org", WithScanPageLimit(10))
+	lister := NewComponentLister(catalog, "org", WithScanPageLimit(10))
 
 	var names []string
 	require.NoError(t, lister.ListComponents(t.Context(), "", func(found []string) error {

@@ -7,9 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"ocm.software/open-component-model/bindings/go/credentials"
+	"ocm.software/open-component-model/bindings/go/oci/compref"
+	"ocm.software/open-component-model/bindings/go/oci/docker"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -34,11 +35,31 @@ func List(ctx context.Context, pm *manager.PluginManager, credGraph credentials.
 		names = append(names, page...)
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("could not list components in repository %q: %w", reference, err)
+		return nil, withComponentHint(fmt.Errorf("could not list components in repository %q: %w", reference, err), reference)
+	}
+	if len(names) == 0 {
+		return nil, withComponentHint(fmt.Errorf("%w in repository %q", ErrNoComponentsFound, reference), reference)
 	}
 
 	slices.Sort(names)
 	return names, nil
+}
+
+// ErrNoComponentsFound reports that a repository reference holds no components.
+var ErrNoComponentsFound = errors.New("no components found")
+
+// withComponentHint adds a "did you mean" suggestion to an error that a
+// repository reference very likely caused by missing the "//" before the
+// component: the repository has no components, or the catalog scan found no
+// match.
+func withComponentHint(err error, reference string) error {
+	if !errors.Is(err, ErrNoComponentsFound) && !errors.Is(err, docker.ErrCatalogScanLimit) {
+		return err
+	}
+	if hint := compref.ComponentHint(reference); hint != "" {
+		return fmt.Errorf("%w; did you mean %q?", err, hint)
+	}
+	return err
 }
 
 // ResolveCredentials resolves credentials for the component lister of the given
@@ -66,44 +87,4 @@ func ResolveCredentials(ctx context.Context, pm *manager.PluginManager, credGrap
 		return nil, fmt.Errorf("resolving credentials for repository %+v failed: %w", repository, err)
 	}
 	return creds, nil
-}
-
-// typeSeparator separates an optional repository type from the location, as in
-// "oci::ghcr.io/org".
-const typeSeparator = "::"
-
-// ComponentHint suggests a component reference when a repository reference very
-// likely meant one. A repository reference whose path has a segment that looks
-// like a component name (it contains a ".", for example "ocm.software/cli")
-// usually needs a "//" to separate the repository from the component. It
-// returns the suggested "<host>/<base>//<component>" reference, or "" when no
-// suggestion applies. A reference that already has "//" yields "".
-func ComponentHint(reference string) string {
-	ref := reference
-	// Strip only a leading "<type>::". A "::" after a "/" or "[" belongs to the
-	// host or path, for example the IPv6 host "[::1]:5000".
-	if before, after, found := strings.Cut(ref, typeSeparator); found && !strings.ContainsAny(before, "/[") {
-		ref = after
-	}
-	for _, scheme := range []string{"https://", "http://", "oci://"} {
-		ref = strings.TrimPrefix(ref, scheme)
-	}
-	if strings.Contains(ref, "//") {
-		return ""
-	}
-
-	segments := strings.Split(ref, "/")
-	if len(segments) < 3 {
-		return ""
-	}
-	// Skip the host (segment 0, which also contains dots) and look for the
-	// first path segment that looks like a component name.
-	for i := 1; i < len(segments); i++ {
-		if strings.Contains(segments[i], ".") {
-			base := strings.Join(segments[:i], "/")
-			component := strings.Join(segments[i:], "/")
-			return base + "//" + component
-		}
-	}
-	return ""
 }
