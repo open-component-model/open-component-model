@@ -168,7 +168,7 @@ resources:
       mediaType: application/vnd.ocm.software.vm.disk.qcow2.v1
 ```
 
-Tradeoff: not air-gap-portable; the URL must remain reachable at consume time. A `Wget` URL is **mutable** — the bytes it serves can change after packaging. The resource records a `digest` at construction (`ProcessResourceDigest` validates the response then), but that digest MUST also be re-verified on every lazy download: the consumption path passes the recorded digest to the downloader and rejects any mismatch before returning the blob, so a changed upstream response cannot reach the importer under the signed resource identity. Consumption-time digest verification is what makes an otherwise-mutable reference safe (decision 8).
+Tradeoff: not air-gap-portable; the URL must remain reachable at consume time. A `Wget` URL is **mutable** — the bytes it serves can change after packaging. The resource records a `digest` at construction (`ProcessResourceDigest` validates the response then), but that digest MUST also be re-verified on every lazy download: `ResourceRepository.DownloadResource` wraps the response in `integrity.Verify(ctx, resource.Digest, …)` (`bindings/go/wget/repository/resource_repository.go:138-143`). That check is **verify-on-read**, not a gate before the blob is handed over: `Verify` returns a `digestBlob{verifyOnRead: true}` (`bindings/go/repository/integrity/integrity.go:127`, see `VerifiedOnRead` at `:144-150`) whose hash is compared only on the final `Read` and on `Close`. For a multi-GiB disk that is the only workable shape — buffering it to decide up front is exactly the OOM that decision 6 forbids — but it shifts an obligation onto the consumer: **the stream MUST be read to completion and closed, and that error checked, before the written image is imported, registered or otherwise committed**. Writing to a temporary path and renaming only after a clean close is the expected pattern. Consumption-time digest verification is what makes an otherwise-mutable reference safe (decision 8).
 
 #### Packaging Flow C — external reference to an OCI-published disk
 
@@ -253,8 +253,9 @@ Every VM image resource records a `digest` (computed automatically at constructi
 
 Retrieval reuses existing tooling; no new download handler is required for the baseline:
 
-* `ocm download resource <component-version> <resource>` streams the disk blob to disk. Its default `--extraction-policy auto` ([ADR-0007](0007_resource_download.md)) decompresses a `+gzip` media type and extracts a `+tar` one; for a plain disk media type it writes the raw stream unchanged. `--extraction-policy disable` writes the stream verbatim in every case.
+* `ocm download resource <component-version> --identity name=disk` streams the disk blob to disk; the command takes at most one positional argument (`cobra.MaximumNArgs(1)`, `bindings/go/cli/cmd/download/resource/cmd.go:49`) and selects the resource with `--identity`. Its default `--extraction-policy auto` ([ADR-0007](0007_resource_download.md)) decompresses a `+gzip` media type and extracts a `+tar` one; for a plain disk media type it writes the raw stream unchanged. `--extraction-policy disable` writes the stream verbatim in every case.
 * For OVA (`+tar`) or dir-packed configuration, the default `auto` policy unpacks the archive into a directory.
+* **Signature verification is a separate step.** `ocm download resource` does not check signatures: it verifies the resource content against its digest in the *pinned* descriptor (`GetPinnedComponentVersion`, `bindings/go/cli/cmd/download/resource/cmd.go:173`; see its `--help` text at `:65`), which only binds the bytes to the descriptor the reference pins — not to a signer. A consumer that requires signature coverage MUST run `ocm verify component-version <reference>` (`bindings/go/cli/cmd/verify/component-version`) first, or pin the reference with the signed normalized digest (`{component}:{version}@jsonNormalisation.v4alpha3+sha256:<hex>`) so the download is tied to the digest the signature covers.
 * The deploying platform (a hypervisor driver, Kubernetes CDI/KubeVirt, or a cloud image importer) reads the `vm.ocm.software/format` label to select the import routine and resolves the paired `VirtualMachineConfig` resource by running the artifact-reference lookup algorithm — finding the config resource whose `ocm.software/artifact-references` label points at the image's identity.
 
 OCM's responsibility ends at delivering verified bytes plus typed metadata. Actually booting or importing the VM is out of OCM scope and belongs to the consuming platform — OCM makes no assumptions about how the content is finally deployed.
@@ -276,7 +277,7 @@ graph TD
     CFG -->|"UTF8/Dir/File input"| DESC
 
     DESC --> STORE["OCI Registry / CTF<br>(CAS layers)"]:::oci
-    STORE -->|"ResourceStream + oras.CopyGraph<br>(blob-by-blob, no tar)"| DL["ocm download resource<br>+ signature verify"]:::client
+    STORE -->|"ResourceStream + oras.CopyGraph<br>(blob-by-blob, no tar)"| DL["ocm download resource<br>+ digest check vs pinned descriptor"]:::client
     DL -->|"format label selects importer"| PLAT["Platform import<br>(KubeVirt / hypervisor / cloud)"]:::client
     DL -->|"artifact-references resolves config"| PLAT
 ```
