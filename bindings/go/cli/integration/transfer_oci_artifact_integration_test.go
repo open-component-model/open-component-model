@@ -286,7 +286,7 @@ components:
 
 		var ociAccess v1.OCIImage
 		r.NoError(ociaccess.Scheme.Convert(desc.Component.Resources[0].Access, &ociAccess))
-		r.Equal(fmt.Sprintf("%s/test-oci-resource:v1.0.0", targetRef), ociAccess.ImageReference)
+		r.Equal(fmt.Sprintf("%s/test-oci-resource:v1.0.0@sha256:%s", targetRef, desc.Component.Resources[0].Digest.Value), ociAccess.ImageReference)
 
 		// upload as oci is expected to be skipped due to missing reference name
 		r.Equal("test-localblob-oci-resource", desc.Component.Resources[1].Name)
@@ -359,7 +359,7 @@ components:
 
 		var ociAccess v1.OCIImage
 		r.NoError(ociaccess.Scheme.Convert(desc.Component.Resources[0].Access, &ociAccess))
-		r.Equal(fmt.Sprintf("%s/test-oci-resource:v1.0.0", targetRef), ociAccess.ImageReference)
+		r.Equal(fmt.Sprintf("%s/test-oci-resource:v1.0.0@sha256:%s", targetRef, desc.Component.Resources[0].Digest.Value), ociAccess.ImageReference)
 
 		// upload as oci is expected to be skipped due to missing reference name
 		r.Equal("test-localblob-oci-resource", desc.Component.Resources[1].Name)
@@ -446,7 +446,7 @@ components:
 
 		var ociAccess v1.OCIImage
 		r.NoError(ociaccess.Scheme.Convert(desc.Component.Resources[0].Access, &ociAccess))
-		r.Equal(fmt.Sprintf("%s/test-oci-resource:v1.0.0", targetRef), ociAccess.ImageReference)
+		r.Equal(fmt.Sprintf("%s/test-oci-resource:v1.0.0@sha256:%s", targetRef, desc.Component.Resources[0].Digest.Value), ociAccess.ImageReference)
 
 		// upload as oci is expected to be skipped due to missing reference name
 		r.Equal("test-localblob-oci-resource", desc.Component.Resources[1].Name)
@@ -519,7 +519,7 @@ components:
 
 		var ociAccess v1.OCIImage
 		r.NoError(ociaccess.Scheme.Convert(desc.Component.Resources[0].Access, &ociAccess))
-		r.Equal(fmt.Sprintf("%s/test-oci-resource:v1.0.0", targetRef), ociAccess.ImageReference)
+		r.Equal(fmt.Sprintf("%s/test-oci-resource:v1.0.0@sha256:%s", targetRef, desc.Component.Resources[0].Digest.Value), ociAccess.ImageReference)
 
 		// upload as oci is expected to be skipped due to missing reference name
 		r.Equal("test-localblob-oci-resource", desc.Component.Resources[1].Name)

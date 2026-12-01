@@ -1,3 +1,20 @@
+// Command generate-cli-docs writes the OCM v1 CLI reference
+// (website/content_versioned/version-legacy/docs/reference/ocm-cli) from the
+// cobra command tree of ocm.software/ocm.
+//
+// It is built inside an ocm v1 source tree at the release tag, so it compiles
+// against exactly the dependencies of that release. The go.mod next to this
+// file only keeps the directory out of the website module; it has no requires.
+// The workflow .github/workflows/website-v1-update-cli-docs.yaml runs it. To run
+// it locally (website = this repository's website directory):
+//
+//	git clone --depth 1 --branch <tag> https://github.com/open-component-model/ocm ocm-v1
+//	mkdir ocm-v1/hack/website-cli-docs
+//	cp website/hack/generate-cli-docs/*.go ocm-v1/hack/website-cli-docs/
+//	cd ocm-v1 && go run ./hack/website-cli-docs --output-dir=<website>/content_versioned/version-legacy/docs/reference/ocm-cli
+//
+// Use the Go version from ocm-v1/go.mod (GOTOOLCHAIN=go<version> if the local
+// Go is newer): some releases do not build with a newer Go.
 package main
 
 import (

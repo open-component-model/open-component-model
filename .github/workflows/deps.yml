@@ -53,7 +53,7 @@ jobs:
       # GITHUB_TOKEN, as every pull request run already does.
       - if: ${{ github.event_name != 'pull_request' && !inputs.dryRun && github.repository_owner == 'open-component-model' }}
         id: generate_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.DEPS_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DEPS_BOT_PRIVATE_KEY }}
@@ -80,9 +80,9 @@ jobs:
           token: ${{ steps.generate_token.outputs.token || secrets.GITHUB_TOKEN }}
 
       - name: Run
-        uses: jakobmoellerdev/deps@a5f74e601e82dc6d693504ec39a20e309bc5fc43 # v0.18.2
+        uses: open-component-model/deps@b2020d102843965db5f6f5f3a8a5cf6125483e11 # v0.20.0
         with:
-          version: v0.18.2
+          version: v0.20.0
           token: ${{ steps.generate_token.outputs.token || secrets.GITHUB_TOKEN }}
           # Pull requests only check that the config still resolves and what it would do.
           dry-run: ${{ (github.event_name == 'pull_request' || inputs.dryRun) && 'true' || 'false' }}
