@@ -16,8 +16,10 @@ The version tag resolves to the manifest or index, and cosign signs its digest.
 
 `ocm transfer` rewrites accesses, for example an image reference to point to the image's copy in the target registry.
 This changes the descriptor and therefore the digest the tag resolves to, so a cosign signature made in the source
-registry does not verify in the target. Only self-contained component versions (local blobs only) keep their digest,
-and only when copied byte for byte with `oras cp -r`.
+registry does not verify in the target. Self-contained component versions (local blobs only) have no such accesses and
+keep their digest, as long as source and target are written with the same settings (descriptor encoding, referrer
+tracking policy, global access policy). But `ocm transfer` does not copy OCI referrers, so it leaves the cosign
+signature behind; only a plain OCI copy such as `oras cp -r` carries it along.
 
 OCM's own signatures ([ADR 0008](./0008_signing_verification.md)) do survive transfer. On signing, OCM normalizes the
 descriptor in memory, which drops the accesses among other volatile fields, and signs the digest of the result. Only
@@ -56,7 +58,7 @@ flowchart LR
 * **Signatures survive transfer and air gaps** without keys in the target environment.
 * **Attestations travel with the component.** SBOMs, provenance or scan results attached with `cosign attest` (or as
   any OCI referrer) bind to the stable digest, so transfer copies them along and they stay valid in the target. Today
-  they would be lost with the changed digest.
+  `ocm transfer` leaves them behind, and they no longer match once an access is rewritten.
 * **Stable digest.** A component version has the same digest in every registry, so it can be pinned by digest across
   transfers.
 
@@ -102,6 +104,6 @@ existing readers.
 
 ### Consequences
 
-* Cosign signatures on component versions remain valid across copies only for self-contained component versions
-  copied byte for byte (for example `oras cp -r`).
+* Cosign signatures on component versions only survive copies of self-contained component versions, and only with
+  tools that copy referrers (for example `oras cp -r`); `ocm transfer` leaves them behind.
 * Revisit if OCM stops owning signing, or if registries offer a reliable way to select and delete superseded referrers.
