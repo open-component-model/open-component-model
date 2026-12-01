@@ -1,0 +1,611 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"ocm.software/open-component-model/bindings/go/scan"
+)
+
+// TaskKind is what a task of the work queue does.
+type TaskKind string
+
+// Kinds of task.
+const (
+	// TaskResolve downloads a resource whose descriptor carries no digest and links it
+	// to the artifact it is.
+	TaskResolve TaskKind = "resolve"
+	// TaskContent scans the content of an artifact a scanner has not seen yet.
+	TaskContent TaskKind = "content"
+	// TaskMatch scans an artifact again from its stored SBOMs.
+	TaskMatch TaskKind = "match"
+)
+
+// TaskState is where a task is in its life. A finished task has no state: it is deleted.
+type TaskState string
+
+// States of a task.
+const (
+	TaskPending TaskState = "pending"
+	TaskRunning TaskState = "running"
+	// TaskWaiting is the state of a task an asynchronous scanner accepted: its result is
+	// polled later.
+	TaskWaiting TaskState = "waiting"
+	TaskFailed  TaskState = "failed"
+)
+
+// Priority orders the tasks of a scanner. A higher value is claimed first.
+type Priority int16
+
+// The four priorities.
+const (
+	PriorityLow      Priority = 1
+	PriorityMedium   Priority = 2
+	PriorityHigh     Priority = 4
+	PriorityCritical Priority = 8
+)
+
+// Valid reports whether p is one of the four priorities.
+func (p Priority) Valid() bool {
+	switch p {
+	case PriorityLow, PriorityMedium, PriorityHigh, PriorityCritical:
+		return true
+	default:
+		return false
+	}
+}
+
+// String returns the name of the priority as the API spells it.
+func (p Priority) String() string {
+	switch p {
+	case PriorityLow:
+		return "low"
+	case PriorityMedium:
+		return "medium"
+	case PriorityHigh:
+		return "high"
+	case PriorityCritical:
+		return "critical"
+	default:
+		return "priority(" + strconv.Itoa(int(p)) + ")"
+	}
+}
+
+// ParsePriority is the inverse of Priority.String.
+func ParsePriority(name string) (Priority, error) {
+	for _, p := range []Priority{PriorityLow, PriorityMedium, PriorityHigh, PriorityCritical} {
+		if p.String() == name {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("unknown priority %q: use low, medium, high or critical", name)
+}
+
+// Causes of a task: why it was enqueued.
+const (
+	CauseExpansion  = "expansion"
+	CauseResolve    = "resolve"
+	CauseRematch    = "rematch"
+	CauseResync     = "resync"
+	CauseChangeFeed = "change_feed"
+	CauseTrigger    = "trigger"
+	CauseRetry      = "retry"
+)
+
+// Task is one task of the work queue.
+type Task struct {
+	ID   int64
+	Kind TaskKind
+	// Scanner is the scanner the task is for, empty for a resolve task.
+	Scanner string
+	// ArtifactID is the artifact of a content or match task.
+	ArtifactID *int64
+	// ResourceID is the resource of a resolve task.
+	ResourceID *int64
+	// Digest is the digest of the artifact, empty for a resolve task.
+	Digest   string
+	Mode     scan.Mode
+	Priority Priority
+	State    TaskState
+	// EnqueuedAt is since when the task has been asked for.
+	EnqueuedAt time.Time
+	// NotBefore is the earliest time the task is claimed.
+	NotBefore time.Time
+	// Attempts counts how often the work was started.
+	Attempts int
+	// LeaseOwner is who runs the task, empty when nobody does.
+	LeaseOwner     string
+	LeaseExpiresAt *time.Time
+	// ExternalID is the id an asynchronous scanner gave the scan, empty when there is none.
+	ExternalID string
+	// Traceparent is the trace context of what caused the task.
+	Traceparent string
+	// TraceLink says that the task's span links to Traceparent instead of being its child.
+	TraceLink bool
+	Cause     string
+	// Rerun says that the task was asked for again while it was running.
+	Rerun bool
+	// LastError is the error of the last attempt, empty when there is none.
+	LastError string
+}
+
+// NewTask is a task to enqueue.
+type NewTask struct {
+	Kind TaskKind
+	// Scanner is required for content and match tasks and empty for resolve tasks.
+	Scanner string
+	// ArtifactID is the artifact of a content or match task.
+	ArtifactID int64
+	// ResourceID is the resource of a resolve task.
+	ResourceID int64
+	// Mode is how a content task prepares its target; empty is scan.DefaultMode.
+	Mode     scan.Mode
+	Priority Priority
+	Cause    string
+	// Traceparent is the trace context of what causes the task.
+	Traceparent string
+	// TraceLink makes the task's span link to Traceparent instead of becoming its child.
+	TraceLink bool
+	// RerunIfRunning says what happens when the task exists and is running or waiting.
+	// Without it the request is satisfied by the run in progress. With it the task runs
+	// once more after that run: for a request about something the run in progress cannot
+	// have seen (a refreshed vulnerability database, a change the source announced).
+	RerunIfRunning bool
+}
+
+// TaskFilter selects tasks. An empty field does not restrict.
+type TaskFilter struct {
+	// Visible restricts the list to tasks of resources the tenants may see; the zero
+	// value sees nothing.
+	Visible Tenants
+	Scanner string
+	Kind    TaskKind
+	States  []TaskState
+	// Digest selects the tasks of one artifact.
+	Digest string
+}
+
+// TaskCount is the number of tasks of one kind, scanner and state.
+type TaskCount struct {
+	Kind    TaskKind
+	Scanner string
+	State   TaskState
+	Count   int64
+}
+
+// Lane is one lane of the queue with pending work: the tasks of one kind and scanner.
+type Lane struct {
+	Kind    TaskKind
+	Scanner string
+	// EnqueuedAt is the enqueue time of the oldest pending task of the lane that is due.
+	EnqueuedAt time.Time
+}
+
+const taskColumns = `t.id, t.kind, t.scanner, t.artifact_id, t.resource_id, COALESCE(a.digest, ''), t.mode, t.priority,
+	t.state, t.enqueued_at, t.not_before, t.attempts, COALESCE(t.lease_owner, ''), t.lease_expires_at,
+	COALESCE(t.external_id, ''), COALESCE(t.traceparent, ''), t.trace_link, t.cause, t.rerun, COALESCE(t.last_error, '')`
+
+// taskFrom selects from the table; taskFromChanged from a CTE named t that holds rows a
+// statement changed.
+const (
+	taskFrom        = ` FROM scan_tasks t LEFT JOIN artifacts a ON a.id = t.artifact_id`
+	taskFromChanged = ` FROM t LEFT JOIN artifacts a ON a.id = t.artifact_id`
+)
+
+func scanTask(row pgx.Row) (Task, error) {
+	var t Task
+	err := row.Scan(&t.ID, &t.Kind, &t.Scanner, &t.ArtifactID, &t.ResourceID, &t.Digest, &t.Mode, &t.Priority,
+		&t.State, &t.EnqueuedAt, &t.NotBefore, &t.Attempts, &t.LeaseOwner, &t.LeaseExpiresAt,
+		&t.ExternalID, &t.Traceparent, &t.TraceLink, &t.Cause, &t.Rerun, &t.LastError)
+	return t, err
+}
+
+// What an enqueue does to a task that exists already. A row is only written when
+// something changes, so that enqueueing what is queued is cheap.
+const enqueueConflict = ` DO UPDATE SET
+	priority = GREATEST(q.priority, EXCLUDED.priority),
+	kind = CASE WHEN q.kind = 'content' THEN 'content' ELSE EXCLUDED.kind END,
+	mode = CASE WHEN q.kind <> 'content' AND EXCLUDED.kind = 'content' THEN EXCLUDED.mode ELSE q.mode END,
+	state = CASE WHEN q.state = 'failed' THEN 'pending' ELSE q.state END,
+	attempts = CASE WHEN q.state = 'failed' THEN 0 ELSE q.attempts END,
+	enqueued_at = CASE WHEN q.state = 'failed' THEN now() ELSE q.enqueued_at END,
+	not_before = CASE WHEN q.state = 'failed' THEN now() ELSE q.not_before END,
+	rerun = q.rerun OR ($9 AND q.state IN ('running', 'waiting')),
+	cause = CASE WHEN q.state = 'failed' OR ($9 AND q.state IN ('running', 'waiting')) THEN EXCLUDED.cause ELSE q.cause END,
+	traceparent = CASE WHEN q.state = 'failed' OR ($9 AND q.state IN ('running', 'waiting')) THEN EXCLUDED.traceparent ELSE q.traceparent END,
+	trace_link = CASE WHEN q.state = 'failed' OR ($9 AND q.state IN ('running', 'waiting')) THEN EXCLUDED.trace_link ELSE q.trace_link END
+WHERE EXCLUDED.priority > q.priority
+   OR (q.kind <> 'content' AND EXCLUDED.kind = 'content')
+   OR q.state = 'failed'
+   OR ($9 AND q.state IN ('running', 'waiting') AND NOT q.rerun)
+RETURNING *`
+
+// Enqueue asks for a task and returns it as it is queued afterwards.
+//
+// There is one task per scanner and artifact, and one resolve task per resource. When
+// the task exists, the request is merged into it: the higher priority wins; a content
+// task stays one and a match task becomes one when content is asked for; a failed task
+// becomes pending again with its attempts reset. A task that is pending keeps its place,
+// and a task that is running or waiting satisfies the request unless
+// NewTask.RerunIfRunning asks for another run.
+func (q Queries) Enqueue(ctx context.Context, t NewTask) (*Task, error) {
+	if !t.Priority.Valid() {
+		return nil, fmt.Errorf("enqueueing a %s task: invalid priority %d", t.Kind, t.Priority)
+	}
+	mode := t.Mode
+	if mode == "" {
+		mode = scan.DefaultMode
+	}
+	var artifactID, resourceID *int64
+	var target, lookup string
+	var key int64
+	switch t.Kind {
+	case TaskResolve:
+		if t.ResourceID == 0 || t.ArtifactID != 0 || t.Scanner != "" {
+			return nil, errors.New("enqueueing a resolve task: it needs a resource, and neither artifact nor scanner")
+		}
+		resourceID, key = &t.ResourceID, t.ResourceID
+		target = `(resource_id) WHERE kind = 'resolve'`
+		lookup = ` WHERE t.kind = 'resolve' AND t.resource_id = $2 AND $1 = ''`
+	case TaskContent, TaskMatch:
+		if t.ArtifactID == 0 || t.ResourceID != 0 || t.Scanner == "" {
+			return nil, fmt.Errorf("enqueueing a %s task: it needs an artifact and a scanner, and no resource", t.Kind)
+		}
+		artifactID, key = &t.ArtifactID, t.ArtifactID
+		target = `(scanner, artifact_id) WHERE artifact_id IS NOT NULL`
+		lookup = ` WHERE t.scanner = $1 AND t.artifact_id = $2`
+	default:
+		return nil, fmt.Errorf("enqueueing a task: unknown kind %q", t.Kind)
+	}
+
+	var task *Task
+	err := q.atomic(ctx, func(q Queries) error {
+		var err error
+		task, err = one(q.db.QueryRow(ctx, `
+WITH t AS (
+	INSERT INTO scan_tasks AS q (kind, scanner, artifact_id, resource_id, mode, priority, cause, traceparent, trace_link)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10)
+	ON CONFLICT `+target+enqueueConflict+`
+)
+SELECT `+taskColumns+taskFromChanged,
+			t.Kind, t.Scanner, artifactID, resourceID, mode, t.Priority, t.Cause, nullIfEmpty(t.Traceparent),
+			t.RerunIfRunning, t.TraceLink), scanTask)
+		if err != nil || task != nil {
+			return err
+		}
+		// The task exists and the request changes nothing about it.
+		task, err = found(one(q.db.QueryRow(ctx, `SELECT `+taskColumns+taskFrom+lookup, t.Scanner, key), scanTask))
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("enqueueing a %s task: %w", t.Kind, err)
+	}
+	return task, nil
+}
+
+// Claim takes the next due task of a scanner (the empty scanner for resolve tasks) for
+// owner and returns it running, with a lease of the given duration; nil when no task is
+// due. Tasks are taken by priority and then by age, or by age alone with oldestFirst,
+// which is how a worker keeps low priorities from starving.
+//
+// Claiming a pending task counts an attempt. Claiming a waiting task, to poll the
+// scanner that accepted it, does not; such a task has an ExternalID.
+func (q Queries) Claim(ctx context.Context, scanner, owner string, lease time.Duration, oldestFirst bool) (*Task, error) {
+	order := "priority DESC, enqueued_at"
+	if oldestFirst {
+		order = "enqueued_at"
+	}
+	task, err := one(q.db.QueryRow(ctx, `
+WITH t AS (
+	UPDATE scan_tasks SET state = 'running', lease_owner = $2, lease_expires_at = now() + $3::interval,
+		attempts = attempts + CASE WHEN state = 'pending' THEN 1 ELSE 0 END
+	WHERE id = (
+		SELECT id FROM scan_tasks
+		WHERE scanner = $1 AND state IN ('pending', 'waiting') AND not_before <= now()
+		ORDER BY `+order+`
+		LIMIT 1
+		FOR UPDATE SKIP LOCKED
+	)
+	RETURNING *
+)
+SELECT `+taskColumns+taskFromChanged, scanner, owner, lease), scanTask)
+	if err != nil {
+		return nil, fmt.Errorf("claiming a task of scanner %q: %w", scanner, err)
+	}
+	return task, nil
+}
+
+// held turns "no row changed" of a statement that is bound to a lease into ErrLeaseLost.
+func held(tag interface{ RowsAffected() int64 }, err error, action string, id int64) error {
+	if err != nil {
+		return fmt.Errorf("%s task %d: %w", action, id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+// Heartbeat extends the lease of a running task. ErrLeaseLost tells the owner to stop:
+// the task was reaped, claimed by another worker or deleted.
+func (q Queries) Heartbeat(ctx context.Context, id int64, owner string, lease time.Duration) error {
+	tag, err := q.db.Exec(ctx, `
+		UPDATE scan_tasks SET lease_expires_at = now() + $3::interval
+		WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, lease)
+	return held(tag, err, "extending the lease of", id)
+}
+
+// Release gives a running task back to the queue, due after delay.
+//
+// With countAttempt the attempt stays counted and the task starts over: an ExternalID is
+// dropped. Without it the attempt this claim counted is taken back, for a run that did
+// not get to work (the scanner was busy, the process shuts down), and a task with an
+// ExternalID waits again. lastError, when not empty, is kept on the task.
+func (q Queries) Release(ctx context.Context, id int64, owner string, delay time.Duration, countAttempt bool, lastError string) error {
+	tag, err := q.db.Exec(ctx, `
+UPDATE scan_tasks SET
+	state = CASE WHEN external_id IS NOT NULL AND NOT $4 THEN 'waiting' ELSE 'pending' END,
+	external_id = CASE WHEN $4 THEN NULL ELSE external_id END,
+	attempts = attempts - CASE WHEN $4 OR external_id IS NOT NULL OR attempts = 0 THEN 0 ELSE 1 END,
+	not_before = now() + $3::interval,
+	last_error = COALESCE(NULLIF($5, ''), last_error),
+	lease_owner = NULL,
+	lease_expires_at = NULL
+WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, delay, countAttempt, lastError)
+	return held(tag, err, "releasing", id)
+}
+
+// Wait parks a running task whose scan an asynchronous scanner accepted under
+// externalID: it is claimed again after delay, to poll for the result.
+func (q Queries) Wait(ctx context.Context, id int64, owner, externalID string, delay time.Duration) error {
+	if externalID == "" {
+		return fmt.Errorf("parking task %d: the scanner's id of the scan is empty", id)
+	}
+	tag, err := q.db.Exec(ctx, `
+UPDATE scan_tasks SET state = 'waiting', external_id = $3, not_before = now() + $4::interval,
+	lease_owner = NULL, lease_expires_at = NULL
+WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, externalID, delay)
+	return held(tag, err, "parking", id)
+}
+
+// Fail ends a running task as failed with the given error. It stays in the queue, is
+// not claimed, and becomes pending again through Retry or the next Enqueue for it.
+func (q Queries) Fail(ctx context.Context, id int64, owner, message string) error {
+	tag, err := q.db.Exec(ctx, `
+UPDATE scan_tasks SET state = 'failed', last_error = $3, external_id = NULL, rerun = false,
+	lease_owner = NULL, lease_expires_at = NULL
+WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, message)
+	return held(tag, err, "failing", id)
+}
+
+// FinishTask ends a task whose work is done: it is deleted, or, when it was asked for
+// again while it ran (Task.Rerun), made pending once more, as a match task unless it is a
+// resolve task. A task that is gone already is not an error.
+//
+// It is called in the transaction that stores the result of the work.
+func (q Queries) FinishTask(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, `
+WITH done AS (
+	DELETE FROM scan_tasks WHERE id = $1 AND NOT rerun
+)
+UPDATE scan_tasks SET
+	state = 'pending',
+	kind = CASE WHEN kind = 'resolve' THEN 'resolve' ELSE 'match' END,
+	rerun = false, attempts = 0, not_before = now(), external_id = NULL, last_error = NULL,
+	lease_owner = NULL, lease_expires_at = NULL
+WHERE id = $1 AND rerun`, id)
+	if err != nil {
+		return fmt.Errorf("finishing task %d: %w", id, err)
+	}
+	return nil
+}
+
+// ReapExpired gives the running tasks whose lease expired back to the queue (their
+// worker is gone) and returns how many. The attempt stays counted. A task with an
+// ExternalID waits again, so that its scan is polled and not started anew.
+func (q Queries) ReapExpired(ctx context.Context) (int64, error) {
+	tag, err := q.db.Exec(ctx, `
+UPDATE scan_tasks SET
+	state = CASE WHEN external_id IS NOT NULL THEN 'waiting' ELSE 'pending' END,
+	lease_owner = NULL, lease_expires_at = NULL
+WHERE state = 'running' AND lease_expires_at < now()`)
+	if err != nil {
+		return 0, fmt.Errorf("reaping expired task leases: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// matchBatch is the number of artifacts EnqueueMatchForScanner handles per statement.
+const matchBatch = 10000
+
+// EnqueueMatchForScanner enqueues a low-priority match task for every tracked artifact
+// the scanner has scanned successfully, and returns how many tasks now stand for the
+// request: the ones it inserted plus the running ones it marked to run again. An artifact
+// is tracked while a scan policy selects a resource that is the artifact. Tasks that
+// are queued already are left as they are.
+//
+// The tasks carry traceparent as a link (Task.TraceLink): one cause fans out into them.
+func (q Queries) EnqueueMatchForScanner(ctx context.Context, scanner, traceparent string) (int64, error) {
+	var total int64
+	var after int64
+	for {
+		var enqueued, seen int64
+		var last *int64
+		err := q.db.QueryRow(ctx, `
+WITH batch AS (
+	SELECT s.artifact_id FROM artifact_scans s
+	WHERE s.scanner = $1 AND s.last_status = 'succeeded' AND s.artifact_id > $2 AND `+tracked("s.artifact_id")+`
+	ORDER BY s.artifact_id
+	LIMIT $3
+), ins AS (
+	INSERT INTO scan_tasks AS q (kind, scanner, artifact_id, priority, cause, traceparent, trace_link)
+	SELECT 'match', $1, artifact_id, 1, 'rematch', $4, true FROM batch
+	ON CONFLICT (scanner, artifact_id) WHERE artifact_id IS NOT NULL DO UPDATE SET
+		rerun = true, cause = EXCLUDED.cause, traceparent = EXCLUDED.traceparent, trace_link = true
+	WHERE q.state IN ('running', 'waiting') AND NOT q.rerun
+	RETURNING 1
+)
+SELECT (SELECT count(*) FROM ins), (SELECT count(*) FROM batch), (SELECT max(artifact_id) FROM batch)`,
+			scanner, after, matchBatch, nullIfEmpty(traceparent)).Scan(&enqueued, &seen, &last)
+		if err != nil {
+			return total, fmt.Errorf("enqueueing match tasks for scanner %q: %w", scanner, err)
+		}
+		total += enqueued
+		if seen < matchBatch || last == nil {
+			return total, nil
+		}
+		after = *last
+	}
+}
+
+// GetTask returns a task by id.
+func (q Queries) GetTask(ctx context.Context, id int64) (*Task, error) {
+	return found(one(q.db.QueryRow(ctx, `SELECT `+taskColumns+taskFrom+` WHERE t.id = $1`, id), scanTask))
+}
+
+const pageTasks = "tasks"
+
+// ListTasks returns one page of the tasks matching the filter, ordered by id.
+func (q Queries) ListTasks(ctx context.Context, f TaskFilter, page Page) ([]Task, string, error) {
+	var c conditions
+	// A task is visible with the resources it is about: those that are its artifact, or
+	// the one it resolves. Two conditions, so that each can use its index.
+	visible := c.arg(f.Visible.arg())
+	c.sql = append(c.sql, "("+visible+"::text[] IS NULL"+
+		" OR EXISTS (SELECT 1 FROM resources vr WHERE vr.artifact_id = t.artifact_id AND "+resourceVisible("vr.id", "vr.origin", visible)+")"+
+		" OR EXISTS (SELECT 1 FROM resources vr WHERE vr.id = t.resource_id AND "+resourceVisible("vr.id", "vr.origin", visible)+"))")
+	if f.Scanner != "" {
+		c.add("t.scanner = ?", f.Scanner)
+	}
+	if f.Kind != "" {
+		c.add("t.kind = ?", f.Kind)
+	}
+	if len(f.States) > 0 {
+		c.add("t.state = ANY(?::text[])", f.States)
+	}
+	if f.Digest != "" {
+		c.add("a.digest = ?", f.Digest)
+	}
+	if token, err := parsePageToken(pageTasks, page.Token, 1); err != nil {
+		return nil, "", err
+	} else if token != nil {
+		after, err := parseTokenInt(token[0])
+		if err != nil {
+			return nil, "", err
+		}
+		c.add("t.id > ?", after)
+	}
+
+	limit := page.limit()
+	rows, err := q.db.Query(ctx, `SELECT `+taskColumns+taskFrom+c.where()+` ORDER BY t.id LIMIT `+strconv.Itoa(limit+1), c.args...)
+	tasks, err := collect(rows, err, scanTask)
+	if err != nil {
+		return nil, "", fmt.Errorf("listing tasks: %w", err)
+	}
+	next := ""
+	if len(tasks) > limit {
+		tasks = tasks[:limit]
+		next = pageToken(pageTasks, strconv.FormatInt(tasks[limit-1].ID, 10))
+	}
+	return tasks, next, nil
+}
+
+// UpdatePriority sets the priority of a task and returns the task.
+func (q Queries) UpdatePriority(ctx context.Context, id int64, priority Priority) (*Task, error) {
+	if !priority.Valid() {
+		return nil, fmt.Errorf("updating task %d: invalid priority %d", id, priority)
+	}
+	return found(one(q.db.QueryRow(ctx, `
+WITH t AS (
+	UPDATE scan_tasks SET priority = $2 WHERE id = $1 RETURNING *
+)
+SELECT `+taskColumns+taskFromChanged, id, priority), scanTask))
+}
+
+// Retry makes a failed task pending again, with its attempts reset, and returns it.
+// ErrNotFailed for a task in another state.
+func (q Queries) Retry(ctx context.Context, id int64) (*Task, error) {
+	task, err := one(q.db.QueryRow(ctx, `
+WITH t AS (
+	UPDATE scan_tasks SET state = 'pending', attempts = 0, enqueued_at = now(), not_before = now(), cause = 'retry'
+	WHERE id = $1 AND state = 'failed'
+	RETURNING *
+)
+SELECT `+taskColumns+taskFromChanged, id), scanTask)
+	if err != nil {
+		return nil, fmt.Errorf("retrying task %d: %w", id, err)
+	}
+	if task != nil {
+		return task, nil
+	}
+	var exists bool
+	if err := q.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scan_tasks WHERE id = $1)`, id).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("retrying task %d: %w", id, err)
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	return nil, ErrNotFailed
+}
+
+// DeleteTasks removes tasks from the queue, whatever their state, and returns how many
+// existed. A worker running one of them learns of it through ErrLeaseLost.
+func (q Queries) DeleteTasks(ctx context.Context, ids []int64) (int64, error) {
+	tag, err := q.db.Exec(ctx, `DELETE FROM scan_tasks WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return 0, fmt.Errorf("deleting tasks: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// CountByState returns the number of tasks per kind, scanner and state.
+func (q Queries) CountByState(ctx context.Context) ([]TaskCount, error) {
+	rows, err := q.db.Query(ctx, `
+		SELECT kind, scanner, state, count(*) FROM scan_tasks GROUP BY kind, scanner, state ORDER BY kind, scanner, state`)
+	counts, err := collect(rows, err, func(row pgx.Row) (TaskCount, error) {
+		var c TaskCount
+		err := row.Scan(&c.Kind, &c.Scanner, &c.State, &c.Count)
+		return c, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("counting tasks: %w", err)
+	}
+	return counts, nil
+}
+
+// OldestPending returns, for every lane that has a pending task that is due, the enqueue
+// time of the oldest one.
+func (q Queries) OldestPending(ctx context.Context) ([]Lane, error) {
+	rows, err := q.db.Query(ctx, `
+		SELECT kind, scanner, min(enqueued_at) FROM scan_tasks
+		WHERE state = 'pending' AND not_before <= now()
+		GROUP BY kind, scanner ORDER BY kind, scanner`)
+	lanes, err := collect(rows, err, func(row pgx.Row) (Lane, error) {
+		var l Lane
+		err := row.Scan(&l.Kind, &l.Scanner, &l.EnqueuedAt)
+		return l, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the oldest pending tasks: %w", err)
+	}
+	return lanes, nil
+}
+
+// WaveRemaining returns how many tasks of the scanner that were enqueued at or before
+// the given time are still to be done; failed tasks do not count. A re-match wave is
+// over when none of the tasks that existed when it started remains.
+func (q Queries) WaveRemaining(ctx context.Context, scanner string, enqueuedBefore time.Time) (int64, error) {
+	var remaining int64
+	err := q.db.QueryRow(ctx, `
+		SELECT count(*) FROM scan_tasks WHERE scanner = $1 AND artifact_id IS NOT NULL AND state <> 'failed' AND enqueued_at <= $2`,
+		scanner, enqueuedBefore).Scan(&remaining)
+	if err != nil {
+		return 0, fmt.Errorf("counting the remaining tasks of scanner %q: %w", scanner, err)
+	}
+	return remaining, nil
+}

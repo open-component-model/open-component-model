@@ -1,0 +1,324 @@
+-- Open Delivery Gear: initial schema.
+--
+-- Rules the schema enforces:
+--   * Assessment data (artifacts, resources, findings, finding_lineage, rescorings, assessments,
+--     events, scans, SBOMs) is never deleted by application code. "Gone" is a timestamp
+--     (ended_at, resolved_at, revoked_at, deleted_at). Rows are deleted only from scan_tasks,
+--     oidc_flows and refresh_tokens; retention drops whole monthly partitions of scans and events.
+--   * The scan unit is the artifact digest. Findings are facts about an artifact; triage
+--     (rescorings, assessments) is about a usage (resources).
+--   * Every assessment stores the triage policy hash it was made under and its due date.
+--
+-- Every index names the statement it serves.
+
+CREATE TABLE settings (                                  -- small coordination records
+  key TEXT PRIMARY KEY,                                  -- 'active_triage_policy' -> {"hash": ...}; 'scanner/<name>' -> {"db_updated_at": ..., "cursor": ...}
+  value JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE triage_policies (                           -- versioned snapshots of the triage policy
+  hash TEXT PRIMARY KEY,                                 -- triage.Policy.Hash
+  config JSONB NOT NULL,                                 -- triage.Policy.JSON(): {findings: [...], external_assessments: [...]}
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  activated_at TIMESTAMPTZ
+);
+
+CREATE TABLE artifacts (                                 -- content; the scan unit
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  digest TEXT NOT NULL UNIQUE,                           -- 'sha256:<hex>'; 'upload:<sha256 of the identity>' for digest-less legacy uploads and imports
+  media_type TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE artifact_sboms (                            -- one document per artifact, source and platform
+  artifact_id BIGINT NOT NULL REFERENCES artifacts(id),
+  source TEXT NOT NULL,                                  -- scanner name, or 'ocm' for SBOMs discovered with proven coverage of every platform
+  platform TEXT NOT NULL DEFAULT '',                     -- "os/arch[/variant]"; '' when not platform-specific
+  format TEXT NOT NULL,                                  -- 'cyclonedx' | 'spdx'
+  content BYTEA NOT NULL,                                -- gzip-compressed document
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (artifact_id, source, platform)            -- SBOMParts, PutSBOM
+);
+CREATE TABLE artifact_scans (                            -- current scan state per artifact and scanner
+  artifact_id BIGINT NOT NULL REFERENCES artifacts(id),
+  scanner TEXT NOT NULL,
+  last_scan_id BIGINT NOT NULL,
+  last_status TEXT NOT NULL,
+  last_finished_at TIMESTAMPTZ NOT NULL,
+  last_db_updated_at TIMESTAMPTZ,
+  last_platforms TEXT[] NOT NULL DEFAULT '{}',           -- platforms the last succeeded scan covered
+  last_report_hash BYTEA,                                -- triage.ReportHash of the last succeeded scan
+  PRIMARY KEY (artifact_id, scanner)                     -- ArtifactScans, EnqueueMatchForScanner (keyset on artifact_id), TrackedDigests, StaleScans
+);
+CREATE TABLE resources (                                 -- a usage: one resource of one component version
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  component_name TEXT NOT NULL,
+  component_version TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'resource' CHECK (kind IN ('resource','source','runtime')),  -- non-resource kinds only from legacy uploads and imports
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT '',
+  extra_identity JSONB NOT NULL DEFAULT '{}',
+  extra_identity_key TEXT NOT NULL DEFAULT '',           -- scan.NormaliseExtraIdentity(omitVersion=false)
+  lineage_key TEXT NOT NULL,                             -- scan.Resource.LineageKey (prefixed with the kind for non-resource kinds)
+  labels JSONB NOT NULL DEFAULT '[]',                    -- resource labels of the descriptor (risk profile source)
+  repository JSONB,                                      -- OCM repository spec it was resolved from; NULL for uploads and imports
+  artifact_id BIGINT REFERENCES artifacts(id),           -- NULL until the digest is known
+  origin TEXT NOT NULL CHECK (origin IN ('policy','upload','import')),
+  first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (component_name, component_version, kind, name, type, version, extra_identity_key)  -- UpsertResource; ListResources and ResourcesOfComponentVersions by component
+);
+CREATE INDEX resources_artifact_idx ON resources (artifact_id);   -- usages of an artifact: UsageFor, MarkArtifactDirty, tracked-artifact checks, Reassess pairs
+CREATE INDEX resources_lineage_idx ON resources (lineage_key);    -- ListResources by lineage (legacy artefact ids), discovery dates
+
+CREATE SEQUENCE scan_policy_revision;
+CREATE TABLE scan_policies (                             -- what to scan; API objects
+  id TEXT PRIMARY KEY,                                   -- client-chosen, ^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$
+  tenant TEXT NOT NULL DEFAULT '',
+  spec JSONB NOT NULL,
+  origin JSONB NOT NULL DEFAULT '{}',                    -- {cluster, namespace, name} when mirrored from a custom resource
+  generation BIGINT NOT NULL DEFAULT 1,
+  next_expand_at TIMESTAMPTZ NOT NULL DEFAULT now(),     -- an expansion in progress holds it in the future as its lease
+  last_expanded_at TIMESTAMPTZ,
+  last_error TEXT,
+  expansion_failures INT NOT NULL DEFAULT 0,             -- failed expansions in a row; the scheduler derives its backoff from it
+  summary JSONB NOT NULL DEFAULT '{}',
+  summary_revision BIGINT NOT NULL DEFAULT 0,
+  summary_dirty_at TIMESTAMPTZ,                          -- set, never cleared except by the summariser
+  traceparent TEXT,                                      -- W3C traceparent of the last PUT; cleared by the expansion that picks it up
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ
+);
+CREATE INDEX scan_policies_due_idx ON scan_policies (next_expand_at) WHERE deleted_at IS NULL;                   -- ClaimDuePolicy, ExpansionLag
+CREATE INDEX scan_policies_dirty_idx ON scan_policies (summary_dirty_at) WHERE summary_dirty_at IS NOT NULL;    -- ClaimDirty, SummaryDirtyAge
+CREATE INDEX scan_policies_revision_idx ON scan_policies (summary_revision);                                    -- ListPolicies (order and since_revision)
+CREATE INDEX scan_policies_origin_idx ON scan_policies ((origin->>'cluster'), (origin->>'namespace')) WHERE deleted_at IS NULL;  -- ListPolicies and ListPolicyResources by origin
+CREATE TABLE policy_resources (                          -- which policy selects which usage; ended, never deleted
+  policy_id TEXT NOT NULL REFERENCES scan_policies(id),
+  resource_id BIGINT NOT NULL REFERENCES resources(id),
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ended_at TIMESTAMPTZ,
+  PRIMARY KEY (policy_id, resource_id, started_at)       -- tenant visibility (active or ended reference of a policy to a resource)
+);
+CREATE UNIQUE INDEX policy_resources_active_idx ON policy_resources (policy_id, resource_id) WHERE ended_at IS NULL;  -- SetPolicyResources, ListResources by policy, ListPolicyResources
+CREATE INDEX policy_resources_resource_idx ON policy_resources (resource_id) WHERE ended_at IS NULL;                 -- MarkDirty, tracked-artifact checks, policies of a resource
+
+CREATE TABLE scans (                                     -- history of executed scans; monthly partitions
+  id BIGINT GENERATED ALWAYS AS IDENTITY,
+  artifact_id BIGINT NOT NULL,                           -- no FK: partitioned table
+  scanner TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('content','match','push','upload')),
+  status TEXT NOT NULL CHECK (status IN ('succeeded','failed','skipped')),
+  target TEXT,
+  scanner_version TEXT,
+  db_updated_at TIMESTAMPTZ,
+  platforms TEXT[] NOT NULL DEFAULT '{}',                -- platforms the scan covered
+  cause TEXT NOT NULL DEFAULT '',                        -- cause of the task that ran it
+  started_at TIMESTAMPTZ NOT NULL,
+  finished_at TIMESTAMPTZ NOT NULL,
+  details JSONB NOT NULL DEFAULT '{}',
+  error TEXT,
+  PRIMARY KEY (id, finished_at)
+) PARTITION BY RANGE (finished_at);
+CREATE TABLE scans_default PARTITION OF scans DEFAULT;
+CREATE INDEX scans_artifact_idx ON scans (artifact_id, scanner, finished_at DESC);   -- ListScans by digest and scanner, newest first
+
+CREATE TABLE scan_tasks (                                -- the work queue; a finished task is deleted
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('resolve','content','match')),
+  scanner TEXT NOT NULL DEFAULT '',                      -- '' for resolve
+  artifact_id BIGINT REFERENCES artifacts(id),           -- content, match
+  resource_id BIGINT REFERENCES resources(id),           -- resolve
+  mode TEXT NOT NULL DEFAULT 'binary' CHECK (mode IN ('binary','sbom','sbom_with_binary_fallback')),
+  priority SMALLINT NOT NULL CHECK (priority IN (1,2,4,8)),
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','running','waiting','failed')),
+  enqueued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  not_before TIMESTAMPTZ NOT NULL DEFAULT now(),
+  attempts INT NOT NULL DEFAULT 0,
+  lease_owner TEXT,
+  lease_expires_at TIMESTAMPTZ,
+  external_id TEXT,                                      -- id returned by an asynchronous scanner
+  traceparent TEXT,                                      -- W3C traceparent of what caused the task
+  trace_link BOOLEAN NOT NULL DEFAULT false,             -- true for fan-out causes (re-match wave): the task span links to it instead of becoming its child
+  cause TEXT NOT NULL DEFAULT '',                        -- expansion | resolve | rematch | resync | change_feed | trigger | retry
+  rerun BOOLEAN NOT NULL DEFAULT false,                  -- asked for again while it was running: FinishTask makes it a pending match task instead of deleting it
+  last_error TEXT,
+  CHECK ((kind = 'resolve') = (resource_id IS NOT NULL)),
+  CHECK ((kind = 'resolve') = (artifact_id IS NULL))
+);
+CREATE UNIQUE INDEX scan_tasks_artifact_idx ON scan_tasks (scanner, artifact_id) WHERE artifact_id IS NOT NULL;                         -- Enqueue (one task per scanner and artifact), WaveRemaining
+CREATE UNIQUE INDEX scan_tasks_resolve_idx ON scan_tasks (resource_id) WHERE kind = 'resolve';                                          -- Enqueue (one resolve task per resource), tasks of a resource
+CREATE INDEX scan_tasks_claim_priority_idx ON scan_tasks (scanner, priority DESC, enqueued_at) WHERE state IN ('pending','waiting');    -- Claim
+CREATE INDEX scan_tasks_claim_age_idx ON scan_tasks (scanner, enqueued_at) WHERE state IN ('pending','waiting');                        -- Claim (oldest first)
+CREATE INDEX scan_tasks_by_artifact_idx ON scan_tasks (artifact_id);                                                                    -- tasks of an artifact: ListTasks by digest, ListPolicyResources
+
+CREATE TABLE findings (                                  -- facts a scanner reported about an artifact; append-only
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  artifact_id BIGINT NOT NULL REFERENCES artifacts(id),
+  type TEXT NOT NULL,
+  datasource TEXT NOT NULL,
+  key TEXT NOT NULL,                                     -- triage.ObservationKey
+  subject_keys TEXT[] NOT NULL,                          -- triage.FindingSubject
+  subject_ids TEXT[] NOT NULL,
+  lineage_subject TEXT NOT NULL,                         -- triage.LineageSubject
+  data JSONB NOT NULL,                                   -- payload in the legacy per-type `data` shape, including `severity` where the type has one (triage categorises from it)
+  platforms TEXT[] NOT NULL DEFAULT '{}',                -- platforms reporting the finding; '{}' when the scanner attributes none
+  first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  first_scan_id BIGINT,
+  last_scan_id BIGINT,
+  resolved_at TIMESTAMPTZ,                               -- set when a later scan no longer reports it, or on an explicit delete
+  resolved_by_scan_id BIGINT,
+  UNIQUE (artifact_id, type, datasource, key)            -- CommitScan (one finding per artifact, type, datasource and key)
+);
+CREATE INDEX findings_subject_ids_idx ON findings USING GIN (subject_ids);       -- findings a rescoring can match (Reassess by rescoring)
+CREATE INDEX findings_open_idx ON findings (artifact_id) WHERE resolved_at IS NULL;   -- open findings of an artifact: CommitScan resolution, Reassess pairs
+CREATE TABLE finding_lineage (                           -- first discovery per usage lineage; never collected
+  lineage_key TEXT NOT NULL,
+  type TEXT NOT NULL,
+  subject TEXT NOT NULL,                                 -- findings.lineage_subject
+  first_discovered_at DATE NOT NULL,
+  PRIMARY KEY (lineage_key, type, subject)               -- discovery date of a (usage lineage, finding)
+);
+
+CREATE TABLE users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  issuer TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  email TEXT,
+  display_name TEXT,
+  roles JSONB NOT NULL DEFAULT '[]',                     -- [{role, tenants: [regex]}]
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_login_at TIMESTAMPTZ,
+  UNIQUE (issuer, subject)                               -- UpsertUser
+);
+CREATE TABLE refresh_tokens (
+  token_hash BYTEA PRIMARY KEY,                          -- RotateRefreshToken, DeleteRefreshToken
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE oidc_flows (
+  state TEXT PRIMARY KEY,                                -- TakeOIDCFlow
+  provider TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  verifier TEXT NOT NULL,
+  redirect TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE rescorings (                                -- triage decisions; revoked, never deleted
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant TEXT NOT NULL DEFAULT '',                       -- '' applies to every tenant
+  finding_type TEXT NOT NULL,
+  subject_key TEXT NOT NULL,                             -- Subject.Keys[0]
+  subject_ids TEXT[] NOT NULL,
+  subject JSONB NOT NULL,                                -- reduced selector as submitted
+  evidence JSONB NOT NULL DEFAULT '{}',                  -- snapshot of the finding data the decision was made on
+  scope TEXT NOT NULL CHECK (scope IN ('global','component','artefact','single')),
+  component_name TEXT,
+  resource_name TEXT,
+  extra_identity_key TEXT,                               -- version-less; empty = any extra identity
+  resource_version TEXT,
+  component_version TEXT,                                -- scope 'single' only (legacy rule); NULL otherwise
+  artefact_kind TEXT,                                    -- scopes 'artefact' and 'single'; NULL = any kind
+  severity TEXT NOT NULL,
+  comment TEXT,
+  allowed_processing_time_seconds BIGINT,
+  due_date DATE,
+  matching_rules TEXT[] NOT NULL DEFAULT '{}',
+  triage_policy TEXT NOT NULL,                           -- hash in force when decided
+  author_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  author JSONB NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  revoked_at TIMESTAMPTZ,
+  revoked_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  CHECK ((scope = 'global') = (component_name IS NULL)),
+  CHECK ((scope IN ('artefact','single')) = (resource_name IS NOT NULL)),
+  CHECK ((scope = 'single') = (resource_version IS NOT NULL))
+);
+CREATE INDEX rescorings_subject_ids_idx ON rescorings USING GIN (subject_ids) WHERE revoked_at IS NULL;   -- candidate rescorings of a batch of findings (Reassess, Applicable)
+CREATE TABLE assessments (                               -- materialised effective state per usage and finding
+  resource_id BIGINT NOT NULL REFERENCES resources(id),
+  finding_id BIGINT NOT NULL REFERENCES findings(id),
+  type TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open','resolved')),   -- resolved: the finding is resolved; open includes effective value 0
+  severity TEXT NOT NULL,                                -- categorisation of the scanner result under triage_policy
+  severity_value INT NOT NULL,
+  effective_severity TEXT NOT NULL,
+  effective_value INT NOT NULL,
+  rescoring_id UUID,
+  discovered_at DATE NOT NULL,
+  due_date DATE,                                         -- fixed when assessed; NULL when effective_value = 0 or no deadline
+  triage_policy TEXT NOT NULL,
+  external_applied BOOLEAN NOT NULL DEFAULT false,       -- the effective state comes from an accepted external assessment
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (resource_id, finding_id)                  -- Reassess batches, assessments of a usage
+);
+CREATE INDEX assessments_page_idx ON assessments (due_date, effective_value DESC, resource_id, finding_id) WHERE state = 'open';   -- ListAssessments keyset order
+CREATE INDEX assessments_finding_idx ON assessments (finding_id);                                                                 -- assessments of a finding (Reassess by finding)
+
+CREATE TABLE events (                                    -- append-only history and audit; monthly partitions
+  id BIGINT GENERATED ALWAYS AS IDENTITY,
+  at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  kind TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT '',                        -- user id, 'scanner/<name>', 'system'
+  tenant TEXT NOT NULL DEFAULT '',
+  artifact_id BIGINT, resource_id BIGINT, finding_id BIGINT, rescoring_id UUID, policy_id TEXT, scan_id BIGINT,
+  data JSONB NOT NULL DEFAULT '{}',
+  PRIMARY KEY (id, at)
+) PARTITION BY RANGE (at);
+CREATE TABLE events_default PARTITION OF events DEFAULT;
+CREATE INDEX events_assessment_idx ON events (resource_id, finding_id, at DESC) WHERE kind = 'assessment.changed';   -- ListAssessmentsAsOf (state of a pair at an instant)
+CREATE INDEX events_kind_idx ON events (kind, at DESC);                                                              -- ListEvents by kind, newest first
+
+CREATE TABLE rate_limits (                               -- shared token buckets (registry hosts)
+  key TEXT PRIMARY KEY,                                  -- TakeToken
+  tokens DOUBLE PRECISION NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE legacy_metadata (                           -- legacy non-finding datatypes, stored verbatim
+  id CHAR(64) PRIMARY KEY,
+  type TEXT NOT NULL,
+  datasource TEXT NOT NULL,
+  component_name TEXT, component_version TEXT, artefact_kind TEXT,
+  artefact_name TEXT, artefact_version TEXT, artefact_type TEXT,
+  extra_identity_key TEXT NOT NULL DEFAULT '',
+  referenced_type TEXT,
+  artefact JSONB NOT NULL, meta JSONB NOT NULL, data JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ
+);
+CREATE INDEX legacy_metadata_lookup_idx ON legacy_metadata (type, component_name, artefact_name);   -- ListLegacyMetadata
+
+CREATE TABLE operations (                                -- long-running work with progress and resume; rows are kept as history
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('triage_policy_activation','legacy_import','rematch_wave')),
+  subject TEXT NOT NULL,                                 -- policy hash | legacy source fingerprint | scanner name
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','running','succeeded','failed','superseded')),
+  cursor JSONB NOT NULL DEFAULT '{}',                    -- resume position, written in the same transaction as the batch it describes
+  processed BIGINT NOT NULL DEFAULT 0,
+  total BIGINT,                                          -- NULL when unknown
+  actor TEXT NOT NULL DEFAULT 'system',
+  traceparent TEXT,
+  lease_owner TEXT,
+  lease_expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  error TEXT
+);
+CREATE UNIQUE INDEX operations_active_idx ON operations (kind, subject) WHERE state IN ('pending','running');                                             -- CreateOperation: one active operation per kind and subject; ClaimOperation
+CREATE UNIQUE INDEX operations_one_activation_idx ON operations (kind) WHERE kind = 'triage_policy_activation' AND state IN ('pending','running');        -- CreateOperation: one activation at a time
+
+CREATE TABLE external_assessments (                      -- what a source ODG does not control says about a finding; current state, history in events
+  finding_id BIGINT NOT NULL REFERENCES findings(id),
+  source TEXT NOT NULL,                                  -- datasource of the finding, e.g. 'blackduck'
+  status TEXT NOT NULL,                                  -- the source's own status literal
+  comment TEXT NOT NULL DEFAULT '',
+  automated BOOLEAN NOT NULL DEFAULT false,              -- set by the source's automation, not by a person
+  source_updated_at TIMESTAMPTZ,                         -- when the source says the state was set; NULL when it gives none
+  observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),        -- when ODG first saw this state
+  raw JSONB NOT NULL DEFAULT '{}',                       -- the source's payload, kept so it can be normalised again
+  PRIMARY KEY (finding_id, source)                       -- external assessments of a batch of findings (Reassess)
+);

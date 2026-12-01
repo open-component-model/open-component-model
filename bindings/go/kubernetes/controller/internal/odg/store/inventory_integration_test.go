@@ -1,0 +1,604 @@
+package store_test
+
+import (
+	"encoding/json/jsontext"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
+	"ocm.software/open-component-model/bindings/go/scan"
+)
+
+func Test_Integration_UpsertResource(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a new resource is stored with its artifact", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		r := scan.Resource{
+			ComponentName: "example.org/app", ComponentVersion: "1.2.0",
+			Name: "image", Version: "1.2.0", Type: "ociImage",
+			ExtraIdentity: map[string]string{"architecture": "arm64", "version": "1.2.0"},
+			Digest:        digest(1),
+		}
+		labels := jsontext.Value(`[{"name":"security.ocm.software/risk-profile","value":{"network_exposure":"public"}}]`)
+		ref, err := db.Store.UpsertResource(ctx, r, store.OriginPolicy, repository, labels)
+		require.NoError(t, err)
+		require.NotNil(t, ref.ArtifactID)
+		assert.True(t, ref.ArtifactChanged, "a new link to an artifact")
+
+		got, err := db.Store.GetResource(ctx, ref.ID)
+		require.NoError(t, err)
+		want := r
+		want.Kind = scan.KindResource
+		assert.Equal(t, want, got.Resource)
+		assert.Equal(t, ref.ArtifactID, got.ArtifactID)
+		assert.Equal(t, store.OriginPolicy, got.Origin)
+		assert.JSONEq(t, string(labels), string(got.Labels))
+		assert.JSONEq(t, string(repository), string(got.Repository))
+		assert.Equal(t, time.UTC, got.FirstSeenAt.Location())
+
+		assert.Equal(t, r.LineageKey(), storetest.Value[string](t, db, `SELECT lineage_key FROM resources WHERE id = $1`, ref.ID))
+		assert.Equal(t, scan.NormaliseExtraIdentity(r.ExtraIdentity, false),
+			storetest.Value[string](t, db, `SELECT extra_identity_key FROM resources WHERE id = $1`, ref.ID))
+
+		art, err := db.Store.GetArtifact(ctx, digest(1))
+		require.NoError(t, err)
+		assert.Equal(t, *ref.ArtifactID, art.ID)
+		byID, err := db.Store.GetArtifactByID(ctx, art.ID)
+		require.NoError(t, err)
+		assert.Equal(t, art, byID)
+		_, err = db.Store.GetArtifact(ctx, "sha256:unknown")
+		require.ErrorIs(t, err, store.ErrNotFound)
+	})
+
+	t.Run("seeing a resource again refreshes it and keeps its identity", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		first := upsert(t, db, usage("1.0.0", "image", 1))
+		db.Exec(t, `UPDATE resources SET first_seen_at = now() - interval '1 day', last_seen_at = now() - interval '1 day' WHERE id = $1`, first.ID)
+
+		again, err := db.Store.UpsertResource(ctx, usage("1.0.0", "image", 1), store.OriginPolicy, nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, first.ID, again.ID)
+		assert.Equal(t, first.ArtifactID, again.ArtifactID)
+		assert.False(t, again.ArtifactChanged)
+
+		got, err := db.Store.GetResource(ctx, first.ID)
+		require.NoError(t, err)
+		assert.WithinDuration(t, time.Now(), got.LastSeenAt, time.Minute)
+		assert.WithinDuration(t, time.Now().Add(-24*time.Hour), got.FirstSeenAt, time.Minute)
+		assert.JSONEq(t, string(repository), string(got.Repository), "a repository that is not given is kept")
+		assert.JSONEq(t, `[]`, string(got.Labels))
+		assert.EqualValues(t, 1, storetest.Value[int64](t, db, `SELECT count(*) FROM artifacts`))
+	})
+
+	t.Run("two usages of one artifact share it", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		a, b := upsert(t, db, usage("1.0.0", "base", 7)), upsert(t, db, usage("1.1.0", "base", 7))
+		assert.NotEqual(t, a.ID, b.ID)
+		assert.Equal(t, a.ArtifactID, b.ArtifactID)
+		assert.True(t, b.ArtifactChanged)
+	})
+
+	t.Run("a new digest moves the resource to another artifact", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		before := upsert(t, db, usage("1.0.0", "image", 1))
+		after := upsert(t, db, usage("1.0.0", "image", 2))
+		assert.Equal(t, before.ID, after.ID)
+		assert.NotEqual(t, before.ArtifactID, after.ArtifactID)
+		assert.True(t, after.ArtifactChanged)
+		assert.EqualValues(t, 2, storetest.Value[int64](t, db, `SELECT count(*) FROM artifacts`), "the old artifact stays")
+	})
+
+	t.Run("a resource without digest keeps the artifact it was linked to", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		ref := upsert(t, db, usage("1.0.0", "chart", 0))
+		assert.Nil(t, ref.ArtifactID)
+		assert.False(t, ref.ArtifactChanged)
+
+		artifactID, changed, err := db.Store.LinkArtifact(ctx, ref.ID, digest(9), "application/vnd.oci.image.layout.v1+tar")
+		require.NoError(t, err)
+		assert.True(t, changed)
+
+		again := upsert(t, db, usage("1.0.0", "chart", 0))
+		require.NotNil(t, again.ArtifactID)
+		assert.Equal(t, artifactID, *again.ArtifactID)
+		assert.False(t, again.ArtifactChanged)
+
+		_, changed, err = db.Store.LinkArtifact(ctx, ref.ID, digest(9), "")
+		require.NoError(t, err)
+		assert.False(t, changed, "linking to the artifact it has changes nothing")
+
+		art, err := db.Store.GetArtifact(ctx, digest(9))
+		require.NoError(t, err)
+		assert.Equal(t, "application/vnd.oci.image.layout.v1+tar", art.MediaType)
+
+		// The content changed: the next resolve links another artifact.
+		moved, changed, err := db.Store.LinkArtifact(ctx, ref.ID, digest(10), "")
+		require.NoError(t, err)
+		assert.True(t, changed)
+		assert.NotEqual(t, artifactID, moved)
+
+		_, _, err = db.Store.LinkArtifact(ctx, ref.ID+1000, digest(9), "")
+		require.ErrorIs(t, err, store.ErrNotFound)
+		_, _, err = db.Store.LinkArtifact(ctx, ref.ID, "", "")
+		require.Error(t, err)
+	})
+
+	t.Run("kinds are different resources with different lineages", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		resource := usage("1.0.0", "app", 0)
+		source := resource
+		source.Kind = scan.KindSource
+		a, err := db.Store.UpsertResource(ctx, resource, store.OriginUpload, nil, nil)
+		require.NoError(t, err)
+		b, err := db.Store.UpsertResource(ctx, source, store.OriginUpload, nil, nil)
+		require.NoError(t, err)
+		assert.NotEqual(t, a.ID, b.ID)
+		got, err := db.Store.GetResource(ctx, b.ID)
+		require.NoError(t, err)
+		assert.Equal(t, scan.KindSource, got.Kind)
+		assert.Nil(t, got.Repository)
+		assert.Equal(t, store.OriginUpload, got.Origin)
+
+		bad := resource
+		bad.Kind = "binary"
+		_, err = db.Store.UpsertResource(ctx, bad, store.OriginUpload, nil, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("an uploaded resource a policy then selects becomes the policy's", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		uploaded, err := db.Store.UpsertResource(ctx, usage("1.0.0", "image", 0), store.OriginUpload, nil, nil)
+		require.NoError(t, err)
+		selected := upsert(t, db, usage("1.0.0", "image", 1))
+		assert.Equal(t, uploaded.ID, selected.ID)
+		got, err := db.Store.GetResource(ctx, uploaded.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.OriginPolicy, got.Origin)
+		assert.NotNil(t, got.Repository)
+
+		// A later upload for it does not take that back.
+		_, err = db.Store.UpsertResource(ctx, usage("1.0.0", "image", 0), store.OriginUpload, nil, nil)
+		require.NoError(t, err)
+		got, err = db.Store.GetResource(ctx, uploaded.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.OriginPolicy, got.Origin)
+		assert.Equal(t, digest(1), got.Digest)
+	})
+
+	t.Run("expansions that meet on a new artifact both link it", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		const workers = 12
+		refs := make([]store.ResourceRef, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := range workers {
+			wg.Go(func() {
+				// Each in a transaction of its own that stays open for a moment, as an
+				// expansion does: the artifact row of the first is invisible to the others.
+				errs[i] = db.Store.InTx(ctx, func(tx *store.Tx) error {
+					ref, err := tx.UpsertResource(ctx, usage("1.0.0", fmt.Sprintf("image-%d", i), 5), store.OriginPolicy, repository, nil)
+					refs[i] = ref
+					time.Sleep(20 * time.Millisecond)
+					return err
+				})
+			})
+		}
+		wg.Wait()
+		for i := range workers {
+			require.NoError(t, errs[i])
+			require.NotNil(t, refs[i].ArtifactID, "worker %d lost the artifact", i)
+			assert.Equal(t, *refs[0].ArtifactID, *refs[i].ArtifactID)
+		}
+		assert.EqualValues(t, 1, storetest.Value[int64](t, db, `SELECT count(*) FROM artifacts`))
+	})
+}
+
+func Test_Integration_ResourceReads(t *testing.T) {
+	t.Parallel()
+	db := storetest.New(t)
+	ctx := t.Context()
+
+	// app 1.0.0: image (artifact 1), base (artifact 2); app 1.1.0: image (artifact 3), base (artifact 2);
+	// lib 2.0.0: lib (artifact 4), selected by nobody; an upload for a source.
+	putPolicy(t, db, "team-a.app", "team-a")
+	putPolicy(t, db, "team-b.app", "team-b")
+	image10, base10 := upsert(t, db, usage("1.0.0", "image", 1)), upsert(t, db, usage("1.0.0", "base", 2))
+	image11, base11 := upsert(t, db, usage("1.1.0", "image", 3)), upsert(t, db, usage("1.1.0", "base", 2))
+	lib := scan.Resource{ComponentName: "example.org/lib", ComponentVersion: "2.0.0", Name: "lib", Version: "2.0.0", Type: "blob", Digest: digest(4)}
+	libRef := upsert(t, db, lib)
+	src := scan.Resource{ComponentName: "example.org/app", ComponentVersion: "1.0.0", Name: "src", Version: "1.0.0", Type: "git", Kind: scan.KindSource}
+	srcRef, err := db.Store.UpsertResource(ctx, src, store.OriginUpload, nil, nil)
+	require.NoError(t, err)
+
+	_, _, err = db.Store.SetPolicyResources(ctx, "team-a.app", []int64{image10.ID, base10.ID, image11.ID, base11.ID})
+	require.NoError(t, err)
+	_, _, err = db.Store.SetPolicyResources(ctx, "team-b.app", []int64{image11.ID, base11.ID})
+	require.NoError(t, err)
+	finished := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	scanned(t, db, *base10.ArtifactID, trivy, store.ScanSucceeded, finished)
+	scanned(t, db, *base10.ArtifactID, grype, store.ScanFailed, finished)
+
+	ids := func(resources []store.TrackedResource) []int64 {
+		out := make([]int64, len(resources))
+		for i, r := range resources {
+			out[i] = r.ID
+		}
+		return out
+	}
+	list := func(t *testing.T, f store.ResourceFilter) []store.TrackedResource {
+		t.Helper()
+		resources, next, err := db.Store.ListResources(ctx, f, store.Page{})
+		require.NoError(t, err)
+		assert.Empty(t, next)
+		return resources
+	}
+	all := store.AllTenants()
+
+	t.Run("filters", func(t *testing.T) {
+		assert.Equal(t, []int64{image10.ID, base10.ID, image11.ID, base11.ID, libRef.ID, srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: all})))
+		assert.Equal(t, []int64{image11.ID, base11.ID}, ids(list(t, store.ResourceFilter{Visible: all, PolicyID: "team-b.app"})))
+		assert.Equal(t, []int64{libRef.ID}, ids(list(t, store.ResourceFilter{Visible: all, ComponentName: "example.org/lib"})))
+		assert.Equal(t, []int64{image11.ID, base11.ID}, ids(list(t, store.ResourceFilter{Visible: all, ComponentName: "example.org/app", ComponentVersion: "1.1.0"})))
+		assert.Equal(t, []int64{image10.ID, image11.ID}, ids(list(t, store.ResourceFilter{Visible: all, Name: "image"})))
+		assert.Equal(t, []int64{base10.ID, base11.ID}, ids(list(t, store.ResourceFilter{Visible: all, Digest: digest(2)})), "the usages of one artifact")
+		assert.Equal(t, []int64{srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: all, Kind: scan.KindSource})))
+		assert.Equal(t, []int64{libRef.ID}, ids(list(t, store.ResourceFilter{Visible: all, Type: "blob", Version: "2.0.0"})))
+		assert.Equal(t, []int64{image10.ID, image11.ID}, ids(list(t, store.ResourceFilter{Visible: all, LineageKey: usage("", "image", 0).LineageKey()})),
+			"a lineage spans the versions")
+		none := ""
+		assert.Len(t, list(t, store.ResourceFilter{Visible: all, ExtraIdentityKey: &none}), 6)
+		arm := "architecture:arm64"
+		assert.Empty(t, list(t, store.ResourceFilter{Visible: all, ExtraIdentityKey: &arm}))
+	})
+
+	t.Run("a resource comes with its policies and the scans of its artifact", func(t *testing.T) {
+		got := list(t, store.ResourceFilter{Visible: all, Digest: digest(2)})
+		require.Len(t, got, 2)
+		assert.Equal(t, []string{"team-a.app"}, got[0].Policies)
+		assert.Equal(t, []string{"team-a.app", "team-b.app"}, got[1].Policies)
+		for _, r := range got {
+			require.Len(t, r.LastScans, 2)
+			assert.Equal(t, store.ArtifactScan{
+				ArtifactID: *base10.ArtifactID, Scanner: grype, ScanID: 1, Status: store.ScanFailed, FinishedAt: finished,
+				Platforms: []string{"linux/amd64"},
+			}, r.LastScans[0])
+			assert.Equal(t, trivy, r.LastScans[1].Scanner)
+			assert.Equal(t, store.ScanSucceeded, r.LastScans[1].Status)
+		}
+		unscanned := list(t, store.ResourceFilter{Visible: all, ComponentName: "example.org/lib"})
+		assert.Empty(t, unscanned[0].Policies)
+		assert.Empty(t, unscanned[0].LastScans)
+	})
+
+	t.Run("tenants see their resources; uploads belong to the empty tenant", func(t *testing.T) {
+		assert.Equal(t, []int64{image10.ID, base10.ID, image11.ID, base11.ID}, ids(list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-a")})))
+		teamB := list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-b")})
+		assert.Equal(t, []int64{image11.ID, base11.ID}, ids(teamB))
+		assert.Equal(t, []string{"team-b.app"}, teamB[1].Policies, "the policies of other tenants are not named")
+		assert.Equal(t, []int64{srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: store.OnlyTenants("")})))
+		assert.Empty(t, list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-c")}))
+		assert.Empty(t, list(t, store.ResourceFilter{}), "the zero value of Tenants sees nothing")
+		assert.Len(t, list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-b", "")}), 3)
+
+		tenants, err := db.Store.ResourceTenants(ctx, base11.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"team-a", "team-b"}, tenants)
+		tenants, err = db.Store.ResourceTenants(ctx, srcRef.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{""}, tenants)
+		tenants, err = db.Store.ResourceTenants(ctx, libRef.ID)
+		require.NoError(t, err)
+		assert.Empty(t, tenants, "selected by nobody and not uploaded: visible to all-tenant readers only")
+		_, err = db.Store.ResourceTenants(ctx, 9999)
+		require.ErrorIs(t, err, store.ErrNotFound)
+	})
+
+	t.Run("a reference that ended still makes the resource visible", func(t *testing.T) {
+		putPolicy(t, db, "team-c.old", "team-c")
+		_, _, err := db.Store.SetPolicyResources(ctx, "team-c.old", []int64{libRef.ID})
+		require.NoError(t, err)
+		_, _, err = db.Store.SetPolicyResources(ctx, "team-c.old", nil)
+		require.NoError(t, err)
+		got := list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-c")})
+		require.Equal(t, []int64{libRef.ID}, ids(got))
+		assert.Empty(t, got[0].Policies, "but no policy selects it any more")
+	})
+
+	t.Run("pages", func(t *testing.T) {
+		var got []int64
+		page := store.Page{Size: 4}
+		for {
+			resources, next, err := db.Store.ListResources(ctx, store.ResourceFilter{Visible: all}, page)
+			require.NoError(t, err)
+			got = append(got, ids(resources)...)
+			if next == "" {
+				break
+			}
+			page.Token = next
+		}
+		assert.Equal(t, []int64{image10.ID, base10.ID, image11.ID, base11.ID, libRef.ID, srcRef.ID}, got)
+		assert.Len(t, list(t, store.ResourceFilter{Visible: all}), 6)
+	})
+
+	t.Run("by id and by component version", func(t *testing.T) {
+		some, err := db.Store.GetResources(ctx, []int64{base11.ID, image10.ID, 9999})
+		require.NoError(t, err)
+		require.Len(t, some, 2)
+		assert.Equal(t, image10.ID, some[0].ID)
+		_, err = db.Store.GetResource(ctx, 9999)
+		require.ErrorIs(t, err, store.ErrNotFound)
+
+		of, err := db.Store.ResourcesOfComponentVersions(ctx, []store.ComponentVersion{
+			{Name: "example.org/app", Version: "1.1.0"}, {Name: "example.org/lib"},
+		}, all)
+		require.NoError(t, err)
+		var names []string
+		for _, r := range of {
+			names = append(names, r.ComponentVersion+"/"+r.Name)
+		}
+		assert.Equal(t, []string{"1.1.0/image", "1.1.0/base", "2.0.0/lib"}, names)
+
+		visible, err := db.Store.ResourcesOfComponentVersions(ctx, []store.ComponentVersion{{Name: "example.org/app"}}, store.OnlyTenants("team-b"))
+		require.NoError(t, err)
+		assert.Len(t, visible, 2)
+	})
+
+	t.Run("a usage to fetch the content of an artifact from", func(t *testing.T) {
+		db.Exec(t, `UPDATE resources SET last_seen_at = now() - interval '1 hour' WHERE id = $1`, base11.ID)
+		got, err := db.Store.UsageFor(ctx, *base10.ArtifactID)
+		require.NoError(t, err)
+		assert.Equal(t, base10.ID, got.ID, "the usage seen last")
+		assert.NotNil(t, got.Repository)
+
+		// An artifact only uploads use has no usage to fetch from.
+		uploadArtifact, _, err := db.Store.LinkArtifact(ctx, srcRef.ID, "upload:abc", "")
+		require.NoError(t, err)
+		_, err = db.Store.UsageFor(ctx, uploadArtifact)
+		require.ErrorIs(t, err, store.ErrNotFound)
+	})
+}
+
+func Test_Integration_PolicyResources(t *testing.T) {
+	t.Parallel()
+	db := storetest.New(t)
+	ctx := t.Context()
+
+	put := func(id, tenant, namespace, name string) {
+		_, _, err := db.Store.PutPolicy(ctx, store.PolicyInput{
+			ID: id, Tenant: tenant, Spec: jsontext.Value(`{}`),
+			Origin: store.PolicyOrigin{Cluster: "prod", Namespace: namespace, Name: name},
+		})
+		require.NoError(t, err)
+	}
+	put("prod.a.app", "prod/a", "a", "app")
+	put("prod.b.app", "prod/b", "b", "app")
+	putPolicy(t, db, "api-made", "")
+	image, chart := upsert(t, db, usage("1.0.0", "image", 1)), upsert(t, db, usage("1.0.0", "chart", 0))
+	other := upsert(t, db, usage("1.0.0", "other", 2))
+	for id, resources := range map[string][]int64{
+		"prod.a.app": {image.ID, chart.ID}, "prod.b.app": {image.ID}, "api-made": {other.ID},
+	} {
+		_, _, err := db.Store.SetPolicyResources(ctx, id, resources)
+		require.NoError(t, err)
+	}
+	scanned(t, db, *image.ArtifactID, trivy, store.ScanSucceeded, time.Now())
+	match := enqueue(t, db, store.NewTask{Kind: store.TaskMatch, Scanner: trivy, ArtifactID: *image.ArtifactID})
+	content := enqueue(t, db, store.NewTask{Kind: store.TaskContent, Scanner: grype, ArtifactID: *image.ArtifactID})
+	resolve := enqueue(t, db, store.NewTask{Kind: store.TaskResolve, ResourceID: chart.ID})
+
+	type key struct {
+		policy   string
+		resource int64
+	}
+	keys := func(refs []store.PolicyResource) []key {
+		out := make([]key, len(refs))
+		for i, ref := range refs {
+			out[i] = key{ref.PolicyID, ref.ID}
+		}
+		return out
+	}
+	list := func(t *testing.T, f store.PolicyResourceFilter) []store.PolicyResource {
+		t.Helper()
+		refs, next, err := db.Store.ListPolicyResources(ctx, f, store.Page{})
+		require.NoError(t, err)
+		assert.Empty(t, next)
+		return refs
+	}
+	all := store.AllTenants()
+
+	t.Run("ordered by policy and resource, with the state of each resource", func(t *testing.T) {
+		refs := list(t, store.PolicyResourceFilter{Visible: all})
+		require.Equal(t, []key{{"api-made", other.ID}, {"prod.a.app", image.ID}, {"prod.a.app", chart.ID}, {"prod.b.app", image.ID}}, keys(refs))
+
+		imageOfA := refs[1]
+		assert.Equal(t, "prod/a", imageOfA.Tenant)
+		assert.Equal(t, store.PolicyOrigin{Cluster: "prod", Namespace: "a", Name: "app"}, imageOfA.Origin)
+		assert.Equal(t, "image", imageOfA.Name)
+		assert.Equal(t, digest(1), imageOfA.Digest)
+		assert.Equal(t, []string{"prod.a.app", "prod.b.app"}, imageOfA.Policies)
+		require.Len(t, imageOfA.LastScans, 1)
+		assert.Equal(t, trivy, imageOfA.LastScans[0].Scanner)
+		require.Len(t, imageOfA.Tasks, 2, "the tasks of its artifact, of every scanner")
+		assert.Equal(t, []int64{match.ID, content.ID}, []int64{imageOfA.Tasks[0].ID, imageOfA.Tasks[1].ID})
+
+		chartOfA := refs[2]
+		require.Len(t, chartOfA.Tasks, 1, "the task resolving its digest")
+		assert.Equal(t, resolve.ID, chartOfA.Tasks[0].ID)
+		assert.Empty(t, chartOfA.LastScans)
+		assert.Empty(t, refs[0].Tasks)
+	})
+
+	t.Run("filters", func(t *testing.T) {
+		assert.Equal(t, []key{{"prod.b.app", image.ID}}, keys(list(t, store.PolicyResourceFilter{Visible: all, PolicyID: "prod.b.app"})))
+		assert.Len(t, list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "prod"}), 3)
+		assert.Equal(t, []key{{"prod.a.app", image.ID}, {"prod.a.app", chart.ID}},
+			keys(list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "prod", OriginNamespace: "a"})))
+		assert.Len(t, list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "prod", OriginName: "app"}), 3)
+		assert.Empty(t, list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "dev"}))
+
+		tenantB := list(t, store.PolicyResourceFilter{Visible: store.OnlyTenants("prod/b")})
+		require.Equal(t, []key{{"prod.b.app", image.ID}}, keys(tenantB))
+		assert.Equal(t, []string{"prod.b.app"}, tenantB[0].Policies)
+		assert.Empty(t, list(t, store.PolicyResourceFilter{}))
+	})
+
+	t.Run("pages", func(t *testing.T) {
+		var got []key
+		page := store.Page{Size: 3}
+		for {
+			refs, next, err := db.Store.ListPolicyResources(ctx, store.PolicyResourceFilter{Visible: all}, page)
+			require.NoError(t, err)
+			got = append(got, keys(refs)...)
+			if next == "" {
+				break
+			}
+			page.Token = next
+		}
+		assert.Len(t, got, 4)
+		assert.Equal(t, key{"prod.b.app", image.ID}, got[3])
+	})
+
+	t.Run("one reference", func(t *testing.T) {
+		got, err := db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "chart", got.Name)
+		assert.Equal(t, "prod/a", got.Tenant)
+		require.Len(t, got.Tasks, 1)
+
+		_, err = db.Store.GetPolicyResource(ctx, "prod.b.app", chart.ID)
+		require.ErrorIs(t, err, store.ErrNotFound, "no reference of that policy")
+	})
+
+	t.Run("ended references and deleted policies are not listed", func(t *testing.T) {
+		_, _, err := db.Store.SetPolicyResources(ctx, "prod.a.app", []int64{image.ID})
+		require.NoError(t, err)
+		_, err = db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID)
+		require.ErrorIs(t, err, store.ErrNotFound)
+
+		_, err = db.Store.DeletePolicy(ctx, "prod.b.app")
+		require.NoError(t, err)
+		assert.Equal(t, []key{{"api-made", other.ID}, {"prod.a.app", image.ID}}, keys(list(t, store.PolicyResourceFilter{Visible: all})))
+	})
+}
+
+func Test_Integration_SBOMs(t *testing.T) {
+	t.Parallel()
+	db := storetest.New(t)
+	ctx := t.Context()
+	id := artifact(t, db, 1)
+	cdx := func(name string) scan.SBOM {
+		return scan.SBOM{Format: scan.SBOMFormatCycloneDX, Document: []byte(`{"bomFormat":"CycloneDX","metadata":{"component":{"name":"` + name + `"}}}`)}
+	}
+
+	none, err := db.Store.SBOMParts(ctx, id, trivy, store.SourceOCM)
+	require.NoError(t, err)
+	assert.Empty(t, none)
+
+	require.NoError(t, db.Store.PutSBOM(ctx, id, trivy, "linux/arm64", cdx("arm64")))
+	require.NoError(t, db.Store.PutSBOM(ctx, id, trivy, "linux/amd64", cdx("amd64")))
+	require.NoError(t, db.Store.PutSBOM(ctx, id, store.SourceOCM, "", scan.SBOM{Format: scan.SBOMFormatSPDX, Document: []byte(`{"spdxVersion":"SPDX-2.3"}`)}))
+
+	parts, err := db.Store.SBOMParts(ctx, id, trivy, store.SourceOCM)
+	require.NoError(t, err)
+	require.Len(t, parts, 2, "the first source that has any, never a mix")
+	assert.Equal(t, store.StoredSBOM{Source: trivy, Platform: "linux/amd64", SBOM: cdx("amd64")}, parts[0])
+	assert.Equal(t, store.StoredSBOM{Source: trivy, Platform: "linux/arm64", SBOM: cdx("arm64")}, parts[1])
+
+	// What is stored is what scan.NewSBOMPart takes.
+	for _, part := range parts {
+		_, err := scan.NewSBOMPart(part.Platform, part.SBOM)
+		require.NoError(t, err)
+	}
+
+	preferred, err := db.Store.SBOMParts(ctx, id, store.SourceOCM, trivy)
+	require.NoError(t, err)
+	require.Len(t, preferred, 1)
+	assert.Equal(t, scan.SBOMFormatSPDX, preferred[0].Format)
+	assert.Empty(t, preferred[0].Platform)
+
+	fallback, err := db.Store.SBOMParts(ctx, id, grype, store.SourceOCM)
+	require.NoError(t, err)
+	require.Len(t, fallback, 1)
+	assert.Equal(t, store.SourceOCM, fallback[0].Source)
+
+	// A new scan replaces the document of a platform.
+	require.NoError(t, db.Store.PutSBOM(ctx, id, trivy, "linux/amd64", cdx("amd64-again")))
+	parts, err = db.Store.SBOMParts(ctx, id, trivy)
+	require.NoError(t, err)
+	require.Len(t, parts, 2)
+	assert.Equal(t, cdx("amd64-again").Document, parts[0].Document)
+	assert.Less(t, storetest.Value[int](t, db, `SELECT min(length(content)) FROM artifact_sboms`), 1000)
+	assert.Equal(t, []byte{0x1f, 0x8b}, storetest.Value[[]byte](t, db, `SELECT substring(content from 1 for 2) FROM artifact_sboms LIMIT 1`),
+		"documents are stored gzip-compressed")
+
+	require.Error(t, db.Store.PutSBOM(ctx, id, trivy, "", scan.SBOM{Format: scan.SBOMFormatCycloneDX}), "a document is required")
+	require.Error(t, db.Store.PutSBOM(ctx, id, "", "", cdx("x")), "a source is required")
+}
+
+func Test_Integration_ExternalSourceReads(t *testing.T) {
+	t.Parallel()
+	db := storetest.New(t)
+	ctx := t.Context()
+	const blackduck = "blackduck"
+	putPolicy(t, db, "p", "")
+
+	// 1: tracked, scanned by blackduck a day ago; 2: tracked, scanned an hour ago;
+	// 3: tracked, scanned by trivy only; 4: scanned by blackduck, not tracked.
+	refs := make(map[int]store.ResourceRef)
+	for n := 1; n <= 4; n++ {
+		refs[n] = upsert(t, db, usage("1.0.0", fmt.Sprintf("image-%d", n), n))
+	}
+	_, _, err := db.Store.SetPolicyResources(ctx, "p", []int64{refs[1].ID, refs[2].ID, refs[3].ID})
+	require.NoError(t, err)
+	scanned(t, db, *refs[1].ArtifactID, blackduck, store.ScanSucceeded, time.Now().Add(-24*time.Hour))
+	scanned(t, db, *refs[2].ArtifactID, blackduck, store.ScanSucceeded, time.Now().Add(-time.Hour))
+	scanned(t, db, *refs[3].ArtifactID, trivy, store.ScanSucceeded, time.Now().Add(-48*time.Hour))
+	scanned(t, db, *refs[4].ArtifactID, blackduck, store.ScanSucceeded, time.Now().Add(-48*time.Hour))
+
+	tracked, err := db.Store.TrackedDigests(ctx, blackduck, []string{digest(1), digest(2), digest(3), digest(4), "sha256:unknown"})
+	require.NoError(t, err)
+	assert.Equal(t, []int64{*refs[1].ArtifactID, *refs[2].ArtifactID}, tracked,
+		"not what the scanner never scanned, not what no policy selects, not what ODG does not know")
+	none, err := db.Store.TrackedDigests(ctx, blackduck, nil)
+	require.NoError(t, err)
+	assert.Empty(t, none)
+
+	stale, err := db.Store.StaleScans(ctx, blackduck, 12*time.Hour)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, stale)
+	stale, err = db.Store.StaleScans(ctx, blackduck, 30*time.Minute)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, stale)
+	stale, err = db.Store.StaleScans(ctx, blackduck, 72*time.Hour)
+	require.NoError(t, err)
+	assert.Zero(t, stale)
+
+	scans, err := db.Store.ArtifactScans(ctx, []int64{*refs[1].ArtifactID, *refs[3].ArtifactID})
+	require.NoError(t, err)
+	require.Len(t, scans, 2)
+	assert.Equal(t, blackduck, scans[0].Scanner)
+	assert.Equal(t, trivy, scans[1].Scanner)
+	assert.Nil(t, scans[0].DBUpdatedAt)
+	assert.Nil(t, scans[0].ReportHash)
+}
