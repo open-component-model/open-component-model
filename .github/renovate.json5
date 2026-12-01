@@ -51,6 +51,12 @@
       ],
     },
     {
+      // e2e loads the controller image it just built into kind as `latest`; a digest here makes the kubelet
+      // pull the released image instead (#4372). Keep below the chart rule, which enables the directory.
+      matchFileNames: ['bindings/go/kubernetes/controller/chart/test-values.yaml'],
+      enabled: false,
+    },
+    {
       // Garden Linux FIPS base image (CLI + controller). Only follow the
       // multi-arch `<major>.<patch>` tags, not the per-arch `amd64-*`/`arm64-*` ones.
       matchDatasources: ['docker'],
