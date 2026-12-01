@@ -1,7 +1,9 @@
 package internal
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -14,11 +16,12 @@ import (
 )
 
 // processHelm fetches a Helm chart as an OCI artifact. A chart from an oci:// repository is
-// copied unchanged (GetHelmChartOCIArtifact); any other chart is downloaded and converted to
-// an OCI artifact. With an empty ociImageReference the artifact is embedded as a local blob
-// in the target; otherwise it is pushed as a separate OCI artifact to ociImageReference.
-func processHelm(resource v2.Resource, access *helmv1.Helm, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int, ociImageReference string) error {
-	if err := checkHelmDigestKept(resource, access, val); err != nil {
+// copied unchanged (GetHelmChartOCIArtifact) when the copy keeps its digest; any other chart
+// is downloaded and converted to an OCI artifact. With an empty ociImageReference the
+// artifact is embedded as a local blob in the target; otherwise it is pushed as a separate
+// OCI artifact to ociImageReference.
+func processHelm(ctx context.Context, resource v2.Resource, access *helmv1.Helm, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int, ociImageReference string) error {
+	if err := checkHelmDigestKept(ctx, resource, access, val); err != nil {
 		return err
 	}
 	if err := checkHelmOCIVersion(resource, access, val); err != nil {
@@ -41,7 +44,7 @@ func processHelm(resource v2.Resource, access *helmv1.Helm, id string, val *disc
 	// artifactID names the step whose output.file (an OCI layout) and output.resource the
 	// add step takes.
 	artifactID := convertResourceID
-	if isOCIHelmRepository(access) {
+	if copiesHelmUnchanged(resource, access) {
 		// No repack: it could not rebuild the manifest `helm push` wrote, so the recorded
 		// ociArtifactDigest/v1 would no longer match.
 		tgd.Transformations = append(tgd.Transformations, transformv1alpha1.GenericTransformation{
@@ -117,43 +120,53 @@ func checkHelmOCIVersion(resource v2.Resource, access *helmv1.Helm, val *discove
 		resource.Name, component.Name, component.Version, access.HelmRepository)
 }
 
-// checkHelmDigestKept fails for a chart whose recorded digest the copy cannot keep, so the
-// transfer fails before it copies anything instead of in the middle of the graph.
-//
-// A chart from an oci:// repository is copied unchanged and pinned by its manifest digest,
-// so only an ociArtifactDigest/v1 can stay valid; any other digest is the hash of the .tgz.
-//
-// A chart from an HTTP(S) repository is converted to an OCI manifest. The conversion keeps
-// only an ociArtifactDigest/v1: any other digest, such as a genericBlobDigest/v1 (the hash
-// of the .tgz), no longer matches the copy. A missing digest would be filled in with one
-// that a signature or a parent's reference digest did not cover. An ociArtifactDigest/v1
-// stays valid only with the helmv1.LabelOCICreated label: the manifest is rebuilt with that
-// date. An older or hand-written label may lack signing: true, so it can be lost or changed
-// while the signature stays valid; it is parsed here as the conversion parses it.
-func checkHelmDigestKept(resource v2.Resource, access *helmv1.Helm, val *discoveryValue) error {
-	component := val.Descriptor.Component
+// hasHelmDigest reports whether resource carries a digest.
+func hasHelmDigest(resource v2.Resource) bool {
 	d := resource.Digest
-	hasDigest := d != nil && (d.NormalisationAlgorithm != "" || d.Value != "")
-	if isOCIHelmRepository(access) {
-		if hasDigest && d.NormalisationAlgorithm != descriptor.OCIArtifactDigestV1 {
-			return fmt.Errorf("helm chart resource %q of %s:%s from an OCI repository carries a %s digest that a copy cannot keep, only %s: "+
-				"transfer without --copy-resources, or create the component version again with a current ocm",
-				resource.Name, component.Name, component.Version, d.NormalisationAlgorithm, descriptor.OCIArtifactDigestV1)
-		}
-		return nil
-	}
+	return d != nil && (d.NormalisationAlgorithm != "" || d.Value != "")
+}
+
+// copiesHelmUnchanged reports whether the chart is copied as the OCI artifact it is stored
+// as. That needs an oci:// repository and a digest that names the manifest, or none: any
+// other digest is the hash of the .tgz, which only the download of the chart verifies.
+func copiesHelmUnchanged(resource v2.Resource, access *helmv1.Helm) bool {
+	return isOCIHelmRepository(access) &&
+		(!hasHelmDigest(resource) || resource.Digest.NormalisationAlgorithm == descriptor.OCIArtifactDigestV1)
+}
+
+// checkHelmDigestKept handles a chart whose recorded digest the copy to OCI cannot keep.
+//
+// The copy keeps only an ociArtifactDigest/v1: any other digest, such as a
+// genericBlobDigest/v1 (the hash of the .tgz), does not match the OCI artifact, and the
+// conversion of a chart from an HTTP(S) repository fills in a missing digest. A signature or
+// a parent's reference digest covers the resource digests, so there the transfer fails here,
+// before it copies anything: the copy would succeed and the signature would no longer
+// verify on the target. Without them the copy goes on and records the digest of the new OCI
+// artifact, and a warning says that a recorded digest is replaced.
+//
+// An ociArtifactDigest/v1 of a chart from an HTTP(S) repository stays valid only with the
+// helmv1.LabelOCICreated label (see checkHelmOCICreated).
+func checkHelmDigestKept(ctx context.Context, resource v2.Resource, access *helmv1.Helm, val *discoveryValue) error {
+	component := val.Descriptor.Component
+	hasDigest := hasHelmDigest(resource)
 	switch {
-	case hasDigest && d.NormalisationAlgorithm != descriptor.OCIArtifactDigestV1:
-		return fmt.Errorf("helm chart resource %q of %s:%s carries a %s digest that a copy to OCI cannot keep, only %s: "+
-			"transfer without --copy-resources, or create the component version again with a current ocm",
-			resource.Name, component.Name, component.Version, d.NormalisationAlgorithm, descriptor.OCIArtifactDigestV1)
-	case hasDigest:
+	case hasDigest && resource.Digest.NormalisationAlgorithm == descriptor.OCIArtifactDigestV1:
 		return checkHelmOCICreated(resource, access, val)
-	case (d == nil || d.Value == "") &&
-		(len(val.Descriptor.Signatures) > 0 || val.ReferencedWithDigest):
-		return fmt.Errorf("helm chart resource %q of %s:%s carries no digest and is covered by a signature: "+
+	case !hasDigest && isOCIHelmRepository(access):
+		return nil
+	case len(val.Descriptor.Signatures) > 0 || val.ReferencedWithDigest:
+		recorded := "no digest"
+		if hasDigest {
+			recorded = fmt.Sprintf("a %s digest", resource.Digest.NormalisationAlgorithm)
+		}
+		return fmt.Errorf("helm chart resource %q of %s:%s carries %s and is covered by a signature or a parent's reference digest, "+
+			"and a copy to OCI cannot keep it, only %s: "+
 			"transfer without --copy-resources, or create the component version again with a current ocm",
-			resource.Name, component.Name, component.Version)
+			resource.Name, component.Name, component.Version, recorded, descriptor.OCIArtifactDigestV1)
+	case hasDigest:
+		slog.WarnContext(ctx, "the copy of the helm chart to OCI cannot keep the recorded digest and replaces it",
+			"component", component.Name, "version", component.Version, "resource", resource.Name,
+			"normalisationAlgorithm", resource.Digest.NormalisationAlgorithm)
 	}
 	return nil
 }

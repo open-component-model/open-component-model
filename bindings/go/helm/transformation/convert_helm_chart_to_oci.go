@@ -60,10 +60,7 @@ func (t *ConvertHelmChartToOCI) Transform(ctx context.Context, step runtime.Type
 		return nil, fmt.Errorf("spec.chartFile.uri is required for convert helm transformation")
 	}
 
-	recorded, err := recordedManifestDigest(transformation.Spec.Resource)
-	if err != nil {
-		return nil, err
-	}
+	recorded := keptManifestDigest(transformation.Spec.Resource)
 	created, hasLabel, err := manifestCreated(transformation.Spec.Resource.Labels)
 	if err != nil {
 		return nil, err
@@ -232,6 +229,20 @@ func recordedManifestDigest(resource *descv2.Resource) (*descv2.Digest, error) {
 			resource.Name, d.NormalisationAlgorithm, ociArtifactDigestV1)
 	}
 	return d, nil
+}
+
+// keptManifestDigest returns the recorded digest the converted chart must match, or nil
+// if the conversion records a new one.
+// Only an ociArtifactDigest/v1 digest names the manifest built here. Any other digest is the
+// hash of the chart .tgz, which the download has verified; it is replaced by the digest of
+// the converted chart. A transfer refuses that for a component version covered by a
+// signature or a parent's reference digest before it gets here.
+func keptManifestDigest(resource *descv2.Resource) *descv2.Digest {
+	d := resource.Digest
+	if d == nil || d.NormalisationAlgorithm != ociArtifactDigestV1 {
+		return nil
+	}
+	return d
 }
 
 // manifestCreated returns the manifest creation date of the v1.LabelOCICreated label, and

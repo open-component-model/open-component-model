@@ -203,10 +203,11 @@ func TestConvertHelmChartToOCI_KeepsRecordedDigest(t *testing.T) {
 			errContains: []string{"converted chart does not match the recorded digest of resource mychart", "expected SHA-256:0000"},
 		},
 		{
-			name:        "recorded genericBlobDigest/v1",
+			name:        "recorded genericBlobDigest/v1 is replaced",
 			helmChart:   "mychart:0.1.0",
 			digest:      &descv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: "abc"},
-			errContains: []string{"genericBlobDigest/v1", "cannot keep"},
+			wantCreated: "2026-12-01T08:00:00Z",
+			wantDigest:  atNow,
 		},
 		{
 			name:        "recorded ociArtifactDigest/v1 without label",
@@ -277,8 +278,8 @@ func TestConvertHelmChartToOCI_KeepsRecordedDigest(t *testing.T) {
 			}
 			r.Len(got, 1)
 			r.JSONEq(`"`+tt.wantCreated+`"`, string(got[0].Value))
-			// A new digest signs the date; a recorded digest keeps its label as it is.
-			r.Equal(tt.digest == nil, got[0].Signing)
+			// A new digest signs the date; a kept digest keeps its label as it is.
+			r.Equal(tt.digest == nil || tt.digest.NormalisationAlgorithm != "ociArtifactDigest/v1", got[0].Signing)
 			for _, l := range inputLabels {
 				if l.Name != v1.LabelOCICreated {
 					r.Contains(output.Output.Resource.Labels, l)

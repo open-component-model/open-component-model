@@ -74,17 +74,23 @@ before it copies anything. To check the digest, OCM downloads the chart and the
 A chart from an HTTP(S) repository may still carry a `genericBlobDigest/v1`
 digest, the hash of the chart archive, for example from OCM v1. OCM still
 verifies it against the `.tgz`. A copy to OCI keeps only an
-`ociArtifactDigest/v1` digest, so `ocm transfer cv --copy-resources` fails
-before it copies anything for an HTTP(S) chart with any other digest.
+`ociArtifactDigest/v1` digest, so `ocm transfer cv --copy-resources` cannot keep
+any other digest of an HTTP(S) chart.
 
 A chart from an `oci://` repository may carry a complete historical
 `genericBlobDigest/v1` digest. OCM verifies it against the manifest, and a
 transfer by reference keeps it. A copy keeps only an `ociArtifactDigest/v1`
-digest, so `ocm transfer cv --copy-resources` fails before it copies anything
-for an `oci://` chart with any other digest.
+digest, so `ocm transfer cv --copy-resources` cannot keep any other digest of an
+`oci://` chart either.
 
-In both cases, transfer the component version without `--copy-resources`, or
-create it again with a current OCM.
+In both cases the result depends on whether something covers the digest:
+
+- The component version is signed, or a parent component version references it
+  with a digest: the transfer fails before it copies anything, because a new
+  digest would break the signature or the reference. Transfer the component
+  version without `--copy-resources`, or create it again with a current OCM.
+- Otherwise the transfer logs a warning, downloads the chart, converts it to an
+  OCI artifact and records the `ociArtifactDigest/v1` digest of that artifact.
 
 ## Archive Checksums and Digest Pins
 

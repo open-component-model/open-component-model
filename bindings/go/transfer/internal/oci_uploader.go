@@ -101,10 +101,10 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 		}
 		return nil, nil
 	case *helmv1.Helm:
-		if err := processHelm(resource, acc, id, val, tgd, toSpec, resourceTransformIDs, i, imageReference); err != nil {
+		if err := processHelm(ctx, resource, acc, id, val, tgd, toSpec, resourceTransformIDs, i, imageReference); err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
 		}
-		return helmFileExpressions(id, resourceID, acc), nil
+		return helmFileExpressions(id, resourceID, resource, acc), nil
 	default: // *descriptorv2.LocalBlob holding an OCI manifest or artifact set, or *ociv1.RelativeOCIReference
 		// Streamed (TransferLocalBlobToOCIArtifact): no file buffer to clean up.
 		if err := processLocalBlob(resource, id, val, tgd, toSpec, resourceTransformIDs, i, imageReference); err != nil {

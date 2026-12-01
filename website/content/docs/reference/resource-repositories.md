@@ -132,7 +132,8 @@ stays valid when a transfer copies the chart:
   recorded digest is checked by building the manifest again with this date.
 
 A recorded `genericBlobDigest/v1` digest on an HTTP/HTTPS chart is still verified against the chart archive. A transfer
-with `--copy-resources` cannot keep it and fails. See
+with `--copy-resources` cannot keep it: it fails for a signed component version, and replaces the digest with a warning
+for an unsigned one. See
 [OCI Resource Digests]({{< relref "oci-resource-digests.md" >}}#helm-charts-by-reference).
 
 ---

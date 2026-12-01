@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"bytes"
 	"crypto"
 	"log/slog"
 	"sync"
@@ -23,9 +24,10 @@ import (
 
 const genericBlobDigestV1 = "genericBlobDigest/v1"
 
-// TestProcessHelm_FailsUpFront checks that a chart from an HTTP repository whose recorded
-// digest the copy to OCI cannot keep fails before any transformation is planned, both for
-// a local blob target and for the OCI uploader.
+// TestProcessHelm_FailsUpFront checks that a chart whose recorded digest the copy to OCI
+// cannot keep fails before any transformation is planned when a signature or a parent's
+// reference digest covers it, and is converted with a new digest otherwise, both for a
+// local blob target and for the OCI uploader.
 func TestProcessHelm_FailsUpFront(t *testing.T) {
 	genericDigest := &descriptorv2.Digest{
 		HashAlgorithm:          "SHA-256",
@@ -36,6 +38,11 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 		HashAlgorithm:          "SHA-256",
 		NormalisationAlgorithm: "ociArtifactDigest/v1",
 		Value:                  "1111111111111111111111111111111111111111111111111111111111111111",
+	}
+	unknownDigest := &descriptorv2.Digest{
+		HashAlgorithm:          "SHA-256",
+		NormalisationAlgorithm: "unknownDigest/v1",
+		Value:                  "2222222222222222222222222222222222222222222222222222222222222222",
 	}
 	signature := []descriptor.Signature{{Name: "sig"}}
 	created := []descriptorv2.Label{{Name: helmv1.LabelOCICreated, Value: []byte(`"2026-11-30T22:15:04Z"`)}}
@@ -50,26 +57,47 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 		wantErrParts []string
 		// wantLen is the number of planned transformations; 0 means 3 (get, convert, add).
 		wantLen int
+		// wantWarning says that the copy goes on and warns that the digest is replaced.
+		wantWarning bool
 	}{
 		{
-			name:       "generic blob digest",
+			name:       "generic blob digest and a signature",
 			repository: "https://charts.example.com",
 			digest:     genericDigest,
+			signatures: signature,
 			wantErrParts: []string{
 				`"my-chart"`, "ocm.software/comp:1.0.0", genericBlobDigestV1, "--copy-resources",
 			},
 		},
 		{
-			name:       "unknown digest algorithm",
+			name:       "generic blob digest and a parent reference digest",
 			repository: "https://charts.example.com",
-			digest: &descriptorv2.Digest{
-				HashAlgorithm:          "SHA-256",
-				NormalisationAlgorithm: "unknownDigest/v1",
-				Value:                  "2222222222222222222222222222222222222222222222222222222222222222",
+			digest:     genericDigest,
+			referenced: true,
+			wantErrParts: []string{
+				`"my-chart"`, "ocm.software/comp:1.0.0", genericBlobDigestV1, "--copy-resources",
 			},
+		},
+		{
+			name:        "generic blob digest, unsigned and unreferenced",
+			repository:  "https://charts.example.com",
+			digest:      genericDigest,
+			wantWarning: true,
+		},
+		{
+			name:       "unknown digest algorithm and a signature",
+			repository: "https://charts.example.com",
+			digest:     unknownDigest,
+			signatures: signature,
 			wantErrParts: []string{
 				`"my-chart"`, "ocm.software/comp:1.0.0", "unknownDigest/v1", "--copy-resources",
 			},
+		},
+		{
+			name:        "unknown digest algorithm, unsigned and unreferenced",
+			repository:  "https://charts.example.com",
+			digest:      unknownDigest,
+			wantWarning: true,
 		},
 		{
 			name:         "no digest and a signature",
@@ -112,13 +140,21 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 			},
 		},
 		{
-			name:       "oci repository with a generic blob digest",
+			name:       "oci repository with a generic blob digest and a signature",
 			repository: "oci://ghcr.io/acme/charts",
 			digest:     genericDigest,
 			signatures: signature,
 			wantErrParts: []string{
 				`"my-chart"`, "ocm.software/comp:1.0.0", genericBlobDigestV1, "--copy-resources",
 			},
+		},
+		{
+			// Downloaded and converted like an HTTP(S) chart: the unchanged copy cannot
+			// verify the hash of the .tgz.
+			name:        "oci repository with a generic blob digest, unsigned and unreferenced",
+			repository:  "oci://ghcr.io/acme/charts",
+			digest:      genericDigest,
+			wantWarning: true,
 		},
 		{
 			name:       "oci repository with an oci artifact digest",
@@ -179,9 +215,20 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 					ReferencedWithDigest: tt.referenced,
 				}
 				tgd := &transformv1alpha1.TransformationGraphDefinition{}
+				var logs bytes.Buffer
+				previous := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+				t.Cleanup(func() { slog.SetDefault(previous) })
 
-				err := processHelm(resource, access, "comp1", val, tgd, testOCIRepo("ghcr.io/target"), map[int]string{}, 0, imageReference)
+				err := processHelm(t.Context(), resource, access, "comp1", val, tgd, testOCIRepo("ghcr.io/target"), map[int]string{}, 0, imageReference)
 
+				const warning = "cannot keep the recorded digest and replaces it"
+				if tt.wantWarning {
+					r.Contains(logs.String(), warning)
+					r.Contains(logs.String(), "resource=my-chart")
+				} else {
+					r.NotContains(logs.String(), warning)
+				}
 				if len(tt.wantErrParts) > 0 {
 					r.Error(err)
 					for _, part := range tt.wantErrParts {
@@ -202,7 +249,8 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 }
 
 // TestBuildGraphDefinition_HelmGenericDigestFailsUpFront checks that both call sites of
-// processHelm stop graph building for a chart whose digest the copy cannot keep.
+// processHelm stop graph building for a chart of a signed component version whose digest
+// the copy cannot keep, and build the graph when the component version is not signed.
 func TestBuildGraphDefinition_HelmGenericDigestFailsUpFront(t *testing.T) {
 	uploaders := map[string][]transferv1alpha1.UploaderConfig{
 		"local blob target": withLocalBlobUploader(),
@@ -221,7 +269,12 @@ func TestBuildGraphDefinition_HelmGenericDigestFailsUpFront(t *testing.T) {
 			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
 			roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
 
-			_, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, config)
+			tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, config)
+			r.NoError(err, "an unsigned component version is copied with a new digest")
+			r.NotEmpty(tgd.Transformations)
+
+			desc.Signatures = []descriptor.Signature{{Name: "sig"}}
+			_, err = BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, config)
 			r.ErrorContains(err, genericBlobDigestV1)
 			r.ErrorContains(err, "--copy-resources")
 		})
@@ -326,7 +379,7 @@ func TestProcessHelm_OCIRepositoryIsCopiedAsArtifact(t *testing.T) {
 				}}}
 				tgd := &transformv1alpha1.TransformationGraphDefinition{}
 
-				err := processHelm(resource, access, "comp1", val, tgd, testOCIRepo("ghcr.io/target"), map[int]string{}, 0, ep.imageReference)
+				err := processHelm(t.Context(), resource, access, "comp1", val, tgd, testOCIRepo("ghcr.io/target"), map[int]string{}, 0, ep.imageReference)
 
 				if len(tt.wantErr) > 0 {
 					for _, part := range tt.wantErr {
