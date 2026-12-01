@@ -9,11 +9,12 @@ This page describes how the OCM release artifacts align with the
 [SLSA](https://slsa.dev) (Supply-chain Levels for Software Artifacts) Build
 track, as defined in [SLSA v1.2](https://slsa.dev/spec/v1.2/), the current
 version. Every released CLI binary, OCI image, and Helm chart carries a GitHub
-build provenance attestation. Since OCM 0.20.0, all of them are attested from a
+build provenance attestation. All of them are attested from a
 reusable workflow, which is GitHub's recipe for Build Level 3, and the release
 workflow verifies the signing workflow of each attestation before promoting a
 release. OCM component versions are signed, not provenance-attested; this and
-other gaps are documented below.
+other gaps are documented below. The examples below use a `VERSION` shell
+variable; set it to a release whose assets include the artifacts described here.
 
 ## SLSA Build Track Summary
 
@@ -104,7 +105,9 @@ Download a release binary and verify it against the repository's attestation
 ledger:
 
 ```shell
-gh release download v0.20.0 \
+VERSION=0.26.0
+
+gh release download "v${VERSION}" \
   --repo open-component-model/open-component-model \
   --pattern "ocm-linux-amd64" \
   --dir /tmp/ocm
@@ -117,7 +120,7 @@ gh attestation verify /tmp/ocm/ocm-linux-amd64 \
 
 ```shell
 gh attestation verify \
-  oci://ghcr.io/open-component-model/cli:0.20.0 \
+  "oci://ghcr.io/open-component-model/cli:${VERSION}" \
   --owner open-component-model
 ```
 
@@ -125,7 +128,7 @@ gh attestation verify \
 
 ```shell
 gh attestation verify \
-  oci://ghcr.io/open-component-model/kubernetes/controller:0.20.0 \
+  "oci://ghcr.io/open-component-model/kubernetes/controller:${VERSION}" \
   --owner open-component-model
 ```
 
@@ -133,17 +136,20 @@ gh attestation verify \
 
 ```shell
 gh attestation verify \
-  oci://ghcr.io/open-component-model/kubernetes/controller/chart:0.20.0 \
+  "oci://ghcr.io/open-component-model/kubernetes/controller/chart:${VERSION}" \
   --owner open-component-model
 ```
 
-To pin verification to the reusable build workflow (proving Build L3
-provenance), add `--signer-workflow`. For the CLI image and RC chart, the
-signer is `pipeline.yml`:
+`--signer-workflow` pins which workflow signed an attestation. It proves the
+provenance was produced by that reusable workflow, which is what GitHub's
+mapping bases its Build L3 rating on; it does not by itself establish the
+isolation requirements of SLSA Build L3 (see [Known Gaps](#known-gaps), which
+records a shared Go build cache). For the CLI image and RC chart, the signer is
+`pipeline.yml`:
 
 ```shell
 gh attestation verify \
-  oci://ghcr.io/open-component-model/cli:0.20.0 \
+  "oci://ghcr.io/open-component-model/cli:${VERSION}" \
   --owner open-component-model \
   --signer-workflow open-component-model/open-component-model/.github/workflows/pipeline.yml
 ```
@@ -152,7 +158,7 @@ For the final Helm chart, the signer is `controller-chart-final.yml`:
 
 ```shell
 gh attestation verify \
-  oci://ghcr.io/open-component-model/kubernetes/controller/chart:0.20.0 \
+  "oci://ghcr.io/open-component-model/kubernetes/controller/chart:${VERSION}" \
   --owner open-component-model \
   --signer-workflow open-component-model/open-component-model/.github/workflows/controller-chart-final.yml
 ```
@@ -169,18 +175,20 @@ gh attestation verify /tmp/ocm/ocm-linux-amd64 \
 
 Besides build provenance, the release pipeline attests an SPDX SBOM to every CLI
 binary and to both OCI images (one per platform), and attests the OpenVEX
-document to every CLI binary and to the CLI, slim CLI and controller images. The
-images are scanned with that same document. Select the attestations by predicate
-type:
+documents to the `ocm-linux-amd64` and `ocm-linux-arm64` binaries and to the CLI,
+slim CLI and controller images (per platform manifest and index). Only those two
+build configurations are scanned, so Darwin and Windows binaries carry an SBOM
+but no OpenVEX attestation. The images are scanned with those same documents.
+Select the attestations by predicate type:
 
 ```shell
 # SBOM (SPDX 2.3) of an image
-gh attestation verify oci://ghcr.io/open-component-model/cli:0.20.0 \
+gh attestation verify "oci://ghcr.io/open-component-model/cli:${VERSION}" \
   --owner open-component-model \
   --predicate-type https://spdx.dev/Document/v2.3 \
   --format json --jq '.[].verificationResult.statement.predicate.name'
 
-# OpenVEX of a binary, signed by pipeline.yml
+# OpenVEX of a Linux binary, signed by pipeline.yml
 gh attestation verify /tmp/ocm/ocm-linux-amd64 \
   --owner open-component-model \
   --predicate-type https://openvex.dev/ns/v0.2.0 \
@@ -190,7 +198,8 @@ gh attestation verify /tmp/ocm/ocm-linux-amd64 \
 
 SBOMs and VEX documents are not SLSA provenance; they are signed by the same
 workflows and verified the same way. The release verifies the OpenVEX
-attestation of every binary and image before promoting a release. The same documents are
+attestation of every scanned Linux binary and of every image before promoting a
+release. The same documents are
 also release assets and resources of the OCM component versions; see
 [EU Cyber Resilience Act: SBOMs and VEX Documents]({{< relref "docs/reference/standards-and-regulations/cra.md#sboms-and-vex-documents" >}}).
 
@@ -222,5 +231,8 @@ exist:
 | OCM component versions have no GitHub attestation | OCM component versions (`ocm.software/ocm`, `ocm.software/cli`, `ocm.software/kubernetes/controller`) are signed with keyless Sigstore through the OCM CLI's signing handler, not attested with `actions/attest-build-provenance`. Sigstore signatures tie the component version to a GitHub Actions OIDC identity but are not SLSA Build provenance. |
 | SLSA Source track not assessed | SLSA v1.2 adds a [Source track](https://slsa.dev/spec/v1.2/source-requirements) for the integrity of the source revision. OCM has not assessed it, and the repository settings it depends on, such as branch protection, are not visible in the repository content. |
 
-Report supply-chain-related problems or gaps as
+Report a supply-chain vulnerability through the
+[security policy](https://github.com/open-component-model/.github/blob/main/SECURITY.md)
+(GitHub private vulnerability reporting, or email to the TSC) — not in a public
+issue. Non-sensitive gaps in what this page documents can go to
 [GitHub issues](https://github.com/open-component-model/open-component-model/issues).

@@ -7,12 +7,31 @@ toc: true
 
 This page describes how the OCM CLI and OCM controller images and the controller
 Helm chart are hardened, and how the images are checked against DISA
-requirements. Since OCM 0.20.0, the release pipeline scans every image against
-the DISA GPOS SRG before publishing it. All images are built `FROM scratch` and
+requirements. The release pipeline scans every image against the DISA GPOS SRG
+before publishing it. All images are built `FROM scratch` and
 contain only static binaries and a CA bundle: the slim CLI image only `ocm`, the
 default CLI image and the controller image also a FIPS build of `cosign`. See
 [FIPS 140-3: Artifacts]({{< relref "docs/reference/standards-and-regulations/fips.md#artifacts" >}})
 for how they are built.
+
+## Relation to FIPS 140-3
+
+FIPS 140-3 and the DISA STIG are complementary. FIPS 140-3 validates
+cryptographic modules, while the DISA STIG provides holistic system-hardening
+configuration baselines that mandate those validated modules:
+
+| Feature | FIPS 140-3 | DISA STIG |
+| --- | --- | --- |
+| Focus | Cryptography | Complete system hardening |
+| Governing body | NIST (National Institute of Standards and Technology) | DISA (Defense Information Systems Agency) |
+| Type of standard | Cryptographic module validation and testing | Configuration requirements and technical controls |
+| Scope | Algorithms, keys, and boundary protection | Operating systems, applications, and their configuration |
+
+What OCM does for FIPS 140-3 — the Go Cryptographic Module in its binaries,
+runtime modes, digest algorithms, and the external signing binary `cosign` — is
+on the
+[FIPS 140-3]({{< relref "docs/reference/standards-and-regulations/fips.md" >}})
+page.
 
 ## Container Hardening
 

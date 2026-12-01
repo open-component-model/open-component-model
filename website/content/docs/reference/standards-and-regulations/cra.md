@@ -70,7 +70,7 @@ today and where gaps remain. Requirements are paraphrased; the
 | Requirement (paraphrased) | OCM today | Gap |
 | --- | --- | --- |
 | Products designed, developed, produced with appropriate cybersecurity | Security design documented in [`docs/security/secure-design.md`](https://github.com/open-component-model/open-component-model/blob/main/docs/security/secure-design.md); structured threat model and assurance case in [`docs/security/assurance-case.md`](https://github.com/open-component-model/open-component-model/blob/main/docs/security/assurance-case.md). | These are contributor/auditor documents, not formal CRA technical documentation. |
-| Delivered without known exploitable vulnerabilities | CodeQL SAST runs daily on the default branch with `security-extended` queries (`.github/workflows/codeql.yml`). golangci-lint with gosec runs per PR. Renovate updates dependencies daily and reads Dependabot vulnerability alerts to prioritize security updates (`.github/workflows/renovate.yml`). `govulncheck` runs in source mode on every Go code change (`.github/workflows/ci.yml`); the version is pinned in `.env`. Every container image is scanned with Trivy (`aquasecurity/trivy-action`, all severities) using an OpenVEX document generated from `govulncheck`, so the scan reports exactly the vulnerabilities `govulncheck` considers reachable and suppresses those it ruled out (`.github/workflows/image-scan.yml`). The RC release summary lists the image scan's findings before the release environment gate. | Both scans report reachable vulnerabilities as a failed step in a passing job and in the job summary; they do not block pull requests or releases, so a dependency without a fix cannot hold back a security-fix release. Whether a finding is exploitable in a product is the manufacturer's assessment. |
+| Delivered without known exploitable vulnerabilities | CodeQL SAST runs daily on the default branch with `security-extended` queries (`.github/workflows/codeql.yml`). golangci-lint with gosec runs per PR. [deps](https://github.com/open-component-model/deps) updates dependencies daily and reads Dependabot vulnerability alerts to prioritize security updates (`.github/workflows/deps.yml`). `govulncheck` runs in source mode on every Go code change (`.github/workflows/ci.yml`); the version is pinned in `.env`. Every container image is scanned with Trivy (`aquasecurity/trivy-action`, all severities) using an OpenVEX document generated from `govulncheck`, so the scan reports the findings that document does not rule out — the advisories `govulncheck` found reachable, plus any the document does not cover — and suppresses those it marks `not_affected` (`.github/workflows/image-scan.yml`). The RC release summary lists the image scan's findings before the release environment gate. | Both scans report findings as a failed step in a passing job and in the job summary; they do not block pull requests or releases, so a dependency without a fix cannot hold back a security-fix release. Whether a finding is exploitable in a product is the manufacturer's assessment. |
 | Secure by default configuration | FIPS 140-3 mode is on by default (`fips140=on`). Controller pod spec meets the Kubernetes restricted Pod Security Standard. All images run as non-root user 65532 with no shell and no package manager; the controller chart drops all capabilities. See [FIPS 140-3]({{< relref "docs/reference/standards-and-regulations/fips.md" >}}) and [DISA STIG]({{< relref "docs/reference/standards-and-regulations/disa-stig.md" >}}). | — |
 | Protection against unauthorized access; access control | The controller chart enforces `readOnlyRootFilesystem`, `runAsNonRoot`, `seccompProfile: RuntimeDefault`, and drops all capabilities. Credential resolution is separated from signing configuration ([ADR-0002](https://github.com/open-component-model/open-component-model/blob/main/docs/adr/0002_credentials.md)). | Access control for multi-tenant use is the platform operator's responsibility. |
 | Protect confidentiality and integrity of data | Cryptography in OCM runs through the Go Cryptographic Module ([CMVP #5247](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5247)), except for the GPG operations that run outside the module in the default mode (logged at debug level) and are rejected in strict mode. TLS restricted to FIPS-approved cipher suites in FIPS mode. Component versions can be signed (RSA, Sigstore) and verified. See [FIPS 140-3]({{< relref "docs/reference/standards-and-regulations/fips.md" >}}). | — |
@@ -85,7 +85,7 @@ provides the upstream vulnerability handling that manufacturers can build on.
 
 | Obligation (paraphrased) | OCM today | Gap |
 | --- | --- | --- |
-| Identify and document vulnerabilities, including in third-party components | Renovate monitors all direct and transitive Go module, GitHub Actions, and npm dependencies for known vulnerabilities (`.github/workflows/renovate.yml`). CodeQL (`security-extended`) runs daily. golangci-lint with gosec runs per PR. `govulncheck` runs in source mode on every Go code change (`.github/workflows/ci.yml`), providing reachability-aware Go vulnerability analysis. Every container image is scanned with Trivy using an OpenVEX document from `govulncheck` (`.github/workflows/image-scan.yml`). Both report findings without blocking. GitHub Advanced Security Dependabot alerts and Dependabot security updates are enabled on the repository. | — |
+| Identify and document vulnerabilities, including in third-party components | [deps](https://github.com/open-component-model/deps) monitors all direct and transitive Go module, GitHub Actions, and npm dependencies for known vulnerabilities (`.github/workflows/deps.yml`). CodeQL (`security-extended`) runs daily. golangci-lint with gosec runs per PR. `govulncheck` runs in source mode on every Go code change (`.github/workflows/ci.yml`), providing reachability-aware Go vulnerability analysis. Every container image is scanned with Trivy using an OpenVEX document from `govulncheck` (`.github/workflows/image-scan.yml`). Both report findings without blocking. GitHub Advanced Security Dependabot alerts and Dependabot security updates are enabled on the repository. | — |
 | Receive and process vulnerability reports | Organization-level [security policy](https://github.com/open-component-model/.github/blob/main/SECURITY.md) provides GitHub private vulnerability reporting (preferred) and an email fallback (`open-component-model-tsc@lists.neonephos.org`). The TSC serves as security contact. Initial response within 14 calendar days per the [NeoNephos Security Guidelines §6.1](https://github.com/neonephos/guidelines-development/blob/main/security-guidelines/security-guidelines.md#61-initial-response). | — |
 | Apply fixes, provide security updates without delay | Three latest minor releases receive security fixes. Severity-based fix targets from critical (≤ 14 days) to low (best effort). Security fixes are released as patch versions for all supported branches. See the [security policy](https://github.com/open-component-model/.github/blob/main/SECURITY.md). | — |
 | Disclose vulnerabilities, CVE identifiers, corrective measures | Coordinated disclosure with 90-day embargo ceiling. Advisories published via GitHub Security Advisories with CVE identifiers for CVSS ≥ 4.0. Advisories are referenced in release notes of patched versions. | — |
@@ -96,7 +96,9 @@ provides the upstream vulnerability handling that manufacturers can build on.
 
 From 11 September 2026, manufacturers must report actively exploited
 vulnerabilities and severe incidents to the CSIRT of their Member State and to
-ENISA within 24 hours (early warning) and 72 hours (main notification). The
+ENISA without undue delay once they become aware of one. The 24 hours (early
+warning) and 72 hours (main notification) are maximum periods counted from that
+awareness, not a window to wait out. The
 final report is due 14 days after a corrective or mitigating measure is
 available for an actively exploited vulnerability, and one month after the
 incident notification for a severe incident (Article 14). These reports go
@@ -132,14 +134,17 @@ manufacturers building on OCM.
 
 ### SBOMs and VEX Documents
 
-Since OCM 0.20.0, every release publishes the SBOMs and the OpenVEX document
-through three channels:
+Every release publishes the SBOMs and the OpenVEX documents through three
+channels. The OpenVEX documents cover the scanned build configurations,
+`linux/amd64` and `linux/arm64`: there is one per architecture, and a merged one
+for the multi-platform image index. The Darwin and Windows binaries have SBOMs
+but no OpenVEX document, because their build paths are not scanned.
 
 | Channel | CLI binaries | CLI image | Controller image | Use when |
 | --- | --- | --- | --- | --- |
-| GitHub artifact attestation | SBOM, OpenVEX | SBOM per platform, OpenVEX (default and slim image) | SBOM per platform, OpenVEX | You need proof the document was produced by the OCM release workflows, or scan images with `trivy image --vex oci` |
-| GitHub release assets | `ocm-<os>-<arch>.spdx.json`, `ocm.openvex.json` | `ocm-cli-image-linux-<arch>.spdx.json`, `ocm.openvex.json` | `ocm-controller-image-linux-<arch>.spdx.json`, `ocm.openvex.json` | You download OCM from GitHub |
-| OCM component version resources | `cli-sbom` (per os/architecture), `openvex` in `ocm.software/cli` | `image-sbom` (per architecture), `openvex` in `ocm.software/cli` | `image-sbom` (per architecture), `openvex` in `ocm.software/kubernetes/controller` | You consume OCM as a component, including after `ocm transfer` into another registry or an air-gapped environment |
+| GitHub artifact attestation | SBOM per binary, OpenVEX for `ocm-linux-amd64` and `ocm-linux-arm64` | SBOM per platform, OpenVEX per platform manifest and index (default and slim image) | SBOM per platform, OpenVEX per platform manifest and index | You need proof the document was produced by the OCM release workflows, or scan images with `trivy image --vex oci` |
+| GitHub release assets | `ocm-<os>-<arch>.spdx.json`, `ocm-linux-amd64.openvex.json`, `ocm-linux-arm64.openvex.json` | `ocm-cli-image-linux-<arch>.spdx.json`, same two OpenVEX assets | `ocm-controller-image-linux-<arch>.spdx.json`, same two OpenVEX assets | You download OCM from GitHub |
+| OCM component version resources | `cli-sbom` (per os/architecture), `openvex` (per architecture) in `ocm.software/cli` | `image-sbom` (per architecture), `openvex` (per architecture) in `ocm.software/cli` | `image-sbom` (per architecture), `openvex` (per architecture) in `ocm.software/kubernetes/controller` | You consume OCM as a component, including after `ocm transfer` into another registry or an air-gapped environment |
 
 In the component versions, the SBOMs and the OpenVEX document are local blobs,
 so they are covered by the component's Sigstore signature and travel with it.
@@ -152,14 +157,18 @@ document has type `vex` and media type `application/json`, because OpenVEX
 defines no media type of its own.
 
 ```shell
-CV=ghcr.io/open-component-model//ocm.software/cli:0.20.0
+# Pick a release that ships these artifacts; its asset list shows them.
+VERSION=0.26.0
+CV="ghcr.io/open-component-model//ocm.software/cli:${VERSION}"
 
 # SBOM of one CLI binary, found through its artifact-references label
 ocm download resource "$CV" --identity name=cli,os=linux,architecture=amd64 --sbom --output sboms
 
-# OpenVEX document, applied when scanning the binary. Trivy only inspects
-# executable files, so make the downloaded binary executable first.
-ocm download resource "$CV" --identity name=openvex --output ocm.openvex.json
+# The binary itself and the OpenVEX document for its build configuration. Both
+# `openvex` resources carry os and architecture in their identity, so select one.
+# Trivy only inspects executable files, so make the binary executable first.
+ocm download resource "$CV" --identity name=cli,os=linux,architecture=amd64 --output ocm-linux-amd64
+ocm download resource "$CV" --identity name=openvex,os=linux,architecture=amd64 --output ocm.openvex.json
 chmod +x ocm-linux-amd64
 trivy rootfs --vex ocm.openvex.json ocm-linux-amd64
 ```
@@ -169,7 +178,7 @@ images, so Trivy 0.73 or later finds and applies them when scanning a published
 image:
 
 ```shell
-trivy image --vex oci --show-suppressed ghcr.io/open-component-model/cli:0.20.0
+trivy image --vex oci --show-suppressed "ghcr.io/open-component-model/cli:${VERSION}"
 ```
 
 Trivy does not verify the signature of a VEX attestation it discovers; verify it

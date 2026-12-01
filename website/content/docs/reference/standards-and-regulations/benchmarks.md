@@ -58,10 +58,11 @@ to the template that needs it. The scan job places the image build files
 (`Containerfile`, `Dockerfile`) next to the rendered chart under `build/`, so
 Trivy checks them in the same run.
 Every accepted finding is explained below. The dockle and Kubescape images are
-pinned by digest in the root `.env` (`DOCKLE_IMAGE`, `KUBESCAPE_IMAGE`), and
-Trivy by the `trivy-action` version. Kubescape downloads its framework
-definitions at scan time, so a new upstream control can fail the scan without
-any change in OCM.
+pinned by digest in the root `.env` (`DOCKLE_IMAGE`, `KUBESCAPE_IMAGE`), Trivy by
+`TRIVY_VERSION` with its checks bundle in `TRIVY_CHECKS_IMAGE`, and the Kubescape
+framework definitions, which it downloads at scan time, by
+`KUBESCAPE_CONTROLS_VERSION` (`--controls-version`). An upstream control change
+therefore reaches the scan only when one of those pins is bumped.
 
 Each image is also checked for the metadata that makes its function and history
 traceable (`.github/scripts/image-metadata.js`): its platform manifest must carry
@@ -176,15 +177,19 @@ helm template ocm-k8s-toolkit bindings/go/kubernetes/controller/chart \
   --namespace ocm-k8s-toolkit-system --kube-version 1.35.1 \
   --set manager.networkPolicy.enabled=true \
   --output-dir /tmp/ocm-bench/rendered
-install -D -m 0644 bindings/go/cli/Containerfile /tmp/ocm-bench/rendered/build/cli/Containerfile
-install -D -m 0644 bindings/go/kubernetes/controller/Dockerfile /tmp/ocm-bench/rendered/build/controller/Dockerfile
+mkdir -p /tmp/ocm-bench/rendered/build/cli /tmp/ocm-bench/rendered/build/controller
+install -m 0644 bindings/go/cli/Containerfile /tmp/ocm-bench/rendered/build/cli/Containerfile
+install -m 0644 bindings/go/kubernetes/controller/Dockerfile /tmp/ocm-bench/rendered/build/controller/Dockerfile
 cp -R .github/benchmarks .github/trivy-checks /tmp/ocm-bench/
 tar cf - --no-mac-metadata -C /tmp/ocm-bench . \
   | docker run --rm -i -v ocm-bench:/data alpine:latest sh -c 'cd /data && tar xf - && chown -R 1001 /data'
 
-docker run --rm -v ocm-bench:/data -w /data aquasec/trivy:0.70.0 \
+docker run --rm -v ocm-bench:/data -w /data \
+  "aquasec/trivy:$(sed -n 's/^TRIVY_VERSION=v//p' .env)" \
   config --ignorefile benchmarks/trivyignore.yaml \
-  --config-check trivy-checks --check-namespaces user rendered
+  --checks-bundle-repository "$(sed -n 's/^TRIVY_CHECKS_IMAGE=//p' .env)" \
+  --config-check trivy-checks --check-namespaces user \
+  --config-data benchmarks/trivy-data rendered
 ```
 
 Omit `--ignorefile` to see the accepted findings, or add
@@ -222,7 +227,9 @@ With the rendered templates in the `ocm-bench` volume (see
 ```shell
 docker run --rm --user 1001 -e HOME=/tmp -v ocm-bench:/data -w /data \
   "$(sed -n 's/^KUBESCAPE_IMAGE=//p' .env)" \
-  scan framework nsa,mitre rendered --exceptions benchmarks/kubescape-exceptions.json
+  scan framework nsa,mitre rendered \
+  --controls-version "$(sed -n 's/^KUBESCAPE_CONTROLS_VERSION=//p' .env)" \
+  --exceptions benchmarks/kubescape-exceptions.json
 ```
 
 Kubescape lists excepted controls as failed, marked `w/exceptions`. Omit

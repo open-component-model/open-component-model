@@ -15,8 +15,12 @@
 <thead><tr><th>Check</th><th>File</th><th>Rationale</th></tr></thead>
 <tbody>
   {{- range $findings }}
+  {{- $link := printf "https://avd.aquasec.com/misconfig/%s" (lower .id) -}}
+  {{- if hasPrefix .id "OCM-" -}}
+    {{- $link = printf "https://github.com/open-component-model/open-component-model/blob/main/.github/trivy-checks/%s.rego" (lower .id) -}}
+  {{- end }}
 <tr>
-<td><a href="https://avd.aquasec.com/misconfig/{{ .id | lower }}">{{ .id }}</a></td>
+<td><a href="{{ $link }}">{{ .id }}</a></td>
 <td>{{ delimit .paths ", " }}</td>
 <td>{{ .statement }}</td>
 </tr>
