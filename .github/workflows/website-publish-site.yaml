@@ -60,7 +60,7 @@ jobs:
           extended: true
 
       - name: Install dependencies
-        uses: ./.github/actions/website-npm-ci
+        uses: $/.github/actions/website-npm-ci
 
       - name: Build
         working-directory: website
