@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	. "ocm.software/open-component-model/bindings/go/oci/internal/lister"
 
@@ -292,4 +295,45 @@ func TestList(t *testing.T) {
 		assert.Contains(t, logOutput, "realm")
 		assert.Contains(t, logOutput, "oci")
 	})
+}
+
+// Tag resolution sends a registry request per tag, so the lister must not
+// resolve every tag at the same time.
+func TestList_TagResolutionConcurrencyIsBounded(t *testing.T) {
+	// Keep in sync with maxConcurrentTagResolutions.
+	const limit = 16
+
+	tags := make([]string, 100)
+	for i := range tags {
+		tags[i] = fmt.Sprintf("v1.0.%d", i)
+	}
+	l, err := New(&mockTagStore{tags: tags})
+	require.NoError(t, err)
+
+	var inFlight, maxInFlight atomic.Int32
+	opts := Options{
+		LookupPolicy: LookupPolicyTagOnly,
+		SortPolicy:   SortPolicyLooseSemverDescending,
+		TagListerOptions: TagListerOptions{
+			VersionResolver: func(_ context.Context, tag string) (string, error) {
+				n := inFlight.Add(1)
+				defer inFlight.Add(-1)
+				for {
+					m := maxInFlight.Load()
+					if n <= m || maxInFlight.CompareAndSwap(m, n) {
+						break
+					}
+				}
+				// Hold the slot long enough for the other workers to start.
+				time.Sleep(5 * time.Millisecond)
+				return tag, nil
+			},
+		},
+	}
+
+	versions, err := l.List(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Len(t, versions, len(tags))
+	assert.LessOrEqual(t, maxInFlight.Load(), int32(limit))
+	assert.Greater(t, maxInFlight.Load(), int32(1), "tags must still resolve concurrently")
 }
