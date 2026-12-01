@@ -58,7 +58,6 @@
   },
   "overrides": {
     "adm-zip": "0.6.1",
-    "minimatch@<11.0.1": "11.0.9",
     "eslint-config-developit": {
       "eslint-plugin-compat": {
         "eslint": "$eslint"
