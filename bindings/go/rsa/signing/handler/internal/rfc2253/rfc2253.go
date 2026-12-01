@@ -3,10 +3,32 @@ package rfc2253
 import (
 	"encoding/asn1"
 	"encoding/hex"
+	"errors"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 )
+
+// trimUnescapedSpace trims surrounding whitespace from a DN string but keeps a
+// trailing space escaped with a backslash, which strings.TrimSpace would cut
+// in half, leaving a dangling backslash.
+func trimUnescapedSpace(s string) string {
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	for s != "" {
+		r, size := utf8.DecodeLastRuneInString(s)
+		if !unicode.IsSpace(r) {
+			break
+		}
+		rest := s[:len(s)-size]
+		if backslashes := len(rest) - len(strings.TrimRight(rest, `\`)); backslashes%2 == 1 {
+			break
+		}
+		s = rest
+	}
+	return s
+}
 
 // splitRFC2253 splits s on unescaped sep, aware of quotes.
 // It preserves all backslashes; value-level decoding happens later.
@@ -50,11 +72,11 @@ func splitRFC2253(s string, sep byte) []string {
 }
 
 // parseRFC2253 decodes RFC2253 escapes for a value and #hex BER.
-func parseRFC2253(v string) string {
+func parseRFC2253(v string) (string, error) {
 	// #hex BER form (RFC 2253 §2.4)
 	if strings.HasPrefix(v, "#") {
 		if s := decodeBER(v[1:]); s != "" {
-			return s
+			return s, nil
 		}
 		// fall through to literal if invalid hex or BER
 	}
@@ -101,11 +123,10 @@ func parseRFC2253(v string) string {
 			out.WriteByte(in[i+1])
 			i++
 		} else {
-			// dangling backslash
-			out.WriteByte('\\')
+			return "", errors.New("dangling backslash at end of value")
 		}
 	}
-	return out.String()
+	return out.String(), nil
 }
 
 func decodeBER(hexStr string) string {

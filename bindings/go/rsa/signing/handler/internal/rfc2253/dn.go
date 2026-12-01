@@ -73,7 +73,8 @@ func Parse(s string) (pkix.Name, error) {
 // ParseWithOptions parses with custom behavior.
 func ParseWithOptions(s string, opt Options) (pkix.Name, error) {
 	var n pkix.Name
-	if strings.TrimSpace(s) == "" {
+	s = trimUnescapedSpace(s)
+	if s == "" {
 		return n, errors.New("empty distinguished name")
 	}
 
@@ -88,7 +89,10 @@ func ParseWithOptions(s string, opt Options) (pkix.Name, error) {
 				continue
 			}
 			k = strings.TrimSpace(k)
-			val := parseRFC2253(v) // value whitespace can be significant
+			val, err := parseRFC2253(v) // value whitespace can be significant
+			if err != nil {
+				return n, fmt.Errorf("invalid value in AVA %q: %w", ava, err)
+			}
 
 			switch strings.ToUpper(k) {
 			case "C":

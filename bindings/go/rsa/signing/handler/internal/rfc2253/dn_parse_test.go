@@ -94,3 +94,40 @@ func TestParse_WithOptions(t *testing.T) {
 		}
 	})
 }
+
+func TestParse_SurroundingWhitespace(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		input  string
+		wantCN string
+	}{
+		{name: "unescaped surrounding whitespace is trimmed", input: " \tCN=signer \n", wantCN: "signer"},
+		{name: "escaped trailing space is kept", input: `CN=signer\ `, wantCN: "signer "},
+		{name: "escaped trailing space is kept before unescaped whitespace", input: "CN=signer\\ \n", wantCN: "signer "},
+		{name: "space after an escaped backslash is trimmed", input: `CN=signer\\ `, wantCN: `signer\`},
+		{name: "multiple trailing spaces as rendered by Go", input: `CN=signer \ `, wantCN: "signer  "},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := require.New(t)
+			got, err := dn.Parse(tc.input)
+			r.NoError(err)
+			r.Equal(tc.wantCN, got.CommonName)
+		})
+	}
+}
+
+func TestParse_DanglingBackslash(t *testing.T) {
+	t.Parallel()
+
+	for _, input := range []string{`CN=Foo\`, `CN=signer,C=DE\`, `O=Acme+CN=x\`} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			_, err := dn.Parse(input)
+			require.ErrorContains(t, err, "dangling backslash")
+		})
+	}
+}

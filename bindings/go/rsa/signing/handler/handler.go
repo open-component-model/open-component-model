@@ -124,10 +124,9 @@ func (h *Handler) Sign(
 			MediaType: v1alpha1.MediaTypePEM,
 			Value:     string(pem),
 		}
-		// Mirror OCM v1 and record the signer's identity (the leaf's subject DN),
-		// omitting it when the DN cannot round-trip through our own verifier.
+		// Mirror OCM v1 and record the signer's identity (the leaf's subject DN).
 		if len(chain) > 0 {
-			info.Issuer = issuerForLeafCert(chain[0])
+			info.Issuer = issuerForLeafCert(ctx, chain[0])
 		}
 		return info, nil
 	case v1alpha1.SignatureEncodingPolicyPlain:
@@ -197,7 +196,8 @@ func (h *Handler) Verify(
 // verifyPEMSignature handles the MediaTypePEM case for Verify. It parses the
 // embedded chain, classifies the credential chain into intermediates and an
 // optional root anchor, merges the two intermediate pools, validates the X.509
-// path and issuer constraint, and finally verifies the RSA signature bytes.
+// path, checks the issuer label against the leaf, and finally verifies the RSA
+// signature bytes.
 func (h *Handler) verifyPEMSignature(
 	ctx context.Context,
 	signed descruntime.Signature,
@@ -239,8 +239,7 @@ func (h *Handler) verifyPEMSignature(
 		return fmt.Errorf("certificate verification failed: %w", err)
 	}
 
-	// Optional issuer constraint: the signature's Issuer field must identify the
-	// leaf certificate, either by its Subject or by its X.509 Issuer.
+	// The signature's Issuer field, when set, must name the leaf's Subject.
 	if err := verifyIssuerForLeafCert(signed, leaf); err != nil {
 		return fmt.Errorf("issuer verification based on leaf certificate failed: %w", err)
 	}
@@ -409,19 +408,17 @@ func verifyChainWithOptionalAnchor(
 }
 
 // verifyIssuerForLeafCert checks that the Issuer field declared in the signature
-// identifies the leaf certificate. It accepts the leaf's Subject, which the OCM
-// specification designates as the issuer description and which OCM v1 writes
-// when signing with a certificate, as well as the leaf's X.509 Issuer, the DN of
-// the CA that directly signed the leaf. The Subject match follows OCM v1: the
-// declared issuer must cover the Subject, so extra attributes are accepted and
-// Subject attributes without a dedicated pkix.Name field (emailAddress, UID, DC)
-// may be left out, but only when the Subject has a common name; otherwise any
-// issuer would cover it.
-// Extra attributes are not vouched for by the certificate. The check is skipped
-// when the Issuer field is empty.
+// identifies the leaf certificate. Following the OCM specification and OCM v1,
+// the Issuer field holds the leaf's Subject DN, and the declared issuer must
+// cover the Subject: extra attributes are accepted and Subject attributes
+// without a dedicated pkix.Name field (emailAddress, UID, DC) may be left out,
+// but only when the Subject has a common name; otherwise any issuer would cover
+// it. Extra attributes are not vouched for by the certificate. The field is not
+// covered by the signature, so this only keeps the label consistent with the
+// certificate. The check is skipped when the Issuer field is empty.
 func verifyIssuerForLeafCert(signed descruntime.Signature, leaf *x509.Certificate) error {
-	iss := strings.TrimSpace(signed.Signature.Issuer)
-	if iss == "" {
+	iss := signed.Signature.Issuer
+	if strings.TrimSpace(iss) == "" {
 		return nil
 	}
 
@@ -437,38 +434,26 @@ func verifyIssuerForLeafCert(signed descruntime.Signature, leaf *x509.Certificat
 	if leaf.Subject.CommonName == "" {
 		match = rfc2253.Equal
 	}
-	subjectErr := match(want, leaf.Subject)
-	if subjectErr == nil {
-		return nil
+	if err := match(want, leaf.Subject); err != nil {
+		return fmt.Errorf("issuer mismatch: %q does not match the subject %q of the signing certificate: %w",
+			want.String(), leaf.Subject.String(), err)
 	}
-	if rfc2253.Equal(want, leaf.Issuer) == nil {
-		return nil
-	}
-
-	return fmt.Errorf("issuer mismatch: %q matches neither the subject %q nor the issuer %q of the signing certificate: %w",
-		want.String(), leaf.Subject.String(), leaf.Issuer.String(), subjectErr)
+	return nil
 }
 
 // issuerForLeafCert renders the leaf's Subject as the signature issuer,
-// mirroring OCM v1. The candidate must parse back to the same DN and pass
-// verifyIssuerForLeafCert itself; otherwise "" is returned (e.g. attribute values
-// Go can only render as hex, or escaped trailing spaces the verifier trims), so
-// Sign never records an issuer that misstates the Subject or that this handler's
-// own Verify rejects.
-func issuerForLeafCert(leaf *x509.Certificate) string {
-	iss := leaf.Subject.String()
-	if strings.TrimSpace(iss) == "" {
-		return ""
+// mirroring OCM v1. It returns "" when the Subject holds an attribute value
+// that is not a string: pkix.Name.String renders such values as #hex, which
+// cannot be parsed back into the same value.
+func issuerForLeafCert(ctx context.Context, leaf *x509.Certificate) string {
+	for _, atv := range leaf.Subject.Names {
+		if _, ok := atv.Value.(string); !ok {
+			slog.WarnContext(ctx, "signing certificate subject cannot be recorded as signature issuer, omitting it",
+				"subject", leaf.Subject.String(), "attribute", atv.Type.String())
+			return ""
+		}
 	}
-	parsed, err := rfc2253.Parse(iss)
-	if err != nil || rfc2253.Equal(parsed, leaf.Subject) != nil {
-		return ""
-	}
-	sig := descruntime.Signature{Signature: descruntime.SignatureInfo{Issuer: iss}}
-	if verifyIssuerForLeafCert(sig, leaf) != nil {
-		return ""
-	}
-	return iss
+	return leaf.Subject.String()
 }
 
 // baseIdentity builds a typed RSA credential consumer identity.

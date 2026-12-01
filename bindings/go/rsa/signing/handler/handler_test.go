@@ -246,7 +246,7 @@ func Test_RSA_Handler(t *testing.T) {
 									Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: aPub,
 								}
 							},
-							wantErr: "issuer mismatch: \"CN=mismatch\" matches neither the subject \"CN=signer\" nor the issuer \"CN=signer\"",
+							wantErr: "issuer mismatch: \"CN=mismatch\" does not match the subject \"CN=signer\" of the signing certificate",
 						},
 						{
 							name: "pem_signature_with_mismatched_credentials_pub_fails",
@@ -288,19 +288,7 @@ func Test_RSA_Handler(t *testing.T) {
 								rootDir := t.TempDir()
 								rootPEM := writeCertsPEM(t, rootDir, "root.pem", c.root)
 
-								// Issuer must match the leaf's X.509 Issuer field, which is the
-								// intermediate's Subject (the cert that directly signed the leaf).
-								sig := descruntime.Signature{
-									Digest: d,
-									Signature: descruntime.SignatureInfo{
-										Algorithm: si.Algorithm,
-										MediaType: si.MediaType,
-										Value:     si.Value,
-										Issuer:    c.interm.Subject.String(),
-									},
-								}
-
-								return sig, &rsacredentialsv1.RSACredentials{
+								return descruntime.Signature{Digest: d, Signature: si}, &rsacredentialsv1.RSACredentials{
 									Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: rootPEM,
 								}
 							},
@@ -340,10 +328,10 @@ func Test_RSA_Handler(t *testing.T) {
 							wantErr: "must not be embedded in the signature",
 						},
 						{
-							// The signature Issuer field must match the X.509 Issuer field of the
-							// leaf certificate, which is the Subject of the CA that directly signed
-							// it (the intermediate). Setting it correctly must succeed.
-							name: "pem_signature_issuer_matches_leaf_issuer_field",
+							// The signature Issuer field names the leaf's Subject, not the CA that
+							// signed it: neither the specification nor OCM v1 accept the leaf's
+							// X.509 Issuer, so a label claiming the intermediate must be rejected.
+							name: "pem_signature_issuer_set_to_leaf_issuer_field_fails",
 							setup: func(t *testing.T) (descruntime.Signature, runtime.Typed) {
 								t.Helper()
 								c := buildChain(t)
@@ -367,7 +355,7 @@ func Test_RSA_Handler(t *testing.T) {
 
 								rootPEM := writeCertsPEM(t, t.TempDir(), "root.pem", c.root)
 
-								// leaf.Issuer == interm.Subject: set Issuer to that, should succeed.
+								require.Equal(t, c.leaf.Issuer.String(), c.interm.Subject.String())
 								sig := descruntime.Signature{
 									Digest: d,
 									Signature: descruntime.SignatureInfo{
@@ -382,6 +370,7 @@ func Test_RSA_Handler(t *testing.T) {
 									Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: rootPEM,
 								}
 							},
+							wantErr: "issuer mismatch",
 						},
 						{
 							// OCM v1 writes the Subject of the signing certificate into the
@@ -429,9 +418,8 @@ func Test_RSA_Handler(t *testing.T) {
 						},
 						{
 							// Setting the signature Issuer field to a DN that does not match the
-							// leaf's X.509 Issuer (e.g. the root's Subject instead of the
-							// intermediate's Subject) must be rejected.
-							name: "pem_signature_issuer_mismatch_with_leaf_issuer_field",
+							// leaf's Subject (here the root's Subject) must be rejected.
+							name: "pem_signature_issuer_set_to_root_subject_fails",
 							setup: func(t *testing.T) (descruntime.Signature, runtime.Typed) {
 								t.Helper()
 								c := buildChain(t)
@@ -455,7 +443,6 @@ func Test_RSA_Handler(t *testing.T) {
 
 								rootPEM := writeCertsPEM(t, t.TempDir(), "root.pem", c.root)
 
-								// Set Issuer to root's subject, but leaf was signed by intermediate — mismatch.
 								sig := descruntime.Signature{
 									Digest: d,
 									Signature: descruntime.SignatureInfo{
@@ -495,10 +482,8 @@ func Test_RSA_Handler(t *testing.T) {
 							wantErr: "certificate signed by unknown authority",
 						},
 						{
-							// with a credentials anchor (root cert), the
-							// signature Issuer field must match leaf.Issuer (= intermediate's
-							// Subject), NOT the anchor's Subject. Setting Issuer to the root's
-							// Subject must now be rejected.
+							// A credentials anchor (root cert) does not make the anchor's Subject
+							// a valid signature Issuer: the field must still name the leaf.
 							name: "pem_signature_issuer_set_to_anchor_subject_fails",
 							setup: func(t *testing.T) (descruntime.Signature, runtime.Typed) {
 								t.Helper()
@@ -523,8 +508,6 @@ func Test_RSA_Handler(t *testing.T) {
 								rootDir := t.TempDir()
 								rootPEM := writeCertsPEM(t, rootDir, "root.pem", c.root)
 
-								// It must now fail because leaf.Issuer is
-								// interm.Subject, not root.Subject.
 								sig := descruntime.Signature{
 									Digest: d,
 									Signature: descruntime.SignatureInfo{
@@ -904,9 +887,7 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 				require.Contains(t, err.Error(), "invalid algorithm")
 			})
 
-			t.Run("issuer match succeeds when issuer matches leaf cert issuer field", func(t *testing.T) {
-				// cert is self-signed so cert.Issuer == cert.Subject; the Issuer field
-				// on the signature must match the leaf certificate's X.509 Issuer field.
+			t.Run("issuer match succeeds when issuer matches leaf cert subject", func(t *testing.T) {
 				s := descruntime.Signature{Digest: d, Signature: si}
 				s.Signature.Issuer = cert.Subject.String()
 				err := h.Verify(t.Context(), s, nil, &rsacredentialsv1.RSACredentials{
@@ -1341,24 +1322,24 @@ func Test_RSA_Sign_PEM_Records_Issuer(t *testing.T) {
 	oidEmail := []int{1, 2, 840, 113549, 1, 9, 1}
 	oidUID := []int{0, 9, 2342, 19200300, 100, 1, 1}
 
-	// wantFull: the full subject must be recorded. wantOmitted: the issuer must
-	// be omitted. Neither: either outcome is acceptable as long as Verify passes.
+	// OCM v1 records the same pkix.Name.String() value, so verifying these also
+	// covers v1-signed issuers, including escaped trailing spaces.
 	tests := []struct {
-		name        string
-		subject     pkix.Name
-		wantFull    bool
-		wantOmitted bool
+		name       string
+		subject    pkix.Name
+		wantIssuer string
 	}{
-		{name: "plain", subject: pkix.Name{CommonName: "leaf"}, wantFull: true},
-		{name: "specials", subject: pkix.Name{CommonName: `a,b+c="d"\e<f>;#g `, Organization: []string{"Acme, Inc."}}, wantFull: true},
-		{name: "unicode", subject: pkix.Name{CommonName: "Jürgen 署名"}, wantFull: true},
-		{name: "serial and multi OU", subject: pkix.Name{CommonName: "x", SerialNumber: "42", OrganizationalUnit: []string{"a", "b"}}},
-		{name: "street and postal", subject: pkix.Name{CommonName: "x", StreetAddress: []string{"Main St 1"}, PostalCode: []string{"12345"}, Country: []string{"DE"}}},
-		{name: "emailAddress", subject: pkix.Name{CommonName: "x", ExtraNames: []pkix.AttributeTypeAndValue{{Type: oidEmail, Value: "a@b.c"}}}, wantFull: true},
-		{name: "uid", subject: pkix.Name{CommonName: "x", ExtraNames: []pkix.AttributeTypeAndValue{{Type: oidUID, Value: "jdoe"}}}, wantFull: true},
-		{name: "trailing space CN", subject: pkix.Name{CommonName: "signer "}},
-		{name: "trailing space last RDN", subject: pkix.Name{CommonName: "signer", Country: []string{"DE "}}},
-		{name: "non-string attribute", subject: pkix.Name{CommonName: "x", ExtraNames: []pkix.AttributeTypeAndValue{{Type: []int{1, 2, 3, 4}, Value: 42}}}, wantOmitted: true},
+		{name: "plain", subject: pkix.Name{CommonName: "leaf"}, wantIssuer: "CN=leaf"},
+		{name: "specials", subject: pkix.Name{CommonName: `a,b+c="d"\e<f>;#g `, Organization: []string{"Acme, Inc."}}, wantIssuer: `CN=a\,b\+c=\"d\"\\e\<f\>\;#g\ ,O=Acme\, Inc.`},
+		{name: "unicode", subject: pkix.Name{CommonName: "Jürgen 署名"}, wantIssuer: "CN=Jürgen 署名"},
+		{name: "serial and multi OU", subject: pkix.Name{CommonName: "x", SerialNumber: "42", OrganizationalUnit: []string{"a", "b"}}, wantIssuer: "SERIALNUMBER=42,CN=x,OU=a+OU=b"},
+		{name: "street and postal", subject: pkix.Name{CommonName: "x", StreetAddress: []string{"Main St 1"}, PostalCode: []string{"12345"}, Country: []string{"DE"}}, wantIssuer: "CN=x,POSTALCODE=12345,STREET=Main St 1,C=DE"},
+		{name: "emailAddress", subject: pkix.Name{CommonName: "x", ExtraNames: []pkix.AttributeTypeAndValue{{Type: oidEmail, Value: "a@b.c"}}}, wantIssuer: "CN=x,1.2.840.113549.1.9.1=a@b.c"},
+		{name: "uid", subject: pkix.Name{CommonName: "x", ExtraNames: []pkix.AttributeTypeAndValue{{Type: oidUID, Value: "jdoe"}}}, wantIssuer: "CN=x,0.9.2342.19200300.100.1.1=jdoe"},
+		{name: "trailing space CN", subject: pkix.Name{CommonName: "signer "}, wantIssuer: `CN=signer\ `},
+		{name: "two trailing spaces CN", subject: pkix.Name{CommonName: "signer  "}, wantIssuer: `CN=signer \ `},
+		{name: "trailing space last RDN", subject: pkix.Name{CommonName: "signer", Country: []string{"DE "}}, wantIssuer: `CN=signer,C=DE\ `},
+		{name: "non-string attribute is omitted", subject: pkix.Name{CommonName: "x", ExtraNames: []pkix.AttributeTypeAndValue{{Type: []int{1, 2, 3, 4}, Value: 42}}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1389,15 +1370,7 @@ func Test_RSA_Sign_PEM_Records_Issuer(t *testing.T) {
 				SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
 			}, creds)
 			require.NoError(t, err)
-			switch {
-			case tc.wantFull:
-				require.Equal(t, leaf.Subject.String(), si.Issuer)
-				require.NotEqual(t, leaf.Issuer.String(), si.Issuer)
-			case tc.wantOmitted:
-				require.Empty(t, si.Issuer)
-			default:
-				require.Contains(t, []string{leaf.Subject.String(), ""}, si.Issuer)
-			}
+			require.Equal(t, tc.wantIssuer, si.Issuer)
 
 			require.NoError(t, h.Verify(t.Context(), descruntime.Signature{Digest: d, Signature: si}, nil,
 				&rsacredentialsv1.RSACredentials{Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: rootPath}))
@@ -1421,7 +1394,7 @@ func Test_RSA_Sign_PEM_Records_Issuer(t *testing.T) {
 	})
 }
 
-func TestVerifyIssuerCoveringNeedsSubjectCommonName(t *testing.T) {
+func Test_RSA_Verify_PEM_Issuer(t *testing.T) {
 	tests := []struct {
 		name    string
 		subject pkix.Name
@@ -1452,6 +1425,12 @@ func TestVerifyIssuerCoveringNeedsSubjectCommonName(t *testing.T) {
 			name:    "covering issuer rejected for a subject without a common name",
 			subject: pkix.Name{Organization: []string{"Acme"}},
 			issuer:  "CN=OCM Release Signing Key,O=Acme",
+			wantErr: true,
+		},
+		{
+			name:    "issuer without the escaped trailing space rejected",
+			subject: pkix.Name{CommonName: "signer "},
+			issuer:  "CN=signer",
 			wantErr: true,
 		},
 		{
