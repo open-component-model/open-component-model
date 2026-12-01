@@ -23,7 +23,6 @@
     "sanitize-html": "2.18.2"
   },
   "overrides": {
-    "minimatch@<11.0.1": "11.0.9",
     "@actions/http-client": {
       "undici": "^8.12.2"
     }
