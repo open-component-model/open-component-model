@@ -375,8 +375,8 @@ configurations:
 		var ociAccess ociaccessv1.OCIImage
 		r.NoError(ociaccess.Scheme.Convert(finalDesc.Component.Resources[0].Access, &ociAccess),
 			"resource access should be an OCI artifact after second hop")
-		r.Equal(fmt.Sprintf("%s/%s", finalRef, "mychart:0.1.0"), ociAccess.ImageReference,
-			"image reference should point to the final registry")
+		r.Equal(fmt.Sprintf("%s/%s@sha256:%s", finalRef, "mychart:0.1.0", finalDesc.Component.Resources[0].Digest.Value), ociAccess.ImageReference,
+			"image reference should point to the final registry, pinned to the uploaded digest")
 
 		downloadAndVerifyResource(t, ctx, finalRef, componentName, componentVersion, cfgPath, chartFile, provFile)
 	})
