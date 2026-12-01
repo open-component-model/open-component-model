@@ -269,7 +269,7 @@ During the implementation, we discovered several issues with this concept. Among
   for example when the same component is added or transferred with different accesses, signed with OCM's own
   signature, or labeled.
 - Determining the correct access descriptor is not trivial. The experimental implementation relies on a client-side
-  timestamp on the OCI manifest of the access descriptor (the access manifest).
+  timestamp on the OCI manifest of the access descriptor.
 - Resolving a component version takes significantly more HTTP HEAD and GET requests.
 
 We also plan features that require OCM to own the signing of component versions. With those, OCM provides its own
