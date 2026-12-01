@@ -345,8 +345,8 @@ type ignoreCreate struct{ handler.EventHandler }
 func (ignoreCreate) Create(context.Context, event.CreateEvent, workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 }
 
-// watchedObjects returns the objects to watch for drift. A NamespacedDeployer watches them in the namespace they were
-// applied to, as an object without one would otherwise open a cluster-wide informer.
+// watchedObjects returns the objects to watch for drift, with the namespace defaulted as on apply, so that
+// authorizeWatches checks the namespace the objects were applied to.
 func (r *Reconciler) watchedObjects(ctx context.Context, deployer deliveryv1alpha1.DeployerObject, objs []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
 	if !r.Namespaced {
 		return objs, nil
