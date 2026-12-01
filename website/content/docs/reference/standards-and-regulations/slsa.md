@@ -11,8 +11,10 @@ track, as defined in [SLSA v1.2](https://slsa.dev/spec/v1.2/), the current
 version. Every released CLI binary, OCI image, and Helm chart carries a GitHub
 build provenance attestation. All of them are attested from a
 reusable workflow, which is GitHub's recipe for Build Level 3, and the release
-workflow verifies the signing workflow of each attestation before promoting a
-release. OCM component versions are signed, not provenance-attested; this and
+workflow verifies the signing workflow of every RC attestation before promoting
+a release; the final Helm chart is re-packaged and attested after that gate, so
+its attestation is not re-verified by the workflow. OCM component versions are
+signed, not provenance-attested; this and
 other gaps are documented below. The examples below use a `VERSION` shell
 variable; set it to a release whose assets include the artifacts described here.
 
@@ -91,7 +93,9 @@ The release workflow verifies every RC attestation before promoting the release
 to final (job `verify_attestations` in `release.yml`), pinning the expected
 signer workflow (`cli.yml` for binaries, `pipeline.yml` for images and the RC
 chart). If an attestation is missing, invalid, or signed by another workflow,
-the final release is not created.
+the final release is not created. The final chart is re-packaged and attested
+after that gate, in `controller-chart-final.yml`, so the workflow does not
+verify its attestation; verify it yourself as shown below.
 
 ## Verifying Attestations
 
@@ -105,7 +109,7 @@ Download a release binary and verify it against the repository's attestation
 ledger:
 
 ```shell
-VERSION=0.26.0
+: "${VERSION:?set VERSION to such a release, for example 0.26.0}"
 
 gh release download "v${VERSION}" \
   --repo open-component-model/open-component-model \

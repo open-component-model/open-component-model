@@ -88,7 +88,7 @@ provides the upstream vulnerability handling that manufacturers can build on.
 | Identify and document vulnerabilities, including in third-party components | [deps](https://github.com/open-component-model/deps) monitors all direct and transitive Go module, GitHub Actions, and npm dependencies for known vulnerabilities (`.github/workflows/deps.yml`). CodeQL (`security-extended`) runs daily. golangci-lint with gosec runs per PR. `govulncheck` runs in source mode on every Go code change (`.github/workflows/ci.yml`), providing reachability-aware Go vulnerability analysis. Every container image is scanned with Trivy using an OpenVEX document from `govulncheck` (`.github/workflows/image-scan.yml`). Both report findings without blocking. GitHub Advanced Security Dependabot alerts and Dependabot security updates are enabled on the repository. | — |
 | Receive and process vulnerability reports | Organization-level [security policy](https://github.com/open-component-model/.github/blob/main/SECURITY.md) provides GitHub private vulnerability reporting (preferred) and an email fallback (`open-component-model-tsc@lists.neonephos.org`). The TSC serves as security contact. Initial response within 14 calendar days per the [NeoNephos Security Guidelines §6.1](https://github.com/neonephos/guidelines-development/blob/main/security-guidelines/security-guidelines.md#61-initial-response). | — |
 | Apply fixes, provide security updates without delay | Three latest minor releases receive security fixes. Severity-based fix targets from critical (≤ 14 days) to low (best effort). Security fixes are released as patch versions for all supported branches. See the [security policy](https://github.com/open-component-model/.github/blob/main/SECURITY.md). | — |
-| Disclose vulnerabilities, CVE identifiers, corrective measures | Coordinated disclosure with 90-day embargo ceiling. Advisories published via GitHub Security Advisories with CVE identifiers for CVSS ≥ 4.0. Advisories are referenced in release notes of patched versions. | — |
+| Disclose vulnerabilities, CVE identifiers, corrective measures | Coordinated disclosure with 90-day embargo ceiling. Advisories are published via GitHub Security Advisories; for CVSS ≥ 4.0 a CVE identifier is requested and included in the advisory once assigned, so an advisory may carry none yet. Advisories are referenced in release notes of patched versions. | — |
 | Ensure security updates are distributed free of charge; inform users | Releases are published on GitHub (source, binaries) and GHCR (container images, Helm chart). All artifacts are free. | No structured notification mechanism beyond release notes and GitHub advisories. |
 | Establish a coordinated vulnerability disclosure policy | The security policy describes the full process: private reporting, triage, severity classification (CVSS v3.1+), fix, advisory. Follows [NeoNephos Security Guidelines](https://github.com/neonephos/guidelines-development/blob/main/security-guidelines/security-guidelines.md). | — |
 
@@ -108,7 +108,8 @@ through the
 OCM's steward, the Linux Foundation, handles regulatory reporting for
 NeoNephos projects. Projects that become aware of an actively exploited
 vulnerability or a severe incident (e.g., CI/CD compromise) must notify
-`steward@linuxfoundation.org` within 24 hours. The steward then coordinates the
+`steward@linuxfoundation.org` immediately, and in any case within 24 hours, so
+that the steward has time to coordinate. The steward then coordinates the
 regulatory notification on behalf of the project
 ([NeoNephos Security Guidelines §11.2](https://github.com/neonephos/guidelines-development/blob/main/security-guidelines/security-guidelines.md#112-escalation-for-actively-exploited-vulnerabilities-and-severe-incidents)).
 
@@ -134,8 +135,10 @@ manufacturers building on OCM.
 
 ### SBOMs and VEX Documents
 
-Every release publishes the SBOMs and the OpenVEX documents through three
-channels. The OpenVEX documents cover the scanned build configurations,
+Every release built with this pipeline publishes the SBOMs and the OpenVEX
+documents through three channels; releases from before it carry neither, so
+check the asset list of the release you use.
+The OpenVEX documents cover the scanned build configurations,
 `linux/amd64` and `linux/arm64`: there is one per architecture, and a merged one
 for the multi-platform image index. The Darwin and Windows binaries have SBOMs
 but no OpenVEX document, because their build paths are not scanned.
@@ -157,8 +160,8 @@ document has type `vex` and media type `application/json`, because OpenVEX
 defines no media type of its own.
 
 ```shell
-# Pick a release that ships these artifacts; its asset list shows them.
-VERSION=0.26.0
+# Set VERSION to a release whose asset list shows the SBOM and OpenVEX files.
+: "${VERSION:?set VERSION to such a release, for example 0.26.0}"
 CV="ghcr.io/open-component-model//ocm.software/cli:${VERSION}"
 
 # SBOM of one CLI binary, found through its artifact-references label

@@ -83,24 +83,41 @@ what the images contain, with OVAL definitions in
 | SV-203716 | Shared library permissions | No package manager, setuid/setgid files, world-writable files, world-writable directories without the sticky bit, or executables other than the entrypoint and those declared for the image |
 | SV-203616, SV-203617, SV-203664 | `/var/log` permissions | No on-disk log locations; logs go to stdout/stderr |
 
-Each image declares the executables it may contain besides its entrypoint and
-whether it ships shared libraries, in the matrix of
-`.github/workflows/image-scan.yml`. The default CLI image and the controller
-image declare `/usr/local/bin/cosign`; none ships shared libraries. Any other
-executable fails the scan.
+Each image declares the executables it may contain besides its entrypoint in its
+own profile in `.github/stig/ocm-supplement-xccdf.xml`
+(`xccdf_software.ocm_profile_<image>`), as the anchored regular expression
+`xccdf_software.ocm_value_executables`. The default CLI image and the controller
+image allow `/usr/local/bin/cosign` next to their entrypoint; the slim CLI image
+allows only `/ocm`. Any other executable fails the scan, as does any shared
+library, which `ocm_rule_no_shared_libraries` rejects for every image.
 
 The scan runs offline on the exported root filesystem. To scan an image
-locally, pass the declarations of its matrix entry, for example for the default
-CLI image:
+locally, export its root filesystem and run the same two evaluations the
+pipeline runs, for example for the default CLI image:
 
 ```shell
-EXECUTABLES="/usr/local/bin/cosign" \
-node .github/scripts/stig-scan.js <image> bindings/go/cli/Containerfile tmp/stig
+mkdir -p tmp/rootfs stig
+container="$(docker create <image>)"
+docker export "$container" | tar -x -C tmp/rootfs
+docker rm "$container"
+
+oscap() {
+  docker run --rm -u 0:0 -e OSCAP_PROBE_ROOT=/rootfs \
+    -v "$PWD/tmp/rootfs:/rootfs:ro" -v "$PWD/.github/stig:/stig:ro" -v "$PWD/stig:/out" \
+    "$(sed -n 's/^OPENSCAP_IMAGE=//p' .env)" xccdf eval "$@"
+}
+oscap --tailoring-file /stig/tailoring.xml --profile xccdf_software.ocm_profile_gpos-container \
+  --results /out/gpos-results.xml --report /out/gpos-report.html \
+  /usr/share/xml/scap/ssg/content/ssg-chainguard-gpos-ds.xml
+oscap --profile xccdf_software.ocm_profile_cli \
+  --results /out/ocm-results.xml --report /out/ocm-report.html \
+  /stig/ocm-supplement-xccdf.xml
 ```
 
-`tmp/stig` then contains the XCCDF results and HTML reports of both
-evaluations. In the pipeline, the reusable `Image scan` workflow
-(`.github/workflows/image-scan.yml`) runs this STIG scan and a vulnerability
+`stig/` then contains the XCCDF results and HTML reports of both evaluations,
+the same paths the `STIG scan (DISA GPOS SRG)` step writes. The step's job, the
+reusable `Image scan` workflow
+(`.github/workflows/image-scan.yml`), also runs a vulnerability
 scan (Trivy, with an OpenVEX document from `govulncheck`; see
 [EU Cyber Resilience Act]({{< relref "docs/reference/standards-and-regulations/cra.md" >}}))
 for each image and architecture. It writes both results to the job summary and

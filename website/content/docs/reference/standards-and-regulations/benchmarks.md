@@ -181,7 +181,10 @@ mkdir -p /tmp/ocm-bench/rendered/build/cli /tmp/ocm-bench/rendered/build/control
 install -m 0644 bindings/go/cli/Containerfile /tmp/ocm-bench/rendered/build/cli/Containerfile
 install -m 0644 bindings/go/kubernetes/controller/Dockerfile /tmp/ocm-bench/rendered/build/controller/Dockerfile
 cp -R .github/benchmarks .github/trivy-checks /tmp/ocm-bench/
-tar cf - --no-mac-metadata -C /tmp/ocm-bench . \
+# BSD tar (macOS) needs --no-mac-metadata; GNU tar (Linux) does not have it.
+tar_opts=()
+if [[ "$(uname -s)" == Darwin ]]; then tar_opts+=(--no-mac-metadata); fi
+tar cf - ${tar_opts[@]+"${tar_opts[@]}"} -C /tmp/ocm-bench . \
   | docker run --rm -i -v ocm-bench:/data alpine:latest sh -c 'cd /data && tar xf - && chown -R 1001 /data'
 
 docker run --rm -v ocm-bench:/data -w /data \
