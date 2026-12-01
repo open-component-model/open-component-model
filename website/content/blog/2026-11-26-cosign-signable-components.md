@@ -14,8 +14,8 @@ plain cosign, move it to another registry or into an air-gapped environment, and
 For some components the answer is already yes. In this post we show when it works, why it stops working for most
 real-world components, and the idea that could make it work for all of them.
 
-Our example is the component `acme.org/demo` in version `1.0.0`. We move it from the registry `source.example.com`
-to the registry `target.example.com`.
+Our example is the component `acme.org/demo` in version `1.0.0` with a single resource, the `podinfo` image. We move
+it from the registry `source.example.com` to the registry `target.example.com`.
 
 ## Cosign Signs a Manifest Digest
 
@@ -30,10 +30,10 @@ resource can be fetched. Any change to the descriptor therefore changes the mani
 ## It Already Works If Everything Travels Inside the Component
 
 A resource can be stored inside the component version itself. OCM calls this a *local blob*. The access of a local
-blob is not a location. It is the digest of the content:
+blob is not a location. It is the digest of the content. So first, we store `podinfo` as a local blob:
 
 ```yaml
-name: notice
+name: podinfo
 access:
   type: LocalBlob/v1
   localReference: sha256:bdb3d8b26f5e…
@@ -81,8 +81,8 @@ cosign verify --key cosign.pub \
 
 ## It Breaks When a Resource Lives Somewhere Else
 
-Most components do not carry everything inside. They point to images that are not stored in other repositories or even registries. Our component
-now also has a resource `podinfo`, an image in the source registry:
+Most components do not carry their images inside. They reference images stored in other repositories or even other
+registries. So now we do not embed `podinfo`, but reference the image in the source registry:
 
 ```yaml
 name: podinfo
@@ -167,7 +167,7 @@ configurations:
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
 ```
 
-We publish the same component as before, with the `podinfo` image in the source registry:
+We publish the same component as before, with `podinfo` referenced as an image in the source registry:
 
 ```bash
 ocm add componentversion --config ocmconfig.yaml \
@@ -221,9 +221,10 @@ across a real air gap, with the component carried as a CTF archive in between.
 
 ## The Two Storage Formats Compared
 
-This is what the registry stores for our example component, with the local blob `notice` and the image reference
-`podinfo`, in both layouts. A dotted arrow leads from a manifest to an OCI referrer of it. The `podinfo` image itself is
-stored in its own repository in both cases. The descriptor only references it.
+This is what the registry stores for our example component, with `podinfo` as an image reference, in both layouts. A
+dotted arrow leads from a manifest to an OCI referrer of it. The `podinfo` image itself is stored in its own repository
+in both cases. The descriptor only references it. Local blobs, if a component has any, are layers next to the
+component descriptor.
 
 ### Current Layout
 
@@ -232,7 +233,7 @@ flowchart LR
     T1(["tag 1.0.0"]) --> M1
     subgraph M1["Component manifest · changes when an access is rewritten"]
         direction TB
-        F1["Layer: component descriptor<br/>resources, digests and access"] ~~~ B1["Layer: local blob notice"]
+        F1["Layer: component descriptor<br/>resources, digests and access"] ~~~ B1["Layers: local blobs, if any"]
     end
     M1 -.->|referrer| S1["Cosign signature"]
 ```
@@ -247,7 +248,7 @@ flowchart LR
     end
     subgraph A2["Access manifest · rewritten on every transfer"]
         direction TB
-        F2["Layer: component descriptor<br/>resources, digests and access"] ~~~ B2["Layer: local blob notice"]
+        F2["Layer: component descriptor<br/>resources, digests and access"] ~~~ B2["Layers: local blobs, if any"]
     end
     S2["Cosign signature"]
     M2 -.->|referrer| A2
