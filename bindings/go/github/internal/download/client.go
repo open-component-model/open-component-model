@@ -97,9 +97,10 @@ func clientFor(gitHub *v1.GitHub, u *url.URL, creds *credsv1.GitHubCredentials, 
 //
 // Any other host is a host this access steers to on its own — the APIHostname
 // override, or a redirect — and gets whatever the configuration holds for it
-// under the same GitHubRepository consumer type. Without a resolver, or with
-// nothing configured for that host, the request goes out unauthenticated
-// rather than carrying a token resolved for somewhere else.
+// under the same GitHubRepository consumer type, as long as it uses the scheme
+// of the repository URL. Without a resolver, on another scheme, or with nothing
+// configured for that host, the request goes out unauthenticated rather than
+// carrying a token resolved for somewhere else.
 func credentialSource(u *url.URL, creds *credsv1.GitHubCredentials, resolver credentials.Resolver) ocmhttp.CredentialSource {
 	var upfront ocmhttp.Credential
 	if creds != nil && creds.Token != "" {
@@ -109,7 +110,9 @@ func credentialSource(u *url.URL, creds *credsv1.GitHubCredentials, resolver cre
 		if ocmhttp.BoundToHost(u, target) {
 			return upfront, nil
 		}
-		if resolver == nil {
+		// A hostname-only configuration entry matches any scheme, so without this an
+		// https -> http redirect on the same host would get the token in cleartext.
+		if resolver == nil || !strings.EqualFold(target.Scheme, u.Scheme) {
 			return nil, nil
 		}
 		host := target.Host

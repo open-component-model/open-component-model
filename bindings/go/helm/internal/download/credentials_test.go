@@ -2,6 +2,7 @@ package download
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -33,6 +34,13 @@ func (r *staticResolver) Resolve(_ context.Context, identity runtime.Identity) (
 		Username: cred.Username,
 		Password: cred.Password,
 	}, nil
+}
+
+// failingResolver fails every lookup, as a broken credential plugin would.
+type failingResolver struct{}
+
+func (failingResolver) Resolve(context.Context, runtime.Identity) (runtime.Typed, error) {
+	return nil, errors.New("credential plugin failed")
 }
 
 // TestRegistryCredentialsFor covers which credentials each registry the chart pull may reach
@@ -87,6 +95,13 @@ func TestRegistryCredentialsFor(t *testing.T) {
 			},
 		},
 		{
+			name:         "an http/s chart on another host is not looked up",
+			helmRepo:     repo,
+			resolvedRepo: "https://cdn.example.org/mychart-1.0.0.tgz",
+			resolver:     failingResolver{},
+			want:         map[string]auth.Credential{"repo.example.com": repoCred},
+		},
+		{
 			name:         "a port distinguishes registries",
 			helmRepo:     "https://repo.example.com:8443/charts/mychart:1.0.0",
 			resolvedRepo: "oci://repo.example.com:9999/charts/mychart:1.0.0",
@@ -134,7 +149,7 @@ func TestNewRegistryClient_SendsOnlyRecordedCredentials(t *testing.T) {
 			r := require.New(t)
 			seen, host, client := challengingRegistry(t)
 
-			regClient, err := newRegistryClient(client, tc.recorded(host), false)
+			regClient, err := newRegistryClient(t.Context(), client, tc.recorded(host), false)
 			r.NoError(err)
 
 			_, err = regClient.Resolve(host + "/charts/mychart:0.1.0")

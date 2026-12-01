@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	nethttp "net/http"
 	"net/url"
@@ -91,12 +92,22 @@ func (t *credentialSourceTransport) RoundTrip(req *nethttp.Request) (*nethttp.Re
 	req = req.Clone(req.Context())
 	cred, err := t.src(req.Context(), req.URL)
 	if err != nil {
-		return nil, fmt.Errorf("error resolving credentials for %q: %w", req.URL.Host, err)
+		err = fmt.Errorf("error resolving credentials for %q: %w", req.URL.Host, err)
+		// A RoundTripper owns the body even when it fails.
+		if req.Body != nil {
+			err = errors.Join(err, req.Body.Close())
+		}
+		return nil, err
 	}
 	// Drop first: the header may have been injected above this layer for the
-	// host the call started on rather than the one this hop addresses.
-	for _, header := range perHostHeaders {
-		req.Header.Del(header)
+	// host the call started on rather than the one this hop addresses. Header.Del
+	// only matches the canonical key, so a key set directly in the map would survive it.
+	for key := range req.Header {
+		for _, header := range perHostHeaders {
+			if strings.EqualFold(key, header) {
+				delete(req.Header, key)
+			}
+		}
 	}
 	if cred != nil {
 		cred(req)

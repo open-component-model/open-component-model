@@ -111,6 +111,16 @@ func PluginManager(cmd *cobra.Command) error {
 		return fmt.Errorf("could not register builtin plugins: %w", err)
 	}
 
+	// Registered before the graph is built: ingesting it can start credential plugins and
+	// still fail afterwards.
+	cobra.OnFinalize(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := pluginManager.Shutdown(shutdownCtx); err != nil {
+			slog.ErrorContext(shutdownCtx, "failed to shutdown plugin manager", slog.String("error", err.Error()))
+		}
+	})
+
 	// Every credential type is declared now, so the configuration can be ingested and
 	// validated; a malformed credential fails the command here rather than mid-download.
 	graph, err := credentialGraph(cmd, pluginManager)
@@ -126,14 +136,6 @@ func PluginManager(cmd *cobra.Command) error {
 		return fmt.Errorf("could not initialize plugin manager context: %w", err)
 	}
 	cmd.SetContext(ocmctx.WithCredentialGraph(ctx, graph))
-
-	cobra.OnFinalize(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := pluginManager.Shutdown(shutdownCtx); err != nil {
-			slog.ErrorContext(shutdownCtx, "failed to shutdown plugin manager", slog.String("error", err.Error()))
-		}
-	})
 
 	return nil
 }

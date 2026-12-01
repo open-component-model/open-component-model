@@ -3,10 +3,12 @@ package http_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	nethttp "net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -127,6 +129,26 @@ func TestWithCredentialSource(t *testing.T) {
 		r.Empty(seen[u.Host], "the injected header must not reach a host the source does not serve")
 	})
 
+	t.Run("strips a credential set under a non-canonical key", func(t *testing.T) {
+		r := require.New(t)
+		seen := seenAuth{}
+		server := httptest.NewServer(seen.handler())
+		defer server.Close()
+
+		u, err := url.Parse(server.URL)
+		r.NoError(err)
+		client := ocmhttp.WithCredentialSource(server.Client(),
+			onlyFor(t, ocmhttp.BearerToken("secret"), "http://other.invalid"))
+		req, err := nethttp.NewRequestWithContext(t.Context(), nethttp.MethodGet, server.URL, nil)
+		r.NoError(err)
+		req.Header["authorization"] = []string{"Bearer injected"}
+
+		resp, err := client.Do(req)
+		r.NoError(err)
+		r.NoError(resp.Body.Close())
+		r.Empty(seen[u.Host], "the header must not reach a host the source does not serve")
+	})
+
 	t.Run("asks for the redirect target, not the host the call started on", func(t *testing.T) {
 		r := require.New(t)
 		seen := seenAuth{}
@@ -189,7 +211,7 @@ func TestWithCredentialSource(t *testing.T) {
 		r.Empty(seen["elsewhere.invalid"], "the credential must not follow a redirect off the served host")
 	})
 
-	t.Run("fails the request when the source fails", func(t *testing.T) {
+	t.Run("fails the request and closes its body when the source fails", func(t *testing.T) {
 		r := require.New(t)
 		server := httptest.NewServer(seenAuth{}.handler())
 		defer server.Close()
@@ -197,8 +219,12 @@ func TestWithCredentialSource(t *testing.T) {
 		client := ocmhttp.WithCredentialSource(server.Client(), func(_ context.Context, _ *url.URL) (ocmhttp.Credential, error) {
 			return nil, errors.New("resolver exploded")
 		})
-		_, err := get(t, client, server.URL)
+		body := &closeRecorder{Reader: strings.NewReader("payload")}
+		req, err := nethttp.NewRequestWithContext(t.Context(), nethttp.MethodPost, server.URL, body)
+		r.NoError(err)
+		_, err = client.Do(req)
 		r.ErrorContains(err, "resolver exploded")
+		r.True(body.closed, "a RoundTripper must close the request body when it fails")
 	})
 
 	t.Run("leaves the supplied client untouched", func(t *testing.T) {
@@ -253,6 +279,17 @@ func TestBoundToHost(t *testing.T) {
 }
 
 // get issues a GET bound to the test's context, which (*http.Client).Get is not.
+// closeRecorder is a request body that records whether it was closed.
+type closeRecorder struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed = true
+	return nil
+}
+
 func get(t *testing.T, client *nethttp.Client, url string) (*nethttp.Response, error) {
 	t.Helper()
 	req, err := nethttp.NewRequestWithContext(t.Context(), nethttp.MethodGet, url, nil)

@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	helmrepo "helm.sh/helm/v4/pkg/repo/v1"
+	"oras.land/oras-go/v2/registry/remote/auth"
 
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -599,6 +601,55 @@ func TestNewReadOnlyChartFromRemote_CredentialsStayOnRepositoryHost(t *testing.T
 			r.Equal("mychart", chart.Name)
 		})
 	}
+}
+
+// TestNewReadOnlyChartFromRemote_PlainHTTPFollowsTheChartRegistry covers an http:// index
+// with plainHTTP enabled for its host that names an oci:// chart on a registry without it.
+// The registry pull must stay on HTTPS, so its credentials never go out in cleartext.
+func TestNewReadOnlyChartFromRemote_PlainHTTPFollowsTheChartRegistry(t *testing.T) {
+	r := require.New(t)
+	var cleartextAuth []string
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		cleartextAuth = append(cleartextAuth, req.Header.Get("Authorization"))
+		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(registry.Close)
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  mychart:\n  - name: mychart\n    version: 0.1.0\n    apiVersion: v2\n    urls:\n    - oci://%s/charts/mychart:0.1.0\n",
+			strings.TrimPrefix(registry.URL, "http://"))
+	}))
+	t.Cleanup(index.Close)
+
+	cfg := &httpv1alpha1.Config{Hosts: map[string]*httpv1alpha1.HostConfig{
+		strings.TrimPrefix(index.URL, "http://"): {ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)}},
+	}}
+	resolver := &staticResolver{byHostname: map[string]auth.Credential{"127.0.0.1": {Username: "registry-user", Password: "REGISTRY-PASSWORD"}}}
+	_, err := NewReadOnlyChartFromRemote(t.Context(), index.URL+"/mychart:0.1.0", t.TempDir(),
+		WithHTTPConfig(cfg), WithCredentialResolver(resolver))
+	r.Error(err, "the registry speaks plain HTTP only, so the HTTPS pull fails")
+	r.Empty(cleartextAuth, "the registry must not be contacted over plain HTTP")
+}
+
+// TestNewReadOnlyChartFromRemote_ResolvedRegistryCredentialsWithoutHTTPConfig covers an index
+// that names an oci:// chart on another registry when no HTTP configuration is set. The pull
+// must still carry what the configuration holds for that registry, which helm's OCI getter
+// only does with the registry client built here.
+func TestNewReadOnlyChartFromRemote_ResolvedRegistryCredentialsWithoutHTTPConfig(t *testing.T) {
+	r := require.New(t)
+	seen, registryHost, _ := challengingRegistry(t)
+	index := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  mychart:\n  - name: mychart\n    version: 0.1.0\n    apiVersion: v2\n    urls:\n    - oci://%s/charts/mychart:0.1.0\n", registryHost)
+	}))
+	t.Cleanup(index.Close)
+
+	resolver := &staticResolver{byHostname: map[string]auth.Credential{"127.0.0.1": {Username: "registry-user", Password: "registry-password"}}}
+	// httptest signs every TLS server with the same certificate.
+	_, err := NewReadOnlyChartFromRemote(t.Context(), index.URL+"/mychart:0.1.0", t.TempDir(),
+		WithCACert(certPEM(index)), WithCredentialResolver(resolver))
+	r.Error(err, "the registry answers 401 to every request")
+	r.NotEmpty(*seen, "the chart pull must have reached the registry")
+	r.Equal("Basic "+basicAuthHeader("registry-user", "registry-password"), (*seen)[len(*seen)-1])
 }
 
 // plainHTTPConfig marks every host as plain HTTP, which the httptest servers
