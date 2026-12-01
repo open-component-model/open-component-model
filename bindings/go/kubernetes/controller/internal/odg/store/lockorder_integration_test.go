@@ -1,0 +1,465 @@
+package store_test
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
+	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/triage"
+)
+
+// lockOrderRounds is how often each race of Test_Integration_LockOrder is run. The
+// transactions of a round start together; with the locks in the order they had before
+// the order was fixed, each of the races met in opposite order within a few rounds.
+const lockOrderRounds = 60
+
+// race runs the functions at once and returns their errors, joined.
+func race(fns ...func() error) error {
+	errs := make([]error, len(fns))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, fn := range fns {
+		wg.Go(func() {
+			<-start
+			errs[i] = fn()
+		})
+	}
+	close(start)
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// Transactions that meet on the same artifact, task, discoveries and policies, in the
+// shapes the service runs them in. Each side must succeed in every round, and nobody may
+// have been the victim of a deadlock: a transaction that was run again would hide one,
+// so the retries of the store are counted. Every wait is bounded by the context.
+func Test_Integration_LockOrder(t *testing.T) {
+	t.Parallel()
+	vulnerabilities := []scan.FindingType{scan.FindingTypeVulnerability}
+	// changing is a report that differs from the one before it in every round.
+	changing := func(round int, more ...scan.VulnerabilityFinding) *scan.Report {
+		return reportOf(result("", append([]scan.VulnerabilityFinding{
+			vuln("openssl", "CVE-1", []float64{9.8, 7.5}[round%2]), vuln("zlib", "CVE-2", 5.0),
+		}, more...)...))
+	}
+
+	t.Run("a finding is resolved on request while a report for its artifact is committed", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		ref := upsert(t, db, usage("1.0.0", "img", 1))
+		selected(t, db, "app", "team-a", ref.ID)
+		commit(t, db, *ref.ArtifactID, trivy, changing(1))
+
+		for round := range lockOrderRounds {
+			// The scanner reports the finding in every round: the commit before reopened it.
+			finding, err := db.Store.FindFinding(ctx, *ref.ArtifactID, trivy, scan.FindingTypeVulnerability, "openssl|1.0.0|CVE-1")
+			require.NoError(t, err)
+			require.Nil(t, finding.ResolvedAt)
+			require.NoError(t, race(
+				func() error {
+					_, err := db.Store.ResolveFinding(ctx, finding.ID, "user")
+					return err
+				},
+				func() error {
+					_, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+						ArtifactID: *ref.ArtifactID, Scanner: trivy, Kind: store.ScanKindMatch, Report: changing(round), FindingTypes: vulnerabilities,
+					})
+					return err
+				},
+			), "round %d", round)
+			// Whoever came second decided: the commit reopens what was resolved before it.
+			reported, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+				ArtifactID: *ref.ArtifactID, Scanner: trivy, Kind: store.ScanKindMatch, Report: changing(round), FindingTypes: vulnerabilities,
+			})
+			require.NoError(t, err)
+			require.LessOrEqual(t, reported.Reopened, 1)
+		}
+		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
+		assert.Equal(t, 0, count(t, db, `SELECT count(*) FROM assessments a JOIN findings f ON f.id = a.finding_id
+			WHERE (a.state = 'resolved') <> (f.resolved_at IS NOT NULL)`))
+	})
+
+	t.Run("a usage is linked and tasks are enqueued while the report of that task is committed", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		res := usage("1.0.0", "img", 1)
+		ref := upsert(t, db, res)
+		other := upsert(t, db, usage("1.0.0", "other", 2))
+		selected(t, db, "app", "team-a", ref.ID, other.ID)
+		commit(t, db, *ref.ArtifactID, trivy, changing(1))
+		commit(t, db, *other.ArtifactID, trivy, changing(1))
+		task := store.NewTask{Kind: store.TaskMatch, Scanner: trivy, ArtifactID: *ref.ArtifactID, Priority: store.PriorityLow, Cause: store.CauseRematch}
+
+		previous := ""
+		for round := range lockOrderRounds {
+			// A worker holds the task of the artifact and has its report.
+			_, err := db.Store.Enqueue(ctx, task)
+			require.NoError(t, err)
+			held := claim(t, db, "worker")
+			require.Equal(t, *ref.ArtifactID, *held.ArtifactID)
+
+			// linking is what a resolve worker and an expansion do: a usage turns out to be
+			// an artifact, its findings are assessed for it, and a task is asked for.
+			linking := func(name string, n int) func() error {
+				return func() error {
+					return db.Store.InTx(ctx, func(tx *store.Tx) error {
+						linked, err := tx.UpsertResource(ctx, usage("2."+strconv.Itoa(round)+".0", name, n), store.OriginPolicy, repository, nil)
+						if err != nil {
+							return err
+						}
+						if _, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{linked.ID}, Cause: store.AssessLink}); err != nil {
+							return err
+						}
+						again := task
+						again.RerunIfRunning = round%2 == 0
+						_, err = tx.Enqueue(ctx, again)
+						return err
+					})
+				}
+			}
+			require.NoError(t, race(
+				func() error {
+					_, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+						ArtifactID: *ref.ArtifactID, Scanner: trivy, Kind: store.ScanKindMatch, Report: changing(round, vuln("curl", "CVE-"+strconv.Itoa(100+round), 2.0)),
+						FindingTypes: vulnerabilities, Task: &store.TaskLease{ID: held.ID, Owner: "worker"},
+					})
+					return err
+				},
+				// The same artifact as the task, and another one: that transaction holds no
+				// lock the commit takes first.
+				linking("img", 1),
+				linking("other", 2),
+				// Somebody makes a rescoring meanwhile, which takes the triage lock
+				// exclusively: whoever holds it shared and waits for a task would make the
+				// commit, which holds the task and asks for the lock, wait in a circle.
+				func() error {
+					created, err := db.Store.CreateRescoring(ctx, store.NewRescoring{
+						FindingType: scan.FindingTypeVulnerability, Selector: map[string]any{"package_name": "openssl", "cve": "CVE-1"},
+						Scope: triage.ScopeFor(res, triage.ScopeComponent), Severity: []string{"LOW", "MEDIUM"}[round%2], Comment: "because",
+					})
+					if err != nil {
+						return err
+					}
+					if previous != "" {
+						if _, _, err := db.Store.RevokeRescoring(ctx, previous, "", ""); err != nil {
+							return err
+						}
+					}
+					previous = created.ID
+					return nil
+				},
+			), "round %d", round)
+			// The task is done, or asked for again: either way it is not running any more.
+			require.Zero(t, count(t, db, `SELECT count(*) FROM scan_tasks WHERE state = 'running'`))
+		}
+		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
+		assert.Equal(t, 0, count(t, db, `
+			SELECT count(*) FROM resources r JOIN findings f ON f.artifact_id = r.artifact_id
+			WHERE f.resolved_at IS NULL AND NOT EXISTS (
+				SELECT 1 FROM assessments a WHERE a.resource_id = r.id AND a.finding_id = f.id AND a.state = 'open')`),
+			"every usage has an assessment for every open finding of its artifact")
+	})
+
+	t.Run("findings are uploaded while a report records the same discoveries", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		// Two versions of one resource are two artifacts and one lineage: what is found
+		// in either is discovered for both.
+		v1, v2 := upsert(t, db, usage("1.0.0", "img", 1)), upsert(t, db, usage("1.1.0", "img", 2))
+		selected(t, db, "app", "team-a", v1.ID, v2.ID)
+
+		for round := range lockOrderRounds {
+			early, late := "CVE-"+strconv.Itoa(1000+round), "CVE-"+strconv.Itoa(5000+round)
+			upload := func(pkg, cve string, discovered time.Time) store.FindingUpload {
+				return store.FindingUpload{
+					ArtifactID: *v1.ArtifactID, Datasource: "bdba", Type: scan.FindingTypeVulnerability, DiscoveredAt: discovered,
+					Data: map[string]any{"package_name": pkg, "package_version": "1.0.0", "cve": cve, "cvss_score": 9.8, "severity": "CRITICAL"},
+				}
+			}
+			require.NoError(t, race(
+				// The upload knows the discovery date of the finding whose key sorts last,
+				// and not that of the one that sorts first.
+				func() error {
+					_, _, err := db.Store.UpsertFindings(ctx, []store.FindingUpload{
+						upload("zlib", late, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)), upload("openssl", early, time.Time{}),
+					}, store.UpsertFindingsOptions{Actor: "uploader"})
+					return err
+				},
+				// The scanner finds the same two in the other version.
+				func() error {
+					_, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+						ArtifactID: *v2.ArtifactID, Scanner: trivy, Kind: store.ScanKindMatch, FindingTypes: vulnerabilities, Partial: false,
+						Report: reportOf(result("", vuln("zlib", late, 5.0), vuln("openssl", early, 9.8))),
+					})
+					return err
+				},
+			), "round %d", round)
+			require.Equal(t, 2, count(t, db, `SELECT count(*) FROM finding_lineage WHERE subject IN ($1, $2)`, "zlib|"+late, "openssl|"+early))
+			require.Equal(t, 1, count(t, db, `SELECT count(*) FROM finding_lineage WHERE subject = $1 AND first_discovered_at = '2025-01-01'`, "zlib|"+late),
+				"the date the source has is the earlier one, whoever recorded first")
+		}
+		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
+	})
+
+	t.Run("an expansion sets what its policy selects and assesses it while reports are committed and summaries saved", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		first, second := upsert(t, db, usage("1.0.0", "img", 1)), upsert(t, db, usage("1.1.0", "img", 1))
+		policy := putPolicy(t, db, "app", "team-a")
+		setResources(t, db, "app", first.ID)
+		putPolicy(t, db, "shared", "team-b")
+		setResources(t, db, "shared", first.ID, second.ID)
+		commit(t, db, *first.ArtifactID, trivy, changing(1))
+		next := db.Now(t).Add(time.Hour)
+
+		for round := range lockOrderRounds {
+			selection := [][]int64{{first.ID, second.ID}, {first.ID}}[round%2]
+			require.NoError(t, race(
+				// The last transaction of an expansion: the row of its policy first.
+				func() error {
+					return db.Store.InTx(ctx, func(tx *store.Tx) error {
+						started, _, err := tx.SetPolicyResources(ctx, "app", policy.Generation, selection)
+						if err != nil {
+							return err
+						}
+						if _, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: append(started, first.ID), Cause: store.AssessLink}); err != nil {
+							return err
+						}
+						_, err = tx.Enqueue(ctx, store.NewTask{Kind: store.TaskMatch, Scanner: grype, ArtifactID: *first.ArtifactID, Priority: store.PriorityLow})
+						return err
+					})
+				},
+				// A report for the artifact the policies select: it marks their summaries.
+				func() error {
+					_, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+						ArtifactID: *first.ArtifactID, Scanner: trivy, Kind: store.ScanKindMatch, Report: changing(round), FindingTypes: vulnerabilities,
+					})
+					return err
+				},
+				// The expansion ends, and the summariser saves what it computed.
+				func() error {
+					return db.Store.FinishExpansion(ctx, "app", policy.Generation, next, "")
+				},
+				func() error {
+					claimed, err := db.Store.ClaimDirty(ctx, 0, 10, lease)
+					if err != nil {
+						return err
+					}
+					for _, p := range claimed {
+						if _, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(fmt.Sprintf(`{"round":%d}`, round)), p.Seq); err != nil {
+							return err
+						}
+					}
+					return nil
+				},
+			), "round %d", round)
+		}
+		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
+		// What the rounds left to summarise is claimed and saved, and then nothing is.
+		for _, p := range claimDirty(t, db, 10) {
+			_, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(`{"round":"last"}`), p.Seq)
+			require.NoError(t, err)
+		}
+		assert.Empty(t, dirty(t, db))
+	})
+}
+
+// A deadlock that happens all the same, because a caller takes locks in another order
+// than the package asks for, loses nothing: the transaction the database ends is run
+// again, the one of a caller as well as the one a method of the store begins itself.
+func Test_Integration_DeadlockIsRetried(t *testing.T) {
+	t.Parallel()
+	vulnerabilities := []scan.FindingType{scan.FindingTypeVulnerability}
+
+	t.Run("two transactions of callers that lock artifacts in opposite order", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		a, b := upsert(t, db, usage("1.0.0", "a", 1)), upsert(t, db, usage("1.0.0", "b", 2))
+		selected(t, db, "app", "team-a", a.ID, b.ID)
+
+		// Each assesses its own usage, which locks its artifact, and then commits a report
+		// for the artifact of the other: assessing twice in one transaction, in no order.
+		var calls atomic.Int64
+		bothHold := make(chan struct{})
+		var holding sync.WaitGroup
+		holding.Add(2)
+		go func() {
+			holding.Wait()
+			close(bothHold)
+		}()
+		crossing := func(own, other store.ResourceRef) func() error {
+			var once sync.Once
+			return func() error {
+				return db.Store.InTx(ctx, func(tx *store.Tx) error {
+					calls.Add(1)
+					if _, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{own.ID}, Cause: store.AssessLink}); err != nil {
+						return err
+					}
+					once.Do(holding.Done)
+					select {
+					case <-bothHold:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					_, err := tx.CommitScan(ctx, store.CommitScanParams{
+						ArtifactID: *other.ArtifactID, Scanner: trivy, Kind: store.ScanKindMatch, FindingTypes: vulnerabilities,
+						Report: reportOf(result("", vuln("openssl", "CVE-1", 9.8))),
+					})
+					return err
+				})
+			}
+		}
+		require.NoError(t, race(crossing(a, b), crossing(b, a)), "the transaction the database ended was not run again")
+
+		assert.EqualValues(t, 1, db.Store.Retried(), "one of the two was the victim")
+		assert.EqualValues(t, 3, calls.Load(), "and its function ran a second time")
+		assert.Equal(t, 2, count(t, db, `SELECT count(*) FROM scans`), "each report is committed once")
+		assert.Equal(t, 2, count(t, db, `SELECT count(*) FROM assessments WHERE state = 'open'`))
+		assert.Equal(t, []string{"app"}, dirty(t, db))
+	})
+
+	t.Run("a report that is committed on the store and a caller that holds what it needs", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		ref := upsert(t, db, usage("1.0.0", "img", 1))
+		selected(t, db, "app", "team-a", ref.ID)
+		claimed := claimDirty(t, db, 10)
+		require.Len(t, claimed, 1)
+
+		// The caller saves a summary, which locks the mark of the policy, and then
+		// assesses in the same transaction, which locks the artifact: the order of a
+		// commit, backwards (a summary is saved in a transaction that does nothing else).
+		var once sync.Once
+		saved := make(chan struct{})
+		proceed := make(chan struct{})
+		backwards := make(chan error, 1)
+		go func() {
+			backwards <- db.Store.InTx(ctx, func(tx *store.Tx) error {
+				if _, _, err := tx.SaveSummary(ctx, "app", jsontext.Value(`{"resources":1}`), claimed[0].Seq); err != nil {
+					return err
+				}
+				once.Do(func() { close(saved) })
+				select {
+				case <-proceed:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				_, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{ref.ID}, Cause: store.AssessLink})
+				return err
+			})
+		}()
+		<-saved
+
+		// The commit locks the artifact, writes the report, and waits for the mark of the
+		// policy, which is the last thing it writes.
+		report := reportOf(result("", vuln("openssl", "CVE-1", 9.8)))
+		committed := make(chan error, 1)
+		var result store.CommitScanResult
+		go func() {
+			var err error
+			result, err = db.Store.CommitScan(ctx, store.CommitScanParams{
+				ArtifactID: *ref.ArtifactID, Scanner: trivy, Kind: store.ScanKindContent, Report: report, FindingTypes: vulnerabilities,
+			})
+			committed <- err
+		}()
+		require.NoError(t, waitBlocked(ctx, db, 1))
+		close(proceed)
+
+		require.NoError(t, <-committed, "the report is lost to a deadlock")
+		require.NoError(t, <-backwards)
+		assert.GreaterOrEqual(t, db.Store.Retried(), int64(1))
+		assert.Equal(t, 1, result.Opened)
+		assert.Equal(t, 1, count(t, db, `SELECT count(*) FROM scans`), "the report is committed once, whichever of the two was run again")
+		assert.Equal(t, 1, count(t, db, `SELECT count(*) FROM findings`))
+		assert.Equal(t, 1, count(t, db, `SELECT count(*) FROM events WHERE kind = 'finding.opened'`))
+		assert.Equal(t, 1, count(t, db, `SELECT count(*) FROM assessments WHERE state = 'open'`))
+		stored, err := db.Store.GetPolicy(ctx, "app")
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"resources":1}`, string(stored.Summary), "and so is the summary")
+		assert.Equal(t, []string{"app"}, dirty(t, db), "which the report made stale")
+	})
+
+	t.Run("no more often than the bound, and nothing else is retried", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		for _, code := range []string{"40P01", "40001"} {
+			ended := &pgconn.PgError{Code: code, Message: "ended by the database"}
+			calls := 0
+			err := db.Store.InTx(ctx, func(tx *store.Tx) error {
+				calls++
+				_, _, err := tx.PutPolicy(ctx, store.PolicyInput{ID: "p-" + code, Spec: jsontext.Value(`{}`)})
+				if err != nil {
+					return err
+				}
+				return fmt.Errorf("a statement failed: %w", ended)
+			})
+			require.ErrorIs(t, err, ended, "the error of the database is returned when the retries are used up")
+			assert.Equal(t, 1+store.TxRetries, calls)
+			_, err = db.Store.GetPolicy(ctx, "p-"+code)
+			require.ErrorIs(t, err, store.ErrNotFound, "every attempt is rolled back")
+		}
+		assert.EqualValues(t, 2*store.TxRetries, db.Store.Retried())
+
+		// The third attempt succeeds: its work is committed once.
+		calls := 0
+		require.NoError(t, db.Store.InTx(ctx, func(tx *store.Tx) error {
+			calls++
+			if _, _, err := tx.PutPolicy(ctx, store.PolicyInput{ID: "third", Spec: jsontext.Value(`{}`)}); err != nil {
+				return err
+			}
+			if calls < 3 {
+				return &pgconn.PgError{Code: "40P01"}
+			}
+			return nil
+		}))
+		assert.Equal(t, 3, calls)
+		third, err := db.Store.GetPolicy(ctx, "third")
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, third.Generation)
+
+		// Any other error ends the transaction at once, and so does a context that is over.
+		calls = 0
+		other := &pgconn.PgError{Code: "23505"}
+		err = db.Store.InTx(ctx, func(*store.Tx) error {
+			calls++
+			return other
+		})
+		require.ErrorIs(t, err, other)
+		assert.Equal(t, 1, calls)
+		cancelled, cancel := context.WithCancel(ctx)
+		calls = 0
+		err = db.Store.InTx(cancelled, func(*store.Tx) error {
+			calls++
+			cancel()
+			return &pgconn.PgError{Code: "40P01"}
+		})
+		require.Error(t, err)
+		assert.Equal(t, 1, calls)
+	})
+}

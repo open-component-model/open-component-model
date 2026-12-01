@@ -45,7 +45,8 @@ type Policy struct {
 	// SummaryRevision orders the policies by when what a client shows of them changed
 	// last: the summary or the expansion error. 0 before the first change.
 	SummaryRevision int64
-	// SummaryDirtyAt is since when the summary is out of date, nil when it is current.
+	// SummaryDirtyAt is since when the summary is out of date, nil when it is current
+	// (see MarkDirty and ClaimDirty).
 	SummaryDirtyAt *time.Time
 	// Traceparent is the trace context of the request that changed the policy last, until
 	// an expansion has picked it up.
@@ -81,7 +82,8 @@ type PolicyFilter struct {
 }
 
 const policyColumns = `p.id, p.tenant, p.spec, p.origin, p.generation, p.next_expand_at, p.last_expanded_at,
-	COALESCE(p.last_error, ''), p.expansion_failures, p.summary, p.summary_revision, p.summary_dirty_at,
+	COALESCE(p.last_error, ''), p.expansion_failures, p.summary, p.summary_revision,
+	(SELECT m.dirty_at FROM summary_marks m WHERE m.policy_id = p.id),
 	COALESCE(p.traceparent, ''), p.created_at, p.updated_at, p.deleted_at`
 
 func scanPolicy(row pgx.Row) (Policy, error) {
@@ -115,6 +117,7 @@ func (q Queries) PutPolicy(ctx context.Context, in PolicyInput) (policy *Policy,
 		return nil, false, fmt.Errorf("putting policy %q: origin: %w", in.ID, err)
 	}
 	err = q.atomic(ctx, func(q Queries) error {
+		changed = false
 		policy, err = one(q.db.QueryRow(ctx, `
 INSERT INTO scan_policies AS p (id, tenant, spec, origin, traceparent) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (id) DO UPDATE SET
@@ -263,10 +266,13 @@ UPDATE scan_policies p SET
 	last_expanded_at = CASE WHEN $4 = '' THEN now() ELSE p.last_expanded_at END,
 	last_error = NULLIF($4, ''),
 	expansion_failures = CASE WHEN $4 = '' THEN 0 ELSE p.expansion_failures + 1 END,
-	summary_dirty_at = COALESCE(p.summary_dirty_at, now()),
 	summary_revision = CASE WHEN $5 THEN nextval('scan_policy_revision') ELSE p.summary_revision END
 WHERE p.id = $1`, id, generation, next, errText, errorChanged)
-		return err
+		if err != nil {
+			return err
+		}
+		q.stale.policy(id)
+		return nil
 	})
 	if errors.Is(err, ErrNotFound) {
 		return ErrNotFound
@@ -282,117 +288,11 @@ WHERE p.id = $1`, id, generation, next, errText, errorChanged)
 // and a client that reads "everything after revision n" never misses one that was
 // assigned earlier and committed later.
 //
-// It is always the last lock a transaction takes; the row of the policy is locked first.
+// The row of the policy is locked before it, and only the marks of stale summaries,
+// which every transaction writes last, are locked after it.
 func (q Queries) lockRevision(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockRevision)
 	return err
-}
-
-// MarkDirty marks the summaries of the policies that select one of the resources as out
-// of date. A summary that is dirty already keeps the time since when.
-//
-// The mark is written inside the caller's transaction, together with the change that
-// makes the summary stale: the summariser then cannot clear it before the change is
-// visible.
-func (q Queries) MarkDirty(ctx context.Context, resourceIDs []int64) error {
-	if len(resourceIDs) == 0 {
-		return nil
-	}
-	// Rows are locked in the order of their ids, so that two callers marking overlapping
-	// sets of policies cannot deadlock.
-	_, err := q.db.Exec(ctx, `
-UPDATE scan_policies p SET summary_dirty_at = COALESCE(p.summary_dirty_at, now())
-FROM (
-	SELECT sp.id FROM scan_policies sp
-	WHERE sp.deleted_at IS NULL AND sp.id IN (
-		SELECT pr.policy_id FROM policy_resources pr WHERE pr.resource_id = ANY($1) AND pr.ended_at IS NULL
-	)
-	ORDER BY sp.id
-	FOR NO KEY UPDATE OF sp
-) locked
-WHERE p.id = locked.id`, resourceIDs)
-	if err != nil {
-		return fmt.Errorf("marking policy summaries dirty: %w", err)
-	}
-	return nil
-}
-
-// MarkArtifactDirty is MarkDirty for every resource that is the artifact.
-func (q Queries) MarkArtifactDirty(ctx context.Context, artifactID int64) error {
-	_, err := q.db.Exec(ctx, `
-UPDATE scan_policies p SET summary_dirty_at = COALESCE(p.summary_dirty_at, now())
-FROM (
-	SELECT sp.id FROM scan_policies sp
-	WHERE sp.deleted_at IS NULL AND sp.id IN (
-		SELECT pr.policy_id FROM policy_resources pr JOIN resources r ON r.id = pr.resource_id
-		WHERE r.artifact_id = $1 AND pr.ended_at IS NULL
-	)
-	ORDER BY sp.id
-	FOR NO KEY UPDATE OF sp
-) locked
-WHERE p.id = locked.id`, artifactID)
-	if err != nil {
-		return fmt.Errorf("marking the policy summaries of artifact %d dirty: %w", artifactID, err)
-	}
-	return nil
-}
-
-// ClaimDirty returns up to limit policies whose summary has been dirty for at least
-// olderThan, longest first, and locks their rows until the transaction ends; policies
-// another transaction holds are skipped. Deleted policies are included: their summary
-// is brought up to date one last time.
-//
-// Call it on a Tx, compute the summaries, and store them with SaveSummary in the same
-// transaction. On a Store the lock ends with the statement and claims nothing.
-func (q Queries) ClaimDirty(ctx context.Context, olderThan time.Duration, limit int) ([]Policy, error) {
-	rows, err := q.db.Query(ctx, `
-SELECT `+policyColumns+` FROM scan_policies p
-WHERE p.summary_dirty_at IS NOT NULL AND p.summary_dirty_at <= now() - $1::interval
-ORDER BY p.summary_dirty_at
-LIMIT $2
-FOR UPDATE SKIP LOCKED`, olderThan, limit)
-	policies, err := collect(rows, err, scanPolicy)
-	if err != nil {
-		return nil, fmt.Errorf("claiming dirty policy summaries: %w", err)
-	}
-	return policies, nil
-}
-
-// SaveSummary stores the summary of a policy and clears its dirty mark. Only a summary
-// that differs from the stored one gets a new revision; it returns the revision the
-// policy has afterwards and whether it is new.
-//
-// Assigning a revision takes a lock that other transactions assigning one wait for until
-// this transaction ends (see lockRevision): compute first, save last.
-func (q Queries) SaveSummary(ctx context.Context, id string, summary jsontext.Value) (revision int64, changed bool, err error) {
-	err = q.atomic(ctx, func(q Queries) error {
-		err := q.db.QueryRow(ctx, `
-			SELECT summary IS DISTINCT FROM $2::jsonb FROM scan_policies WHERE id = $1 FOR NO KEY UPDATE`,
-			id, []byte(summary)).Scan(&changed)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if !changed {
-			return q.db.QueryRow(ctx, `
-				UPDATE scan_policies SET summary_dirty_at = NULL WHERE id = $1 RETURNING summary_revision`, id).Scan(&revision)
-		}
-		if err := q.lockRevision(ctx); err != nil {
-			return err
-		}
-		return q.db.QueryRow(ctx, `
-			UPDATE scan_policies SET summary = $2, summary_revision = nextval('scan_policy_revision'), summary_dirty_at = NULL
-			WHERE id = $1 RETURNING summary_revision`, id, []byte(summary)).Scan(&revision)
-	})
-	if errors.Is(err, ErrNotFound) {
-		return 0, false, ErrNotFound
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("saving the summary of policy %q: %w", id, err)
-	}
-	return revision, changed, nil
 }
 
 const pagePolicies = "policies"

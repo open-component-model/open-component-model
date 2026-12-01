@@ -26,21 +26,39 @@ const (
 )
 
 // ArtifactScan is the current scan state of an artifact with one scanner: the outcome
-// of the last scan.
+// of the last scan, and when the scanner last succeeded.
+//
+// What decides about further work is the last success, not the last outcome. An artifact
+// needs a content task of a scanner while SucceededAt is nil, that is until the scanner
+// has scanned it successfully once: a scan state that only records a failed or skipped
+// scan is no reason to leave it out. Once SucceededAt is set the stored SBOMs are
+// matched again with every wave and every resync, whatever the scans in between came to
+// (EnqueueMatchForScanner, StaleScans).
 type ArtifactScan struct {
 	ArtifactID int64
 	Scanner    string
 	// ScanID is the row of the scan history the state comes from.
 	ScanID int64
-	// Status is ScanSucceeded, ScanFailed or ScanSkipped.
-	Status     string
+	// Status is the outcome of the last scan: ScanSucceeded, ScanFailed or ScanSkipped.
+	Status string
+	// FinishedAt is when the last scan finished, whatever it came to.
 	FinishedAt time.Time
-	// DBUpdatedAt is the vulnerability database the scan used, nil when the scanner has none.
+	// DBUpdatedAt is the vulnerability database the last succeeded scan used, nil when
+	// the scanner has none.
 	DBUpdatedAt *time.Time
 	// Platforms are the platforms the last succeeded scan covered.
 	Platforms []string
-	// ReportHash is the hash of the report of the last succeeded scan, nil when there is none.
+	// ReportHash is the hash of the report of the last succeeded scan. It is nil when
+	// there is none, and when the findings were changed since by something else than a
+	// report of the scanner.
 	ReportHash []byte
+	// SucceededAt is when the last succeeded scan finished, nil as long as the scanner
+	// never scanned the artifact successfully. An open finding of the scanner was seen
+	// then. See the type for what follows from it.
+	SucceededAt *time.Time
+	// ChangedScanID is the last succeeded scan whose report differed from the one before
+	// it, nil before the first report: the findings of the scanner are unchanged since.
+	ChangedScanID *int64
 }
 
 func scanArtifact(row pgx.Row) (Artifact, error) {
@@ -65,11 +83,13 @@ func (q Queries) GetArtifactByID(ctx context.Context, id int64) (*Artifact, erro
 // has scanned them, ordered by artifact and scanner.
 func (q Queries) ArtifactScans(ctx context.Context, artifactIDs []int64) ([]ArtifactScan, error) {
 	rows, err := q.db.Query(ctx, `
-		SELECT artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_db_updated_at, last_platforms, last_report_hash
+		SELECT artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_succeeded_at, last_changed_scan_id,
+		       last_db_updated_at, last_platforms, last_report_hash
 		FROM artifact_scans WHERE artifact_id = ANY($1) ORDER BY artifact_id, scanner`, artifactIDs)
 	scans, err := collect(rows, err, func(row pgx.Row) (ArtifactScan, error) {
 		var s ArtifactScan
-		err := row.Scan(&s.ArtifactID, &s.Scanner, &s.ScanID, &s.Status, &s.FinishedAt, &s.DBUpdatedAt, &s.Platforms, &s.ReportHash)
+		err := row.Scan(&s.ArtifactID, &s.Scanner, &s.ScanID, &s.Status, &s.FinishedAt, &s.SucceededAt, &s.ChangedScanID,
+			&s.DBUpdatedAt, &s.Platforms, &s.ReportHash)
 		return s, err
 	})
 	if err != nil {
@@ -104,13 +124,18 @@ func (q Queries) TrackedDigests(ctx context.Context, scanner string, digests []s
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
-// StaleScans returns how many tracked artifacts the scanner scanned last longer ago than
-// olderThan.
+// StaleScans returns how many tracked artifacts with a scan state of the scanner it did
+// not scan successfully within olderThan: its last success is longer ago, or it never
+// had one. A scan that failed does not make an artifact fresh: a scanner that fails
+// every resync is counted stale, however recently it tried.
 func (q Queries) StaleScans(ctx context.Context, scanner string, olderThan time.Duration) (int64, error) {
 	var stale int64
+	// COALESCE(last_succeeded_at, '-infinity') < now() - olderThan, written as the two
+	// ranges of the index on (scanner, last_succeeded_at).
 	err := q.db.QueryRow(ctx, `
 		SELECT count(*) FROM artifact_scans s
-		WHERE s.scanner = $1 AND s.last_finished_at < now() - $2::interval AND `+tracked("s.artifact_id"),
+		WHERE s.scanner = $1 AND (s.last_succeeded_at < now() - $2::interval OR s.last_succeeded_at IS NULL)
+		  AND `+tracked("s.artifact_id"),
 		scanner, olderThan).Scan(&stale)
 	if err != nil {
 		return 0, fmt.Errorf("counting the stale scans of scanner %q: %w", scanner, err)

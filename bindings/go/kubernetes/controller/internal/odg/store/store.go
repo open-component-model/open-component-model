@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,8 +27,10 @@ var (
 	ErrOperationActive = errors.New("an operation of this kind is already pending or running")
 	// ErrTenantConflict is returned by PutPolicy when the policy exists under another tenant.
 	ErrTenantConflict = errors.New("the scan policy belongs to another tenant")
-	// ErrLeaseLost is returned when a worker acts on a task or an operation it no longer
-	// holds: its lease expired and the row was reaped, claimed by someone else or is gone.
+	// ErrLeaseLost is returned when a caller acts on something it no longer holds: a
+	// worker on a task or an operation whose lease expired and that was reaped, claimed
+	// by someone else or is gone; an expansion on a policy that was put again or deleted
+	// since it was claimed; a summariser on a summary that was claimed again.
 	ErrLeaseLost = errors.New("the lease is lost")
 	// ErrNotFailed is returned by Retry for a task that is not in state failed.
 	ErrNotFailed = errors.New("the task has not failed")
@@ -83,17 +87,117 @@ type Queries struct {
 	db db
 	// tx is set when db is a transaction.
 	tx bool
+	// policies holds the triage policies that were read, by hash. It is shared by the
+	// store and its transactions.
+	policies *policyCache
+	// stale collects the policy summaries a transaction makes out of date. They are marked
+	// with the last statement before the transaction commits (see staleSummaries). It is
+	// set exactly when tx is.
+	stale *staleSummaries
+	// retried counts the transactions that were run again because the database ended
+	// them. It is shared by the store and its transactions.
+	retried *atomic.Int64
+}
+
+// txRetries is how often a transaction that the database ended as the victim of a
+// deadlock, or because it could not be serialised, is run again before the error is
+// returned.
+const txRetries = 3
+
+// txRetryPause is the pause before the first retry; every further one waits that much
+// longer.
+const txRetryPause = 20 * time.Millisecond
+
+// SQLSTATE codes of the errors a transaction is retried after: the database rolled it
+// back as a whole, and running it again is expected to succeed.
+const (
+	sqlstateSerializationFailure = "40001"
+	sqlstateDeadlockDetected     = "40P01"
+)
+
+// retryable reports whether err says that the database ended a transaction which can be
+// run again.
+func retryable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == sqlstateDeadlockDetected || pgErr.Code == sqlstateSerializationFailure)
+}
+
+// again reports whether a failed attempt is followed by another one, and waits before
+// it. attempt counts from 1.
+func (q Queries) again(ctx context.Context, attempt int, err error) bool {
+	if attempt > txRetries || !retryable(err) || ctx.Err() != nil {
+		return false
+	}
+	q.retried.Add(1)
+	slog.WarnContext(ctx, "the database ended a transaction; it is run again", "attempt", attempt, "error", err.Error())
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(time.Duration(attempt) * txRetryPause):
+		return true
+	}
+}
+
+// transact runs fn in a transaction of its own: committed when fn returns nil, rolled
+// back otherwise. The summaries fn made out of date are marked with the last statement
+// before the commit. A transaction the database ended as the victim of a deadlock is run
+// again, fn included, at most txRetries times.
+func (q Queries) transact(ctx context.Context, fn func(q Queries) error) error {
+	for attempt := 1; ; attempt++ {
+		err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
+			inner := Queries{db: tx, tx: true, policies: q.policies, stale: new(staleSummaries), retried: q.retried}
+			if err := fn(inner); err != nil {
+				return err
+			}
+			return inner.stale.flush(ctx, tx)
+		})
+		if err == nil || !q.again(ctx, attempt, err) {
+			return err
+		}
+	}
 }
 
 // atomic runs fn so that its statements succeed or fail together: inside the caller's
-// transaction when there is one, in a transaction of its own otherwise.
+// transaction when there is one, in a transaction of its own otherwise (see transact;
+// fn then runs again after a deadlock, so it must not add to what an earlier run left
+// in the variables it captures).
 func (q Queries) atomic(ctx context.Context, fn func(q Queries) error) error {
 	if q.tx {
 		return fn(q)
 	}
-	return pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
-		return fn(Queries{db: tx, tx: true})
+	return q.transact(ctx, fn)
+}
+
+// undoable is atomic for a method that may give up after it has written, with one of the
+// errors that leave a caller's transaction usable: inside a caller's transaction fn runs
+// in a savepoint, and an error takes back what fn wrote and nothing else.
+func (q Queries) undoable(ctx context.Context, fn func(q Queries) error) error {
+	if !q.tx {
+		return q.transact(ctx, fn)
+	}
+	before := *q.stale
+	err := pgx.BeginFunc(ctx, q.db, func(savepoint pgx.Tx) error {
+		inner := q
+		inner.db = savepoint
+		return fn(inner)
 	})
+	if err != nil {
+		q.stale.rewind(before)
+	}
+	return err
+}
+
+// single runs fn, which executes one statement. Outside a transaction that statement is
+// a transaction by itself and is run again when the database ended it as the victim of a
+// deadlock; inside one the error goes to the caller, whose transaction is run again as a
+// whole.
+func (q Queries) single(ctx context.Context, fn func() error) error {
+	for attempt := 1; ; attempt++ {
+		err := fn()
+		if err == nil || q.tx || !q.again(ctx, attempt, err) {
+			return err
+		}
+	}
 }
 
 // Store is the database of the service. It is safe for concurrent use.
@@ -149,7 +253,7 @@ func Open(ctx context.Context, cfg ConnConfig, maxConns int32) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("connecting to the database %q on %s: %w", cfg.Database, cfg.Host, err)
 	}
-	return &Store{Queries: Queries{db: pool}, pool: pool}, nil
+	return &Store{Queries: Queries{db: pool, policies: new(policyCache), retried: new(atomic.Int64)}, pool: pool}, nil
 }
 
 // Close closes every connection. It waits for the ones in use to be returned.
@@ -164,9 +268,17 @@ func (s *Store) Ping(ctx context.Context) error {
 
 // InTx runs fn in one transaction: committed when fn returns nil, rolled back when it
 // returns an error or panics. The error of fn is returned unchanged.
+//
+// When the database ends the transaction as the victim of a deadlock (or because it
+// could not be serialised), everything is rolled back and fn is called again with a new
+// transaction, up to three more times; after that the error of the database is
+// returned. fn therefore keeps nothing of a call that failed: what it reports to its
+// caller it assigns anew in every call, and it does nothing outside the database that
+// must happen once. Deadlocks are not expected between callers that follow the lock
+// order of the package documentation; the retry is what keeps one from losing work.
 func (s *Store) InTx(ctx context.Context, fn func(tx *Tx) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return fn(&Tx{Queries: Queries{db: tx, tx: true}})
+	return s.transact(ctx, func(q Queries) error {
+		return fn(&Tx{Queries: q})
 	})
 }
 

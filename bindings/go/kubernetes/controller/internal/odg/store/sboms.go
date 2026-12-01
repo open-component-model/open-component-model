@@ -30,6 +30,10 @@ type StoredSBOM struct {
 
 // PutSBOM stores the SBOM a source has for one platform of an artifact, replacing the
 // one that is there. The document is stored compressed.
+//
+// Like everything that writes what belongs to an artifact it locks the artifact first:
+// a caller that stores SBOMs in a transaction does so before it assesses or enqueues.
+// ErrNotFound when the artifact does not exist.
 func (q Queries) PutSBOM(ctx context.Context, artifactID int64, source, platform string, sbom scan.SBOM) error {
 	if source == "" || sbom.Format == "" || len(sbom.Document) == 0 {
 		return fmt.Errorf("storing an sbom of artifact %d: source, format and document are required", artifactID)
@@ -42,13 +46,20 @@ func (q Queries) PutSBOM(ctx context.Context, artifactID int64, source, platform
 	if err := zw.Close(); err != nil {
 		return fmt.Errorf("storing an sbom of artifact %d: %w", artifactID, err)
 	}
-	_, err := q.db.Exec(ctx, `
-		INSERT INTO artifact_sboms (artifact_id, source, platform, format, content) VALUES ($1, $2, $3, $4, $5)
+	tag, err := q.db.Exec(ctx, `
+		WITH art AS MATERIALIZED (
+			SELECT a.id FROM artifacts a WHERE a.id = $1 FOR NO KEY UPDATE
+		)
+		INSERT INTO artifact_sboms (artifact_id, source, platform, format, content)
+		SELECT art.id, $2, $3, $4, $5 FROM art
 		ON CONFLICT (artifact_id, source, platform) DO UPDATE
 			SET format = EXCLUDED.format, content = EXCLUDED.content, created_at = now()`,
 		artifactID, source, platform, sbom.Format, compressed.Bytes())
 	if err != nil {
 		return fmt.Errorf("storing the sbom of artifact %d from %q: %w", artifactID, source, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("storing the sbom of artifact %d from %q: the artifact: %w", artifactID, source, ErrNotFound)
 	}
 	return nil
 }

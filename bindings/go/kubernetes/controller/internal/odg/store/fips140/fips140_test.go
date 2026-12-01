@@ -66,6 +66,7 @@ func Test_Integration_StoreWithScramInStrictFIPSMode(t *testing.T) {
 
 	_, err = db.Store.Enqueue(ctx, store.NewTask{Kind: store.TaskContent, Scanner: "trivy", ArtifactID: *ref.ArtifactID, Priority: store.PriorityHigh})
 	require.NoError(t, err)
+	db.Settle(t)
 	task, err := db.Store.Claim(ctx, "trivy", "worker", time.Minute, false)
 	require.NoError(t, err)
 	require.NotNil(t, task)

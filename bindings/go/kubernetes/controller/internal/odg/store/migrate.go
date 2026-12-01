@@ -25,6 +25,9 @@ const (
 	lockRevision int64 = 7306002
 	// lockPartitions serialises partition maintenance (transaction lock).
 	lockPartitions int64 = 7306003
+	// lockTriage orders assessing against changes of what assessments are made from
+	// (transaction lock, shared by those who assess; see lockTriage in assess.go).
+	lockTriageKey int64 = 7306004
 )
 
 // unlockTimeout bounds releasing the migration lock when the caller's context is gone.

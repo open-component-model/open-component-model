@@ -42,11 +42,11 @@ func insertScan(t *testing.T, db *storetest.DB, finished time.Time) {
 
 func Test_Integration_Partitions(t *testing.T) {
 	t.Parallel()
-	now := time.Now()
 
 	t.Run("this month and the two after it, once", func(t *testing.T) {
 		t.Parallel()
 		db := storetest.New(t)
+		now := db.Now(t)
 		ctx := t.Context()
 		require.Equal(t, []string{"scans_default"}, partitionsOf(t, db, store.TableScans), "a new schema has the default partition only")
 
@@ -74,6 +74,7 @@ func Test_Integration_Partitions(t *testing.T) {
 	t.Run("month boundaries are UTC", func(t *testing.T) {
 		t.Parallel()
 		db := storetest.New(t)
+		now := db.Now(t)
 		require.NoError(t, db.Store.EnsurePartitions(t.Context()))
 		first := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0)
 		// The session of this connection lives in another time zone; the partition bounds must not care.
@@ -135,6 +136,7 @@ func Test_Integration_Partitions(t *testing.T) {
 	t.Run("retention drops whole months, and only when it is set", func(t *testing.T) {
 		t.Parallel()
 		db := storetest.New(t)
+		now := db.Now(t)
 		ctx := t.Context()
 		require.NoError(t, db.Store.EnsurePartitions(ctx))
 		// Months are counted from the first of this month: adding months to the 31st skips some.
@@ -213,8 +215,8 @@ func Test_Integration_SweepAuth(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, expires := range map[string]time.Duration{"old": -time.Hour, "fresh": time.Hour} {
-		require.NoError(t, db.Store.CreateOIDCFlow(ctx, store.OIDCFlow{State: name, Provider: "corp", ExpiresAt: time.Now().Add(expires)}))
-		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte(name), user.ID, time.Now().Add(expires)))
+		require.NoError(t, db.Store.CreateOIDCFlow(ctx, store.OIDCFlow{State: name, Provider: "corp", ExpiresAt: db.Now(t).Add(expires)}))
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte(name), user.ID, db.Now(t).Add(expires)))
 	}
 	flows, tokens, err := db.Store.SweepAuth(ctx)
 	require.NoError(t, err)

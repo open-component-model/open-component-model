@@ -191,20 +191,21 @@ func Test_Integration_Enqueue(t *testing.T) {
 func Test_Integration_Claim(t *testing.T) {
 	t.Parallel()
 
-	// queue enqueues tasks with the given priorities, each a second younger than the one
+	// queue enqueues tasks with the given priorities, each a minute younger than the one
 	// before, and returns their ids in that order.
 	queue := func(t *testing.T, db *storetest.DB, priorities ...store.Priority) []int64 {
 		t.Helper()
 		ids := make([]int64, len(priorities))
 		for i, p := range priorities {
 			ids[i] = contentTask(t, db, i+1, p).ID
-			db.Exec(t, `UPDATE scan_tasks SET enqueued_at = now() - make_interval(secs => $2) WHERE id = $1`, ids[i], len(priorities)-i)
+			db.Exec(t, `UPDATE scan_tasks SET enqueued_at = now() - make_interval(mins => $2) WHERE id = $1`, ids[i], len(priorities)-i)
 		}
 		return ids
 	}
 	claimAll := func(t *testing.T, db *storetest.DB, oldestFirst bool) []int64 {
 		t.Helper()
 		var order []int64
+		db.Settle(t)
 		for {
 			got, err := db.Store.Claim(t.Context(), trivy, "w", lease, oldestFirst)
 			require.NoError(t, err)
@@ -239,7 +240,7 @@ func Test_Integration_Claim(t *testing.T) {
 		assert.Equal(t, 1, got.Attempts)
 		assert.Equal(t, digest(1), got.Digest)
 		require.NotNil(t, got.LeaseExpiresAt)
-		assert.InDelta(t, lease.Seconds(), time.Until(*got.LeaseExpiresAt).Seconds(), 30)
+		assert.InDelta(t, lease.Seconds(), got.LeaseExpiresAt.Sub(db.Now(t)).Seconds(), 30)
 
 		none, err := db.Store.Claim(t.Context(), trivy, "worker-2", lease, false)
 		require.NoError(t, err)
@@ -259,6 +260,7 @@ func Test_Integration_Claim(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, none)
 
+		db.Settle(t)
 		got, err := db.Store.Claim(t.Context(), "", "w", lease, false)
 		require.NoError(t, err)
 		require.NotNil(t, got, "the resolve lane is the empty scanner")
@@ -272,6 +274,7 @@ func Test_Integration_Claim(t *testing.T) {
 		db.Exec(t, `INSERT INTO artifacts (digest) SELECT 'sha256:' || g FROM generate_series(1, $1) g`, tasks)
 		db.Exec(t, `INSERT INTO scan_tasks (kind, scanner, artifact_id, priority)
 			SELECT 'content', 'trivy', id, (ARRAY[1,2,4,8])[1 + id % 4] FROM artifacts`)
+		db.Settle(t)
 
 		var claimed sync.Map
 		var total, duplicates atomic.Int64
@@ -324,7 +327,7 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 		assert.Zero(t, got.Attempts, "a busy scanner must not use up an attempt")
 		assert.Empty(t, got.LeaseOwner)
 		assert.Nil(t, got.LeaseExpiresAt)
-		assert.InDelta(t, 30, time.Until(got.NotBefore).Seconds(), 10)
+		assert.InDelta(t, 30, got.NotBefore.Sub(db.Now(t)).Seconds(), 10)
 
 		none, err := db.Store.Claim(t.Context(), trivy, "w", lease, false)
 		require.NoError(t, err)
@@ -356,7 +359,7 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 		queued := contentTask(t, db, 1, store.PriorityMedium)
 		claim(t, db, "first")
 		// The lease expires, the task is reaped and another worker takes it.
-		db.Exec(t, `UPDATE scan_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, queued.ID)
+		db.Exec(t, `UPDATE scan_tasks SET lease_expires_at = now() - interval '1 hour' WHERE id = $1`, queued.ID)
 		reaped, err := db.Store.ReapExpired(t.Context())
 		require.NoError(t, err)
 		require.EqualValues(t, 1, reaped)
@@ -380,9 +383,9 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 		db := storetest.New(t)
 		queued := contentTask(t, db, 1, store.PriorityMedium)
 		claim(t, db, "w")
-		db.Exec(t, `UPDATE scan_tasks SET lease_expires_at = now() + interval '1 second' WHERE id = $1`, queued.ID)
+		db.Exec(t, `UPDATE scan_tasks SET lease_expires_at = now() + interval '1 minute' WHERE id = $1`, queued.ID)
 		require.NoError(t, db.Store.Heartbeat(t.Context(), queued.ID, "w", lease))
-		assert.InDelta(t, lease.Seconds(), time.Until(*task(t, db, queued.ID).LeaseExpiresAt).Seconds(), 30)
+		assert.InDelta(t, lease.Seconds(), task(t, db, queued.ID).LeaseExpiresAt.Sub(db.Now(t)).Seconds(), 30)
 
 		require.ErrorIs(t, db.Store.Heartbeat(t.Context(), queued.ID+1000, "w", lease), store.ErrLeaseLost, "a deleted task")
 	})
@@ -438,7 +441,7 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 			claim(t, db, "w")
 		}
 		db.Exec(t, `UPDATE scan_tasks SET external_id = 'scan-7' WHERE id = $1`, async.ID)
-		db.Exec(t, `UPDATE scan_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = ANY($1)`, []int64{plain.ID, async.ID})
+		db.Exec(t, `UPDATE scan_tasks SET lease_expires_at = now() - interval '1 hour' WHERE id = ANY($1)`, []int64{plain.ID, async.ID})
 
 		reaped, err := db.Store.ReapExpired(t.Context())
 		require.NoError(t, err)
@@ -509,13 +512,10 @@ func Test_Integration_TaskReads(t *testing.T) {
 	for n := 1; n <= 3; n++ {
 		refs = append(refs, upsert(t, db, usage("1.0.0", fmt.Sprintf("image-%d", n), n)))
 	}
-	_, _, err := db.Store.SetPolicyResources(t.Context(), "a", []int64{refs[0].ID, refs[1].ID})
-	require.NoError(t, err)
-	_, _, err = db.Store.SetPolicyResources(t.Context(), "b", []int64{refs[2].ID})
-	require.NoError(t, err)
+	setResources(t, db, "a", refs[0].ID, refs[1].ID)
+	setResources(t, db, "b", refs[2].ID)
 	chart := upsert(t, db, usage("1.0.0", "chart", 0))
-	_, _, err = db.Store.SetPolicyResources(t.Context(), "b", []int64{refs[2].ID, chart.ID})
-	require.NoError(t, err)
+	setResources(t, db, "b", refs[2].ID, chart.ID)
 
 	content1 := enqueue(t, db, store.NewTask{Kind: store.TaskContent, Scanner: trivy, ArtifactID: *refs[0].ArtifactID, Priority: store.PriorityHigh})
 	match2 := enqueue(t, db, store.NewTask{Kind: store.TaskMatch, Scanner: trivy, ArtifactID: *refs[1].ArtifactID, Priority: store.PriorityLow})
@@ -601,18 +601,18 @@ func Test_Integration_TaskReads(t *testing.T) {
 		require.Len(t, lanes, 2, "the running task and the one that is not due yet have no lane")
 		assert.Equal(t, store.TaskMatch, lanes[0].Kind)
 		assert.Equal(t, trivy, lanes[0].Scanner)
-		assert.InDelta(t, 600, time.Since(lanes[0].EnqueuedAt).Seconds(), 30)
+		assert.InDelta(t, 600, db.Now(t).Sub(lanes[0].EnqueuedAt).Seconds(), 30)
 		assert.Equal(t, store.TaskResolve, lanes[1].Kind)
 		assert.Empty(t, lanes[1].Scanner)
 	})
 
 	t.Run("what remains of a wave", func(t *testing.T) {
-		// The clocks of this process and of the database differ a little: "now" has a margin.
-		now := time.Now().Add(time.Minute)
+		// "Now" is the time of the database, with a margin for a clock that steps.
+		now := db.Now(t).Add(time.Minute)
 		remaining, err := db.Store.WaveRemaining(t.Context(), trivy, now)
 		require.NoError(t, err)
 		assert.EqualValues(t, 2, remaining, "running and pending tasks of the scanner remain")
-		remaining, err = db.Store.WaveRemaining(t.Context(), trivy, time.Now().Add(-5*time.Minute))
+		remaining, err = db.Store.WaveRemaining(t.Context(), trivy, now.Add(-6*time.Minute))
 		require.NoError(t, err)
 		assert.EqualValues(t, 1, remaining, "only what was enqueued before the wave started")
 
@@ -630,32 +630,36 @@ func Test_Integration_EnqueueMatchForScanner(t *testing.T) {
 		t.Parallel()
 		db := storetest.New(t)
 		putPolicy(t, db, "p", "")
-		// 1: tracked and scanned; 2: tracked, scan failed; 3: tracked, never scanned by trivy;
+		putPolicy(t, db, "elsewhere", "")
+		// 1: tracked and scanned; 2: tracked, every scan failed; 3: tracked, never scanned by trivy;
 		// 4: scanned but no policy selects it; 5: scanned, its reference ended; 6: tracked
-		// and scanned, a task is pending; 7: tracked and scanned, a task is running.
+		// and scanned, a task is pending; 7: tracked and scanned, a task is running;
+		// 8: tracked, scanned successfully once, and its last scan failed.
 		ref := make(map[int]store.ResourceRef)
-		for n := 1; n <= 7; n++ {
+		for n := 1; n <= 8; n++ {
 			ref[n] = upsert(t, db, usage("1.0.0", fmt.Sprintf("image-%d", n), n))
 		}
-		finished := time.Now().Add(-time.Hour)
+		finished := db.Now(t).Add(-time.Hour)
 		for _, n := range []int{1, 4, 5, 6, 7} {
 			scanned(t, db, *ref[n].ArtifactID, trivy, store.ScanSucceeded, finished)
 		}
 		scanned(t, db, *ref[2].ArtifactID, trivy, store.ScanFailed, finished)
 		scanned(t, db, *ref[3].ArtifactID, grype, store.ScanSucceeded, finished)
-		_, _, err := db.Store.SetPolicyResources(t.Context(), "p", []int64{ref[1].ID, ref[2].ID, ref[3].ID, ref[5].ID, ref[6].ID, ref[7].ID})
-		require.NoError(t, err)
-		_, _, err = db.Store.SetPolicyResources(t.Context(), "p", []int64{ref[1].ID, ref[2].ID, ref[3].ID, ref[6].ID, ref[7].ID})
-		require.NoError(t, err)
+		scanned(t, db, *ref[8].ArtifactID, trivy, store.ScanSucceeded, finished.Add(-24*time.Hour))
+		scanned(t, db, *ref[8].ArtifactID, trivy, store.ScanFailed, finished)
+		setResources(t, db, "p", ref[1].ID, ref[2].ID, ref[3].ID, ref[5].ID, ref[6].ID, ref[7].ID, ref[8].ID)
+		setResources(t, db, "p", ref[1].ID, ref[2].ID, ref[3].ID, ref[6].ID, ref[7].ID, ref[8].ID)
 
 		running := enqueue(t, db, store.NewTask{Kind: store.TaskMatch, Scanner: trivy, ArtifactID: *ref[7].ArtifactID, Priority: store.PriorityCritical, Cause: store.CauseTrigger})
 		claim(t, db, "w")
 		pending := enqueue(t, db, store.NewTask{Kind: store.TaskContent, Scanner: trivy, ArtifactID: *ref[6].ArtifactID, Priority: store.PriorityHigh, Cause: store.CauseExpansion})
 
+		clean(t, db)
 		const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 		enqueued, err := db.Store.EnqueueMatchForScanner(t.Context(), trivy, traceparent)
 		require.NoError(t, err)
-		assert.EqualValues(t, 2, enqueued, "one new task, and the running one runs again")
+		assert.EqualValues(t, 3, enqueued, "two new tasks, and the running one runs again")
+		assert.Equal(t, []string{"elsewhere", "p"}, dirty(t, db), "a wave makes every summary stale")
 
 		tasks, _, err := db.Store.ListTasks(t.Context(), store.TaskFilter{Visible: store.AllTenants(), Scanner: trivy}, store.Page{})
 		require.NoError(t, err)
@@ -663,7 +667,14 @@ func Test_Integration_EnqueueMatchForScanner(t *testing.T) {
 		for _, task := range tasks {
 			byDigest[task.Digest] = task
 		}
-		require.Len(t, byDigest, 3)
+		require.Len(t, byDigest, 4)
+
+		// The artifact whose last scan failed belongs to the wave: what counts is that the
+		// scanner succeeded once, so there is an SBOM to match.
+		recovered := byDigest[digest(8)]
+		assert.Equal(t, store.TaskMatch, recovered.Kind)
+		assert.Equal(t, store.TaskPending, recovered.State)
+		assert.Equal(t, store.CauseRematch, recovered.Cause)
 
 		created := byDigest[digest(1)]
 		assert.Equal(t, store.TaskMatch, created.Kind)
@@ -687,10 +698,12 @@ func Test_Integration_EnqueueMatchForScanner(t *testing.T) {
 		assert.Equal(t, store.CauseRematch, marked.Cause)
 		assert.True(t, marked.TraceLink)
 
-		// A second wave before the first is worked off adds nothing.
+		// A second wave before the first is worked off adds nothing, and marks nothing.
+		clean(t, db)
 		again, err := db.Store.EnqueueMatchForScanner(t.Context(), trivy, "")
 		require.NoError(t, err)
 		assert.Zero(t, again)
+		assert.Empty(t, dirty(t, db))
 	})
 
 	t.Run("more artifacts than one batch, in the caller's transaction", func(t *testing.T) {
@@ -702,8 +715,8 @@ func Test_Integration_EnqueueMatchForScanner(t *testing.T) {
 		db.Exec(t, `INSERT INTO resources (component_name, component_version, name, type, version, lineage_key, artifact_id, origin)
 			SELECT 'example.org/app', '1.0.0', 'r' || id, 'ociImage', '1.0.0', 'k' || id, id, 'policy' FROM artifacts`)
 		db.Exec(t, `INSERT INTO policy_resources (policy_id, resource_id) SELECT 'p', id FROM resources`)
-		db.Exec(t, `INSERT INTO artifact_scans (artifact_id, scanner, last_scan_id, last_status, last_finished_at)
-			SELECT id, 'trivy', 1, 'succeeded', now() FROM artifacts`)
+		db.Exec(t, `INSERT INTO artifact_scans (artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_succeeded_at)
+			SELECT id, 'trivy', 1, 'succeeded', now(), now() FROM artifacts`)
 
 		errRollback := fmt.Errorf("roll back")
 		err := db.Store.InTx(t.Context(), func(tx *store.Tx) error {
@@ -714,11 +727,13 @@ func Test_Integration_EnqueueMatchForScanner(t *testing.T) {
 		})
 		require.ErrorIs(t, err, errRollback)
 		assert.Zero(t, storetest.Value[int64](t, db, `SELECT count(*) FROM scan_tasks`), "nothing is committed behind the caller's back")
+		assert.Empty(t, dirty(t, db), "nor is a summary marked")
 
 		enqueued, err := db.Store.EnqueueMatchForScanner(t.Context(), trivy, "")
 		require.NoError(t, err)
 		assert.EqualValues(t, artifacts, enqueued)
 		assert.EqualValues(t, artifacts, storetest.Value[int64](t, db, `SELECT count(*) FROM scan_tasks WHERE kind = 'match' AND priority = 1`))
+		assert.Equal(t, []string{"p"}, dirty(t, db))
 	})
 }
 

@@ -46,9 +46,12 @@ CREATE TABLE artifact_scans (                            -- current scan state p
   last_finished_at TIMESTAMPTZ NOT NULL,
   last_db_updated_at TIMESTAMPTZ,
   last_platforms TEXT[] NOT NULL DEFAULT '{}',           -- platforms the last succeeded scan covered
-  last_report_hash BYTEA,                                -- triage.ReportHash of the last succeeded scan
-  PRIMARY KEY (artifact_id, scanner)                     -- ArtifactScans, EnqueueMatchForScanner (keyset on artifact_id), TrackedDigests, StaleScans
+  last_report_hash BYTEA,                                -- triage.ReportHash of the last succeeded scan; NULL when findings were changed since by something else than a full report (CommitScan then compares them all)
+  last_succeeded_at TIMESTAMPTZ,                         -- when the last succeeded scan finished: an open finding of the scanner was seen then; NULL before the first
+  last_changed_scan_id BIGINT,                           -- the last succeeded scan whose report differed from the one before it; equal to last_scan_id when the last scan changed something
+  PRIMARY KEY (artifact_id, scanner)                     -- ArtifactScans, EnqueueMatchForScanner (keyset on artifact_id), TrackedDigests
 );
+CREATE INDEX artifact_scans_succeeded_idx ON artifact_scans (scanner, last_succeeded_at);   -- StaleScans: the artifacts a scanner never scanned successfully or last did long ago
 CREATE TABLE resources (                                 -- a usage: one resource of one component version
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   component_name TEXT NOT NULL,
@@ -68,7 +71,7 @@ CREATE TABLE resources (                                 -- a usage: one resourc
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (component_name, component_version, kind, name, type, version, extra_identity_key)  -- UpsertResource; ListResources and ResourcesOfComponentVersions by component
 );
-CREATE INDEX resources_artifact_idx ON resources (artifact_id);   -- usages of an artifact: UsageFor, MarkArtifactDirty, tracked-artifact checks, Reassess pairs
+CREATE INDEX resources_artifact_idx ON resources (artifact_id, id);   -- usages of an artifact, in order: UsageFor, MarkArtifactDirty, tracked-artifact checks, Reassess pairs
 CREATE INDEX resources_lineage_idx ON resources (lineage_key);    -- ListResources by lineage (legacy artefact ids), discovery dates
 
 CREATE SEQUENCE scan_policy_revision;
@@ -84,14 +87,12 @@ CREATE TABLE scan_policies (                             -- what to scan; API ob
   expansion_failures INT NOT NULL DEFAULT 0,             -- failed expansions in a row; the scheduler derives its backoff from it
   summary JSONB NOT NULL DEFAULT '{}',
   summary_revision BIGINT NOT NULL DEFAULT 0,
-  summary_dirty_at TIMESTAMPTZ,                          -- set, never cleared except by the summariser
   traceparent TEXT,                                      -- W3C traceparent of the last PUT; cleared by the expansion that picks it up
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ
 );
 CREATE INDEX scan_policies_due_idx ON scan_policies (next_expand_at) WHERE deleted_at IS NULL;                   -- ClaimDuePolicy, ExpansionLag
-CREATE INDEX scan_policies_dirty_idx ON scan_policies (summary_dirty_at) WHERE summary_dirty_at IS NOT NULL;    -- ClaimDirty, SummaryDirtyAge
 CREATE INDEX scan_policies_revision_idx ON scan_policies (summary_revision);                                    -- ListPolicies (order and since_revision)
 CREATE INDEX scan_policies_origin_idx ON scan_policies ((origin->>'cluster'), (origin->>'namespace')) WHERE deleted_at IS NULL;  -- ListPolicies and ListPolicyResources by origin
 CREATE TABLE policy_resources (                          -- which policy selects which usage; ended, never deleted
@@ -103,6 +104,21 @@ CREATE TABLE policy_resources (                          -- which policy selects
 );
 CREATE UNIQUE INDEX policy_resources_active_idx ON policy_resources (policy_id, resource_id) WHERE ended_at IS NULL;  -- SetPolicyResources, ListResources by policy, ListPolicyResources
 CREATE INDEX policy_resources_resource_idx ON policy_resources (resource_id) WHERE ended_at IS NULL;                 -- MarkDirty, tracked-artifact checks, policies of a resource
+
+-- The marks are rows of their own and not columns of scan_policies: every transaction that changes
+-- what a summary shows writes one as its last statement, and must neither wait for nor block the
+-- writers of the policy itself (a put, an expansion setting the selection).
+CREATE SEQUENCE summary_mark_seq;                        -- numbers the marks and the claims of policy summaries: what has the higher number came later
+CREATE TABLE summary_marks (                             -- which policy summaries are out of date and who computes them; one row per policy, kept
+  policy_id TEXT PRIMARY KEY REFERENCES scan_policies(id),  -- MarkDirty (and every method that marks), SaveSummary
+  dirty_seq BIGINT,                                      -- number of the last mark; NULL while the summary is current
+  dirty_at TIMESTAMPTZ,                                  -- since when the summary is out of date; NULL while it is current
+  claim_seq BIGINT,                                      -- number of the last claim by a summariser (ClaimDirty); a mark with a higher number was set after it
+  claimed_at TIMESTAMPTZ,                                -- when that claim was made
+  claimed_until TIMESTAMPTZ,                             -- lease of that claim; NULL once the summary was saved
+  CHECK ((dirty_seq IS NULL) = (dirty_at IS NULL))
+);
+CREATE INDEX summary_marks_dirty_idx ON summary_marks (dirty_at) WHERE dirty_at IS NOT NULL;   -- ClaimDirty (dirty longest first), SummaryDirtyAge
 
 CREATE TABLE scans (                                     -- history of executed scans; monthly partitions
   id BIGINT GENERATED ALWAYS AS IDENTITY,
@@ -170,16 +186,17 @@ CREATE TABLE findings (                                  -- facts a scanner repo
   last_scan_id BIGINT,
   resolved_at TIMESTAMPTZ,                               -- set when a later scan no longer reports it, or on an explicit delete
   resolved_by_scan_id BIGINT,
-  UNIQUE (artifact_id, type, datasource, key)            -- CommitScan (one finding per artifact, type, datasource and key)
+  UNIQUE (artifact_id, type, datasource, key)            -- CommitScan and UpsertFindings (one finding per artifact, type, datasource and key); the findings of an artifact: pairs of a usage (Reassess)
 );
 CREATE INDEX findings_subject_ids_idx ON findings USING GIN (subject_ids);       -- findings a rescoring can match (Reassess by rescoring)
-CREATE INDEX findings_open_idx ON findings (artifact_id) WHERE resolved_at IS NULL;   -- open findings of an artifact: CommitScan resolution, Reassess pairs
+-- The key columns are compared byte by byte (COLLATE "C"): every assessment looks its discovery up
+-- here, and a comparison under a linguistic collation costs three to four times as much.
 CREATE TABLE finding_lineage (                           -- first discovery per usage lineage; never collected
-  lineage_key TEXT NOT NULL,
-  type TEXT NOT NULL,
-  subject TEXT NOT NULL,                                 -- findings.lineage_subject
+  lineage_key TEXT COLLATE "C" NOT NULL,                 -- resources.lineage_key
+  type TEXT COLLATE "C" NOT NULL,
+  subject TEXT COLLATE "C" NOT NULL,                     -- findings.lineage_subject
   first_discovered_at DATE NOT NULL,
-  PRIMARY KEY (lineage_key, type, subject)               -- discovery date of a (usage lineage, finding)
+  PRIMARY KEY (lineage_key, type, subject)               -- discovery date of a (usage lineage, finding): Reassess
 );
 
 CREATE TABLE users (
@@ -236,11 +253,12 @@ CREATE TABLE rescorings (                                -- triage decisions; re
   CHECK ((scope IN ('artefact','single')) = (resource_name IS NOT NULL)),
   CHECK ((scope = 'single') = (resource_version IS NOT NULL))
 );
-CREATE INDEX rescorings_subject_ids_idx ON rescorings USING GIN (subject_ids) WHERE revoked_at IS NULL;   -- candidate rescorings of a batch of findings (Reassess, Applicable)
+CREATE INDEX rescorings_subject_ids_idx ON rescorings USING GIN (subject_ids) WHERE revoked_at IS NULL;   -- candidate rescorings of few findings (Reassess of a small scope, ApplicableRescorings)
 CREATE TABLE assessments (                               -- materialised effective state per usage and finding
   resource_id BIGINT NOT NULL REFERENCES resources(id),
   finding_id BIGINT NOT NULL REFERENCES findings(id),
-  type TEXT NOT NULL,
+  type TEXT NOT NULL,                                    -- findings.type
+  datasource TEXT NOT NULL,                              -- findings.datasource: summaries are per datasource and need no join
   state TEXT NOT NULL CHECK (state IN ('open','resolved')),   -- resolved: the finding is resolved; open includes effective value 0
   severity TEXT NOT NULL,                                -- categorisation of the scanner result under triage_policy
   severity_value INT NOT NULL,
@@ -249,13 +267,15 @@ CREATE TABLE assessments (                               -- materialised effecti
   rescoring_id UUID,
   discovered_at DATE NOT NULL,
   due_date DATE,                                         -- fixed when assessed; NULL when effective_value = 0 or no deadline
-  triage_policy TEXT NOT NULL,
+  triage_policy TEXT NOT NULL,                           -- hash of the policy the row was assessed under: the one in force for open rows; a resolved row keeps the hash it had when it was last open
   external_applied BOOLEAN NOT NULL DEFAULT false,       -- the effective state comes from an accepted external assessment
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (resource_id, finding_id)                  -- Reassess batches, assessments of a usage
 );
-CREATE INDEX assessments_page_idx ON assessments (due_date, effective_value DESC, resource_id, finding_id) WHERE state = 'open';   -- ListAssessments keyset order
-CREATE INDEX assessments_finding_idx ON assessments (finding_id);                                                                 -- assessments of a finding (Reassess by finding)
+-- ListAssessments: the order "due date (none last), effective value descending, resource, finding" as one
+-- ascending key, so that the position after a page is one row comparison and every page costs the same.
+CREATE INDEX assessments_page_idx ON assessments ((COALESCE(due_date, 'infinity'::date)), (-effective_value), resource_id, finding_id) WHERE state = 'open';
+CREATE INDEX assessments_finding_idx ON assessments (finding_id, resource_id);                                                    -- assessments of a finding, in order (ReassessAll)
 
 CREATE TABLE events (                                    -- append-only history and audit; monthly partitions
   id BIGINT GENERATED ALWAYS AS IDENTITY,
@@ -269,7 +289,11 @@ CREATE TABLE events (                                    -- append-only history 
 ) PARTITION BY RANGE (at);
 CREATE TABLE events_default PARTITION OF events DEFAULT;
 CREATE INDEX events_assessment_idx ON events (resource_id, finding_id, at DESC) WHERE kind = 'assessment.changed';   -- ListAssessmentsAsOf (state of a pair at an instant)
+CREATE INDEX events_external_idx ON events (finding_id, at DESC) WHERE kind = 'external_assessment.changed';       -- ListAssessmentsAsOf (what a source said about a finding at an instant)
 CREATE INDEX events_kind_idx ON events (kind, at DESC);                                                              -- ListEvents by kind, newest first
+CREATE INDEX events_time_idx ON events (at DESC, id DESC);                                                           -- ListEvents without a kind (everything, a tenant's, a policy's), newest first: the order is read off the index
+CREATE INDEX events_resource_idx ON events (resource_id, at DESC) WHERE resource_id IS NOT NULL;                     -- ListEvents by resource: what happened to a usage (its assessments, and whatever else names it)
+CREATE INDEX events_artifact_idx ON events (artifact_id, at DESC) WHERE resource_id IS NULL AND artifact_id IS NOT NULL;  -- ListEvents by resource: what happened to the artifact a usage is (findings, what their source says)
 
 CREATE TABLE rate_limits (                               -- shared token buckets (registry hosts)
   key TEXT PRIMARY KEY,                                  -- TakeToken

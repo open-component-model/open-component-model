@@ -22,24 +22,138 @@
 // from the InTx function so that everything is rolled back. The sentinel errors of this
 // package ([ErrNotFound], [ErrOperationActive], [ErrTenantConflict], [ErrLeaseLost],
 // [ErrNotFailed], [ErrInvalidPageToken]) are the exception: they are detected without a
-// failing statement, and the transaction stays usable after them.
+// failing statement, and the transaction stays usable after them. Where a method could
+// have written before it finds one of them out ([Queries.CommitScan],
+// [Queries.SaveSummary]), it takes back what it wrote.
 //
 // Transactions run at PostgreSQL's default isolation level, READ COMMITTED. Methods whose
-// name starts with Claim select rows FOR UPDATE SKIP LOCKED: [Queries.Claim],
-// [Queries.ClaimDuePolicy] and [Queries.ClaimOperation] change the row so that it stays
-// claimed after the statement (a lease), [Queries.ClaimDirty] keeps the rows locked until
-// the surrounding transaction ends and is therefore only useful on a Tx.
+// name starts with Claim select rows FOR UPDATE SKIP LOCKED and change them so that they
+// stay claimed after the statement, for a lease: [Queries.Claim],
+// [Queries.ClaimDuePolicy], [Queries.ClaimOperation] and [Queries.ClaimDirty]. None of
+// them keeps a lock, so what is claimed is worked on outside any transaction.
 //
-// A transaction that writes several rows of one table (resources of a component version,
-// tasks) holds their row locks until it ends. Two such transactions that meet on the
-// same rows in different order deadlock, and PostgreSQL ends one of them with an error.
-// Callers avoid that by writing in a stable order, for example sorted by identity; the
-// store does so itself wherever one statement touches several rows ([Queries.MarkDirty]).
+// Whether work is due and whether a lease has expired is always decided against the clock
+// of the database (now() in the statement that claims, reaps or extends), never against
+// the clock of a process, so a database clock that steps back delays work by at most the
+// step and never loses it.
 //
 // A few methods exist on [Store] alone, because they work with session state or change
-// the schema and cannot take part in a caller's transaction: [Store.Migrate],
-// [Store.EnsurePartitions], [Store.EnsurePartitionsRange] and
-// [Store.DropExpiredPartitions].
+// the schema, or run as several transactions, and cannot take part in a caller's
+// transaction: [Store.Migrate], [Store.EnsurePartitions], [Store.EnsurePartitionsRange],
+// [Store.DropExpiredPartitions], [Store.RunActivation] and [Store.EnsureTriagePolicy].
+//
+// # Locks
+//
+// A transaction holds the locks it takes until it ends. Two transactions that take the
+// same locks in different order can end up waiting for each other, and PostgreSQL then
+// ends one of them with an error. So that this does not happen, everything that writes
+// takes its locks in one order. The order binds every method of the store and every
+// caller that combines methods in one transaction:
+//
+//  1. The scan policy the transaction is about: the row of the policy and its references
+//     to resources ([Queries.PutPolicy], [Queries.DeletePolicy],
+//     [Queries.SetPolicyResources], [Queries.FinishExpansion], [Queries.SaveSummary]).
+//     A transaction is about one policy at most.
+//  2. Resources ([Queries.UpsertResource], [Queries.LinkArtifact], which create the
+//     artifacts they link to), in a stable order of the caller, for example sorted by
+//     identity.
+//  3. Artifacts: the rows of the artifacts whose scan state, SBOMs, findings or
+//     assessments the transaction writes, in the order of their ids
+//     ([Queries.CommitScan], [Queries.RecordScan], [Queries.PutSBOM],
+//     [Queries.UpsertFindings], [Queries.ResolveFinding], [Queries.Reassess],
+//     [Queries.ReassessAll]). What belongs to an artifact, that is its scan state and
+//     SBOMs, the findings reported for it and what their source says about them, is
+//     only written by a transaction that holds the lock of the artifact. Those rows
+//     therefore need no order among themselves.
+//  4. The triage lock: shared by a transaction that assesses, exclusive for one that
+//     creates or revokes a rescoring or puts a triage policy in force. A transaction
+//     that takes it exclusively holds none of the locks 1 to 3; it then writes
+//     rescorings and the setting that names the policy in force.
+//  5. First discoveries (finding_lineage), in the order of their keys.
+//  6. Assessments, in the order of resource and finding.
+//  7. Tasks of the work queue ([Queries.Enqueue], [Queries.Fail], [Queries.Release],
+//     [Queries.FinishTask] and the others that change a task). A statement that touches
+//     several tasks does so in the order of scanner and artifact.
+//  8. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
+//  9. The lock that orders summary revisions ([Queries.SaveSummary],
+//     [Queries.FinishExpansion]).
+//  10. The marks of stale summaries, in the order of the policy ids.
+//
+// The store sees to the last step itself. Whatever a transaction does that makes policy
+// summaries stale (see Summaries below) is collected, and the marks are written by one
+// statement when the transaction commits: after everything else, once, in one order.
+// (A report that [Queries.CommitScan] commits on the [Store] for a task writes them with
+// the statement that ends the task, which is the last one of that transaction.)
+//
+// For a caller that combines methods in a transaction the order means:
+//
+//   - [Queries.SetPolicyResources] comes first, resources are upserted next, then
+//     [Queries.Reassess] is called once with everything there is to assess, and tasks are
+//     enqueued after that. [Queries.FinishExpansion] has a transaction of its own.
+//   - [Queries.RecordScan] comes before the call that releases, fails or finishes the
+//     task of the scan.
+//   - Several resources are upserted, and several tasks enqueued, in a stable order.
+//     Findings for several artifacts are passed to one call of [Queries.UpsertFindings].
+//
+// Statements that select work to claim, [Queries.ReapExpired] and the media type
+// [Queries.LinkArtifact] records skip rows that are locked and wait for nobody. Rows of
+// the settings, of rate limits, of users and their login state and of the legacy
+// metadata are written by single statements that take no other lock.
+//
+// The order is exact between the kinds of lock, and within a kind for the rows one
+// statement writes. A transaction that assesses more pairs than one batch
+// ([ReassessBatchSize]) writes discoveries and assessments batch by batch, each batch in
+// order; two such transactions for different artifacts of one lineage can still meet in
+// opposite order. And a caller can break the order. For both cases, and for nothing
+// else, [Store.InTx] and every method that begins a transaction of its own run a
+// transaction again that PostgreSQL ended as the victim of a deadlock, a bounded number
+// of times: a deadlock costs time and is logged, but it does not lose a scan report.
+//
+// # Findings and assessments
+//
+// A finding is a fact about an artifact ([Queries.CommitScan], [Queries.UpsertFindings]).
+// An assessment is the effective state of a finding in one usage of that artifact: what
+// the triage policy in force makes of the finding, the rescorings that apply and the
+// assessment of the finding's source. The store keeps it materialised and brings it up to
+// date whenever one of those changes ([Queries.Reassess]); it decides nothing itself.
+// Categorisation, precedence of rescorings, due dates, keys and subjects come from the
+// triage library, and what the store selects with SQL only narrows what triage is asked
+// about.
+//
+// Every assessment stores the hash of the triage policy it was made under. For open
+// assessments that is the policy in force, once the activation that put it in force has
+// finished. An assessment that was brought to an end (state "resolved": the finding is
+// resolved, no longer reported under the policy, or of an artifact the usage no longer
+// is) keeps the values it had when it was last open, the hash included; it is not
+// assessed again.
+//
+// # Summaries
+//
+// The summary of a scan policy says what was found for the resources it selects and how
+// far their scans are. It is computed by a summariser outside the store and kept on the
+// policy. The store keeps track of which summaries are out of date. A method marks the
+// summaries of the policies concerned when it changes what a summary shows:
+//
+//   - an assessment changes ([Queries.Reassess] and everything that assesses);
+//   - a scan is recorded for an artifact, also one whose report changed nothing
+//     ([Queries.CommitScan], [Queries.RecordScan]);
+//   - a task is enqueued, revived, fails, is finished or deleted ([Queries.Enqueue],
+//     [Queries.EnqueueMatchForScanner], [Queries.Retry], [Queries.Fail],
+//     [Queries.FinishTask], [Queries.DeleteTasks]);
+//   - a resource is linked to another artifact, or the references of a policy start or
+//     end ([Queries.UpsertResource], [Queries.LinkArtifact],
+//     [Queries.SetPolicyResources]), or an expansion ends ([Queries.FinishExpansion]).
+//
+// A task that only moves between pending, running and waiting marks nothing: summaries
+// are exact about the tasks that are open and those that failed, and about how the open
+// ones split up only as of the last mark.
+//
+// A mark is written in the transaction of the change, so it is never visible before the
+// change is. The summariser claims dirty summaries for a lease ([Queries.ClaimDirty]),
+// computes them without holding any lock or transaction ([Queries.PolicySummary]) and
+// saves each with the number of its claim ([Queries.SaveSummary]). Marks and claims are
+// numbered by one sequence: a mark that was set after the claim survives the save, and
+// the policy stays dirty until a summary was computed after its last change.
 //
 // # What is never deleted
 //
@@ -58,7 +172,8 @@
 // data) are raw [jsontext.Value]s; the store neither reads nor checks them.
 //
 // Lists are paged by a [Page] and return the token of the next page; the token is opaque,
-// bound to the list and its order, and empty after the last page.
+// bound to the list and its order, and empty after the last page. What a list shows is
+// restricted by [Tenants].
 //
 // The package uses no Kubernetes API, and nothing waits for the database to announce a
 // change: processes poll.

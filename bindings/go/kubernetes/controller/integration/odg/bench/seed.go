@@ -555,7 +555,7 @@ func (s *seed) loadRescorings(ctx context.Context, pool *pgxpool.Pool) (int64, e
 
 func (s *seed) loadAssessments(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 	columns := []string{
-		"resource_id", "finding_id", "type", "state", "severity", "severity_value", "effective_severity",
+		"resource_id", "finding_id", "type", "datasource", "state", "severity", "severity_value", "effective_severity",
 		"effective_value", "rescoring_id", "discovered_at", "due_date", "triage_policy", "external_applied", "updated_at",
 	}
 	var (
@@ -595,7 +595,7 @@ func (s *seed) loadAssessments(ctx context.Context, pool *pgxpool.Pool) (int64, 
 			due = &assessment.DueDate
 		}
 		return []any{
-			int64(j), int64((i-1)*findingsPerArtifact + k + 1), string(f.Type), "open", assessment.Severity,
+			int64(j), int64((i-1)*findingsPerArtifact + k + 1), string(f.Type), Scanner, "open", assessment.Severity,
 			assessment.SeverityValue, assessment.EffectiveSeverity, assessment.EffectiveValue, rescoringID,
 			f.discovered, due, s.policy.Hash, false, s.now,
 		}, nil
@@ -626,7 +626,7 @@ func (s *seed) loadScans(ctx context.Context, pool *pgxpool.Pool) (int64, error)
 func (s *seed) loadArtifactScans(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 	columns := []string{
 		"artifact_id", "scanner", "last_scan_id", "last_status", "last_finished_at", "last_db_updated_at",
-		"last_platforms", "last_report_hash",
+		"last_platforms", "last_report_hash", "last_succeeded_at", "last_changed_scan_id",
 	}
 	return copyRows(ctx, pool, "artifact_scans", columns, s.artifacts, func(n int) ([]any, error) {
 		i := n + 1
@@ -634,6 +634,8 @@ func (s *seed) loadArtifactScans(ctx context.Context, pool *pgxpool.Pool) (int64
 		if err != nil {
 			return nil, err
 		}
-		return []any{int64(i), Scanner, int64(i), "succeeded", s.now, s.now.Add(-6 * time.Hour), s.platforms(i), hash[:]}, nil
+		return []any{
+			int64(i), Scanner, int64(i), "succeeded", s.now, s.now.Add(-6 * time.Hour), s.platforms(i), hash[:], s.now, int64(i),
+		}, nil
 	})
 }

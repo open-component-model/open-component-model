@@ -65,6 +65,9 @@ type TrackedResource struct {
 	// LastScans is the scan state of the resource's artifact, one entry per scanner,
 	// sorted by scanner.
 	LastScans []ArtifactScan
+	// Summary counts the open assessments of the resource per finding type and
+	// datasource, sorted by both (see SummaryRows and SumUp).
+	Summary []SummaryRow
 }
 
 // PolicyResource is one active reference of a scan policy to a resource.
@@ -151,10 +154,11 @@ const upsertRetries = 3
 //
 // repository and labels replace the stored values when they are given; nil keeps them.
 // A row that was uploaded or imported and is then selected by a policy becomes
-// OriginPolicy.
+// OriginPolicy. When the resource is linked to another artifact than before, the
+// summaries of the policies selecting it become stale.
 //
-// A caller that upserts several resources in one transaction does so in a stable order
-// (see the package documentation on deadlocks).
+// A caller that upserts several resources in one transaction does so in a stable order,
+// and before it assesses (see the package documentation on locks).
 func (q Queries) UpsertResource(ctx context.Context, r scan.Resource, origin string, repository, labels jsontext.Value) (ResourceRef, error) {
 	if !scan.ValidKind(r.Kind) {
 		return ResourceRef{}, fmt.Errorf("upserting resource %q: unknown kind %q", r.Name, r.Kind)
@@ -196,33 +200,44 @@ WITH ins AS (
 )
 SELECT up.id, up.artifact_id, (SELECT artifact_id FROM old), (SELECT id FROM art) FROM up`
 
-	for range upsertRetries {
-		var ref ResourceRef
-		var before, artifact *int64
-		err := q.db.QueryRow(ctx, statement,
-			r.ComponentName, r.ComponentVersion, r.EffectiveKind(), r.Name, r.Type, r.Version, extraIdentityJSON,
-			scan.NormaliseExtraIdentity(r.ExtraIdentity, false), r.Digest, r.LineageKey(),
-			[]byte(labels), []byte(repository), origin,
-		).Scan(&ref.ID, &ref.ArtifactID, &before, &artifact)
-		if err != nil {
-			return ResourceRef{}, fmt.Errorf("upserting resource %q of %s:%s: %w", r.Name, r.ComponentName, r.ComponentVersion, err)
+	var ref ResourceRef
+	err = q.atomic(ctx, func(q Queries) error {
+		for range upsertRetries {
+			ref = ResourceRef{}
+			var before, artifact *int64
+			err := q.db.QueryRow(ctx, statement,
+				r.ComponentName, r.ComponentVersion, r.EffectiveKind(), r.Name, r.Type, r.Version, extraIdentityJSON,
+				scan.NormaliseExtraIdentity(r.ExtraIdentity, false), r.Digest, r.LineageKey(),
+				[]byte(labels), []byte(repository), origin,
+			).Scan(&ref.ID, &ref.ArtifactID, &before, &artifact)
+			if err != nil {
+				return err
+			}
+			if r.Digest != "" && artifact == nil {
+				// Another transaction inserted the artifact while this statement ran: the
+				// insert here did nothing and the statement's snapshot does not show the row.
+				continue
+			}
+			ref.ArtifactChanged = ref.ArtifactID != nil && (before == nil || *before != *ref.ArtifactID)
+			if ref.ArtifactChanged {
+				q.stale.resource(ref.ID)
+			}
+			return nil
 		}
-		if r.Digest != "" && artifact == nil {
-			// Another transaction inserted the artifact while this statement ran: the
-			// insert here did nothing and the statement's snapshot does not show the row.
-			continue
-		}
-		ref.ArtifactChanged = ref.ArtifactID != nil && (before == nil || *before != *ref.ArtifactID)
-		return ref, nil
+		return fmt.Errorf("artifact %s could not be read after it was inserted concurrently", r.Digest)
+	})
+	if err != nil {
+		return ResourceRef{}, fmt.Errorf("upserting resource %q of %s:%s: %w", r.Name, r.ComponentName, r.ComponentVersion, err)
 	}
-	return ResourceRef{}, fmt.Errorf("upserting resource %q of %s:%s: artifact %s could not be read after it was inserted concurrently",
-		r.Name, r.ComponentName, r.ComponentVersion, r.Digest)
+	return ref, nil
 }
 
 // LinkArtifact links a resource to the artifact with the given digest, creating the
 // artifact when it is new, and reports whether that changed the resource. It is how a
 // resource whose descriptor carries no digest gets one. A media type is recorded when the
-// artifact has none yet.
+// artifact has none yet and nobody else is writing the artifact at that moment (it is
+// then recorded with the next link). When the link changed, the summaries of the
+// policies selecting the resource become stale.
 func (q Queries) LinkArtifact(ctx context.Context, resourceID int64, digest, mediaType string) (artifactID int64, changed bool, err error) {
 	if digest == "" {
 		return 0, false, errors.New("linking an artifact: the digest is empty")
@@ -260,8 +275,16 @@ SELECT (SELECT id FROM art), EXISTS (SELECT 1 FROM old), EXISTS (SELECT 1 FROM u
 				continue // see UpsertResource
 			}
 			artifactID = *artifact
+			if changed {
+				q.stale.resource(resourceID)
+			}
 			if mediaType != "" {
-				_, err := q.db.Exec(ctx, `UPDATE artifacts SET media_type = $2 WHERE id = $1 AND media_type = ''`, artifactID, mediaType)
+				// Never waited for: the lock on an artifact is the first lock of whoever
+				// writes what belongs to it, and this call may come after others.
+				_, err := q.db.Exec(ctx, `
+					UPDATE artifacts SET media_type = $2
+					WHERE id = (SELECT id FROM artifacts WHERE id = $1 AND media_type = '' FOR NO KEY UPDATE SKIP LOCKED)`,
+					artifactID, mediaType)
 				return err
 			}
 			return nil
@@ -278,23 +301,39 @@ SELECT (SELECT id FROM art), EXISTS (SELECT 1 FROM old), EXISTS (SELECT 1 FROM u
 // resources that are not selected yet are started, active references to other resources
 // are ended. Nothing is deleted; an ended reference stays as history.
 //
+// generation is the generation of the policy the selection was worked out for: the one
+// ClaimDuePolicy returned to the expansion. When the policy has another generation by
+// now it was put again meanwhile, the selection is that of an outdated spec, and the
+// call changes nothing and returns ErrLeaseLost (as ExtendExpansion does): the policy is
+// due at once and is expanded again. A policy that does not exist or is deleted is
+// ErrNotFound: an expansion that lost the race against the deletion must not bring
+// references back.
+//
 // It returns the resources whose reference was started and those whose reference was
-// ended. A policy that does not exist or is deleted is ErrNotFound: an expansion that
-// lost the race against the deletion must not bring references back.
-func (q Queries) SetPolicyResources(ctx context.Context, policyID string, resourceIDs []int64) (started, ended []int64, err error) {
+// ended. When there are any, the summary of the policy becomes stale. The usages whose
+// reference started are to be assessed (Reassess with ResourceIDs) in the same
+// transaction: rescorings of the tenant of the policy apply to them from now on.
+//
+// The call locks the row of the policy until the transaction ends; it is the first
+// thing that transaction does (see the package documentation on locks).
+func (q Queries) SetPolicyResources(ctx context.Context, policyID string, generation int64, resourceIDs []int64) (started, ended []int64, err error) {
 	if resourceIDs == nil {
 		resourceIDs = []int64{}
 	}
 	err = q.atomic(ctx, func(q Queries) error {
-		// The row lock orders this call and DeletePolicy.
-		var exists bool
+		started, ended = nil, nil
+		// The row lock orders this call against DeletePolicy and PutPolicy.
+		var stored int64
 		err := q.db.QueryRow(ctx,
-			`SELECT true FROM scan_policies WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`, policyID).Scan(&exists)
+			`SELECT generation FROM scan_policies WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`, policyID).Scan(&stored)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if stored != generation {
+			return ErrLeaseLost
 		}
 		rows, err := q.db.Query(ctx, `
 WITH ended AS (
@@ -326,12 +365,20 @@ SELECT resource_id, false FROM ended`, policyID, resourceIDs)
 				ended = append(ended, id)
 			}
 		}
-		return rows.Err()
-	})
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return nil, nil, ErrNotFound
+		if err := rows.Err(); err != nil {
+			return err
 		}
+		if len(started)+len(ended) > 0 {
+			q.stale.policy(policyID)
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return nil, nil, ErrNotFound
+	case errors.Is(err, ErrLeaseLost):
+		return nil, nil, ErrLeaseLost
+	case err != nil:
 		return nil, nil, fmt.Errorf("setting the resources of policy %q: %w", policyID, err)
 	}
 	slices.Sort(started)
@@ -477,9 +524,18 @@ func (q Queries) track(ctx context.Context, resources []Resource, visible Tenant
 		}
 	}
 
+	summaries := make(map[int64][]SummaryRow, len(resources))
+	summary, err := q.SummaryRows(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range summary {
+		summaries[row.ResourceID] = append(summaries[row.ResourceID], row)
+	}
+
 	tracked := make([]TrackedResource, len(resources))
 	for i, r := range resources {
-		tracked[i] = TrackedResource{Resource: r, Policies: policies[r.ID]}
+		tracked[i] = TrackedResource{Resource: r, Policies: policies[r.ID], Summary: summaries[r.ID]}
 		if r.ArtifactID != nil {
 			tracked[i].LastScans = scans[*r.ArtifactID]
 		}

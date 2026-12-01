@@ -225,6 +225,95 @@ WHERE EXCLUDED.priority > q.priority
    OR ($9 AND q.state IN ('running', 'waiting') AND NOT q.rerun)
 RETURNING *`
 
+// taskChange is a statement that enqueues, ends or revives tasks, in its two forms: as
+// it runs in a transaction, where the summaries it makes stale are marked at the commit,
+// and as it runs alone, where the marks are part of it. Each is put together once.
+type taskChange struct {
+	inTx, alone string
+}
+
+// countTasks makes a change that reports how many tasks it changed from a WITH clause
+// whose last part, t, holds the changed tasks with their artifact_id and resource_id.
+func countTasks(with string) taskChange {
+	return taskChange{
+		inTx:  with + ` SELECT t.artifact_id, t.resource_id FROM t`,
+		alone: with + markTasks + ` SELECT count(*) FROM t`,
+	}
+}
+
+// returnTask makes a change of at most one task that returns the task: t holds all of
+// its columns.
+func returnTask(with string) taskChange {
+	const task = ` SELECT ` + taskColumns + taskFromChanged
+	return taskChange{inTx: with + task, alone: with + markTasks + task}
+}
+
+// changeTasks runs a statement that enqueues, ends or revives tasks and makes the
+// summaries of the policies those tasks matter to stale: a summary counts the tasks that
+// are open and those that failed. It returns the number of tasks that were changed.
+//
+// In a transaction the summaries are marked when it commits. Outside one the marks are
+// part of the statement, which is then the whole change: one round trip.
+func (q Queries) changeTasks(ctx context.Context, change taskChange, args ...any) (int64, error) {
+	var changed int64
+	if q.tx {
+		rows, err := q.db.Query(ctx, change.inTx, args...)
+		if err != nil {
+			return 0, err
+		}
+		var artifactID, resourceID *int64
+		_, err = pgx.ForEachRow(rows, []any{&artifactID, &resourceID}, func() error {
+			q.stale.task(artifactID, resourceID)
+			changed++
+			return nil
+		})
+		return changed, err
+	}
+	err := q.single(ctx, func() error {
+		return q.db.QueryRow(ctx, change.alone, args...).Scan(&changed)
+	})
+	return changed, err
+}
+
+// changeTask is changeTasks for a statement that changes at most one task: it returns
+// the task, or nil when none was changed.
+func (q Queries) changeTask(ctx context.Context, change taskChange, args ...any) (*Task, error) {
+	if q.tx {
+		task, err := one(q.db.QueryRow(ctx, change.inTx, args...), scanTask)
+		if err == nil && task != nil {
+			q.stale.task(task.ArtifactID, task.ResourceID)
+		}
+		return task, err
+	}
+	var task *Task
+	err := q.single(ctx, func() error {
+		var err error
+		task, err = one(q.db.QueryRow(ctx, change.alone, args...), scanTask)
+		return err
+	})
+	return task, err
+}
+
+// The statements of Enqueue, for the task of a scanner and an artifact and for the task
+// that resolves a resource: the request, and the read of a task that the request
+// changed nothing about.
+const (
+	enqueueInto = `
+WITH t AS (
+	INSERT INTO scan_tasks AS q (kind, scanner, artifact_id, resource_id, mode, priority, cause, traceparent, trace_link)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10)
+	ON CONFLICT `
+	enqueueMerge = enqueueConflict + `
+)`
+	readArtifactTask = `SELECT ` + taskColumns + taskFrom + ` WHERE t.scanner = $1 AND t.artifact_id = $2`
+	readResolveTask  = `SELECT ` + taskColumns + taskFrom + ` WHERE t.kind = 'resolve' AND t.resource_id = $2 AND $1 = ''`
+)
+
+var (
+	enqueueArtifactTask = returnTask(enqueueInto + `(scanner, artifact_id) WHERE artifact_id IS NOT NULL` + enqueueMerge)
+	enqueueResolveTask  = returnTask(enqueueInto + `(resource_id) WHERE kind = 'resolve'` + enqueueMerge)
+)
+
 // Enqueue asks for a task and returns it as it is queued afterwards.
 //
 // There is one task per scanner and artifact, and one resolve task per resource. When
@@ -233,6 +322,10 @@ RETURNING *`
 // becomes pending again with its attempts reset. A task that is pending keeps its place,
 // and a task that is running or waiting satisfies the request unless
 // NewTask.RerunIfRunning asks for another run.
+//
+// A request that writes the task makes the summaries of the policies it matters to
+// stale. A caller that enqueues several tasks in one transaction does so in a stable
+// order, by scanner and artifact (see the package documentation on locks).
 func (q Queries) Enqueue(ctx context.Context, t NewTask) (*Task, error) {
 	if !t.Priority.Valid() {
 		return nil, fmt.Errorf("enqueueing a %s task: invalid priority %d", t.Kind, t.Priority)
@@ -242,7 +335,8 @@ func (q Queries) Enqueue(ctx context.Context, t NewTask) (*Task, error) {
 		mode = scan.DefaultMode
 	}
 	var artifactID, resourceID *int64
-	var target, lookup string
+	var request taskChange
+	var read string
 	var key int64
 	switch t.Kind {
 	case TaskResolve:
@@ -250,42 +344,34 @@ func (q Queries) Enqueue(ctx context.Context, t NewTask) (*Task, error) {
 			return nil, errors.New("enqueueing a resolve task: it needs a resource, and neither artifact nor scanner")
 		}
 		resourceID, key = &t.ResourceID, t.ResourceID
-		target = `(resource_id) WHERE kind = 'resolve'`
-		lookup = ` WHERE t.kind = 'resolve' AND t.resource_id = $2 AND $1 = ''`
+		request, read = enqueueResolveTask, readResolveTask
 	case TaskContent, TaskMatch:
 		if t.ArtifactID == 0 || t.ResourceID != 0 || t.Scanner == "" {
 			return nil, fmt.Errorf("enqueueing a %s task: it needs an artifact and a scanner, and no resource", t.Kind)
 		}
 		artifactID, key = &t.ArtifactID, t.ArtifactID
-		target = `(scanner, artifact_id) WHERE artifact_id IS NOT NULL`
-		lookup = ` WHERE t.scanner = $1 AND t.artifact_id = $2`
+		request, read = enqueueArtifactTask, readArtifactTask
 	default:
 		return nil, fmt.Errorf("enqueueing a task: unknown kind %q", t.Kind)
 	}
 
-	var task *Task
-	err := q.atomic(ctx, func(q Queries) error {
-		var err error
-		task, err = one(q.db.QueryRow(ctx, `
-WITH t AS (
-	INSERT INTO scan_tasks AS q (kind, scanner, artifact_id, resource_id, mode, priority, cause, traceparent, trace_link)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10)
-	ON CONFLICT `+target+enqueueConflict+`
-)
-SELECT `+taskColumns+taskFromChanged,
+	// A task that exists and that the request changes nothing about is read. It may be
+	// finished and gone by then: the request is then made again, and enqueues it anew.
+	for range upsertRetries {
+		task, err := q.changeTask(ctx, request,
 			t.Kind, t.Scanner, artifactID, resourceID, mode, t.Priority, t.Cause, nullIfEmpty(t.Traceparent),
-			t.RerunIfRunning, t.TraceLink), scanTask)
-		if err != nil || task != nil {
-			return err
+			t.RerunIfRunning, t.TraceLink)
+		if err == nil && task == nil {
+			task, err = one(q.db.QueryRow(ctx, read, t.Scanner, key), scanTask)
 		}
-		// The task exists and the request changes nothing about it.
-		task, err = found(one(q.db.QueryRow(ctx, `SELECT `+taskColumns+taskFrom+lookup, t.Scanner, key), scanTask))
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("enqueueing a %s task: %w", t.Kind, err)
+		if err != nil {
+			return nil, fmt.Errorf("enqueueing a %s task: %w", t.Kind, err)
+		}
+		if task != nil {
+			return task, nil
+		}
 	}
-	return task, nil
+	return nil, fmt.Errorf("enqueueing a %s task: it was finished as often as it was asked for", t.Kind)
 }
 
 // Claim takes the next due task of a scanner (the empty scanner for resolve tasks) for
@@ -373,34 +459,100 @@ WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, externalID
 	return held(tag, err, "parking", id)
 }
 
+var failTask = countTasks(`
+WITH t AS (
+	UPDATE scan_tasks SET state = 'failed', last_error = $3, external_id = NULL, rerun = false,
+		lease_owner = NULL, lease_expires_at = NULL
+	WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+	RETURNING artifact_id, resource_id
+)`)
+
 // Fail ends a running task as failed with the given error. It stays in the queue, is
-// not claimed, and becomes pending again through Retry or the next Enqueue for it.
+// not claimed, and becomes pending again through Retry or the next Enqueue for it. The
+// summaries of the policies the task matters to become stale.
 func (q Queries) Fail(ctx context.Context, id int64, owner, message string) error {
-	tag, err := q.db.Exec(ctx, `
-UPDATE scan_tasks SET state = 'failed', last_error = $3, external_id = NULL, rerun = false,
-	lease_owner = NULL, lease_expires_at = NULL
-WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, message)
-	return held(tag, err, "failing", id)
+	failed, err := q.changeTasks(ctx, failTask, id, owner, message)
+	if err != nil {
+		return fmt.Errorf("failing task %d: %w", id, err)
+	}
+	if failed == 0 {
+		return ErrLeaseLost
+	}
+	return nil
 }
+
+// finishTaskWith is the WITH clause of the statements that end a task whose work is done
+// ($1), for whoever asks or, when an owner is given ($2), only while that owner holds it.
+//
+// The row is locked before it is decided what becomes of it: a request to run the task
+// again that is being committed at that moment is waited for and then honoured.
+const finishTaskWith = `
+WITH held AS MATERIALIZED (
+	SELECT id, rerun FROM scan_tasks
+	WHERE id = $1 AND ($2::text IS NULL OR (lease_owner = $2::text AND state = 'running'))
+	FOR UPDATE
+), done AS (
+	DELETE FROM scan_tasks q USING held WHERE q.id = held.id AND NOT held.rerun
+	RETURNING q.artifact_id, q.resource_id
+), again AS (
+	UPDATE scan_tasks q SET
+		state = 'pending',
+		kind = CASE WHEN q.kind = 'resolve' THEN 'resolve' ELSE 'match' END,
+		rerun = false, attempts = 0, not_before = now(), external_id = NULL, last_error = NULL,
+		lease_owner = NULL, lease_expires_at = NULL
+	FROM held WHERE q.id = held.id AND held.rerun
+	RETURNING q.artifact_id, q.resource_id
+), t AS (
+	SELECT artifact_id, resource_id FROM done
+	UNION ALL
+	SELECT artifact_id, resource_id FROM again
+)`
+
+var (
+	finishTask = countTasks(finishTaskWith)
+	// finishLastTask is finishTask for a transaction that ends with it: it also writes
+	// the marks the transaction collected ($3 policies, $4 resources, $5 artifacts), in
+	// place of the statement that would write them at the commit.
+	finishLastTask = finishTaskWith + `, stale AS (` + markSummariesOf + stalePolicies("$3", "$4", "$5") + `
+	UNION` + policiesOfTasks + markSummariesSet + `) SELECT count(*) FROM t`
+)
 
 // FinishTask ends a task whose work is done: it is deleted, or, when it was asked for
 // again while it ran (Task.Rerun), made pending once more, as a match task unless it is a
-// resolve task. A task that is gone already is not an error.
+// resolve task. A task that is gone already is not an error. The summaries of the
+// policies the task matters to become stale.
 //
-// It is called in the transaction that stores the result of the work.
+// It is called in the transaction that stores the result of the work, as the last thing
+// that transaction does to the queue.
 func (q Queries) FinishTask(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, `
-WITH done AS (
-	DELETE FROM scan_tasks WHERE id = $1 AND NOT rerun
-)
-UPDATE scan_tasks SET
-	state = 'pending',
-	kind = CASE WHEN kind = 'resolve' THEN 'resolve' ELSE 'match' END,
-	rerun = false, attempts = 0, not_before = now(), external_id = NULL, last_error = NULL,
-	lease_owner = NULL, lease_expires_at = NULL
-WHERE id = $1 AND rerun`, id)
+	if _, err := q.changeTasks(ctx, finishTask, id, nil); err != nil {
+		return fmt.Errorf("finishing task %d: %w", id, err)
+	}
+	return nil
+}
+
+// finishHeldTask is FinishTask for the worker that holds the task: ErrLeaseLost when it
+// is not running for owner any more.
+//
+// With last, the transaction ends with this call: the summaries the transaction made
+// stale are marked by the statement that ends the task, which still locks the task
+// before the marks, and nothing is left to write at the commit.
+func (q Queries) finishHeldTask(ctx context.Context, id int64, owner string, last bool) error {
+	var finished int64
+	var err error
+	if last && !q.stale.all {
+		policies, resources, artifacts := q.stale.collected()
+		if err = q.db.QueryRow(ctx, finishLastTask, id, owner, policies, resources, artifacts).Scan(&finished); err == nil {
+			*q.stale = staleSummaries{}
+		}
+	} else {
+		finished, err = q.changeTasks(ctx, finishTask, id, owner)
+	}
 	if err != nil {
 		return fmt.Errorf("finishing task %d: %w", id, err)
+	}
+	if finished == 0 {
+		return ErrLeaseLost
 	}
 	return nil
 }
@@ -408,12 +560,20 @@ WHERE id = $1 AND rerun`, id)
 // ReapExpired gives the running tasks whose lease expired back to the queue (their
 // worker is gone) and returns how many. The attempt stays counted. A task with an
 // ExternalID waits again, so that its scan is polled and not started anew.
+//
+// A task whose row another transaction holds at that moment (its worker finishing it
+// after all, a request to run it again) is left for the next call: reaping waits for
+// nobody.
 func (q Queries) ReapExpired(ctx context.Context) (int64, error) {
 	tag, err := q.db.Exec(ctx, `
-UPDATE scan_tasks SET
-	state = CASE WHEN external_id IS NOT NULL THEN 'waiting' ELSE 'pending' END,
+UPDATE scan_tasks q SET
+	state = CASE WHEN q.external_id IS NOT NULL THEN 'waiting' ELSE 'pending' END,
 	lease_owner = NULL, lease_expires_at = NULL
-WHERE state = 'running' AND lease_expires_at < now()`)
+FROM (
+	SELECT id FROM scan_tasks WHERE state = 'running' AND lease_expires_at < now()
+	FOR NO KEY UPDATE SKIP LOCKED
+) expired
+WHERE q.id = expired.id`)
 	if err != nil {
 		return 0, fmt.Errorf("reaping expired task leases: %w", err)
 	}
@@ -424,22 +584,31 @@ WHERE state = 'running' AND lease_expires_at < now()`)
 const matchBatch = 10000
 
 // EnqueueMatchForScanner enqueues a low-priority match task for every tracked artifact
-// the scanner has scanned successfully, and returns how many tasks now stand for the
-// request: the ones it inserted plus the running ones it marked to run again. An artifact
-// is tracked while a scan policy selects a resource that is the artifact. Tasks that
-// are queued already are left as they are.
+// the scanner has scanned successfully at least once, and returns how many tasks now
+// stand for the request: the ones it inserted plus the running ones it marked to run
+// again. An artifact is tracked while a scan policy selects a resource that is the
+// artifact. Tasks that are queued already are left as they are.
+//
+// What the last scan of an artifact came to does not matter: an artifact whose last
+// scan failed, for example because the scanner was down during the wave before, is
+// part of this wave and of every later one. Only an artifact the scanner never scanned
+// successfully is left out: it has no SBOM to match, and needs a content task (see
+// ArtifactScan.SucceededAt).
 //
 // The tasks carry traceparent as a link (Task.TraceLink): one cause fans out into them.
+// The summaries of all policies become stale. The tasks of a batch are written in the
+// order of their artifacts.
 func (q Queries) EnqueueMatchForScanner(ctx context.Context, scanner, traceparent string) (int64, error) {
 	var total int64
 	var after int64
 	for {
 		var enqueued, seen int64
 		var last *int64
-		err := q.db.QueryRow(ctx, `
+		err := q.single(ctx, func() error {
+			return q.db.QueryRow(ctx, `
 WITH batch AS (
 	SELECT s.artifact_id FROM artifact_scans s
-	WHERE s.scanner = $1 AND s.last_status = 'succeeded' AND s.artifact_id > $2 AND `+tracked("s.artifact_id")+`
+	WHERE s.scanner = $1 AND s.last_succeeded_at IS NOT NULL AND s.artifact_id > $2 AND `+tracked("s.artifact_id")+`
 	ORDER BY s.artifact_id
 	LIMIT $3
 ), ins AS (
@@ -451,16 +620,29 @@ WITH batch AS (
 	RETURNING 1
 )
 SELECT (SELECT count(*) FROM ins), (SELECT count(*) FROM batch), (SELECT max(artifact_id) FROM batch)`,
-			scanner, after, matchBatch, nullIfEmpty(traceparent)).Scan(&enqueued, &seen, &last)
+				scanner, after, matchBatch, nullIfEmpty(traceparent)).Scan(&enqueued, &seen, &last)
+		})
 		if err != nil {
 			return total, fmt.Errorf("enqueueing match tasks for scanner %q: %w", scanner, err)
 		}
 		total += enqueued
 		if seen < matchBatch || last == nil {
-			return total, nil
+			break
 		}
 		after = *last
 	}
+	if total == 0 {
+		return 0, nil
+	}
+	// A wave reaches about every policy: all summaries are marked, once, instead of
+	// working out per batch which policies its artifacts belong to. Outside a
+	// transaction the batches are committed before the mark; a process that dies in
+	// between leaves summaries that count too few open tasks until the first of these
+	// tasks ends, which marks them again.
+	if err := q.mark(ctx, func(s *staleSummaries) { s.all = true }); err != nil {
+		return total, fmt.Errorf("enqueueing match tasks for scanner %q: %w", scanner, err)
+	}
+	return total, nil
 }
 
 // GetTask returns a task by id.
@@ -527,16 +709,18 @@ WITH t AS (
 SELECT `+taskColumns+taskFromChanged, id, priority), scanTask))
 }
 
-// Retry makes a failed task pending again, with its attempts reset, and returns it.
-// ErrNotFailed for a task in another state.
-func (q Queries) Retry(ctx context.Context, id int64) (*Task, error) {
-	task, err := one(q.db.QueryRow(ctx, `
+var retryTask = returnTask(`
 WITH t AS (
 	UPDATE scan_tasks SET state = 'pending', attempts = 0, enqueued_at = now(), not_before = now(), cause = 'retry'
 	WHERE id = $1 AND state = 'failed'
 	RETURNING *
-)
-SELECT `+taskColumns+taskFromChanged, id), scanTask)
+)`)
+
+// Retry makes a failed task pending again, with its attempts reset, and returns it.
+// ErrNotFailed for a task in another state. The summaries of the policies the task
+// matters to become stale.
+func (q Queries) Retry(ctx context.Context, id int64) (*Task, error) {
+	task, err := q.changeTask(ctx, retryTask, id)
 	if err != nil {
 		return nil, fmt.Errorf("retrying task %d: %w", id, err)
 	}
@@ -553,14 +737,27 @@ SELECT `+taskColumns+taskFromChanged, id), scanTask)
 	return nil, ErrNotFailed
 }
 
+// deleteTasks locks the rows in the order every statement locks several tasks in.
+var deleteTasks = countTasks(`
+WITH t AS (
+	DELETE FROM scan_tasks q USING (
+		SELECT id FROM scan_tasks WHERE id = ANY($1::bigint[])
+		ORDER BY scanner, artifact_id, resource_id
+		FOR UPDATE
+	) doomed
+	WHERE q.id = doomed.id
+	RETURNING q.artifact_id, q.resource_id
+)`)
+
 // DeleteTasks removes tasks from the queue, whatever their state, and returns how many
-// existed. A worker running one of them learns of it through ErrLeaseLost.
+// existed. A worker running one of them learns of it through ErrLeaseLost. The
+// summaries of the policies the tasks matter to become stale.
 func (q Queries) DeleteTasks(ctx context.Context, ids []int64) (int64, error) {
-	tag, err := q.db.Exec(ctx, `DELETE FROM scan_tasks WHERE id = ANY($1)`, ids)
+	deleted, err := q.changeTasks(ctx, deleteTasks, ids)
 	if err != nil {
 		return 0, fmt.Errorf("deleting tasks: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return deleted, nil
 }
 
 // CountByState returns the number of tasks per kind, scanner and state.

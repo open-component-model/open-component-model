@@ -1,0 +1,521 @@
+package store
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
+	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/triage"
+)
+
+// Rescoring is a stored triage decision. It is never deleted; a rescoring that no longer
+// counts is revoked.
+type Rescoring struct {
+	// Rescoring is the decision as the triage library reads it: what it is about
+	// (finding type and subject), where it applies (scope) and what it says.
+	triage.Rescoring
+
+	// Tenant is the tenant the rescoring belongs to; empty applies to every tenant.
+	Tenant string
+	// Selector is the reduced finding the rescoring was made with, as it was submitted.
+	// The subject is derived from it.
+	Selector jsontext.Value
+	// Evidence is the data of the finding the decision was made on: of the findings
+	// the rescoring applied to when it was created, the one seen first most recently.
+	// "{}" when it applied to none.
+	Evidence jsontext.Value
+	// TriagePolicy is the hash of the triage policy in force when it was made.
+	TriagePolicy string
+	// AuthorID is the id of the user who made it, empty when there is none (imports).
+	AuthorID string
+	// Author describes the author, a JSON object the caller defines.
+	Author jsontext.Value
+	// RevokedAt is when it was revoked, nil while it counts.
+	RevokedAt *time.Time
+	// RevokedBy is the id of the user who revoked it.
+	RevokedBy string
+}
+
+// NewRescoring is a rescoring to create.
+type NewRescoring struct {
+	Tenant      string
+	FindingType scan.FindingType
+	// Selector is the reduced finding that says which findings the rescoring is about
+	// (see triage.RescoringSubject, which derives the subject from it).
+	Selector map[string]any
+	// Scope is where it applies (triage.ScopeFor).
+	Scope    triage.RescoringScope
+	Severity string
+	Comment  string
+	// AllowedProcessingTime replaces the allowed processing time of the categorisation
+	// when it is set.
+	AllowedProcessingTime *time.Duration
+	// DueDate is the deadline whatever the discovery date, when it is set.
+	DueDate       *time.Time
+	MatchingRules []string
+	AuthorID      string
+	Author        jsontext.Value
+	// CreatedAt is when the decision was made; the zero time is now. An import sets it.
+	CreatedAt time.Time
+	// Actor is the actor of the events; empty is ActorSystem.
+	Actor string
+}
+
+// RescoringFilter selects rescorings. An empty field does not restrict.
+type RescoringFilter struct {
+	// Visible restricts the list to rescorings of these tenants; the empty name stands
+	// for those that apply to every tenant. The zero value sees nothing.
+	Visible      Tenants
+	FindingTypes []scan.FindingType
+	// ComponentName selects the rescorings bound to that component.
+	ComponentName string
+	// IncludeRevoked also lists revoked rescorings.
+	IncludeRevoked bool
+}
+
+// FindingRescorings are the rescorings that apply to one finding in one usage.
+type FindingRescorings struct {
+	FindingID int64
+	// Rescorings are ordered by precedence (triage.ApplicableRescorings): the first
+	// decides.
+	Rescorings []Rescoring
+}
+
+// The columns of a rescoring, in the order scanRescoring reads them. The candidates of
+// an assessment are read without the documents triage does not look at.
+const (
+	rescoringKey   = `rs.id::text, rs.tenant, rs.finding_type, rs.subject_key, rs.subject_ids, `
+	rescoringScope = `rs.scope, COALESCE(rs.component_name, ''), COALESCE(rs.resource_name, ''), COALESCE(rs.extra_identity_key, ''),
+	COALESCE(rs.resource_version, ''), COALESCE(rs.component_version, ''), COALESCE(rs.artefact_kind, ''),
+	rs.severity, COALESCE(rs.comment, ''), rs.allowed_processing_time_seconds, rs.due_date, rs.matching_rules,
+	rs.triage_policy, COALESCE(rs.author_id::text, ''), `
+	rescoringTimes = `rs.created_at, rs.revoked_at, COALESCE(rs.revoked_by::text, '')`
+
+	rescoringColumns = rescoringKey + `rs.subject, rs.evidence, ` + rescoringScope + `rs.author, ` + rescoringTimes
+	candidateColumns = rescoringKey + `'{}'::jsonb, '{}'::jsonb, ` + rescoringScope + `'{}'::jsonb, ` + rescoringTimes
+)
+
+func scanRescoring(row pgx.Row) (Rescoring, error) {
+	var (
+		r          Rescoring
+		subjectKey string
+		seconds    *int64
+	)
+	err := row.Scan(&r.ID, &r.Tenant, &r.FindingType, &subjectKey, &r.Subject.IDs, (*[]byte)(&r.Selector), (*[]byte)(&r.Evidence),
+		&r.Scope.Scope, &r.Scope.ComponentName, &r.Scope.ResourceName, &r.Scope.ExtraIdentityKey,
+		&r.Scope.ResourceVersion, &r.Scope.ComponentVersion, &r.Scope.Kind,
+		&r.Severity, &r.Comment, &seconds, &r.DueDate, &r.MatchingRules,
+		&r.TriagePolicy, &r.AuthorID, (*[]byte)(&r.Author), &r.CreatedAt, &r.RevokedAt, &r.RevokedBy)
+	if err != nil {
+		return Rescoring{}, err
+	}
+	r.Subject.Keys = []string{subjectKey}
+	if seconds != nil {
+		r.AllowedProcessingTime = new(time.Duration(*seconds) * time.Second)
+	}
+	return r, nil
+}
+
+// validUUID reports whether s is the text of a UUID: what the id of a rescoring or a
+// user is.
+func validUUID(s string) bool {
+	var id pgtype.UUID
+	return id.Scan(s) == nil && id.Valid
+}
+
+// CreateRescoring stores a triage decision, applies it and writes its rescoring.created
+// event: the assessments of the pairs it can apply to are brought up to date
+// (assessment.changed events with cause "rescoring") and the summaries of the policies
+// selecting them are marked dirty.
+//
+// The subject comes from triage.RescoringSubject, the policy hash from the policy in
+// force (ErrNotFound when none is). Whether the severity is a categorisation that may
+// be chosen is for the caller to check against that policy.
+func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescoring, error) {
+	if in.FindingType == "" || in.Severity == "" {
+		return nil, errors.New("creating a rescoring: finding type and severity are required")
+	}
+	if err := in.Scope.Validate(); err != nil {
+		return nil, fmt.Errorf("creating a rescoring: %w", err)
+	}
+	subject, err := triage.RescoringSubject(in.FindingType, in.Selector)
+	if err != nil {
+		return nil, fmt.Errorf("creating a rescoring: subject: %w", err)
+	}
+	if len(subject.Keys) == 0 || len(subject.IDs) == 0 {
+		return nil, errors.New("creating a rescoring: the selector names no finding")
+	}
+	selector, err := json.Marshal(in.Selector, ocmruntime.JSONOptions)
+	if err != nil {
+		return nil, fmt.Errorf("creating a rescoring: selector: %w", err)
+	}
+	if in.AuthorID != "" && !validUUID(in.AuthorID) {
+		return nil, fmt.Errorf("creating a rescoring: author id %q is not the id of a user", in.AuthorID)
+	}
+	var seconds *int64
+	if in.AllowedProcessingTime != nil {
+		seconds = new(int64(*in.AllowedProcessingTime / time.Second))
+	}
+	var due *time.Time
+	if in.DueDate != nil {
+		due = new(dateOf(*in.DueDate))
+	}
+	var createdAt *time.Time
+	if !in.CreatedAt.IsZero() {
+		createdAt = &in.CreatedAt
+	}
+	rules := in.MatchingRules
+	if rules == nil {
+		rules = []string{}
+	}
+	// Which columns a scope binds follows from its rank.
+	rank := triage.Rank(in.Scope.Scope)
+	bound := func(minRank triage.Scope, value string, emptyIsAny bool) *string {
+		if rank < triage.Rank(minRank) || (emptyIsAny && value == "") {
+			return nil
+		}
+		return &value
+	}
+
+	var created *Rescoring
+	err = q.atomic(ctx, func(q Queries) error {
+		// Held from here on: no assessment is made while the rescoring comes into being.
+		if err := q.lockTriage(ctx, true); err != nil {
+			return err
+		}
+		policy, err := q.activeTriagePolicyHash(ctx)
+		if err != nil {
+			return err
+		}
+		if policy == "" {
+			return fmt.Errorf("no triage policy is in force: %w", ErrNotFound)
+		}
+		created, err = one(q.db.QueryRow(ctx, `
+INSERT INTO rescorings AS rs (tenant, finding_type, subject_key, subject_ids, subject, scope, component_name, resource_name,
+	extra_identity_key, resource_version, component_version, artefact_kind, severity, comment,
+	allowed_processing_time_seconds, due_date, matching_rules, triage_policy, author_id, author, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULLIF($14, ''), $15, $16, $17, $18, NULLIF($19, '')::uuid, $20,
+	COALESCE($21, now()))
+RETURNING `+rescoringColumns,
+			in.Tenant, in.FindingType, subject.Keys[0], subject.IDs, selector, in.Scope.Scope,
+			bound(triage.ScopeComponent, in.Scope.ComponentName, false),
+			bound(triage.ScopeArtefact, in.Scope.ResourceName, false),
+			bound(triage.ScopeArtefact, in.Scope.ExtraIdentityKey, false),
+			bound(triage.ScopeSingle, in.Scope.ResourceVersion, false),
+			bound(triage.ScopeSingle, in.Scope.ComponentVersion, true),
+			bound(triage.ScopeArtefact, in.Scope.Kind, true),
+			in.Severity, in.Comment, seconds, due, rules, policy, in.AuthorID, jsonOr(in.Author, "{}"), createdAt,
+		), scanRescoring)
+		if err != nil {
+			return err
+		}
+		_, evidence, err := q.reassess(ctx, AssessScope{RescoringID: created.ID, Cause: AssessRescoring, Actor: in.Actor}, created)
+		if err != nil {
+			return err
+		}
+		if evidence != 0 {
+			err := q.db.QueryRow(ctx, `
+				UPDATE rescorings SET evidence = (SELECT data FROM findings WHERE id = $2) WHERE id = $1::uuid RETURNING evidence`,
+				created.ID, evidence).Scan((*[]byte)(&created.Evidence))
+			if err != nil {
+				return err
+			}
+		}
+		return q.appendRescoringEvent(ctx, EventRescoringCreated, created, in.Actor)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating a rescoring of %s: %w", in.FindingType, err)
+	}
+	return created, nil
+}
+
+func (q Queries) appendRescoringEvent(ctx context.Context, kind string, r *Rescoring, actor string) error {
+	data, err := json.Marshal(map[string]string{
+		"finding_type": string(r.FindingType), "scope": string(r.Scope.Scope), "severity": r.Severity,
+	}, ocmruntime.JSONOptions)
+	if err != nil {
+		return err
+	}
+	if actor == "" {
+		actor = ActorSystem
+	}
+	return q.AppendEvent(ctx, Event{Kind: kind, Actor: actor, Tenant: r.Tenant, RescoringID: r.ID, Data: data})
+}
+
+// RevokeRescoring revokes a rescoring: it stops to apply, the assessments it decided
+// are brought up to date and a rescoring.revoked event is written. The row stays.
+//
+// It returns the rescoring and whether this call revoked it; a rescoring that was
+// revoked before is returned unchanged. ErrNotFound when there is none with that id.
+// revokedBy is the id of the user who revokes, or empty.
+func (q Queries) RevokeRescoring(ctx context.Context, id, revokedBy, actor string) (rescoring *Rescoring, revoked bool, err error) {
+	if !validUUID(id) {
+		return nil, false, ErrNotFound
+	}
+	if revokedBy != "" && !validUUID(revokedBy) {
+		return nil, false, fmt.Errorf("revoking rescoring %s: %q is not the id of a user", id, revokedBy)
+	}
+	err = q.atomic(ctx, func(q Queries) error {
+		revoked = false
+		if err := q.lockTriage(ctx, true); err != nil {
+			return err
+		}
+		var err error
+		rescoring, err = one(q.db.QueryRow(ctx, `
+			UPDATE rescorings rs SET revoked_at = now(), revoked_by = NULLIF($2, '')::uuid
+			WHERE rs.id = $1::uuid AND rs.revoked_at IS NULL
+			RETURNING `+rescoringColumns, id, revokedBy), scanRescoring)
+		if err != nil {
+			return err
+		}
+		if rescoring == nil {
+			rescoring, err = q.GetRescoring(ctx, id)
+			return err
+		}
+		revoked = true
+		if _, _, err := q.reassess(ctx, AssessScope{RescoringID: id, Cause: AssessRescoring, Actor: actor}, nil); err != nil {
+			return err
+		}
+		return q.appendRescoringEvent(ctx, EventRescoringRevoked, rescoring, actor)
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, ErrNotFound
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("revoking rescoring %s: %w", id, err)
+	}
+	return rescoring, revoked, nil
+}
+
+// GetRescoring returns a rescoring by id, revoked or not.
+func (q Queries) GetRescoring(ctx context.Context, id string) (*Rescoring, error) {
+	if !validUUID(id) {
+		return nil, ErrNotFound
+	}
+	return found(one(q.db.QueryRow(ctx, `SELECT `+rescoringColumns+` FROM rescorings rs WHERE rs.id = $1::uuid`, id), scanRescoring))
+}
+
+const pageRescorings = "rescorings"
+
+// ListRescorings returns one page of the rescorings matching the filter, newest first.
+func (q Queries) ListRescorings(ctx context.Context, f RescoringFilter, page Page) ([]Rescoring, string, error) {
+	var c conditions
+	c.add("(?::text[] IS NULL OR rs.tenant = ANY(?::text[]))", f.Visible.arg())
+	if len(f.FindingTypes) > 0 {
+		c.add("rs.finding_type = ANY(?::text[])", f.FindingTypes)
+	}
+	if f.ComponentName != "" {
+		c.add("rs.component_name = ?", f.ComponentName)
+	}
+	if !f.IncludeRevoked {
+		c.sql = append(c.sql, "rs.revoked_at IS NULL")
+	}
+	if token, err := parsePageToken(pageRescorings, page.Token, 2); err != nil {
+		return nil, "", err
+	} else if token != nil {
+		before, err := parseTokenTime(token[0])
+		if err != nil || !validUUID(token[1]) {
+			return nil, "", ErrInvalidPageToken
+		}
+		at := c.arg(before)
+		c.sql = append(c.sql, "(rs.created_at, rs.id) < ("+at+", "+c.arg(token[1])+"::uuid)")
+	}
+	limit := page.limit()
+	rows, err := q.db.Query(ctx, `SELECT `+rescoringColumns+` FROM rescorings rs`+c.where()+
+		` ORDER BY rs.created_at DESC, rs.id DESC LIMIT `+strconv.Itoa(limit+1), c.args...)
+	rescorings, err := collect(rows, err, scanRescoring)
+	if err != nil {
+		return nil, "", fmt.Errorf("listing rescorings: %w", err)
+	}
+	next := ""
+	if len(rescorings) > limit {
+		rescorings = rescorings[:limit]
+		last := rescorings[limit-1]
+		next = pageToken(pageRescorings, formatTokenTime(last.CreatedAt), last.ID)
+	}
+	return rescorings, next, nil
+}
+
+// candidateSearchByIndex is up to how many ids the candidate rescorings are searched
+// through the index of their ids. The index is probed per id, which only pays for few.
+const candidateSearchByIndex = 64
+
+// candidateRescorings returns the rescorings that are not revoked, are for one of the
+// finding types and share an id with ids, with what triage decides on: selector,
+// evidence and author are left out. It is the search every assessment starts from;
+// which of the candidates apply to a finding in a usage decides triage.
+//
+// The ids of a single finding or a small report are looked up in the index of the
+// rescorings' ids, so that a small change does not read every rescoring. For the
+// thousands of ids of a batch the ids of all rescorings are joined with the ids of the
+// batch instead, as one set with another (compared byte by byte, which is what makes
+// sorting or hashing them cheap): the cost grows with the number of rescorings and of
+// ids, not with their product, as an overlap test per rescoring would.
+func (q Queries) candidateRescorings(ctx context.Context, types, ids []string) ([]Rescoring, error) {
+	if len(types) == 0 || len(ids) == 0 {
+		return nil, nil
+	}
+	shared := `rs.subject_ids && $2::text[]`
+	if len(ids) > candidateSearchByIndex {
+		shared = `rs.id IN (
+			SELECT other.id FROM rescorings other
+			CROSS JOIN LATERAL unnest(other.subject_ids) AS own(id)
+			JOIN unnest($2::text[]) AS wanted(id) ON wanted.id = own.id COLLATE "C"
+			WHERE other.revoked_at IS NULL)`
+	}
+	rows, err := q.db.Query(ctx, `SELECT `+candidateColumns+` FROM rescorings rs
+		WHERE rs.revoked_at IS NULL AND rs.finding_type = ANY($1::text[]) AND `+shared+`
+		ORDER BY rs.created_at, rs.id`, types, ids)
+	rescorings, err := collect(rows, err, scanRescoring)
+	if err != nil {
+		return nil, fmt.Errorf("reading candidate rescorings: %w", err)
+	}
+	return rescorings, nil
+}
+
+// ApplicableRescorings returns, for every open finding of a usage that has any, the
+// rescorings that apply to it there, in the order of triage.ApplicableRescorings: the
+// first is the one its assessment follows. types restricts the findings; none means
+// every type. The findings are ordered by id. ErrNotFound when the resource does not
+// exist.
+func (q Queries) ApplicableRescorings(ctx context.Context, resourceID int64, types []scan.FindingType) ([]FindingRescorings, error) {
+	var out []FindingRescorings
+	err := q.atomic(ctx, func(q Queries) error {
+		out = nil
+		resource, err := q.GetResource(ctx, resourceID)
+		if err != nil {
+			return err
+		}
+		tenants, err := q.ResourceTenants(ctx, resourceID)
+		if err != nil {
+			return err
+		}
+		var typeNames []string
+		for _, t := range types {
+			typeNames = append(typeNames, string(t))
+		}
+		rows, err := q.db.Query(ctx, `
+			SELECT f.id, f.type, f.data, f.subject_ids
+			FROM assessments a JOIN findings f ON f.id = a.finding_id
+			WHERE a.resource_id = $1 AND a.state = 'open' AND ($2::text[] IS NULL OR a.type = ANY($2::text[]))
+			ORDER BY f.id`, resourceID, typeNames)
+		if err != nil {
+			return err
+		}
+		type openFinding struct {
+			id      int64
+			finding triage.Finding
+		}
+		var (
+			findings []openFinding
+			seenType = map[string]struct{}{}
+			seenID   = map[string]struct{}{}
+			allTypes []string
+			allIDs   []string
+
+			id         int64
+			typeName   string
+			data       []byte
+			subjectIDs []string
+		)
+		_, err = pgx.ForEachRow(rows, []any{&id, &typeName, &data, &subjectIDs}, func() error {
+			f := openFinding{id: id, finding: triage.Finding{Type: scan.FindingType(typeName)}}
+			if err := json.Unmarshal(data, &f.finding.Data); err != nil {
+				return fmt.Errorf("finding %d: data: %w", id, err)
+			}
+			findings = append(findings, f)
+			if _, ok := seenType[typeName]; !ok {
+				seenType[typeName] = struct{}{}
+				allTypes = append(allTypes, typeName)
+			}
+			for _, subject := range subjectIDs {
+				if _, ok := seenID[subject]; !ok {
+					seenID[subject] = struct{}{}
+					allIDs = append(allIDs, subject)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		stored, err := q.candidateRescorings(ctx, allTypes, allIDs)
+		if err != nil {
+			return err
+		}
+		// Rescorings of a tenant count where a policy of that tenant selects the usage.
+		candidates := make([]triage.Rescoring, 0, len(stored))
+		for i := range stored {
+			r := &stored[i]
+			if r.Tenant != "" && !slices.Contains(tenants, r.Tenant) {
+				continue
+			}
+			candidates = append(candidates, r.Rescoring)
+		}
+		if len(candidates) == 0 {
+			return nil
+		}
+		type applied struct {
+			findingID int64
+			ids       []string
+		}
+		var (
+			perFinding []applied
+			wanted     []string
+		)
+		for _, f := range findings {
+			applicable, err := triage.ApplicableRescorings(resource.Resource, f.finding, candidates)
+			if err != nil {
+				return fmt.Errorf("finding %d: %w", f.id, err)
+			}
+			if len(applicable) == 0 {
+				continue
+			}
+			entry := applied{findingID: f.id}
+			for _, r := range applicable {
+				entry.ids = append(entry.ids, r.ID)
+				if !slices.Contains(wanted, r.ID) {
+					wanted = append(wanted, r.ID)
+				}
+			}
+			perFinding = append(perFinding, entry)
+		}
+		// The candidates carry what triage decides on; those that apply are read in full.
+		rows, err = q.db.Query(ctx, `SELECT `+rescoringColumns+` FROM rescorings rs WHERE rs.id = ANY($1::text[]::uuid[])`, wanted)
+		full, err := collect(rows, err, scanRescoring)
+		if err != nil {
+			return err
+		}
+		byID := make(map[string]*Rescoring, len(full))
+		for i := range full {
+			byID[full[i].ID] = &full[i]
+		}
+		for _, entry := range perFinding {
+			item := FindingRescorings{FindingID: entry.findingID, Rescorings: make([]Rescoring, 0, len(entry.ids))}
+			for _, id := range entry.ids {
+				if r := byID[id]; r != nil {
+					item.Rescorings = append(item.Rescorings, *r)
+				}
+			}
+			out = append(out, item)
+		}
+		return nil
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the rescorings that apply to resource %d: %w", resourceID, err)
+	}
+	return out, nil
+}

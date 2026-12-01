@@ -37,12 +37,19 @@ var (
 	seededDB   *storetest.DB
 	seededData Dataset
 	errSeeded  error
+
+	mutableOnce sync.Once
+	mutableDB   *storetest.DB
+	mutableData Dataset
+	errMutable  error
 )
 
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if seededDB != nil {
-		seededDB.Close()
+	for _, db := range []*storetest.DB{seededDB, mutableDB, manyUsagesDB} {
+		if db != nil {
+			db.Close()
+		}
 	}
 	if server != nil {
 		if err := server.Stop(); err != nil && code == 0 {
@@ -91,6 +98,26 @@ func seeded(tb testing.TB, scale Scale) (*storetest.DB, Dataset) {
 	return seededDB, seededData
 }
 
+// mutable returns a second database with the inventory of the scale, for the benchmarks
+// that change what they measure (commit reports, put another triage policy in force).
+// What one of them leaves behind does not disturb the benchmarks on the first.
+func mutable(tb testing.TB, scale Scale) (*storetest.DB, Dataset) {
+	tb.Helper()
+	srv := startServer(tb)
+	mutableOnce.Do(func() {
+		ctx := context.Background()
+		if mutableDB, errMutable = srv.OpenDB(ctx, storeConns); errMutable != nil {
+			return
+		}
+		if errMutable = mutableDB.Store.EnsurePartitions(ctx); errMutable != nil {
+			return
+		}
+		mutableData, errMutable = Seed(ctx, mutableDB.Pool, scale)
+	})
+	require.NoError(tb, errMutable, "seeding the inventory")
+	return mutableDB, mutableData
+}
+
 // B8: a queue of 100 000 pending tasks, 32 workers claiming and finishing them the way
 // dispatcher workers do (every fourth claim oldest first).
 //
@@ -111,10 +138,12 @@ func BenchmarkClaim(b *testing.B) {
 	}()
 
 	// The queue holds the pending tasks plus the ones this run claims, so that it stays
-	// at its size while it is measured.
+	// at its size while it is measured. The tasks have been due for an hour: the clock of
+	// the database may step back while the benchmark runs (see storetest.DB.Now), and a
+	// task that is due "now" would then be hidden from the claims.
 	db.Exec(b, `INSERT INTO artifacts (digest) SELECT 'sha256:' || g FROM generate_series(1, $1) g`, pending+b.N)
-	db.Exec(b, `INSERT INTO scan_tasks (kind, scanner, artifact_id, priority, enqueued_at, cause)
-		SELECT 'match', $1, id, (ARRAY[1,1,1,1,2,2,4,8])[1 + id % 8], now() - make_interval(secs => id % 3600), 'rematch'
+	db.Exec(b, `INSERT INTO scan_tasks (kind, scanner, artifact_id, priority, enqueued_at, not_before, cause)
+		SELECT 'match', $1, id, (ARRAY[1,1,1,1,2,2,4,8])[1 + id % 8], now() - make_interval(secs => id % 3600), now() - interval '1 hour', 'rematch'
 		FROM artifacts`, Scanner)
 	db.Exec(b, `ANALYZE`)
 

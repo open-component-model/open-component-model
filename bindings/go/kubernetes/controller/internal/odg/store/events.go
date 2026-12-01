@@ -67,9 +67,28 @@ type Event struct {
 
 // EventFilter selects events. An empty field does not restrict.
 type EventFilter struct {
-	// Visible restricts the list to events of these tenants; the zero value sees nothing.
-	Visible     Tenants
-	Kinds       []string
+	// Visible restricts the list to the events the tenants may see; the zero value sees
+	// nothing. What decides is what an event is about, in this order:
+	//
+	//   - an event that names a resource (the assessment of a finding in a usage) is
+	//     visible with the resource: with the tenants whose policies select it or once
+	//     selected it, and with the empty tenant when it was uploaded or imported;
+	//   - an event that names an artifact and no resource (a finding that was opened,
+	//     changed or resolved, what its source says about it) is visible with every
+	//     tenant that sees a usage of the artifact;
+	//   - every other event is visible with the tenant it carries: that of the policy
+	//     or rescoring it is about, and the empty tenant for what concerns the service
+	//     as a whole (operations, the triage policy in force, logins).
+	//
+	// The tenant an event of the first two kinds carries is not looked at. A principal
+	// that sees the empty tenant therefore does not see the history of the findings and
+	// assessments of other tenants, and a principal of one tenant sees the history of
+	// the findings of its own resources.
+	Visible Tenants
+	Kinds   []string
+	// ResourceIDs selects the events about these usages: the ones that name one of them,
+	// and the ones that name no resource but an artifact one of them is. The history of a
+	// usage is that of its assessments together with that of the findings of its artifact.
 	ResourceIDs []int64
 	FindingID   int64
 	PolicyID    string
@@ -141,12 +160,24 @@ const pageEvents = "events"
 // ListEvents returns one page of the events matching the filter, newest first.
 func (q Queries) ListEvents(ctx context.Context, f EventFilter, page Page) ([]Event, string, error) {
 	var c conditions
-	c.add("(?::text[] IS NULL OR e.tenant = ANY(?::text[]))", f.Visible.arg())
+	if !f.Visible.all {
+		visible := c.arg(f.Visible.arg())
+		c.sql = append(c.sql, `CASE
+			WHEN e.resource_id IS NOT NULL THEN EXISTS (
+				SELECT 1 FROM resources vr WHERE vr.id = e.resource_id AND `+resourceVisible("vr.id", "vr.origin", visible)+`)
+			WHEN e.artifact_id IS NOT NULL THEN EXISTS (
+				SELECT 1 FROM resources vr WHERE vr.artifact_id = e.artifact_id AND `+resourceVisible("vr.id", "vr.origin", visible)+`)
+			ELSE e.tenant = ANY(`+visible+`::text[]) END`)
+	}
 	if len(f.Kinds) > 0 {
 		c.add("e.kind = ANY(?::text[])", f.Kinds)
 	}
 	if len(f.ResourceIDs) > 0 {
-		c.add("e.resource_id = ANY(?::bigint[])", f.ResourceIDs)
+		// Two conditions, so that each can use its index.
+		ids := c.arg(f.ResourceIDs)
+		c.sql = append(c.sql, `((e.resource_id IS NOT NULL AND e.resource_id = ANY(`+ids+`::bigint[]))
+			OR (e.resource_id IS NULL AND e.artifact_id IS NOT NULL AND e.artifact_id = ANY(ARRAY(
+				SELECT fr.artifact_id FROM resources fr WHERE fr.id = ANY(`+ids+`::bigint[]) AND fr.artifact_id IS NOT NULL))))`)
 	}
 	if f.FindingID != 0 {
 		c.add("e.finding_id = ?", f.FindingID)

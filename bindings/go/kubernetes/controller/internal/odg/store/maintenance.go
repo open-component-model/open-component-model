@@ -48,8 +48,15 @@ func monthOf(t time.Time) time.Time {
 // current month and the two after it, as far as they are missing. Rows therefore never
 // land in the default partitions, which exist so that an insert cannot fail. When
 // another process is at it, the call does nothing.
+//
+// Which month is the current one says the clock of the database, as for everything the
+// store decides by time: it is the clock that stamps the rows.
 func (s *Store) EnsurePartitions(ctx context.Context) error {
-	from := monthOf(time.Now())
+	var now time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+		return fmt.Errorf("ensuring partitions: reading the time of the database: %w", err)
+	}
+	from := monthOf(now)
 	to := from.AddDate(0, partitionsAhead, 0)
 	return errors.Join(
 		s.ensurePartitions(ctx, TableScans, from, to, false),
@@ -109,9 +116,10 @@ func (s *Store) ensurePartitions(ctx context.Context, table string, first, last 
 }
 
 // DropExpiredPartitions drops the monthly partitions of a partitioned table that only
-// hold rows older than olderThan and returns their names. This is the retention of the
-// scan and event history, and the only way the store removes any of it. With olderThan
-// zero or negative nothing is dropped: the default is to keep everything.
+// hold rows older than olderThan, by the clock of the database, and returns their names.
+// This is the retention of the scan and event history, and the only way the store
+// removes any of it. With olderThan zero or negative nothing is dropped: the default is
+// to keep everything.
 func (s *Store) DropExpiredPartitions(ctx context.Context, table string, olderThan time.Duration) ([]string, error) {
 	if err := checkPartitioned(table); err != nil {
 		return nil, err
@@ -119,9 +127,13 @@ func (s *Store) DropExpiredPartitions(ctx context.Context, table string, olderTh
 	if olderThan <= 0 {
 		return nil, nil
 	}
-	cutoff := time.Now().Add(-olderThan)
 	var dropped []string
 	err := s.maintain(ctx, false, func(tx pgx.Tx) error {
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+			return err
+		}
+		cutoff := now.Add(-olderThan)
 		existing, err := partitions(ctx, tx, table)
 		if err != nil {
 			return err
@@ -236,8 +248,8 @@ func (q Queries) ExpansionLag(ctx context.Context) (time.Duration, error) {
 func (q Queries) SummaryDirtyAge(ctx context.Context) (time.Duration, error) {
 	var seconds float64
 	err := q.db.QueryRow(ctx, `
-		SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(summary_dirty_at)), 0)::float8
-		FROM scan_policies WHERE summary_dirty_at IS NOT NULL`).Scan(&seconds)
+		SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(dirty_at)), 0)::float8
+		FROM summary_marks WHERE dirty_at IS NOT NULL`).Scan(&seconds)
 	if err != nil {
 		return 0, fmt.Errorf("reading the age of dirty summaries: %w", err)
 	}

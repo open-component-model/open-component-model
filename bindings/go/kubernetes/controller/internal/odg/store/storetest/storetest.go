@@ -360,3 +360,28 @@ func Value[T any](tb testing.TB, db *DB, sql string, args ...any) T {
 	}
 	return value
 }
+
+// Now returns the present time of the database. It is the only clock the store compares
+// times with, so it is the clock of a test as well: the one of the test process is
+// another clock, and the one of the database may step back (the virtual machine of a
+// container runtime under load does, a second at a time). A test therefore takes "now"
+// from here, arranges what must be due or expired with a margin of minutes, and calls
+// [DB.Settle] before it claims work that became due a moment ago.
+func (db *DB) Now(tb testing.TB) time.Time {
+	tb.Helper()
+	return Value[time.Time](tb, db, `SELECT clock_timestamp()`).UTC()
+}
+
+// Settle moves what became due just now an hour into the past: pending and waiting
+// tasks and policies to expand whose time lies within twenty seconds of the present. A
+// claim that follows finds them even when the clock of the database stepped back in
+// between, which would otherwise hide them for the length of the step. What is not due
+// for a minute or more, and what has been due for longer, keeps its time.
+func (db *DB) Settle(tb testing.TB) {
+	tb.Helper()
+	const window = `BETWEEN now() - interval '20 seconds' AND now() + interval '20 seconds'`
+	db.Exec(tb, `UPDATE scan_tasks SET not_before = not_before - interval '1 hour'
+		WHERE state IN ('pending', 'waiting') AND not_before `+window)
+	db.Exec(tb, `UPDATE scan_policies SET next_expand_at = next_expand_at - interval '1 hour'
+		WHERE deleted_at IS NULL AND next_expand_at `+window)
+}

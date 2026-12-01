@@ -161,9 +161,11 @@ func Test_Integration_TakeToken(t *testing.T) {
 	t.Run("a bucket starts full and holds the burst", func(t *testing.T) {
 		t.Parallel()
 		db := storetest.New(t)
-		// At 0.001 tokens per second nothing is refilled while the test runs.
-		assert.Equal(t, 20, drain(t, db, "registry/ghcr.io", 0.001, 20))
-		assert.Equal(t, 5, drain(t, db, "registry/docker.io", 0.001, 5), "every key is a bucket of its own")
+		// At 0.001 tokens per second nothing is refilled while the test runs. The half
+		// token on top is the margin for a clock that steps back, which costs the bucket
+		// what it would have gained in that time.
+		assert.Equal(t, 20, drain(t, db, "registry/ghcr.io", 0.001, 20.5))
+		assert.Equal(t, 5, drain(t, db, "registry/docker.io", 0.001, 5.5), "every key is a bucket of its own")
 	})
 
 	t.Run("a fractional burst is not rounded", func(t *testing.T) {
@@ -188,7 +190,7 @@ func Test_Integration_TakeToken(t *testing.T) {
 		t.Parallel()
 		db := storetest.New(t)
 		ctx := t.Context()
-		require.Equal(t, 4, drain(t, db, "k", 0.001, 4))
+		require.Equal(t, 4, drain(t, db, "k", 0.001, 4.5))
 
 		// Ten seconds pass at two tokens per second: 20 would be gained, the burst caps at 4.
 		db.Exec(t, `UPDATE rate_limits SET updated_at = now() - interval '10 seconds' WHERE key = 'k'`)
@@ -197,19 +199,19 @@ func Test_Integration_TakeToken(t *testing.T) {
 		require.True(t, ok)
 		assert.InDelta(t, 3, tokens(t, db, "k"), 0.05)
 
-		// From empty, 1.5 seconds at one token per second give one and a half.
-		db.Exec(t, `UPDATE rate_limits SET tokens = 0, updated_at = now() - interval '1500 milliseconds' WHERE key = 'k'`)
-		ok, err = db.Store.TakeToken(ctx, "k", 1, 4)
+		// From empty, 150 seconds at a token per hundred seconds give one and a half.
+		db.Exec(t, `UPDATE rate_limits SET tokens = 0, updated_at = now() - interval '150 seconds' WHERE key = 'k'`)
+		ok, err = db.Store.TakeToken(ctx, "k", 0.01, 4)
 		require.NoError(t, err)
 		require.True(t, ok)
 		assert.InDelta(t, 0.5, tokens(t, db, "k"), 0.1)
-		ok, err = db.Store.TakeToken(ctx, "k", 1, 4)
+		ok, err = db.Store.TakeToken(ctx, "k", 0.01, 4)
 		require.NoError(t, err)
 		assert.False(t, ok)
 
-		// A fractional rate: 0.5 per second for 3 seconds from empty is 1.5.
-		db.Exec(t, `UPDATE rate_limits SET tokens = 0, updated_at = now() - interval '3 seconds' WHERE key = 'k'`)
-		ok, err = db.Store.TakeToken(ctx, "k", 0.5, 4)
+		// Another fractional rate: 0.005 per second for 300 seconds from empty is 1.5.
+		db.Exec(t, `UPDATE rate_limits SET tokens = 0, updated_at = now() - interval '300 seconds' WHERE key = 'k'`)
+		ok, err = db.Store.TakeToken(ctx, "k", 0.005, 4)
 		require.NoError(t, err)
 		require.True(t, ok)
 		assert.InDelta(t, 0.5, tokens(t, db, "k"), 0.1)
@@ -223,7 +225,7 @@ func Test_Integration_TakeToken(t *testing.T) {
 		for range 16 {
 			wg.Go(func() {
 				for range 10 {
-					ok, err := db.Store.TakeToken(t.Context(), "shared", 0.001, 30)
+					ok, err := db.Store.TakeToken(t.Context(), "shared", 0.001, 30.5)
 					if err != nil {
 						t.Errorf("take: %v", err)
 						return
@@ -320,7 +322,7 @@ func Test_Integration_Events(t *testing.T) {
 		require.NoError(t, db.Store.AppendEvent(ctx, store.Event{Kind: store.EventAuthLogin, Actor: "user-9", Tenant: "nowhere"}))
 		got := list(t, store.EventFilter{Visible: store.OnlyTenants("nowhere")})
 		require.Len(t, got, 1)
-		assert.WithinDuration(t, time.Now(), got[0].At, time.Minute)
+		assert.WithinDuration(t, db.Now(t), got[0].At, time.Minute)
 	})
 
 	t.Run("filters", func(t *testing.T) {
@@ -334,10 +336,13 @@ func Test_Integration_Events(t *testing.T) {
 		assert.Equal(t, []string{"rescoring.created/team-a", "assessment.changed/team-a"}, kinds(window))
 	})
 
-	t.Run("a tenant sees its events", func(t *testing.T) {
-		assert.Len(t, list(t, store.EventFilter{Visible: store.OnlyTenants("team-a")}), 3)
-		assert.Len(t, list(t, store.EventFilter{Visible: store.OnlyTenants("team-b")}), 2)
-		assert.Equal(t, []string{"finding.opened/"}, kinds(list(t, store.EventFilter{Visible: store.OnlyTenants("")})))
+	t.Run("an event about no resource and no artifact is seen with the tenant it carries", func(t *testing.T) {
+		// The resources and the artifact the other events name do not exist here: nobody
+		// but a reader of everything sees them (Test_Integration_EventVisibility has the
+		// rules for those).
+		assert.Equal(t, []string{"rescoring.created/team-a"}, kinds(list(t, store.EventFilter{Visible: store.OnlyTenants("team-a")})))
+		assert.Equal(t, []string{"scan_policy.put/team-b"}, kinds(list(t, store.EventFilter{Visible: store.OnlyTenants("team-b")})))
+		assert.Empty(t, list(t, store.EventFilter{Visible: store.OnlyTenants("")}))
 		assert.Empty(t, list(t, store.EventFilter{}))
 	})
 
@@ -419,7 +424,7 @@ func Test_Integration_UsersAndLogin(t *testing.T) {
 		assert.Empty(t, updated.Email)
 		assert.Equal(t, "Alice A.", updated.DisplayName)
 		assert.Empty(t, updated.Roles, "roles are those of the last login")
-		assert.WithinDuration(t, time.Now(), *updated.LastLoginAt, time.Minute)
+		assert.WithinDuration(t, db.Now(t), *updated.LastLoginAt, time.Minute)
 
 		read, err := db.Store.GetUser(ctx, created.ID)
 		require.NoError(t, err)
@@ -451,7 +456,7 @@ func Test_Integration_UsersAndLogin(t *testing.T) {
 	t.Run("a login flow is taken once, and not after it expired", func(t *testing.T) {
 		flow := store.OIDCFlow{
 			State: "state-1", Provider: "corp", Nonce: "n-1", Verifier: "v-1", Redirect: "https://odg.example.org/#/",
-			ExpiresAt: time.Now().Add(10 * time.Minute).UTC().Truncate(time.Microsecond),
+			ExpiresAt: db.Now(t).Add(10 * time.Minute).Truncate(time.Microsecond),
 		}
 		require.NoError(t, db.Store.CreateOIDCFlow(ctx, flow))
 		taken, err := db.Store.TakeOIDCFlow(ctx, "state-1")
@@ -463,7 +468,7 @@ func Test_Integration_UsersAndLogin(t *testing.T) {
 		require.ErrorIs(t, err, store.ErrNotFound)
 
 		expired := flow
-		expired.State, expired.ExpiresAt = "state-2", time.Now().Add(-time.Minute)
+		expired.State, expired.ExpiresAt = "state-2", db.Now(t).Add(-10*time.Minute)
 		require.NoError(t, db.Store.CreateOIDCFlow(ctx, expired))
 		_, err = db.Store.TakeOIDCFlow(ctx, "state-2")
 		require.ErrorIs(t, err, store.ErrNotFound)
@@ -471,7 +476,7 @@ func Test_Integration_UsersAndLogin(t *testing.T) {
 	})
 
 	t.Run("a refresh token is rotated on use", func(t *testing.T) {
-		in90Days := time.Now().Add(90 * 24 * time.Hour)
+		in90Days := db.Now(t).Add(90 * 24 * time.Hour)
 		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("hash-1"), created.ID, in90Days))
 
 		user, err := db.Store.RotateRefreshToken(ctx, []byte("hash-1"), []byte("hash-2"), in90Days)
@@ -485,7 +490,7 @@ func Test_Integration_UsersAndLogin(t *testing.T) {
 			"and nothing was issued for it")
 
 		// An expired token is refused and stays for the sweep.
-		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("old"), created.ID, time.Now().Add(-time.Minute)))
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("old"), created.ID, db.Now(t).Add(-10*time.Minute)))
 		_, err = db.Store.RotateRefreshToken(ctx, []byte("old"), []byte("new"), in90Days)
 		require.ErrorIs(t, err, store.ErrNotFound)
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,8 +75,8 @@ func Test_Integration_UpsertResource(t *testing.T) {
 
 		got, err := db.Store.GetResource(ctx, first.ID)
 		require.NoError(t, err)
-		assert.WithinDuration(t, time.Now(), got.LastSeenAt, time.Minute)
-		assert.WithinDuration(t, time.Now().Add(-24*time.Hour), got.FirstSeenAt, time.Minute)
+		assert.WithinDuration(t, db.Now(t), got.LastSeenAt, time.Minute)
+		assert.WithinDuration(t, db.Now(t).Add(-24*time.Hour), got.FirstSeenAt, time.Minute)
 		assert.JSONEq(t, string(repository), string(got.Repository), "a repository that is not given is kept")
 		assert.JSONEq(t, `[]`, string(got.Labels))
 		assert.EqualValues(t, 1, storetest.Value[int64](t, db, `SELECT count(*) FROM artifacts`))
@@ -192,14 +193,18 @@ func Test_Integration_UpsertResource(t *testing.T) {
 		refs := make([]store.ResourceRef, workers)
 		errs := make([]error, workers)
 		var wg sync.WaitGroup
+		var first atomic.Bool
 		for i := range workers {
 			wg.Go(func() {
-				// Each in a transaction of its own that stays open for a moment, as an
-				// expansion does: the artifact row of the first is invisible to the others.
+				// Each in a transaction of its own, as an expansion has: the artifact row
+				// of the first is invisible to the others, who wait for it. The first one
+				// keeps its transaction open until they all do.
 				errs[i] = db.Store.InTx(ctx, func(tx *store.Tx) error {
 					ref, err := tx.UpsertResource(ctx, usage("1.0.0", fmt.Sprintf("image-%d", i), 5), store.OriginPolicy, repository, nil)
 					refs[i] = ref
-					time.Sleep(20 * time.Millisecond)
+					if err == nil && first.CompareAndSwap(false, true) {
+						err = waitBlocked(ctx, db, workers-1)
+					}
 					return err
 				})
 			})
@@ -231,11 +236,9 @@ func Test_Integration_ResourceReads(t *testing.T) {
 	srcRef, err := db.Store.UpsertResource(ctx, src, store.OriginUpload, nil, nil)
 	require.NoError(t, err)
 
-	_, _, err = db.Store.SetPolicyResources(ctx, "team-a.app", []int64{image10.ID, base10.ID, image11.ID, base11.ID})
-	require.NoError(t, err)
-	_, _, err = db.Store.SetPolicyResources(ctx, "team-b.app", []int64{image11.ID, base11.ID})
-	require.NoError(t, err)
-	finished := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	setResources(t, db, "team-a.app", image10.ID, base10.ID, image11.ID, base11.ID)
+	setResources(t, db, "team-b.app", image11.ID, base11.ID)
+	finished := db.Now(t).Add(-time.Hour).Truncate(time.Microsecond)
 	scanned(t, db, *base10.ArtifactID, trivy, store.ScanSucceeded, finished)
 	scanned(t, db, *base10.ArtifactID, grype, store.ScanFailed, finished)
 
@@ -316,10 +319,8 @@ func Test_Integration_ResourceReads(t *testing.T) {
 
 	t.Run("a reference that ended still makes the resource visible", func(t *testing.T) {
 		putPolicy(t, db, "team-c.old", "team-c")
-		_, _, err := db.Store.SetPolicyResources(ctx, "team-c.old", []int64{libRef.ID})
-		require.NoError(t, err)
-		_, _, err = db.Store.SetPolicyResources(ctx, "team-c.old", nil)
-		require.NoError(t, err)
+		setResources(t, db, "team-c.old", libRef.ID)
+		setResources(t, db, "team-c.old")
 		got := list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-c")})
 		require.Equal(t, []int64{libRef.ID}, ids(got))
 		assert.Empty(t, got[0].Policies, "but no policy selects it any more")
@@ -399,10 +400,9 @@ func Test_Integration_PolicyResources(t *testing.T) {
 	for id, resources := range map[string][]int64{
 		"prod.a.app": {image.ID, chart.ID}, "prod.b.app": {image.ID}, "api-made": {other.ID},
 	} {
-		_, _, err := db.Store.SetPolicyResources(ctx, id, resources)
-		require.NoError(t, err)
+		setResources(t, db, id, resources...)
 	}
-	scanned(t, db, *image.ArtifactID, trivy, store.ScanSucceeded, time.Now())
+	scanned(t, db, *image.ArtifactID, trivy, store.ScanSucceeded, db.Now(t))
 	match := enqueue(t, db, store.NewTask{Kind: store.TaskMatch, Scanner: trivy, ArtifactID: *image.ArtifactID})
 	content := enqueue(t, db, store.NewTask{Kind: store.TaskContent, Scanner: grype, ArtifactID: *image.ArtifactID})
 	resolve := enqueue(t, db, store.NewTask{Kind: store.TaskResolve, ResourceID: chart.ID})
@@ -491,9 +491,8 @@ func Test_Integration_PolicyResources(t *testing.T) {
 	})
 
 	t.Run("ended references and deleted policies are not listed", func(t *testing.T) {
-		_, _, err := db.Store.SetPolicyResources(ctx, "prod.a.app", []int64{image.ID})
-		require.NoError(t, err)
-		_, err = db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID)
+		setResources(t, db, "prod.a.app", image.ID)
+		_, err := db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID)
 		require.ErrorIs(t, err, store.ErrNotFound)
 
 		_, err = db.Store.DeletePolicy(ctx, "prod.b.app")
@@ -554,6 +553,7 @@ func Test_Integration_SBOMs(t *testing.T) {
 
 	require.Error(t, db.Store.PutSBOM(ctx, id, trivy, "", scan.SBOM{Format: scan.SBOMFormatCycloneDX}), "a document is required")
 	require.Error(t, db.Store.PutSBOM(ctx, id, "", "", cdx("x")), "a source is required")
+	require.ErrorIs(t, db.Store.PutSBOM(ctx, id+1000, trivy, "", cdx("x")), store.ErrNotFound, "the artifact must exist")
 }
 
 func Test_Integration_ExternalSourceReads(t *testing.T) {
@@ -564,17 +564,22 @@ func Test_Integration_ExternalSourceReads(t *testing.T) {
 	putPolicy(t, db, "p", "")
 
 	// 1: tracked, scanned by blackduck a day ago; 2: tracked, scanned an hour ago;
-	// 3: tracked, scanned by trivy only; 4: scanned by blackduck, not tracked.
+	// 3: tracked, scanned by trivy only; 4: scanned by blackduck, not tracked;
+	// 5: tracked, scanned by blackduck two days ago, and a scan failed a minute ago;
+	// 6: tracked, and every scan by blackduck failed.
 	refs := make(map[int]store.ResourceRef)
-	for n := 1; n <= 4; n++ {
+	for n := 1; n <= 6; n++ {
 		refs[n] = upsert(t, db, usage("1.0.0", fmt.Sprintf("image-%d", n), n))
 	}
-	_, _, err := db.Store.SetPolicyResources(ctx, "p", []int64{refs[1].ID, refs[2].ID, refs[3].ID})
-	require.NoError(t, err)
-	scanned(t, db, *refs[1].ArtifactID, blackduck, store.ScanSucceeded, time.Now().Add(-24*time.Hour))
-	scanned(t, db, *refs[2].ArtifactID, blackduck, store.ScanSucceeded, time.Now().Add(-time.Hour))
-	scanned(t, db, *refs[3].ArtifactID, trivy, store.ScanSucceeded, time.Now().Add(-48*time.Hour))
-	scanned(t, db, *refs[4].ArtifactID, blackduck, store.ScanSucceeded, time.Now().Add(-48*time.Hour))
+	setResources(t, db, "p", refs[1].ID, refs[2].ID, refs[3].ID, refs[5].ID, refs[6].ID)
+	now := db.Now(t)
+	scanned(t, db, *refs[1].ArtifactID, blackduck, store.ScanSucceeded, now.Add(-24*time.Hour))
+	scanned(t, db, *refs[2].ArtifactID, blackduck, store.ScanSucceeded, now.Add(-time.Hour))
+	scanned(t, db, *refs[3].ArtifactID, trivy, store.ScanSucceeded, now.Add(-48*time.Hour))
+	scanned(t, db, *refs[4].ArtifactID, blackduck, store.ScanSucceeded, now.Add(-48*time.Hour))
+	scanned(t, db, *refs[5].ArtifactID, blackduck, store.ScanSucceeded, now.Add(-48*time.Hour))
+	scanned(t, db, *refs[5].ArtifactID, blackduck, store.ScanFailed, now.Add(-time.Minute))
+	scanned(t, db, *refs[6].ArtifactID, blackduck, store.ScanFailed, now.Add(-time.Minute))
 
 	tracked, err := db.Store.TrackedDigests(ctx, blackduck, []string{digest(1), digest(2), digest(3), digest(4), "sha256:unknown"})
 	require.NoError(t, err)
@@ -584,13 +589,19 @@ func Test_Integration_ExternalSourceReads(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, none)
 
-	stale, err := db.Store.StaleScans(ctx, blackduck, 12*time.Hour)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, stale)
-	stale, err = db.Store.StaleScans(ctx, blackduck, 30*time.Minute)
-	require.NoError(t, err)
-	assert.EqualValues(t, 2, stale)
-	stale, err = db.Store.StaleScans(ctx, blackduck, 72*time.Hour)
+	// What counts is the last success: the scan of 5 that failed a minute ago does not
+	// make it fresh, and 6, which never succeeded, is stale whatever the age asked for.
+	for olderThan, want := range map[time.Duration]int64{
+		30 * time.Minute: 4, // 1, 2, 5, 6
+		12 * time.Hour:   3, // 1, 5, 6
+		36 * time.Hour:   2, // 5, 6
+		72 * time.Hour:   1, // 6
+	} {
+		stale, err := db.Store.StaleScans(ctx, blackduck, olderThan)
+		require.NoError(t, err)
+		assert.Equal(t, want, stale, "not scanned successfully within %s", olderThan)
+	}
+	stale, err := db.Store.StaleScans(ctx, trivy, 72*time.Hour)
 	require.NoError(t, err)
 	assert.Zero(t, stale)
 

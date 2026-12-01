@@ -186,7 +186,7 @@ func Test_Integration_Operations(t *testing.T) {
 			store.OperationProgress{Cursor: jsontext.Value(`{"resource_id":3}`), Processed: 5000}, time.Minute))
 
 		// Its lease runs out.
-		db.Exec(t, `UPDATE operations SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, first.ID)
+		db.Exec(t, `UPDATE operations SET lease_expires_at = now() - interval '1 hour' WHERE id = $1`, first.ID)
 		second, err := db.Store.ClaimOperation(ctx, kinds, "runner-2", time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, second, "an operation with an expired lease is claimed again")
