@@ -131,7 +131,6 @@ The image (so, the content) did not change when it was moved. Only its location 
 * The **access descriptor**: the original descriptor that contains the locations of its resources. Those are required to access the content. As the locations change on every transfer, its digest changes on every transfer.  
 *The idea is to store it as a referrer of the normalized descriptor's oci artifact.*
 
-
 ```mermaid
 flowchart LR
     subgraph src["source.example.com"]
