@@ -29,15 +29,14 @@ signing handlers (RSA, [GPG](./0023_gpg_signing.md), [Sigstore](./0017_sigstore_
 
 Split the stored component version in two:
 
-* **Normalized manifest** (tagged, signed): its only layer is the normalized descriptor
-  in the default normalization (today `jsonNormalisation/v4alpha3`). It has no accesses, so it is identical in every
-  registry, and a cosign signature on it survives transfer.
+* **Normalized manifest** (tagged, signed): its only layer is the normalized descriptor. It has no accesses, so it is
+  identical in every registry, and a cosign signature on it survives transfer.
 * **Access manifest** (untagged, unsigned): an OCI referrer of the normalized manifest that holds the full descriptor
-  and the local blobs, in today's manifest or index shape. It is rewritten on every transfer.
+  and the local blobs. It is rewritten on every transfer.
 
-On read, OCM strips the accesses from the access descriptor and requires the result to be byte-identical to the signed
-normalized descriptor (bind check). Downloaded content is verified against the signed digests. Transfer copies the
-cosign signature referrers along.
+On read, OCM normalizes the full descriptor and requires the result to be byte-identical to the signed normalized
+descriptor (bind check). Downloaded content is verified against the signed digests. Transfer copies the cosign
+signature referrers along.
 
 ```mermaid
 flowchart LR
@@ -58,30 +57,31 @@ flowchart LR
 * **Attestations travel with the component.** SBOMs, provenance or scan results attached with `cosign attest` (or as
   any OCI referrer) bind to the stable digest, so transfer copies them along and they stay valid in the target. Today
   they would be lost with the changed digest.
-* **One identity.** For OCM signatures with the same normalization and SHA-256, the digest of the normalized
-  descriptor layer is the digest they sign, so one digest identifies a component version for both.
+* **Stable digest.** A component version has the same digest in every registry, so it can be pinned by digest across
+  transfers.
 
 ## Disadvantages
 
 * **Complexity.** A second storage representation in read, write, transfer, CTF, component index and version listing,
-  plus an ocm-spec amendment. The bind check and the digest rules become security-critical, because they are all that
-  binds the unsigned accesses to signed content. The experiment touched 105 files with about 15k added lines.
+  plus an ocm-spec amendment. The bind check becomes security-critical, because it is all that binds the unsigned
+  accesses to signed content.
 * **Access manifests pile up.** Every re-add, transfer, `ocm sign` or label change with unchanged signed content adds
-  a new referrer. Nothing removes the old ones, and many registries cannot delete them.
-* **Selecting the access manifest is fragile.** Several valid referrers exist; the experiment picks the newest by a
-  client-side `created` timestamp, which depends on clock skew between writers and must skip invalid candidates so a
-  future timestamp cannot make a version unreadable.
+  a new referrer. Nothing removes the old ones.
+* **Selecting the access manifest is ambiguous.** Several valid access manifests can exist, and the registry returns
+  referrers in no defined order. OCM has to pick one, for example by a client-side timestamp, which is subject to clock
+  skew between writers.
 * **More round trips.** Resolving a version needs the referrers listing and the access manifest on top of the tagged
   manifest and its layer.
-* **Incompatible with existing readers.** Released OCM CLIs, controllers and the legacy library cannot read the new
-  layout; older writers overwrite the tag with a v2 manifest on re-add.
-* **Narrow portability.** The signed digest depends on the referrer tracking policy and on the normalization
-  algorithm; changing either invalidates every cosign signature (the default already moved from `v4alpha1` to
-  `v4alpha3`). The signature only travels through OCI and CTF repositories; in-descriptor signatures travel through
-  any transport.
-* **Authenticity still needs verification inside OCM.** Anyone who can push can retag the version, so a consumer has
-  to `cosign verify` the digest and pin OCM to it. For the CLI and controllers to verify, OCM has to call cosign
-  anyway ([ADR 0017](./0017_sigstore_integration.md)), which brings back part of the dependency it set out to drop.
+* **Incompatible with existing readers.** Released OCM CLIs, controllers and other OCM implementations cannot read the
+  new layout, so producers and consumers have to upgrade together.
+* **Normalization becomes storage format.** The bind check needs the stored normalized descriptor reproduced byte for
+  byte on every read and transfer, so every OCM release has to keep implementing each normalization that was ever
+  used to store a component version.
+* **Signatures bound to OCI.** The cosign signature only travels through OCI registries and CTF archives, while
+  in-descriptor signatures travel with the descriptor through any transport.
+* **Verification remains in OCM.** The CLI and the controllers have to verify a component version before they use it,
+  so OCM still has to call cosign ([ADR 0017](./0017_sigstore_integration.md)), unless verification is left entirely to
+  external policy engines.
 * **Removal is partial.** In-descriptor signatures that already exist must stay verifiable, so the handlers (at least
   their verification) cannot be removed.
 * **Conflicts with OCM-owned signing.** Planned features require OCM to own the signing of component versions, which
@@ -89,17 +89,16 @@ flowchart LR
 
 ## Decision Outcome
 
-The normalized layout is **not adopted**. The current (v2) layout stays the only layout, and OCM keeps its own signing
-handlers ([ADR 0008](./0008_signing_verification.md)). The experiment
-[#3888](https://github.com/open-component-model/open-component-model/pull/3888) is closed without merge.
+The normalized layout is **not adopted**. The current layout stays the only layout, and OCM keeps its own signing
+handlers ([ADR 0008](./0008_signing_verification.md)).
 
 ### Justification
 
 Dropping the signing handlers is the main benefit, but it does not materialize: existing signatures, verification in
 the CLI and controllers, and planned OCM-owned signing features keep the signing code and most of its dependencies.
 What remains, cosign signatures and attestations that survive transfers, does not outweigh a second storage
-representation with unbounded referrer growth, timestamp-based selection and broken compatibility with existing
-readers.
+representation with unbounded referrer growth, ambiguous access manifest selection and broken compatibility with
+existing readers.
 
 ### Consequences
 
