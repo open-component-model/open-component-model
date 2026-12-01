@@ -820,6 +820,14 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 	// part on a large registry.
 	var descriptors []*descruntime.Descriptor
 	success := map[string]int{}
+	// The fetch errors of each component, so that a component without any
+	// readable version is skipped with its real cause.
+	fetchErrs := map[string][]error{}
+	fetchFailed := func(name string, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		fetchErrs[name] = append(fetchErrs[name], err)
+	}
 	fetchPhase := startPhase(tracker, "Fetching component descriptors", len(targets))
 	eg2, eg2Ctx := errgroup.WithContext(ctx)
 	eg2.SetLimit(listConcurrency)
@@ -831,6 +839,7 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 			if err != nil {
 				slog.ErrorContext(ctx, "skipping component version that could not be read",
 					"component", tgt.name, "version", tgt.version, "error", err)
+				fetchFailed(tgt.name, fmt.Errorf("%s: %w", tgt.version, err))
 				fetchPhase.emit(id, progress.Failed, err)
 				return nil
 			}
@@ -838,7 +847,9 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 			if len(cid) == 0 || cid.String() == "" {
 				slog.ErrorContext(ctx, "skipping component version with an empty identity",
 					"component", tgt.name, "version", tgt.version)
-				fetchPhase.emit(id, progress.Failed, errors.New("empty component identity"))
+				err := errors.New("empty component identity")
+				fetchFailed(tgt.name, fmt.Errorf("%s: %w", tgt.version, err))
+				fetchPhase.emit(id, progress.Failed, err)
 				return nil
 			}
 			mu.Lock()
@@ -859,10 +870,10 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 	}
 
 	// A component whose versions listed but whose descriptors all failed is
-	// skipped, counted once.
+	// skipped, counted once, with the fetch errors as the cause.
 	for _, cv := range listed {
 		if success[cv.name] == 0 {
-			skip(cv.name, errors.New("no readable versions"))
+			skip(cv.name, fmt.Errorf("no readable versions: %w", errors.Join(fetchErrs[cv.name]...)))
 		}
 	}
 

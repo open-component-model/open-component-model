@@ -128,7 +128,28 @@ func TestGetIDsForComponentsFromRepository_AllFail(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "a:")
 	assert.Contains(t, err.Error(), "b:")
-	assert.ErrorIs(t, err, errUnsupportedSchema)
+	require.ErrorIs(t, err, errUnsupportedSchema)
+}
+
+// When every descriptor fetch fails, the returned error keeps the fetch error
+// as its cause instead of only "no readable versions".
+func TestGetIDsForComponentsFromRepository_AllDescriptorFetchesFail(t *testing.T) {
+	captureLogs(t)
+
+	resolver := &fakeResolver{
+		repos: map[string]repository.ComponentVersionRepository{
+			"a": &fakeCVRepo{versions: []string{"v1.0.0"}, getErr: errUnsupportedSchema},
+			"b": &fakeCVRepo{versions: []string{"v1.0.0"}, getErr: &unauthorizedError{}},
+		},
+	}
+
+	_, err := getIDsForComponentsFromRepository(t.Context(), nil, resolver,
+		[]string{"a", "b"}, Params{latestOnly: true}, versioning.Default())
+	require.ErrorIs(t, err, errUnsupportedSchema)
+	var unauthorized *unauthorizedError
+	require.ErrorAs(t, err, &unauthorized)
+	assert.Contains(t, err.Error(), "no readable versions")
+	assert.Contains(t, err.Error(), "v1.0.0")
 }
 
 // unauthorizedError stands in for a 401/403 pull error.
