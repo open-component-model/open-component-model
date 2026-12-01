@@ -4,10 +4,6 @@ go 1.27.0
 
 toolchain go1.27.4
 
-// Replace digest lib to master to gather access to BLAKE3.
-// xref: https://github.com/opencontainers/go-digest/pull/66
-replace github.com/opencontainers/go-digest => github.com/opencontainers/go-digest v1.0.1-0.20261015205711-63db54280247
-
 require (
 	cel.dev/cel-go v0.33.4
 	github.com/Masterminds/semver/v3 v3.5.0
