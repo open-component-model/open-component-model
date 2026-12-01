@@ -37,16 +37,16 @@ A list of names is fast. A list of versions needs one request per component. A l
 
 If you do not set `--detail`, the CLI uses the lowest level that your other flags need. `--latest` and `--constraint` select `versions`. `--recursive`, `-o tree` and `-o widetree` select `full`.
 
-List the component names (about 2 seconds for `ghcr.io/open-component-model`):
+List the component names (about 1 second for `ghcr.io/open-component-model`):
 
 ```console
 $ ocm get cv ghcr.io/open-component-model
  COMPONENT
-──────────────────────────────────────
+───────────────────────────────────────────────
  ocm.software/cli
+ ocm.software/demos/capacitor
+ ocm.software/demos/composite-component
  ocm.software/demos/podinfo
- ocm.software/kubernetes/controller
- ocm.software/ocm
  ...
 ```
 
@@ -54,11 +54,12 @@ Show the newest version of each component:
 
 ```console
 $ ocm get cv ghcr.io/open-component-model --latest
- COMPONENT                          │ VERSION
-────────────────────────────────────┼─────────────
- ocm.software/cli                   │ 0.26.0-rc.1
- ocm.software/demos/podinfo         │ 6.8.0
- ocm.software/kubernetes/controller │ 0.26.0-rc.1
+ COMPONENT                                     │ VERSION
+───────────────────────────────────────────────┼─────────────────────
+ ocm.software/cli                              │ 0.26.0-rc.1
+ ocm.software/demos/capacitor                  │ 0.4.8
+ ocm.software/demos/composite-component        │ 1.0.0
+ ocm.software/demos/podinfo                    │ 6.8.0
  ...
 ```
 
@@ -78,10 +79,11 @@ Show the descriptors as a tree. The repository is the root:
 
 ```console
 $ ocm get cv ghcr.io/open-component-model --latest -o tree
- NESTING  COMPONENT                                     VERSION      PROVIDER      IDENTITY
+ NESTING  COMPONENT                                      VERSION              PROVIDER      IDENTITY
           ghcr.io/open-component-model (OCIRepository)
-    ├─    ocm.software/cli                              0.26.0-rc.1  ocm.software  name=ocm.software/cli,version=0.26.0-rc.1
-    ├─    ocm.software/demos/podinfo                    6.8.0        ocm.software  name=ocm.software/demos/podinfo,version=6.8.0
+    ├─    ocm.software/cli                               0.26.0-rc.1          ocm.software  name=ocm.software/cli,version=0.26.0-rc.1
+    ├─    ocm.software/demos/capacitor                   0.4.8                ocm.software  name=ocm.software/demos/capacitor,version=0.4.8
+    ├─    ocm.software/demos/composite-component         1.0.0                ocm.software  name=ocm.software/demos/composite-component,version=1.0.0
     └─    ...
 ```
 
