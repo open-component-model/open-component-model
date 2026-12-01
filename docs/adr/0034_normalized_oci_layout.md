@@ -1,7 +1,7 @@
 # Normalized OCI Layout for Signing Component Versions with OCI Tooling
 
 * **Status**: rejected
-* **Deciders**: OCM Technical Steering Committee
+* **Deciders**: Maintainers
 * **Date**: 2026-12-01
 
 **Technical Story**: Sign a component version with OCI signing tools such as cosign or Notation, like a container
