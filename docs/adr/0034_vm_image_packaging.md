@@ -47,7 +47,7 @@ Separately, images that exceed a registry's per-push / per-layer size limit (e.g
 
 ## Considered Options
 
-* **Option 1 — Resource-typed convention with a media-type registry and label binding.** VM images are ordinary resources with dedicated `type` strings and namespaced media types; embedded via the `File` input or referenced via `Wget` / `OCIImage` access; configuration is a sibling resource bound to the image via the spec's predefined `ocm.software/artifact-references` linking label. *Chosen.*
+* **Option 1 — Resource-typed convention with a media-type registry and label binding.** VM images are ordinary resources with dedicated `type` strings and namespaced media types; embedded via the `File` input or referenced via `Wget` / `OCIImageLayer` access; configuration is a sibling resource bound to the image via the spec's predefined `ocm.software/artifact-references` linking label. *Chosen.*
 * **Option 2 — New first-class descriptor kind `virtualMachine`** with dedicated schema fields for disk and configuration. *Rejected* — introduces component-descriptor schema churn, breaks all existing OCM tooling that only understands resources, and contradicts the model's core principle that resources are the universal artifact abstraction.
 * **Option 3 — Single OVA-only tarball resource** bundling disk + OVF + configuration as one opaque blob of `type: blob`. *Rejected* — the bundle is opaque, so it defeats per-artifact digests, per-artifact signing granularity, and media-type dispatch, and forces a full download before any part can be inspected.
 
@@ -86,11 +86,18 @@ The media type identifies the disk format. For an embedded image it is carried i
 | `iso` (installer / live) | `application/vnd.ocm.software.vm.disk.iso.v1`   | `application/x-iso9660-image` (`freedesktop`)                                        |
 | `ova` (tar of OVF+disks) | `application/vnd.ocm.software.vm.ova.v1+tar`    | `DMTF` OVF envelope (an `ova` is a tar of the OVF plus disks); no IANA subtype      |
 
-`vhd` (fixed/dynamic VHD) and `vhdx` are distinct on-disk container formats that importers handle differently, so each gets its own media type and its own `software.ocm.vm/format` enum value (decision 5) rather than sharing one. The media-type suffix, the disk-format enum value, and the file extension therefore agree one-to-one.
+Every entry has a compressed variant formed by appending `+gzip` (e.g. `application/vnd.ocm.software.vm.disk.raw.v1+gzip`, `application/vnd.ocm.software.vm.ova.v1+tar+gzip`). A publisher that compresses the blob MUST declare the `+gzip` variant; see the compression rules below.
+
+`vhd` (fixed/dynamic VHD) and `vhdx` are distinct on-disk container formats that importers handle differently, so each gets its own media type and its own `vm.ocm.software/format` enum value (decision 5) rather than sharing one. The media-type suffix, the disk-format enum value, and the file extension therefore agree one-to-one.
 
 No **IANA-registered** (standards-tree) media type exists for any VM disk format — the IANA `application` registry has no entry for `raw`, `qcow2`, `vmdk`, `vhd`, `vhdx`, ISO disk images, or OVA. Several formats do have **recognized de-facto or vendor types** (right-hand column above, mostly from the `freedesktop` shared MIME database plus `DMTF`'s OVF for OVA), but they are neither standardized, uniformly implemented, nor namespaced for OCM dispatch. This ADR therefore defines the reverse-DNS `application/vnd.ocm.software.vm.*` namespace as the **canonical dispatch key**, which keeps VM media types self-describing and consistent with the existing OCM layout media type `application/vnd.ocm.software.oci.layout.v1+tar` (`bindings/go/oci/spec/layout/media_type.go`), so `BlobTransformer` and download tooling ([ADR-0007](0007_resource_download.md)) can dispatch on them. Where interoperability with non-OCM consumers matters, tooling MAY additionally record the recognized de-facto type from the table above as an extra label — the OCM namespaced type stays authoritative for dispatch.
 
-When the `File`/`Dir` input sets `compress: true`, the existing compression path (`bindings/go/blob/compression/blob.go`, `MediaTypeGzipSuffix`) appends a `+gzip` suffix to the media type. **Recommendation:** leave compression off for already-compressed formats such as `qcow2`. `raw` images are highly compressible and sparse, so compression pays off there — but the resulting resource carries a `+gzip` media type and the download path writes the compressed stream as-is, so a consumer MUST decompress before importing the disk. Only enable it where the importing platform (or the pipeline feeding it) does that.
+**Compression.** Only `raw` is worth compressing (it is sparse and highly compressible); leave `compress: false` for already-compressed formats such as `qcow2`. Compressed disks are declared with an explicit `+gzip` media type — `application/vnd.ocm.software.vm.disk.raw.v1+gzip` — and never with the bare `…raw.v1` type, because the media type is the only signal downstream tooling has:
+
+* The `File` input only derives `<detected>+gzip` when no `mediaType` is given. When the publisher sets `mediaType` explicitly, `compress: true` keeps that declared string verbatim (`bindings/go/input/file/blob.go:82-90`, `compressed.SetMediaType(file.MediaType)`), so declaring the bare `…raw.v1` on a compressed file produces a resource whose descriptor claims uncompressed `raw` while the bytes are gzip. Declaring `…raw.v1+gzip` is therefore mandatory, not cosmetic.
+* `ocm download resource` decides by media type, not by sniffing bytes: `compression.Decompress` (`bindings/go/blob/compression/blob.go:138-162`) unwraps only `application/gzip` and `…+gzip` types, and only on the default `--extraction-policy auto` path (`bindings/go/cli/cmd/download/resource/cmd.go:240-242`); `--extraction-policy disable` writes the stream as-is (`cmd.go:256-259`).
+
+Consumers therefore MUST decompress only if the bytes they hold are still compressed: with the default `auto` policy a correctly declared `+gzip` disk arrives already decompressed and the `vm.ocm.software/format` value (`raw`) describes it accurately; with `--extraction-policy disable` the file is still gzip and the importer must decompress first. The format label always names the *disk* format, never the transfer encoding — the `+gzip` suffix on the media type is the only place compression is expressed.
 
 ### 4. Packaging (build-time)
 
@@ -111,7 +118,7 @@ components:
         type: VirtualMachineImage
         version: 24.04.1
         labels:
-          - name: software.ocm.vm/format
+          - name: vm.ocm.software/format
             value: qcow2
             signing: true
         input:
@@ -129,7 +136,7 @@ resources:
     relation: local
     type: VirtualMachineImage
     labels:
-      - name: software.ocm.vm/format
+      - name: vm.ocm.software/format
         value: qcow2
         signing: true
     access:
@@ -152,7 +159,7 @@ resources:
     type: VirtualMachineImage
     version: 24.04.1
     labels:
-      - name: software.ocm.vm/format
+      - name: vm.ocm.software/format
         value: qcow2
         signing: true
     access:
@@ -163,9 +170,12 @@ resources:
 
 Tradeoff: not air-gap-portable; the URL must remain reachable at consume time. A `Wget` URL is **mutable** — the bytes it serves can change after packaging. The resource records a `digest` at construction (`ProcessResourceDigest` validates the response then), but that digest MUST also be re-verified on every lazy download: the consumption path passes the recorded digest to the downloader and rejects any mismatch before returning the blob, so a changed upstream response cannot reach the importer under the signed resource identity. Consumption-time digest verification is what makes an otherwise-mutable reference safe (decision 8).
 
-#### Packaging Flow C — external reference via `OCIImage` access
+#### Packaging Flow C — external reference to an OCI-published disk
 
-When the image is already an OCI-packaged artifact (e.g. published with ORAS), reference it natively for CAS layer deduplication and native OCI transport.
+When the disk is already published as an OCI artifact (e.g. with ORAS), reference it natively for CAS layer deduplication and native OCI transport. Two access types apply, and they deliver **different bytes**:
+
+* `OCIImageLayer/v1` (`bindings/go/oci/spec/access/v1/oci_image_layer.go`) addresses **one layer by digest**. `Repository.download` fetches it as raw content (`bindings/go/oci/repository.go:1033-1096`, `downloadLayer`), so the consumer receives the disk itself. **Use this for a `VirtualMachineImage` resource.**
+* `OCIImage` addresses the **whole artifact**. Every access type other than `OCIImageLayer` goes through `downloadStream(…).Materialize(ctx)` (`repository.go:1055-1080`), which yields an OCI image layout tar of media type `application/vnd.ocm.software.oci.layout.v1+tar+gzip` (`bindings/go/oci/stream/oci.go:46-48`, `bindings/go/oci/spec/layout/media_type.go`) — on the default `--extraction-policy auto` the download unpacks that into an `oci-layout` / `index.json` / `blobs/` tree, not into a `qcow2`. Reference the whole artifact only when the consumer wants the layout (e.g. to re-push it), and then type the resource accordingly instead of as a `VirtualMachineImage`.
 
 ```yaml
 resources:
@@ -173,15 +183,20 @@ resources:
     type: VirtualMachineImage
     version: 24.04.1
     labels:
-      - name: software.ocm.vm/format
+      - name: vm.ocm.software/format
         value: qcow2
         signing: true
     access:
-      type: OCIImage
-      imageReference: ghcr.io/acme/vm-images/ubuntu:24.04
+      type: OCIImageLayer/v1
+      ref: ghcr.io/acme/vm-images/ubuntu
+      digest: sha256:842dc2c806b9f40402584518da8731913c1e92e48d92a9f9e95a96e32443be56
+      mediaType: application/vnd.ocm.software.vm.disk.qcow2.v1
+      size: 2147483648
 ```
 
-A tag reference (`:24.04`) is pinned automatically: OCI digest processing at construction resolves the tag and rewrites the access to the resolved descriptor digest, so the recorded resource is immutable even though the input was tag-qualified. Publishers therefore need not pre-resolve a digest by hand — a tag in the constructor is sufficient, and the resulting descriptor carries the pinned digest.
+The layer access is digest-addressed by construction — `Validate` rejects a tagged `ref` and a `digest` that disagrees with one embedded in the reference (`oci_image_layer.go:47-69`) — so it is immutable, but the layer is only guaranteed to be resolvable while a manifest in that repository still references it. For `OCIImage` references (field `imageReference`) a tag is pinned automatically: OCI digest processing at construction resolves the tag and rewrites the access to the resolved descriptor digest, so publishers need not pre-resolve a digest by hand.
+
+Flow C is also the one flow that is **not** covered by the chunking of decision 9: ADR-0031 chunks opaque local blobs only and leaves native OCI artifacts untouched, so an oversized disk must take Flow A to be chunked.
 
 ### 5. Shipping configuration alongside the image
 
@@ -210,11 +225,15 @@ resources:
       mediaType: application/vnd.ocm.software.vm.config.v1+tar
 ```
 
-**Association (image ↔ config binding).** The config resource is a *derived artifact* of the image resource, so it uses the spec's predefined [artifact-linking label](https://github.com/open-component-model/ocm-spec/blob/main/doc/01-model/06-conventions.md#artifact-linking-label) — `ocm.software/artifact-references` (label `version: v1alpha1`) — rather than a VM-specific link key. This ADR does **not** invent a resource→resource link; it reuses the one the spec already defines, along with its documented lookup algorithm and identity-selector matching. The label is placed on the derived (config) resource and its `value` is a list of `{ identity: { name, version, … } }` entries pointing back to the subject image resource; the image resource itself is unchanged.
+**Association (image ↔ config binding).** The config resource is a *derived artifact* of the image resource, so it uses the spec's predefined [artifact-references label](https://github.com/open-component-model/ocm-spec/blob/main/doc/04-extensions/05-label-types/artifact-references.md) — `ocm.software/artifact-references` (label `version: v1alpha1`) — rather than a VM-specific link key. This ADR does **not** invent a resource→resource link; it reuses the one the spec already defines, along with its documented lookup algorithm and identity-selector matching. The label is placed on the derived (config) resource and its `value` is a list of `{ identity: { name, version, … } }` entries pointing back to the subject image resource; the image resource itself is unchanged.
+
+**Blocker: the label `version` pattern rejects `v1alpha1`.** The spec mandates `version: v1alpha1` for this label, and `artifactref.FromLabels` (`bindings/go/descriptor/runtime/labels/artifactref/v1alpha1/artifactref.go`) accordingly skips any label whose version is neither empty nor `v1alpha1`. Both JSON schemas, however, constrain a label version to `^v[0-9]+$` — `bindings/go/constructor/spec/v1/resources/schema-2020-12.json:50-53` and `bindings/go/descriptor/v2/resources/schema-2020-12.json:50-58` — so a constructor file written as the spec requires fails `constructor/spec/v1.Validate*`. Relaxing that pattern to admit pre-release label versions is therefore a **prerequisite** of this convention and the one code change it needs (see *Discovery and Distribution*). Omitting the `version` field is not an acceptable workaround: the spec's lookup algorithm matches on `v1alpha1`, and an unversioned label implicitly means `v1`.
 
 The image resource additionally carries one **signing-relevant** VM-specific label declaring its disk format (`Label` struct in `bindings/go/constructor/spec/v1/constructor.go` — fields `name`, `value`, `signing`, `version`):
 
-* `software.ocm.vm/format` on the image resource — value is the disk-format enum: `raw | qcow2 | vmdk | vhd | vhdx | iso | ova`. This is a self-describing format declaration, not a cross-artifact link, so it stays VM-specific.
+* `vm.ocm.software/format` on the image resource — value is the disk-format enum: `raw | qcow2 | vmdk | vhd | vhdx | iso | ova`. This is a self-describing format declaration, not a cross-artifact link, so it stays VM-specific.
+
+The label name is a subdomain of the reserved `ocm.software` prefix, as the spec's label-type naming scheme requires: label names are hierarchical DNS names, with `ocm.software` reserved for labels with a predefined meaning in the model and every other prefix owned by the defining organization. A VM label defined by this ADR is model-predefined, so it lives under `ocm.software` — `vm.ocm.software/format`, not an invented `software.ocm.vm/…` string.
 
 Set `signing: true` on both the format label and the `ocm.software/artifact-references` binding label, so the declared format and the image↔config pairing are covered by the component signature and cannot be tampered with independently of the signed component version.
 
@@ -224,19 +243,19 @@ VM images are routinely 2–40 GiB. Transport MUST use the streaming path from [
 
 Anti-pattern: do **not** rely on `Materialize()` for VM images. `Materialize()` is the sole path that builds a tar of the whole artifact and is the exact behavior that caused OOM on large images (ADR-0022); it exists only as a legacy fallback for consumers that still require a `blob.ReadOnlyBlob`.
 
-For `Wget` and `OCIImage` external access, transport moves only the reference; the bytes are fetched lazily at download time (subject to the consumption-time digest verification in decisions 4 and 8).
+For `Wget` and `OCIImageLayer` / `OCIImage` external access, transport moves only the reference; the bytes are fetched lazily at download time (subject to the consumption-time digest verification in decisions 4 and 8). Note that the `Materialize()` anti-pattern is exactly what a whole-artifact `OCIImage` reference hits on download, while `OCIImageLayer/v1` fetches the layer as raw content — another reason decision 4's Flow C types a disk resource as a layer reference.
 
 ### 7. Integrity and signing
 
-Every VM image resource records a `digest` (computed automatically at construction — `genericBlobDigest/v1` for raw blobs, as in [ADR-0013](0013_oci_format_compatibility.md)). The component version is signed with the existing signing machinery ([ADR-0008](0008_signing_verification.md), [ADR-0023](0023_gpg_signing.md)). Because the `software.ocm.vm/format` and `ocm.software/artifact-references` labels are `signing: true`, the image, its configuration, and their association are all covered by a single component signature. No new signing work is required.
+Every VM image resource records a `digest` (computed automatically at construction — `genericBlobDigest/v1` for raw blobs, as in [ADR-0013](0013_oci_format_compatibility.md)). The component version is signed with the existing signing machinery ([ADR-0008](0008_signing_verification.md), [ADR-0023](0023_gpg_signing.md)). Because the `vm.ocm.software/format` and `ocm.software/artifact-references` labels are `signing: true`, the image, its configuration, and their association are all covered by a single component signature. No new signing work is required.
 
 ### 8. Consumption (deploy-time)
 
 Retrieval reuses existing tooling; no new download handler is required for the baseline:
 
-* `ocm download resource <component-version> <resource>` streams the disk blob to disk. The default no-transform path ([ADR-0007](0007_resource_download.md)) writes the raw stream, using the media type to choose a file suffix.
-* For OVA (`+tar`) or dir-packed configuration, the extract transformer / tar-extraction path (ADR-0007) unpacks into a directory.
-* The deploying platform (a hypervisor driver, Kubernetes CDI/KubeVirt, or a cloud image importer) reads the `software.ocm.vm/format` label to select the import routine and resolves the paired `VirtualMachineConfig` resource by running the artifact-reference lookup algorithm — finding the config resource whose `ocm.software/artifact-references` label points at the image's identity.
+* `ocm download resource <component-version> <resource>` streams the disk blob to disk. Its default `--extraction-policy auto` ([ADR-0007](0007_resource_download.md)) decompresses a `+gzip` media type and extracts a `+tar` one; for a plain disk media type it writes the raw stream unchanged. `--extraction-policy disable` writes the stream verbatim in every case.
+* For OVA (`+tar`) or dir-packed configuration, the default `auto` policy unpacks the archive into a directory.
+* The deploying platform (a hypervisor driver, Kubernetes CDI/KubeVirt, or a cloud image importer) reads the `vm.ocm.software/format` label to select the import routine and resolves the paired `VirtualMachineConfig` resource by running the artifact-reference lookup algorithm — finding the config resource whose `ocm.software/artifact-references` label points at the image's identity.
 
 OCM's responsibility ends at delivering verified bytes plus typed metadata. Actually booting or importing the VM is out of OCM scope and belongs to the consuming platform — OCM makes no assumptions about how the content is finally deployed.
 
@@ -247,13 +266,13 @@ graph TD
     classDef client fill:#D3F9D8,stroke:#2B8A3E,color:#000
 
     CV["Component Version<br>acme.org/vm/ubuntu-noble:24.04.1"]:::ocm
-    IMG["Resource: disk<br>type=VirtualMachineImage<br>label software.ocm.vm/format=qcow2"]:::ocm
+    IMG["Resource: disk<br>type=VirtualMachineImage<br>label vm.ocm.software/format=qcow2"]:::ocm
     CFG["Resource: config<br>type=VirtualMachineConfig<br>label ocm.software/artifact-references→disk"]:::ocm
 
     CV --> IMG
     CV --> CFG
 
-    IMG -->|"File input (embedded) OR<br>Wget/OCIImage (referenced)"| DESC["Signed Descriptor"]:::ocm
+    IMG -->|"File input (embedded) OR<br>Wget/OCIImageLayer (referenced)"| DESC["Signed Descriptor"]:::ocm
     CFG -->|"UTF8/Dir/File input"| DESC
 
     DESC --> STORE["OCI Registry / CTF<br>(CAS layers)"]:::oci
@@ -266,7 +285,9 @@ graph TD
 
 **Problem.** OCI registries impose per-push / per-layer size limits (e.g. Google Artifact Registry's ~10 GiB layer cap). A VM disk larger than that cannot be pushed as a single blob layer. OCM v1 transparently split large blobs into chunk layers on upload and reassembled them on download; OCM v2 lacks this. This blocks the 40 GiB+ artifact use case that motivates EPIC [#1290](https://github.com/open-component-model/ocm-project/issues/1290) and the predecessor discussion in [#12](https://github.com/open-component-model/ocm-project/issues/12).
 
-**Decision.** VM images do **not** get a VM-specific splitting mechanism. Oversized local blobs are chunked by the general mechanism decided in [ADR-0031](0031_oci_local_blob_chunking.md): `localBlob.localReference` points at an OCI image manifest with `artifactType: application/vnd.ocm.software.chunked-blob.v1`, whose ordered `layers` are the byte chunks and whose config blob (`application/vnd.ocm.software.chunked-blob.config.v1+json`) records the media type, digest, and size of the complete logical content. Layer order is content order; there is no chunk-index annotation. ADR-0031 owns the wire contract, the chunk-size configuration (a repository/provider option, not a constructor input field), and the reassembly path; this ADR adds no requirements beyond it.
+**Decision.** VM images do **not** get a VM-specific splitting mechanism. Oversized **embedded local blobs** (Flow A) are chunked by the general mechanism decided in [ADR-0031](0031_oci_local_blob_chunking.md): `localBlob.localReference` points at an OCI image manifest with `artifactType: application/vnd.ocm.software.chunked-blob.v1`, whose ordered `layers` are the byte chunks and whose config blob (`application/vnd.ocm.software.chunked-blob.config.v1+json`) records the media type, digest, and size of the complete logical content. Layer order is content order; there is no chunk-index annotation. ADR-0031 owns the wire contract, the chunk-size configuration (a repository/provider option, not a constructor input field), and the reassembly path; this ADR adds no requirements beyond it.
+
+**Scope limit that VM publishers must know.** ADR-0031 chunks opaque local blobs only: "Native OCI artifacts and OCI image layouts keep their original manifests and layers. An oversized layer in a native artifact produces a clear target error" (ADR-0031, *Scope*). A disk referenced via Flow C is such a native artifact, so it is never chunked — if the target registry rejects its layer size, the transfer fails rather than splitting. **Consequence:** a disk that exceeds the target registry's layer limit MUST be packaged with Flow A (embedded `File` input), which is also the recommended default.
 
 What that buys the VM use case, restated as the properties a VM publisher can rely on (all guaranteed by ADR-0031, none of them VM-specific):
 
@@ -277,7 +298,7 @@ What that buys the VM use case, restated as the properties a VM publisher can re
 
 Content-defined (rolling-hash) chunk boundaries, which would let a minimal edit to a large image re-upload only the affected chunks ([@jneisener](https://github.com/open-component-model/open-component-model/pull/3595#issuecomment-5619906576)), are an optimization on top of ADR-0031's fixed-boundary contract and are tracked in EPIC [#1290](https://github.com/open-component-model/ocm-project/issues/1290), not decided here.
 
-**Limits are registry-specific, so chunking is not universally needed.** A 15 GiB single-layer push to `ghcr.io` succeeds today ([measured on this PR](https://github.com/open-component-model/open-component-model/pull/3595#issuecomment-5619548058)), while Google Artifact Registry rejects at ~10 GiB and Quay enforces `MAXIMUM_LAYER_SIZE`. Whether a VM image needs chunking at all is therefore a property of the target registry, not of the image — which is exactly why the trigger is a per-registry setting owned by ADR-0031 (OCM v1 expressed the same thing as `blobLimits` per host in `blobLimits.ocireg.ocm.config.ocm.software`) and not something a VM publisher declares in the constructor.
+**Limits are registry-specific, so chunking is not universally needed.** A 15 GiB single-layer push to `ghcr.io` succeeds today ([measured on this PR](https://github.com/open-component-model/open-component-model/pull/3595#issuecomment-5619548058)), while Google Artifact Registry rejects at ~10 GiB and Quay enforces `MAXIMUM_LAYER_SIZE`. Whether a VM image needs chunking at all is therefore a property of the target registry, not of the image — so it is not something a VM publisher declares in the constructor. ADR-0031's initial version expresses the trigger as a **single global `maxChunkSize`** (`type: oci.config.ocm.software/v1alpha1`) with no host overrides and no auto-detection; a built-in per-registry limit table — OCM v1's `blobLimits` per host in `blobLimits.ocireg.ocm.config.ocm.software` — is explicitly deferred there for research. Until that lands, an operator pushing to a mix of registries must set `maxChunkSize` to the smallest limit among them.
 
 ---
 
@@ -297,6 +318,7 @@ Cons:
 
 * The image↔config binding is a label convention (`ocm.software/artifact-references`), not a schema-enforced relation. This is the spec's own predefined linking label with a documented lookup algorithm, not a construct invented here, and it is `signing: true` so tampering is detectable; but it is still a soft link a consumer must resolve rather than a hard descriptor edge.
 * Consumers must learn the media-type registry to dispatch correctly.
+* The binding label needs a schema fix first: the constructor and descriptor v2 label schemas pin `version` to `^v[0-9]+$` and reject the spec's `v1alpha1` (decision 5).
 
 ### Option 2 — New first-class descriptor kind `virtualMachine`
 
@@ -326,7 +348,7 @@ Cons:
 
 ## Discovery and Distribution
 
-The baseline convention (decisions 1–8) needs **no code changes**: the media types and resource `type` strings are documentation-level conventions, and the two label keys are conventions consumers honor. The convention is distributed by publishing the media-type registry table and label contract in the website reference documentation.
+The baseline convention (decisions 1–8) is almost entirely documentation-level: the media types and resource `type` strings are conventions, and so are the two label keys. It needs exactly **one code change** — relaxing the label `version` pattern `^v[0-9]+$` in `bindings/go/constructor/spec/v1/resources/schema-2020-12.json` and `bindings/go/descriptor/v2/resources/schema-2020-12.json` so the spec-mandated `ocm.software/artifact-references` version `v1alpha1` validates (decision 5). That fix is not VM-specific; it unblocks the spec's artifact-linking label for every consumer. The convention itself is distributed by publishing the media-type registry table and label contract in the website reference documentation.
 
 Optional follow-ups (not required by this ADR):
 
@@ -339,4 +361,4 @@ Optional follow-ups (not required by this ADR):
 
 ## Conclusion
 
-OCM ships VM images and their configuration as ordinary signed resources: dedicated `VirtualMachineImage` / `VirtualMachineConfig` types, a namespaced `application/vnd.ocm.software.vm.*` media-type registry, embedded (`File`) or referenced (`Wget` / `OCIImage`) access, streaming transport for large blobs, a `software.ocm.vm/format` label declaring the disk format, and the spec's `ocm.software/artifact-references` linking label binding configuration to its image. This delivers verified, self-describing, air-gap-capable VM artifacts with no change to the component-descriptor schema. Images that exceed registry size limits need no VM-specific handling: they are chunked by the general mechanism from [ADR-0031](0031_oci_local_blob_chunking.md), transparently to the descriptor, the resource digest, and the download path.
+OCM ships VM images and their configuration as ordinary signed resources: dedicated `VirtualMachineImage` / `VirtualMachineConfig` types, a namespaced `application/vnd.ocm.software.vm.*` media-type registry, embedded (`File`) or referenced (`Wget` / `OCIImageLayer`) access, streaming transport for large blobs, a `vm.ocm.software/format` label declaring the disk format, and the spec's `ocm.software/artifact-references` linking label binding configuration to its image. This delivers verified, self-describing, air-gap-capable VM artifacts with no change to the component-descriptor schema — the one prerequisite is relaxing the label `version` schema pattern so the spec's `v1alpha1` linking label validates. Embedded images that exceed registry size limits need no VM-specific handling: they are chunked by the general mechanism from [ADR-0031](0031_oci_local_blob_chunking.md), transparently to the descriptor, the resource digest, and the download path; externally referenced native OCI artifacts are outside that mechanism's scope and must be embedded instead if they exceed a target's layer limit.
