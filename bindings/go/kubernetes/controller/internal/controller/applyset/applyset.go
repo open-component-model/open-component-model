@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -273,7 +274,7 @@ func (a *ApplySet) Apply(ctx context.Context, resources []Resource, mode ApplyMo
 	}
 
 	// Conflict detection reads only the objects being applied, never every member of their kinds.
-	conflicts, err := a.detectConflicts(ctx, toApply)
+	conflicts, cachedUIDs, err := a.detectConflicts(ctx, toApply)
 	if err != nil {
 		return nil, fmt.Errorf("conflict detection failed: %w", err)
 	}
@@ -308,32 +309,12 @@ func (a *ApplySet) Apply(ctx context.Context, resources []Resource, mode ApplyMo
 				namespace: lookupNamespace,
 				name:      entry.resource.Object.GetName(),
 			}
+			var item ApplyResultItem
 			if ownerID, found := conflicts[key]; found {
-				item := ApplyResultItem{
-					ID: entry.resource.ID,
-					Error: &ApplySetConflictError{
-						ResourceName:      entry.resource.Object.GetName(),
-						ResourceNamespace: lookupNamespace,
-						ResourceGVK:       entry.resource.Object.GroupVersionKind().String(),
-						CurrentApplySetID: ownerID,
-						DesiredApplySetID: a.applySetID,
-					},
-				}
-				a.log.V(2).Info("applyset conflict detected",
-					"id", entry.resource.ID,
-					"name", entry.resource.Object.GetName(),
-					"namespace", lookupNamespace,
-					"gvk", entry.resource.Object.GroupVersionKind().String(),
-					"existingApplySetID", ownerID,
-					"desiredApplySetID", a.applySetID,
-				)
-				mu.Lock()
-				result.Applied = append(result.Applied, item)
-				mu.Unlock()
-				return nil
+				item = a.conflictItem(entry, key, ownerID)
+			} else {
+				item = a.applyCached(egCtx, entry, key, cachedUIDs[key], applyOptions)
 			}
-
-			item := a.applyResource(egCtx, entry.resource, entry.mapping, applyOptions)
 			mu.Lock()
 			result.Applied = append(result.Applied, item)
 			mu.Unlock()
@@ -455,8 +436,9 @@ type conflictKey struct {
 // detectConflicts finds the applied resources that already belong to a different ApplySet, checking each
 // (GVK, namespace) in parallel.
 //
-// Returns a map from conflictKey to the owning ApplySet ID for any conflicts found.
-func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (map[conflictKey]string, error) {
+// It returns the owning ApplySet ID of every conflict, and the UID the member cache saw for each applied resource it
+// vouched for as this ApplySet's own.
+func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (map[conflictKey]string, map[conflictKey]types.UID, error) {
 	type listTask struct {
 		gvk       schema.GroupVersionKind
 		namespace string
@@ -472,12 +454,13 @@ func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (m
 	}
 
 	conflicts := make(map[conflictKey]string)
+	cachedUIDs := make(map[conflictKey]types.UID)
 	var mu sync.Mutex
 
 	eg, egCtx := errgroup.WithContext(ctx)
 	for task, applied := range tasks {
 		eg.Go(func() error {
-			owners, err := a.ownersOf(egCtx, task.gvk, task.namespace, applied)
+			owners, uids, err := a.ownersOf(egCtx, task.gvk, task.namespace, applied)
 			if err != nil {
 				if task.namespace != "" {
 					return fmt.Errorf("conflict detection list %v in %s: %w", task.gvk, task.namespace, err)
@@ -492,45 +475,64 @@ func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (m
 					conflicts[key] = ownerID
 				}
 			}
+			maps.Copy(cachedUIDs, uids)
 			return nil
 		})
 	}
 
 	if err := eg.Wait(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return conflicts, nil
+	return conflicts, cachedUIDs, nil
 }
 
-// ownersOf returns the owning ApplySet of each applied key of a kind in a namespace. It reads every key live by name
-// with Reader unless the member cache shows it as this ApplySet's own: the cache lags and reads as the controller,
-// while Apply forces ownership. A read by name is a single key on the API server and needs only the list permission.
-func (a *ApplySet) ownersOf(ctx context.Context, gvk schema.GroupVersionKind, namespace string, applied []conflictKey) (map[conflictKey]string, error) {
-	cached := a.cachedOwners(ctx, gvk, namespace)
+// ownersOf returns the owning ApplySet of each applied key of a kind in a namespace, and the UID the member cache saw
+// for each key it shows as this ApplySet's own. Every other key is read live by name with Reader: the cache lags and
+// reads as the controller, while Apply forces ownership.
+func (a *ApplySet) ownersOf(ctx context.Context, gvk schema.GroupVersionKind, namespace string, applied []conflictKey) (map[conflictKey]string, map[conflictKey]types.UID, error) {
+	cached := a.cachedMembers(ctx, gvk, namespace)
 	owners := make(map[conflictKey]string, len(applied))
+	uids := make(map[conflictKey]types.UID)
 	for _, key := range applied {
-		if cached[key] == a.applySetID {
+		if member, ok := cached[key]; ok && member.ownerID == a.applySetID {
 			owners[key] = a.applySetID
+			uids[key] = member.uid
 			continue
 		}
 
-		live := newMemberList(gvk)
-		opts := []client.ListOption{client.MatchingFields{"metadata.name": key.name}}
-		if namespace != "" {
-			opts = append(opts, client.InNamespace(namespace))
+		ownerID, err := a.liveOwner(ctx, key)
+		if err != nil {
+			return nil, nil, err
 		}
-		if err := a.reader.List(ctx, live, opts...); err != nil {
-			return nil, fmt.Errorf("read %s: %w", key.name, err)
-		}
-		maps.Copy(owners, ownersIn(gvk, live))
+		owners[key] = ownerID
 	}
 
-	return owners, nil
+	return owners, uids, nil
 }
 
-// cachedOwners returns the members the member cache holds of a kind in a namespace, or nil while it cannot answer.
-func (a *ApplySet) cachedOwners(ctx context.Context, gvk schema.GroupVersionKind, namespace string) map[conflictKey]string {
+// liveOwner reads the ApplySet the object at key belongs to with Reader, or "" if there is none. A read by name is a
+// single key on the API server and needs only the list permission.
+func (a *ApplySet) liveOwner(ctx context.Context, key conflictKey) (string, error) {
+	live := newMemberList(key.gvk)
+	opts := []client.ListOption{client.MatchingFields{"metadata.name": key.name}}
+	if key.namespace != "" {
+		opts = append(opts, client.InNamespace(key.namespace))
+	}
+	if err := a.reader.List(ctx, live, opts...); err != nil {
+		return "", fmt.Errorf("read %s: %w", key.name, err)
+	}
+	for i := range live.Items {
+		if member := membershipOf(&live.Items[i]); member.name == key.name {
+			return member.ownerID, nil
+		}
+	}
+
+	return "", nil
+}
+
+// cachedMembers returns the members the member cache holds of a kind in a namespace, or nil while it cannot answer.
+func (a *ApplySet) cachedMembers(ctx context.Context, gvk schema.GroupVersionKind, namespace string) map[conflictKey]membership {
 	if a.members == nil {
 		return nil
 	}
@@ -549,7 +551,13 @@ func (a *ApplySet) cachedOwners(ctx context.Context, gvk schema.GroupVersionKind
 		return nil
 	}
 
-	return ownersIn(gvk, cached)
+	members := make(map[conflictKey]membership, len(cached.Items))
+	for i := range cached.Items {
+		member := membershipOf(&cached.Items[i])
+		members[conflictKey{gvk: gvk, namespace: member.namespace, name: member.name}] = member
+	}
+
+	return members
 }
 
 func newMemberList(gvk schema.GroupVersionKind) *metav1.PartialObjectMetadataList {
@@ -559,25 +567,87 @@ func newMemberList(gvk schema.GroupVersionKind) *metav1.PartialObjectMetadataLis
 	return list
 }
 
-func ownersIn(gvk schema.GroupVersionKind, list *metav1.PartialObjectMetadataList) map[conflictKey]string {
-	owners := make(map[conflictKey]string, len(list.Items))
-	for i := range list.Items {
-		member := membershipOf(&list.Items[i])
-		owners[conflictKey{gvk: gvk, namespace: member.namespace, name: member.name}] = member.ownerID
-	}
-
-	return owners
-}
-
 // membership is what conflict detection reads from an ApplySet member, and all the member cache keeps of it.
 type membership struct {
 	namespace string
 	name      string
+	uid       types.UID
 	ownerID   string
 }
 
 func membershipOf(obj metav1.Object) membership {
-	return membership{namespace: obj.GetNamespace(), name: obj.GetName(), ownerID: obj.GetLabels()[ApplysetPartOfLabel]}
+	return membership{
+		namespace: obj.GetNamespace(),
+		name:      obj.GetName(),
+		uid:       obj.GetUID(),
+		ownerID:   obj.GetLabels()[ApplysetPartOfLabel],
+	}
+}
+
+// conflictItem reports that the applied resource at key belongs to the ApplySet ownerID.
+func (a *ApplySet) conflictItem(entry applyEntry, key conflictKey, ownerID string) ApplyResultItem {
+	a.log.V(2).Info("applyset conflict detected",
+		"id", entry.resource.ID,
+		"name", key.name,
+		"namespace", key.namespace,
+		"gvk", key.gvk.String(),
+		"existingApplySetID", ownerID,
+		"desiredApplySetID", a.applySetID,
+	)
+
+	return ApplyResultItem{
+		ID: entry.resource.ID,
+		Error: &ApplySetConflictError{
+			ResourceName:      key.name,
+			ResourceNamespace: key.namespace,
+			ResourceGVK:       key.gvk.String(),
+			CurrentApplySetID: ownerID,
+			DesiredApplySetID: a.applySetID,
+		},
+	}
+}
+
+// applyCached applies a resource. If the member cache vouched for it as this ApplySet's own, the apply carries the UID
+// the cache saw, so that it fails instead of taking over an object deleted or recreated since. The object is then
+// read live and handled like one the cache did not know, so a cache that never catches up cannot block it.
+func (a *ApplySet) applyCached(ctx context.Context, entry applyEntry, key conflictKey, cachedUID types.UID, options metav1.ApplyOptions) ApplyResultItem {
+	if cachedUID == "" {
+		return a.applyResource(ctx, entry.resource, entry.mapping, options)
+	}
+
+	entry.resource.Object.SetUID(cachedUID)
+	item := a.applyResource(ctx, entry.resource, entry.mapping, options)
+	if !uidRejected(item.Error) {
+		return item
+	}
+
+	entry.resource.Object.SetUID("")
+	ownerID, err := a.liveOwner(ctx, key)
+	if err != nil {
+		item.Error = fmt.Errorf("conflict detection: %w", err)
+		return item
+	}
+	if ownerID != "" && ownerID != a.applySetID {
+		return a.conflictItem(entry, key, ownerID)
+	}
+
+	return a.applyResource(ctx, entry.resource, entry.mapping, options)
+}
+
+// uidRejected reports whether the API server rejected an apply for the UID it carried: a conflict when no object
+// exists, or an immutable metadata.uid when another object has the name.
+func uidRejected(err error) bool {
+	if apierrors.IsConflict(err) {
+		return true
+	}
+	var status apierrors.APIStatus
+	if !apierrors.IsInvalid(err) || !errors.As(err, &status) || status.Status().Details == nil {
+		return false
+	}
+
+	return slices.ContainsFunc(status.Status().Details.Causes, func(cause metav1.StatusCause) bool {
+		return cause.Field == "metadata.uid"
+	})
 }
 
 func (a *ApplySet) resolvedNamespace(mapping *meta.RESTMapping, obj *unstructured.Unstructured) (string, bool) {

@@ -248,6 +248,7 @@ func keepMembership(obj any) (any, error) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            member.name,
 			Namespace:       member.namespace,
+			UID:             member.uid,
 			ResourceVersion: m.GetResourceVersion(),
 			Labels:          map[string]string{ApplysetPartOfLabel: member.ownerID},
 		},

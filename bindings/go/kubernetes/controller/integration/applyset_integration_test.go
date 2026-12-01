@@ -116,6 +116,49 @@ func Test_Integration_ApplySetConflictDetection(t *testing.T) {
 		r.ErrorIs(result.Applied[0].Error, applyset.ErrApplySetConflict)
 		env.waitForSync(t, members, ns)
 	})
+
+	t.Run("never takes over an object recreated after the cache last saw it as its own", func(t *testing.T) {
+		r := require.New(t)
+		ns, deployer := env.namespace(t, "as-recreated")
+		r.NoError(env.apply(t, deployer, nil, ns, "cm").Applied[0].Error)
+		lagging := ownedBy(t, env, deployer, ns, "cm")
+
+		r.NoError(env.admin.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cm", Namespace: ns}}))
+		other := applyset.ID(newParent(ns, "other"))
+		env.createMember(t, ns, "cm", other)
+
+		result := env.apply(t, deployer, lagging, ns, "cm")
+		r.ErrorIs(result.Applied[0].Error, applyset.ErrApplySetConflict)
+		r.Equal(other, env.owner(t, ns, "cm"))
+	})
+
+	t.Run("recreates its own object deleted after the cache last saw it", func(t *testing.T) {
+		r := require.New(t)
+		ns, deployer := env.namespace(t, "as-deleted")
+		r.NoError(env.apply(t, deployer, nil, ns, "cm").Applied[0].Error)
+		lagging := ownedBy(t, env, deployer, ns, "cm")
+
+		r.NoError(env.admin.Delete(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cm", Namespace: ns}}))
+
+		// A cache that never catches up must not keep the deployer from recreating its object.
+		for range 2 {
+			result := env.apply(t, deployer, lagging, ns, "cm")
+			r.NoError(result.Applied[0].Error)
+			r.Equal(applyset.ID(deployer), env.owner(t, ns, "cm"))
+		}
+	})
+}
+
+// ownedBy returns a cache view that holds the live object as a member of deployer's ApplySet, as the cache did
+// before the object changed.
+func ownedBy(t *testing.T, env *apiServer, deployer *v1alpha1.NamespacedDeployer, ns, name string) frozenMembers {
+	t.Helper()
+	live := &metav1.PartialObjectMetadata{}
+	live.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+	require.NoError(t, env.admin.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, live))
+	require.Equal(t, applyset.ID(deployer), live.GetLabels()[applyset.ApplysetPartOfLabel])
+
+	return frozenMembers{*live}
 }
 
 type apiServer struct {

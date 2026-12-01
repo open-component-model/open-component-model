@@ -16,6 +16,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -23,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -1554,6 +1556,7 @@ func TestApply_ConflictDetection_MemberCache(t *testing.T) {
 		},
 		"reads nothing for an object the cache shows as its own": {
 			members: fakeMembers{synced: true, objects: []client.Object{member(ID(parent))}},
+			live:    []client.Object{member(ID(parent))},
 			liveErr: errors.New("must not read"),
 		},
 		"confirms a conflict the cache reports": {
@@ -1636,6 +1639,115 @@ func TestApply_ConflictDetection_MemberCache(t *testing.T) {
 				r.NoError(result.Applied[0].Error)
 			}
 			r.Zero(lists, "conflict detection must never list every member of the kind")
+			r.Equal(tt.wantByNames, byNames, "live reads by name")
+		})
+	}
+}
+
+// TestApply_CachedUID covers the apply of an object the member cache vouched for: it carries the UID the cache saw,
+// and when the API server rejects that UID the object is read live and handled like one the cache did not know. The
+// fake client ignores UIDs, so the interceptor answers as the API server does.
+func TestApply_CachedUID(t *testing.T) {
+	parentGVK := schema.GroupVersionKind{Group: "delivery.ocm.software", Version: "v1alpha1", Kind: "TestKind"}
+	parent := newTestParent(parentGVK)
+	other := &testParent{
+		ObjectMeta: metav1.ObjectMeta{Name: "other-instance", Namespace: "default", UID: types.UID("other-parent-uid")},
+		gvk:        parentGVK,
+	}
+	const cachedUID = types.UID("cached-uid")
+	cached := newConfigMap("cm1", "default")
+	cached.SetLabels(map[string]string{ApplysetPartOfLabel: ID(parent)})
+	cached.SetUID(cachedUID)
+	recreated := newConfigMap("cm1", "default")
+	recreated.SetLabels(map[string]string{ApplysetPartOfLabel: ID(other)})
+	cmResource := schema.GroupResource{Resource: "configmaps"}
+
+	tests := map[string]struct {
+		rejectUID   error
+		live        []client.Object
+		wantOwner   string
+		wantErr     string
+		wantApplies []types.UID
+		wantByNames int
+	}{
+		"applies with the UID the cache saw": {
+			wantApplies: []types.UID{cachedUID},
+		},
+		"applies without it after the object was deleted": {
+			rejectUID:   apierrors.NewConflict(cmResource, "cm1", errors.New("uid mismatch")),
+			wantApplies: []types.UID{cachedUID, ""},
+			wantByNames: 1,
+		},
+		"reports a conflict with an object another ApplySet recreated": {
+			rejectUID: apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "cm1", field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "uid"), cachedUID, "field is immutable"),
+			}),
+			live:        []client.Object{recreated},
+			wantOwner:   ID(other),
+			wantApplies: []types.UID{cachedUID},
+			wantByNames: 1,
+		},
+		"keeps an error unrelated to the UID": {
+			rejectUID: apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "cm1", field.ErrorList{
+				field.Invalid(field.NewPath("data"), "x", "bad"),
+			}),
+			wantErr:     "data: Invalid value",
+			wantApplies: []types.UID{cachedUID},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := require.New(t)
+
+			resource := newConfigMap("cm1", "default")
+			var applies []types.UID
+			byNames := 0
+			scheme := runtime.NewScheme()
+			r.NoError(corev1.AddToScheme(scheme))
+			applyClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cached.DeepCopy()).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+						applies = append(applies, resource.GetUID())
+						if resource.GetUID() != "" && tt.rejectUID != nil {
+							return tt.rejectUID
+						}
+						return c.Apply(ctx, obj, opts...)
+					},
+				}).
+				Build()
+			reader := withNameIndex(fake.NewClientBuilder().WithScheme(scheme)).WithObjects(tt.live...).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						byNames++
+						return c.List(ctx, list, opts...)
+					},
+				}).
+				Build()
+
+			applier := New(Config{
+				Client:          applyClient,
+				Reader:          reader,
+				Members:         fakeMembers{synced: true, objects: []client.Object{cached}},
+				RESTMapper:      newTestRESTMapper(),
+				Log:             logr.Discard(),
+				ParentNamespace: "default",
+			}, parent)
+
+			result, err := applier.Apply(t.Context(), []Resource{{ID: "cm1", Object: resource}}, ApplyMode{})
+			r.NoError(err)
+			r.Len(result.Applied, 1)
+			switch {
+			case tt.wantOwner != "":
+				var conflictErr *ApplySetConflictError
+				r.ErrorAs(result.Applied[0].Error, &conflictErr)
+				r.Equal(tt.wantOwner, conflictErr.CurrentApplySetID)
+			case tt.wantErr != "":
+				r.ErrorContains(result.Applied[0].Error, tt.wantErr)
+			default:
+				r.NoError(result.Applied[0].Error)
+			}
+			r.Equal(tt.wantApplies, applies, "UIDs the applies carried")
 			r.Equal(tt.wantByNames, byNames, "live reads by name")
 		})
 	}
