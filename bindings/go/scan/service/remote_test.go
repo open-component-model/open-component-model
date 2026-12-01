@@ -95,7 +95,7 @@ func TestRemotePollsUntilTheReportArrives(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, scan.Capabilities{Name: "async", Version: "2", FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability}}, capabilities)
 
-	report, err := remote.Scan(t.Context(), fileRequest([]byte("content")))
+	report, err := remote.Scan(t.Context(), sbomRequest())
 	require.NoError(t, err)
 	require.Equal(t, fullReport(), report)
 	require.EqualValues(t, 3, service.polls.Load(), "202, 202, then the report")
@@ -107,7 +107,7 @@ func TestRemoteWaitsAsLongAsTheScannerAsks(t *testing.T) {
 	remote := remoteFor(t, service)
 
 	started := time.Now()
-	_, err := remote.Scan(t.Context(), fileRequest([]byte("content")))
+	_, err := remote.Scan(t.Context(), sbomRequest())
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, time.Since(started), time.Second)
 	require.EqualValues(t, 1, service.polls.Load())

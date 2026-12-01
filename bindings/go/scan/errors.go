@@ -10,13 +10,24 @@ var (
 	// resource, and by a scanner that is asked for something it does not implement.
 	ErrUnsupported = errors.New("unsupported by the scanner")
 	// ErrSBOMNotAvailable is returned by Prepare in ModeSBOM when the resource has no SBOM
-	// for every platform. It is a failure, not a skip.
+	// for every platform, and by SBOMTarget when a scan left a platform without an SBOM.
+	// It is a failure, not a skip.
 	ErrSBOMNotAvailable = errors.New("no sbom available for every platform of the resource")
 	// ErrSkipped is returned by Prepare for a resource that asks not to be scanned.
 	ErrSkipped = errors.New("resource is excluded from scanning")
 	// ErrBusy is returned by a scanner that cannot take another scan right now. The scan
 	// can be repeated later unchanged.
 	ErrBusy = errors.New("scanner is busy")
+	// ErrNotReady is matched by the error of a scanner that cannot scan yet, or not any
+	// more, and will be able to without the request changing: for example while its
+	// vulnerability database is missing or too old. The scan can be repeated later
+	// unchanged. The errors of Capabilities are of this kind whether they match or not.
+	ErrNotReady = errors.New("scanner is not ready")
+	// ErrInvalidScanPolicy is matched by the error of Prepare for a resource whose
+	// LabelBinaryScanPolicy label cannot be read or names a policy that does not exist.
+	// The cause is in the chain. Nothing changes about it until the component version
+	// does: preparing the resource again fails the same way.
+	ErrInvalidScanPolicy = errors.New("invalid binary scan policy label")
 )
 
 // MaxToolErrorOutput is the number of bytes of a tool's error output a ToolError keeps.

@@ -149,13 +149,16 @@ scan cv ghcr.io/open-component-model//ocm.software/cli:0.17.0 --scanner license
   sbom_with_binary_fallback: the SBOMs attached to the resource when they cover every platform, else its content`)
 	cmd.Flags().String(FlagRescorings, "", "file with rescorings to apply, in YAML or JSON: a list, or an object with the member \"rescorings\"")
 	cmd.Flags().Bool(FlagSkipDBUpdate, false, "do not download or update the vulnerability database of a local scanner; "+
-		"fails when there is none")
+		"fails when there is none. A local trivy then scans with the database that is there whatever its age, "+
+		"where it otherwise replaces one that is older than the dbMaxAge of its configuration (120h)")
 	cmd.Flags().Bool(FlagJavaDB, false, "local trivy only: also download the Java index database (about 1 GiB), "+
 		"which scanning Java archives needs")
 	cmd.Flags().Int(FlagConcurrency, DefaultConcurrency, "number of resources scanned at the same time")
 	enum.VarP(cmd.Flags(), FlagOutput, "o", []string{render.OutputFormatTable.String(), render.OutputFormatJSON.String(), render.OutputFormatYAML.String()}, "output format of the findings")
 	cmd.Flags().String(FlagFailOn, "", "fail when a finding is at or above this severity after rescoring: "+
-		"the id of a categorisation of the triage policy, for example HIGH")
+		"the id of a categorisation of the triage policy, for example HIGH. A finding is compared with the value "+
+		"the categorisation has for findings of its own type; where its type has no categorisation of that id, "+
+		"with the value of the first finding type of the policy that has one")
 
 	return cmd
 }
@@ -278,10 +281,11 @@ func ScanComponentVersion(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("could not build the triage policy: %w", err)
 	}
-	if err := failOnIsKnown(policy, opts.failOn); err != nil {
+	threshold, err := failOnThreshold(policy, opts.failOn)
+	if err != nil {
 		return err
 	}
-	rescorings, err := loadRescorings(opts.rescorings)
+	rescorings, err := loadRescorings(opts.rescorings, policy)
 	if err != nil {
 		return err
 	}
@@ -305,10 +309,6 @@ func ScanComponentVersion(cmd *cobra.Command, args []string) error {
 		setup.tempDir = *filesystemConfig.TempFolder
 	}
 	scanner, capabilities, err := setup.scanner(ctx, opts.scanner)
-	if err != nil {
-		return err
-	}
-	threshold, err := failOnThreshold(policy, capabilities, opts.failOn)
 	if err != nil {
 		return err
 	}
@@ -378,8 +378,10 @@ func ScanComponentVersion(cmd *cobra.Command, args []string) error {
 	return outcome(logger, results, threshold)
 }
 
-// loadRescorings reads the rescorings file, if one is given.
-func loadRescorings(path string) (_ []triage.Rescoring, err error) {
+// loadRescorings reads the rescorings file, if one is given, and checks it against the
+// policy: a rescoring to a severity the policy does not have for its finding type could
+// only fail every resource it applies to.
+func loadRescorings(path string, policy triage.Policy) (_ []triage.Rescoring, err error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -392,46 +394,50 @@ func loadRescorings(path string) (_ []triage.Rescoring, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the rescorings file %q failed: %w", path, err)
 	}
+	for i := range rescorings {
+		rescoring := &rescorings[i]
+		// A rescoring of a finding type the policy does not configure never applies.
+		cfg, ok := policy.Config(rescoring.FindingType)
+		if !ok {
+			continue
+		}
+		if _, ok := cfg.CategorisationByID(rescoring.Severity); !ok {
+			entry := fmt.Sprintf("entry %d", i+1)
+			if rescoring.ID != "" {
+				entry += fmt.Sprintf(" (id %q)", rescoring.ID)
+			}
+			return nil, fmt.Errorf("invalid rescorings file %q: %s has the severity %q, which is not a categorisation of %s in the triage policy; valid are %s",
+				path, entry, rescoring.Severity, rescoring.FindingType, strings.Join(categorisationIDs(cfg), ", "))
+		}
+	}
 	return rescorings, nil
 }
 
-// failOnIsKnown checks that id, when given, is a categorisation of the policy at all.
-// It is what can be said before the scanner, and with it the finding type, is known.
-func failOnIsKnown(policy triage.Policy, id string) error {
-	if id == "" {
-		return nil
-	}
-	var known []string
-	for i := range policy.Findings {
-		if _, ok := policy.Findings[i].CategorisationByID(id); ok {
-			return nil
-		}
-		known = append(known, fmt.Sprintf("%s: %s", policy.Findings[i].Type, strings.Join(categorisationIDs(&policy.Findings[i]), ", ")))
-	}
-	return fmt.Errorf("invalid --%s %q: not a categorisation of the triage policy; valid are %s", FlagFailOn, id, strings.Join(known, "; "))
-}
-
-// failOnThreshold returns the value findings are compared with: the value of the
-// categorisation id has for the first finding type of the scanner. Nil without id.
-func failOnThreshold(policy triage.Policy, capabilities scan.Capabilities, id string) (*failOn, error) {
+// failOnThreshold returns the severity from which on findings fail the command, nil
+// without id. The id must be a categorisation of at least one finding type of the
+// policy.
+func failOnThreshold(policy triage.Policy, id string) (*failOn, error) {
 	if id == "" {
 		return nil, nil
 	}
-	if len(capabilities.FindingTypes) == 0 {
-		return nil, fmt.Errorf("invalid --%s %q: scanner %q declares no finding type", FlagFailOn, id, capabilities.Name)
+	threshold := &failOn{values: make(map[scan.FindingType]int, len(policy.Findings))}
+	var known []string
+	for i := range policy.Findings {
+		cfg := &policy.Findings[i]
+		categorisation, ok := cfg.CategorisationByID(id)
+		if !ok {
+			known = append(known, fmt.Sprintf("%s: %s", cfg.Type, strings.Join(categorisationIDs(cfg), ", ")))
+			continue
+		}
+		if len(threshold.values) == 0 {
+			threshold.id, threshold.fallback = categorisation.ID, categorisation.Value
+		}
+		threshold.values[cfg.Type] = categorisation.Value
 	}
-	findingType := capabilities.FindingTypes[0]
-	cfg, ok := policy.Config(findingType)
-	if !ok {
-		return nil, fmt.Errorf("invalid --%s %q: the triage policy has no configuration for %s, the findings of scanner %q",
-			FlagFailOn, id, findingType, capabilities.Name)
+	if len(threshold.values) == 0 {
+		return nil, fmt.Errorf("invalid --%s %q: not a categorisation of the triage policy; valid are %s", FlagFailOn, id, strings.Join(known, "; "))
 	}
-	categorisation, ok := cfg.CategorisationByID(id)
-	if !ok {
-		return nil, fmt.Errorf("invalid --%s %q: not a categorisation of %s; valid are %s",
-			FlagFailOn, id, findingType, strings.Join(categorisationIDs(cfg), ", "))
-	}
-	return &failOn{id: categorisation.ID, value: categorisation.Value}, nil
+	return threshold, nil
 }
 
 func categorisationIDs(cfg *triage.FindingConfig) []string {
@@ -444,8 +450,22 @@ func categorisationIDs(cfg *triage.FindingConfig) []string {
 
 // failOn is the severity from which on findings fail the command.
 type failOn struct {
-	id    string
-	value int
+	// id is the id of the categorisation.
+	id string
+	// values has the value of that categorisation for every finding type that has it.
+	values map[scan.FindingType]int
+	// fallback is the value of the first finding type of the policy that has it: what
+	// findings of a type without such a categorisation are compared with.
+	fallback int
+}
+
+// reached reports whether a finding is at or above the severity.
+func (f *failOn) reached(finding *finding) bool {
+	value, ok := f.values[finding.observation.Type]
+	if !ok {
+		value = f.fallback
+	}
+	return finding.assessment.EffectiveValue >= value
 }
 
 // outcome returns the error the command ends with, nil when every resource was scanned
@@ -462,7 +482,7 @@ func outcome(logger *slog.Logger, results []result, threshold *failOn) error {
 		}
 		findings += len(results[i].findings)
 		for j := range results[i].findings {
-			if threshold != nil && results[i].findings[j].assessment.EffectiveValue >= threshold.value {
+			if threshold != nil && threshold.reached(&results[i].findings[j]) {
 				atOrAbove = true
 			}
 		}

@@ -222,5 +222,5 @@ func (s RescoringScope) Validate() error {
 // It exists for reproducing the state of data imported from odg-core. The rule that is
 // in force is SelectRescoring.
 func SelectLegacyRescoring(res scan.Resource, f Finding, candidates []Rescoring) (*Rescoring, error) {
-	return selectRescoring(&res, f, candidates, true)
+	return selectRescoring(&res, f, candidates, true, nil)
 }

@@ -12,8 +12,8 @@ import (
 // document.
 const bomFormat = "CycloneDX"
 
-// ErrNotCycloneDX is matched by the error of ParseLicenses for a JSON object that is no
-// CycloneDX document: it does not say so in its "bomFormat".
+// ErrNotCycloneDX is matched by the error of ParseLicenses and Merge for a JSON object
+// that is no CycloneDX document: it does not say so in its "bomFormat".
 var ErrNotCycloneDX = errors.New("not a cyclonedx document")
 
 // PackageLicense is one licence statement an SBOM makes about a package.

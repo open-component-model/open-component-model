@@ -133,7 +133,7 @@
         },
         "sbomFrom": {
           "type": "string",
-          "description": "SBOMFrom names the scanner whose stored SBOMs this scanner is given instead of\ncontent. It is meant for scanners that accept only SBOMs."
+          "description": "SBOMFrom names the scanner whose stored SBOMs this scanner is given instead of\ncontent. It is meant for scanners that accept only SBOMs. The named scanner must\nscan content itself: it cannot have an sbomFrom of its own."
         },
         "timeout": {
           "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.types.v1.Duration",

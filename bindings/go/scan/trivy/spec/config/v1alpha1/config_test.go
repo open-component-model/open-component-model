@@ -34,6 +34,7 @@ func defaults() *trivyspec.Config {
 		Binary:             "trivy",
 		DBRefreshInterval:  typesv1.NewDuration(6 * time.Hour),
 		DBDownloadTimeout:  typesv1.NewDuration(30 * time.Minute),
+		DBMaxAge:           typesv1.NewDuration(120 * time.Hour),
 	}
 }
 
@@ -98,6 +99,7 @@ configurations:
     javaDBRepository: registry.example.org/trivy-java-db:1
     dbRefreshInterval: 12h
     dbDownloadTimeout: 2h
+    dbMaxAge: 48h
 `,
 			want: func(c *trivyspec.Config) {
 				c.Server = &serverspec.Server{
@@ -113,6 +115,7 @@ configurations:
 				c.JavaDBRepository = "registry.example.org/trivy-java-db:1"
 				c.DBRefreshInterval = typesv1.NewDuration(12 * time.Hour)
 				c.DBDownloadTimeout = typesv1.NewDuration(2 * time.Hour)
+				c.DBMaxAge = typesv1.NewDuration(48 * time.Hour)
 			},
 		},
 		{
@@ -168,6 +171,8 @@ func TestLookupConfigRejects(t *testing.T) {
 		{name: "a scan timeout of zero", entry: `scanTimeout: 0s`, wantErr: "invalid value for scanTimeout"},
 		{name: "a negative refresh interval", entry: `dbRefreshInterval: -6h`, wantErr: "invalid value for dbRefreshInterval"},
 		{name: "a download timeout of zero", entry: `dbDownloadTimeout: 0s`, wantErr: "invalid value for dbDownloadTimeout"},
+		{name: "a maximum age of zero", entry: `dbMaxAge: 0s`, wantErr: "invalid value for dbMaxAge: 0s, must be positive"},
+		{name: "a negative number of scans", entry: `maxConcurrentScans: -1`, wantErr: "invalid value for maxConcurrentScans: -1, must not be negative (0 means the default of 2)"},
 		{name: "a shutdown grace of zero", entry: `server: { shutdownGrace: 0s }`, wantErr: "invalid value for server.shutdownGrace"},
 		{name: "a duration that is none", entry: `scanTimeout: soon`, wantErr: "failed to decode trivy scanner config"},
 	}

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob"
-	"ocm.software/open-component-model/bindings/go/blob/direct"
 	ocilayoutspec "ocm.software/open-component-model/bindings/go/oci/spec/layout"
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/scantest"
@@ -102,7 +101,6 @@ func TestRealGrype(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, capabilities.DBUpdatedAt, report.DBUpdatedAt)
 
-		rematch := scan.Target{Kind: scan.TargetKindSBOM}
 		for _, result := range report.Results {
 			require.Regexp(t, `^sha256:[0-9a-f]{64}$`, result.Digest)
 			require.NotNil(t, result.SBOM)
@@ -111,12 +109,9 @@ func TestRealGrype(t *testing.T) {
 				require.NotEmpty(t, vulnerability.PURL)
 				require.NotContains(t, vulnerability.PURL, "package-id=", "the package URL is the one of the component")
 			}
-			rematch.Parts = append(rematch.Parts, scan.Part{
-				Platform:  result.Platform,
-				MediaType: result.SBOM.MediaType(),
-				Content:   direct.NewFromBytes(result.SBOM.Document),
-			})
 		}
+		rematch, err := scan.SBOMTarget(report.Results)
+		require.NoError(t, err)
 
 		// The inventories the scan returned, scanned again, give its findings.
 		matched, err := scanner.Scan(t.Context(), scan.Request{Resource: resource, Target: rematch})

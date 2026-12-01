@@ -102,13 +102,23 @@ func TestScanBusy(t *testing.T) {
 		return minimalReport(req.Target.Kind), nil
 	}}
 	server, client, dir := serve(t, scanner, 1)
+	// Whatever the test ends with, the scan it holds is let go before the server is
+	// closed: a server waits for its requests, and would hide the failure behind a hang.
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
 
 	first := make(chan error, 1)
 	go func() {
 		_, _, err := client.Scan(context.WithoutCancel(t.Context()), fileRequest([]byte("first")))
 		first <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-first:
+		t.Fatalf("the first scan ended before it reached the scanner: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first scan did not reach the scanner")
+	}
 
 	// The scanner is full: a second scan is refused without its 32 MiB being read.
 	started := time.Now()
@@ -128,7 +138,7 @@ func TestScanBusy(t *testing.T) {
 	require.Equal(t, "30", header.Get("Retry-After"))
 	require.Equal(t, CodeBusy, wireError.Code)
 
-	close(release)
+	letGo()
 	require.NoError(t, <-first)
 	require.EqualValues(t, 1, scanner.scans.Load(), "refused scans never reach the scanner")
 
@@ -151,7 +161,7 @@ func TestSlotIsFreeWhenTheAnswerArrives(t *testing.T) {
 	_, client, dir := serve(t, scanner, 1)
 
 	for i := range 50 {
-		_, _, err := client.Scan(t.Context(), fileRequest([]byte("content")))
+		_, _, err := client.Scan(t.Context(), sbomRequest())
 		require.NoError(t, err, "scan %d", i)
 		requireEmptyDir(t, dir)
 	}
@@ -353,16 +363,6 @@ func TestInvalidUploads(t *testing.T) {
 			name:        "request is not JSON",
 			parts:       []rawPart{request("kind: file"), content},
 			wantMessage: `part "request"`,
-		},
-		{
-			name:        "unknown member",
-			parts:       []rawPart{request(`{"resource":{"name":"app","type":"blob"},"target":{"kind":"file","parts":[{}]},"platform":"linux/amd64"}`), content},
-			wantMessage: `unknown object member name "platform"`,
-		},
-		{
-			name:        "unknown nested member",
-			parts:       []rawPart{request(`{"resource":{"name":"app","type":"blob"},"target":{"kind":"file","parts":[{"size":1}]}}`), content},
-			wantMessage: `unknown object member name "size"`,
 		},
 		{
 			name:        "request larger than 1 MiB",
@@ -671,14 +671,10 @@ func TestOverlappingStreamedScans(t *testing.T) {
 }
 
 func TestScanIsCancelledWithTheRequest(t *testing.T) {
-	entered, cancelled := make(chan struct{}), make(chan struct{})
-	scanner := &stubScanner{scan: func(ctx context.Context, _ scan.Request) (*scan.Report, error) {
-		close(entered)
-		<-ctx.Done()
-		close(cancelled)
-		return nil, ctx.Err()
-	}}
+	scanner, entered, cancelled, giveUp := blockingScanner()
 	_, client, dir := serve(t, scanner, 1)
+	// Before the server is closed: see blockingScanner.
+	t.Cleanup(giveUp)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
@@ -688,11 +684,7 @@ func TestScanIsCancelledWithTheRequest(t *testing.T) {
 	_, _, err := client.Scan(ctx, fileRequest([]byte("content")))
 	require.ErrorIs(t, err, context.Canceled)
 
-	select {
-	case <-cancelled:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the scan was not cancelled in the scanner")
-	}
+	requireClosedChannel(t, cancelled, "the scan was not cancelled in the scanner")
 	require.Eventually(t, func() bool {
 		entries, err := filepath.Glob(filepath.Join(dir, "*"))
 		return err == nil && len(entries) == 0

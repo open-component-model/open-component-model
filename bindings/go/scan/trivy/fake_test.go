@@ -377,8 +377,9 @@ func (f *fake) ready(more ...Option) *Scanner {
 	return scanner
 }
 
-// fakeBuilt is the build time of seeded databases.
-var fakeBuilt = time.Date(2026, 11, 27, 7, 6, 44, 0, time.UTC)
+// fakeBuilt is the build time of seeded databases: two days ago, to the second. It is
+// within the maximum age of a scanner, and so is a database built a day after it.
+var fakeBuilt = time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
 
 // runs returns the arguments of every run of the fake since the last reset.
 func (f *fake) runs() [][]string {

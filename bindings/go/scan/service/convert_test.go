@@ -76,6 +76,7 @@ func TestReportOnTheWire(t *testing.T) {
 				"sbom": {"format": "spdx", "document": {"spdxVersion": "SPDX-2.3"}}
 			}
 		],
+		"scanner_version": "1.2.3",
 		"db_updated_at": "2026-11-27T04:30:00Z",
 		"started_at": "2026-11-27T10:30:00Z",
 		"finished_at": "2026-11-27T10:30:42Z",
@@ -177,7 +178,7 @@ func TestInvalidReports(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			report := fullReport()
 			tt.mutate(report)
-			_, err := toWireReport(report)
+			_, err := ReportToWire(report)
 			require.ErrorContains(t, err, tt.wantMessage)
 		})
 	}

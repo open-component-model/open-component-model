@@ -1,6 +1,7 @@
 package scantest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"net/http"
@@ -211,25 +212,16 @@ func checkRematch(t testingT, scanner scan.Scanner, f Fixtures) {
 	require.NoError(t, err)
 	require.NotEmpty(t, content.Results)
 
-	rematch := scan.Target{Kind: scan.TargetKindSBOM}
-	for i, result := range content.Results {
-		if result.SBOM == nil {
-			continue
-		}
-		require.Len(t, rematch.Parts, i, "either every result of a content scan has an sbom or none has")
-		mediaType := result.SBOM.MediaType()
-		require.NotEmpty(t, mediaType, "result %d: sbom format %q is not known", i, result.SBOM.Format)
-		rematch.Parts = append(rematch.Parts, scan.Part{
-			Platform:  result.Platform,
-			MediaType: mediaType,
-			Content:   direct.NewFromBytes(result.SBOM.Document, direct.WithMediaType(mediaType)),
-		})
-	}
-	if len(rematch.Parts) == 0 {
+	if !slices.ContainsFunc(content.Results, func(result scan.PlatformResult) bool { return result.SBOM != nil }) {
 		// A scanner that takes no inventory has nothing to match again.
 		return
 	}
-	require.Len(t, rematch.Parts, len(content.Results), "either every result of a content scan has an sbom or none has")
+	rematch, err := scan.SBOMTarget(content.Results)
+	require.NoError(t, err, "either every result of a content scan has an sbom or none has")
+	// The parts of the target are ordered by platform: so are the results they are
+	// compared with.
+	scanned := slices.Clone(content.Results)
+	slices.SortStableFunc(scanned, func(a, b scan.PlatformResult) int { return cmp.Compare(a.Platform, b.Platform) })
 
 	matched, err := scanner.Scan(t.Context(), request(declared, rematch))
 	require.NoError(t, err)
@@ -237,11 +229,11 @@ func checkRematch(t testingT, scanner scan.Scanner, f Fixtures) {
 	for _, result := range matched.Results {
 		require.Nil(t, result.SBOM, "platform %q: the result of an sbom target has no sbom", result.Platform)
 	}
-	if len(matched.Results) != len(content.Results) {
+	if len(matched.Results) != len(scanned) {
 		// One result without a platform for all parts: it holds what the content scan
 		// found on any platform.
 		var all scan.PlatformResult
-		for _, result := range content.Results {
+		for _, result := range scanned {
 			all.Vulnerabilities = append(all.Vulnerabilities, result.Vulnerabilities...)
 			all.Other = append(all.Other, result.Other...)
 		}
@@ -249,10 +241,10 @@ func checkRematch(t testingT, scanner scan.Scanner, f Fixtures) {
 			"scanning the sboms of the content scan must find what the content scan found")
 		return
 	}
-	for i := range content.Results {
-		require.Equal(t, findingKeys(t, content.Results[i]), findingKeys(t, matched.Results[i]),
+	for i := range scanned {
+		require.Equal(t, findingKeys(t, scanned[i]), findingKeys(t, matched.Results[i]),
 			"platform %q: scanning the sbom of the content scan must find what the content scan found",
-			content.Results[i].Platform)
+			scanned[i].Platform)
 	}
 }
 

@@ -18,6 +18,10 @@
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.types.v1.Duration",
       "description": "DBDownloadTimeout bounds the download of one database. The vulnerability database\nis about 140 MiB, the Java index database about 1 GiB. Default: 30m."
     },
+    "dbMaxAge": {
+      "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.types.v1.Duration",
+      "description": "DBMaxAge is the age of the vulnerability database, counted from when it was\nbuilt, beyond which the scanner is not ready: a service whose refreshes keep\nfailing stops answering with what an old database knows. \"ocm scan\" applies it\nas well, except with --skip-db-update, which scans with the database that is\nthere whatever its age. Default: 120h."
+    },
     "dbRefreshInterval": {
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.types.v1.Duration",
       "description": "DBRefreshInterval is how often the scanner service downloads the databases again.\nDefault: 6h."

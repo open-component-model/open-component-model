@@ -67,7 +67,7 @@ func (c *Config) Validate() error {
 func (c *Config) validate(complete bool) error {
 	errs := []error{c.Server.Validate(complete)}
 	if c.MaxConcurrentScans < 0 {
-		errs = append(errs, fmt.Errorf("invalid value for maxConcurrentScans: %d, must be at least 1", c.MaxConcurrentScans))
+		errs = append(errs, fmt.Errorf("invalid value for maxConcurrentScans: %d, must not be negative (0 means the default of %d)", c.MaxConcurrentScans, DefaultMaxConcurrentScans))
 	}
 	return errors.Join(errs...)
 }

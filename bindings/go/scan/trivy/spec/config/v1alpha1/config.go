@@ -29,6 +29,11 @@ const (
 	DefaultDBRefreshInterval = 6 * time.Hour
 	// DefaultDBDownloadTimeout is the default of Config.DBDownloadTimeout.
 	DefaultDBDownloadTimeout = 30 * time.Minute
+	// DefaultDBMaxAge is the default of Config.DBMaxAge. Trivy publishes a vulnerability
+	// database every six hours and asks for an update after a day; five days are twenty
+	// refreshes missed. It is the limit Grype sets itself, so that the vulnerability
+	// scanners of one installation stop at the same age.
+	DefaultDBMaxAge = 120 * time.Hour
 )
 
 var Scheme = runtime.NewScheme()
@@ -102,6 +107,13 @@ type Config struct {
 	// DBDownloadTimeout bounds the download of one database. The vulnerability database
 	// is about 140 MiB, the Java index database about 1 GiB. Default: 30m.
 	DBDownloadTimeout *typesv1.Duration `json:"dbDownloadTimeout,omitzero"`
+
+	// DBMaxAge is the age of the vulnerability database, counted from when it was
+	// built, beyond which the scanner is not ready: a service whose refreshes keep
+	// failing stops answering with what an old database knows. "ocm scan" applies it
+	// as well, except with --skip-db-update, which scans with the database that is
+	// there whatever its age. Default: 120h.
+	DBMaxAge *typesv1.Duration `json:"dbMaxAge,omitzero"`
 }
 
 // Validate checks the configuration as a whole. A value of zero stands for "not
@@ -115,12 +127,13 @@ func (c *Config) Validate() error {
 func (c *Config) validate(complete bool) error {
 	errs := []error{c.Server.Validate(complete)}
 	if c.MaxConcurrentScans < 0 {
-		errs = append(errs, fmt.Errorf("invalid value for maxConcurrentScans: %d, must be at least 1", c.MaxConcurrentScans))
+		errs = append(errs, fmt.Errorf("invalid value for maxConcurrentScans: %d, must not be negative (0 means the default of %d)", c.MaxConcurrentScans, DefaultMaxConcurrentScans))
 	}
 	errs = append(errs,
 		positive("scanTimeout", c.ScanTimeout),
 		positive("dbRefreshInterval", c.DBRefreshInterval),
 		positive("dbDownloadTimeout", c.DBDownloadTimeout),
+		positive("dbMaxAge", c.DBMaxAge),
 	)
 	return errors.Join(errs...)
 }
@@ -209,6 +222,9 @@ func Merge(configs ...*Config) *Config {
 		if c.DBDownloadTimeout != nil {
 			merged.DBDownloadTimeout = c.DBDownloadTimeout
 		}
+		if c.DBMaxAge != nil {
+			merged.DBMaxAge = c.DBMaxAge
+		}
 	}
 
 	return merged
@@ -231,5 +247,8 @@ func (c *Config) applyDefaults() {
 	}
 	if c.DBDownloadTimeout == nil {
 		c.DBDownloadTimeout = typesv1.NewDuration(DefaultDBDownloadTimeout)
+	}
+	if c.DBMaxAge == nil {
+		c.DBMaxAge = typesv1.NewDuration(DefaultDBMaxAge)
 	}
 }

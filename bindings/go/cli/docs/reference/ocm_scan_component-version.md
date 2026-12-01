@@ -94,7 +94,7 @@ scan cv ghcr.io/open-component-model//ocm.software/cli:0.17.0 --scanner license
 
 ```
       --concurrency int               number of resources scanned at the same time (default 2)
-      --fail-on string                fail when a finding is at or above this severity after rescoring: the id of a categorisation of the triage policy, for example HIGH
+      --fail-on string                fail when a finding is at or above this severity after rescoring: the id of a categorisation of the triage policy, for example HIGH. A finding is compared with the value the categorisation has for findings of its own type; where its type has no categorisation of that id, with the value of the first finding type of the policy that has one
   -h, --help[=true|false]             help for component-version
       --identity stringArray          identity of a resource to scan, for example "name=image,architecture=amd64"; can be given more than once. Without it every resource is scanned
       --java-db[=true|false]          local trivy only: also download the Java index database (about 1 GiB), which scanning Java archives needs
@@ -109,7 +109,7 @@ scan cv ghcr.io/open-component-model//ocm.software/cli:0.17.0 --scanner license
       --rescorings string             file with rescorings to apply, in YAML or JSON: a list, or an object with the member "rescorings"
       --sbom-from string              name of the scanner that takes the inventory of content for a --scanner that only reads SBOMs. Without the flag, the sbomFrom of the scanner in the scan configuration is used when it has one (default "trivy")
       --scanner string                name of the scanner: a scanner service of the scan configuration, or one of the local scanners trivy, grype, license (default "trivy")
-      --skip-db-update[=true|false]   do not download or update the vulnerability database of a local scanner; fails when there is none
+      --skip-db-update[=true|false]   do not download or update the vulnerability database of a local scanner; fails when there is none. A local trivy then scans with the database that is there whatever its age, where it otherwise replaces one that is older than the dbMaxAge of its configuration (120h)
       --type stringArray              scan only resources of this type; can be given more than once. Without it the resources of the types the scanner supports are scanned
 ```
 

@@ -11,9 +11,21 @@ info:
 
     Rules for every implementation:
 
-    * Unknown members of the `request` part are rejected with 400.
+    * Members a receiver does not know are ignored, in the `request` part of a scan as well
+      as in every answer. A member that is added to this contract later is optional, so
+      that scanners and callers of different versions keep working together.
     * Arrays and objects marked required are never `null`.
     * A scanner that cannot take another scan answers 429; the request can be repeated unchanged.
+    * A scanner that is not ready to scan, for example because its vulnerability database is
+      missing or too old, answers 503; the request can be repeated unchanged.
+
+    Limits:
+
+    * The `request` part of a scan is at most 1 MiB.
+    * A scan target has between 1 and 64 parts.
+    * A caller reads at most 1 GiB of a successful answer. A report holds one SBOM per
+      platform; a scanner whose report would be larger fails the scan instead.
+    * A `content` part has no limit of its own.
 paths:
   /v1/capabilities:
     get:
@@ -34,10 +46,25 @@ paths:
       description: |
         The body is `multipart/form-data`. Its first part is named `request` and holds a
         ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-        per entry of `target.parts`, in the same order.
+        per entry of `target.parts`, in the same order. The body ends behind the last part: a
+        scanner reads it to its end before it scans (a server notices only then that the
+        caller has gone away, which ends a synchronous scan), and may answer 400 to an
+        upload that goes on instead.
+
+        The content of a part follows the kind of the target:
+
+        * `sbom`: one SBOM document as JSON, CycloneDX (media type
+          `application/vnd.cyclonedx+json`) or SPDX (`application/spdx+json`). A part without
+          media type is told apart by its top-level member `bomFormat` or `spdxVersion`.
+        * `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
+        * `archive`: a tar archive, which may be gzip-compressed.
+        * `file`: any other file.
 
         A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
         the report is then fetched with getScan.
+
+        A request for a target kind or a resource type the scanner does not scan is answered
+        422, where possible before the content is read.
       requestBody:
         required: true
         content:
@@ -59,15 +86,7 @@ paths:
               schema: { $ref: '#/components/schemas/ScanAccepted' }
         "400": { $ref: '#/components/responses/Error' }
         "422": { $ref: '#/components/responses/Error' }
-        "429":
-          description: The scanner cannot take another scan right now (`busy`)
-          headers:
-            Retry-After:
-              description: Seconds after which the request can be repeated
-              schema: { type: integer }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
+        "429": { $ref: '#/components/responses/Busy' }
         "500": { $ref: '#/components/responses/Error' }
         "503": { $ref: '#/components/responses/Error' }
         "504": { $ref: '#/components/responses/Error' }
@@ -75,6 +94,13 @@ paths:
     get:
       operationId: getScan
       summary: Fetch the report of an accepted scan
+      description: |
+        Answers 202 while the scan runs and 200 with its report when it has finished. A scan
+        that ended without a report is answered like createScan would have answered it: 422
+        for a target or resource the scanner does not scan, 500 for a scan that failed, 504
+        for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+        the scan is still known and can be asked for again. 404 is an id the scanner does not
+        know, or not any more.
       parameters:
         - name: id
           in: path
@@ -93,19 +119,28 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ScanAccepted' }
         "404": { $ref: '#/components/responses/Error' }
+        "422": { $ref: '#/components/responses/Error' }
+        "429": { $ref: '#/components/responses/Busy' }
         "500": { $ref: '#/components/responses/Error' }
+        "503": { $ref: '#/components/responses/Error' }
+        "504": { $ref: '#/components/responses/Error' }
   /v1/changes:
     get:
       operationId: getChanges
       summary: Artifacts whose findings may have changed without a scan
-      description: Answers 404 when the scanner has no change feed.
+      description: |
+        Answers 404 when the scanner has no change feed, 400 for a cursor it cannot read, and
+        429, 503 or 504 when its source cannot be asked right now; the request can then be
+        repeated with the same cursor.
       parameters:
         - name: cursor
           in: query
           required: false
           description: |
             The `next_cursor` of the previous answer. Empty or absent: no digests are returned
-            and `next_cursor` means "now".
+            and `next_cursor` means "now". A cursor is opaque to the caller. A scanner that is
+            given a cursor too old for its source to answer from starts again from "now"
+            rather than fail; what changed in between is found by rescanning.
           schema: { type: string }
       responses:
         "200":
@@ -113,12 +148,25 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Changes' }
+        "400": { $ref: '#/components/responses/Error' }
         "404": { $ref: '#/components/responses/Error' }
+        "429": { $ref: '#/components/responses/Busy' }
+        "500": { $ref: '#/components/responses/Error' }
         "503": { $ref: '#/components/responses/Error' }
+        "504": { $ref: '#/components/responses/Error' }
 components:
   responses:
     Error:
       description: The request failed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Busy:
+      description: The scanner cannot take the request right now (`busy`); it can be repeated unchanged
+      headers:
+        Retry-After:
+          description: Seconds after which the request can be repeated
+          schema: { type: integer }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -136,11 +184,11 @@ components:
         component_version:
           type: string
           x-go-type-skip-optional-pointer: true
-        name: { type: string }
+        name: { type: string, minLength: 1 }
         version:
           type: string
           x-go-type-skip-optional-pointer: true
-        type: { type: string }
+        type: { type: string, minLength: 1 }
         extra_identity:
           type: object
           description: The extra identity of the resource, without `name`
@@ -148,7 +196,7 @@ components:
           x-go-type-skip-optional-pointer: true
         digest:
           type: string
-          description: The artifact digest as `<algorithm>:<hex>`; absent when unknown
+          description: The artifact digest as `<algorithm>:<hex>`, for example `sha256:…`; absent when unknown
           x-go-type-skip-optional-pointer: true
         kind:
           type: string
@@ -188,11 +236,15 @@ components:
         kind: { $ref: '#/components/schemas/TargetKind' }
         parts:
           type: array
-          description: One entry per `content` part of the upload, in upload order. Never empty.
+          description: |
+            One entry per `content` part of the upload, in upload order. An `sbom` target has
+            one part per platform, ordered by platform; every other kind has exactly one part.
+          minItems: 1
+          maxItems: 64
           items: { $ref: '#/components/schemas/TargetPart' }
     ScanRequest:
       type: object
-      description: The `request` part of a scan upload
+      description: The `request` part of a scan upload, at most 1 MiB
       required: [resource, target]
       properties:
         resource: { $ref: '#/components/schemas/Resource' }
@@ -232,18 +284,76 @@ components:
           x-go-type: jsontext.Value
           x-go-type-import: { path: encoding/json/jsontext }
           x-go-type-skip-optional-pointer: true
+    VulnerabilityData:
+      type: object
+      description: |
+        The `data` of a finding of type `finding/vulnerability`. Members that are not listed
+        here are ignored. A vulnerability the scanner can rate by nothing, neither a score nor
+        a severity, is not reported; scanners count them in the report detail
+        `unrated_vulnerabilities`.
+      required: [package_name, package_version, cve]
+      properties:
+        package_name:
+          type: string
+          minLength: 1
+          description: The name of the package the vulnerability is in
+        package_version:
+          type: string
+          minLength: 1
+          description: The version of that package
+        cve:
+          type: string
+          minLength: 1
+          description: The id of the vulnerability, a CVE id where the scanner knows one
+        purl:
+          type: string
+          description: The package URL of the package
+        aliases:
+          type: array
+          description: Other ids the same vulnerability goes by
+          items: { type: string }
+        cvss_score:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 10
+          description: The CVSS base score; absent when the scanner has none
+        cvss_vector:
+          type: string
+          description: The CVSS v3 vector of the score without its `CVSS:3.x/` prefix, for example `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`
+        severity:
+          type: string
+          description: |
+            The severity literal of the scanner in upper case, for example `HIGH`. A finding
+            without `cvss_score` is categorised by it.
+        rating_source:
+          type: string
+          description: Who rated the vulnerability, for example `nvd`
+        summary: { type: string }
+        recommendation: { type: string }
+        urls:
+          type: array
+          items: { type: string }
     Finding:
       type: object
       description: |
-        One finding. A finding of type `finding/vulnerability` has the data members
-        `package_name`, `package_version`, `cve` (required) and `purl`, `aliases`, `cvss_score`,
-        `cvss_vector`, `severity`, `rating_source`, `summary`, `recommendation`, `urls`
-        (optional). `cvss_score` is absent when the scanner has no score; such a finding
-        carries `severity`.
+        One finding. What `data` holds follows the type:
+
+        * `finding/vulnerability`: a VulnerabilityData object.
+        * `finding/license`: `{"package_name": string, "package_version": string or null,
+          "license": {"name": string}}`, one finding per package and licence. It needs no
+          `severity`: it is categorised by the licence name.
+        * any other `finding/<name>`: an object in the shape of its type with the member
+          `severity`, the id of the categorisation the finding has (a finding without it is
+          not kept), and, for a type the caller does not know, the member `key`, a string
+          that identifies the finding among the findings of its type for one artifact.
+
+        A scanner reports only findings of the types its capabilities declare.
       required: [type, data]
       properties:
         type:
           type: string
+          minLength: 1
           description: The finding type, `finding/<name>`
         data:
           type: object
@@ -263,7 +373,7 @@ components:
         format: { $ref: '#/components/schemas/SBOMFormat' }
         document:
           type: object
-          description: The SBOM document
+          description: The SBOM document, CycloneDX JSON or SPDX JSON
           additionalProperties: true
           x-go-type: jsontext.Value
           x-go-type-import: { path: encoding/json/jsontext }
@@ -290,19 +400,29 @@ components:
     ScanReport:
       type: object
       description: |
-        The result of a successful scan. Its results follow the target. `oci_layout`: one
-        result per image (attestation manifests excluded), each with the platform of its
-        image. `sbom`: one result per part, in part order, each with the platform of its part;
-        or, from a scanner that cannot attribute findings to platforms, exactly one result
-        without a platform that covers every part. `archive`, `file`: exactly one result.
-        A failure on any platform fails the whole scan.
+        The result of a successful scan. Its `target` is the kind of the request's target,
+        and its results follow the target:
+
+        * `oci_layout`: one result per image (attestation manifests excluded), each with the
+          platform of its image.
+        * `sbom`: one result per part, in part order, each with the platform of its part; or,
+          from a scanner that cannot attribute findings to platforms, exactly one result
+          without a platform that covers every part.
+        * `archive`, `file`: exactly one result.
+
+        A failure on any platform fails the whole scan. A caller refuses a report that
+        breaks these rules.
       required: [target, results, started_at, finished_at]
       properties:
         target: { $ref: '#/components/schemas/TargetKind' }
         results:
           type: array
-          description: Never empty
+          minItems: 1
           items: { $ref: '#/components/schemas/PlatformResult' }
+        scanner_version:
+          type: string
+          description: The version of the scanner that ran the scan, as in its capabilities; absent when unknown
+          x-go-type-skip-optional-pointer: true
         db_updated_at:
           type: string
           format: date-time
@@ -311,7 +431,10 @@ components:
         finished_at: { type: string, format: date-time }
         details:
           type: object
-          description: Scanner-specific facts about the scan
+          description: |
+            Scanner-specific facts about the scan. Defined key: `unrated_vulnerabilities`, the
+            number of vulnerabilities the scanner's source listed with neither a score nor a
+            severity, as a decimal number; they are in no result. Absent when there are none.
           additionalProperties: { type: string }
           x-go-type-skip-optional-pointer: true
     ScanAccepted:
@@ -320,6 +443,7 @@ components:
       properties:
         id:
           type: string
+          minLength: 1
           description: The id to fetch the report with
         retry_after_seconds:
           type: integer
@@ -331,6 +455,7 @@ components:
       properties:
         name:
           type: string
+          minLength: 1
           description: The scanner's name; it becomes the datasource of its findings
         version: { type: string }
         db_updated_at:
@@ -339,6 +464,7 @@ components:
           description: When the vulnerability database was last updated; absent when the scanner has none
         finding_types:
           type: array
+          description: The types of the findings the scanner reports; it reports no other
           items: { type: string }
         resource_types:
           type: array
@@ -364,11 +490,14 @@ components:
       properties:
         digests:
           type: array
-          description: The artifact digests whose state may have changed since the cursor
-          items: { type: string }
+          description: |
+            The artifact digests whose state may have changed since the cursor, each as
+            `<algorithm>:<hex>` like the `digest` of a Resource, for example `sha256:…`
+          items: { type: string, minLength: 1 }
         next_cursor:
           type: string
-          description: The cursor to ask with next
+          minLength: 1
+          description: The cursor to ask with next. It is never empty.
     ErrorDetail:
       type: object
       required: [code, message]

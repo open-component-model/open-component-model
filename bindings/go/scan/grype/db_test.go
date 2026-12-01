@@ -31,7 +31,10 @@ func (f *fake) requireNoStaging() {
 	require.NoError(f.t, err)
 	var names []string
 	for _, entry := range entries {
-		names = append(names, entry.Name())
+		// The note of the last check for a newer database is no leftover.
+		if entry.Name() != checkedFile {
+			names = append(names, entry.Name())
+		}
 	}
 	require.Equal(f.t, []string{fakeSchema}, names)
 }

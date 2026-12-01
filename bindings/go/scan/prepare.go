@@ -13,7 +13,6 @@ import (
 	"go.opentelemetry.io/otel/codes"
 
 	"ocm.software/open-component-model/bindings/go/blob"
-	"ocm.software/open-component-model/bindings/go/blob/direct"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/oci/spec/layout"
 	"ocm.software/open-component-model/bindings/go/repository"
@@ -53,7 +52,9 @@ type Source interface {
 // Prepare turns a resolved resource into a scan target.
 //
 //   - A resource labelled LabelBinaryScanPolicy with the policy BinaryScanPolicySkip is
-//     not scanned: the error matches ErrSkipped.
+//     not scanned: the error matches ErrSkipped. A label whose value cannot be read or
+//     names another policy than BinaryScanPolicyScan and BinaryScanPolicySkip is an
+//     error matching ErrInvalidScanPolicy.
 //   - A resource of type "sbom" is its own target of kind TargetKindSBOM.
 //   - In ModeSBOM and ModeSBOMWithBinaryFallback the SBOMs of the source become a target
 //     of kind TargetKindSBOM with one part per platform, ordered by platform, preferring
@@ -153,7 +154,7 @@ func skipped(res *descriptor.Resource) (bool, error) {
 			Policy string `json:"policy"`
 		}
 		if err := label.GetValue(&value); err != nil {
-			return false, fmt.Errorf("resource %q: invalid value of label %s: %w", res.Name, LabelBinaryScanPolicy, err)
+			return false, fmt.Errorf("%w: resource %q: value of label %s: %w", ErrInvalidScanPolicy, res.Name, LabelBinaryScanPolicy, err)
 		}
 		switch value.Policy {
 		case BinaryScanPolicySkip:
@@ -161,8 +162,8 @@ func skipped(res *descriptor.Resource) (bool, error) {
 		case BinaryScanPolicyScan:
 			return false, nil
 		default:
-			return false, fmt.Errorf("resource %q: label %s has unknown policy %q, must be %q or %q",
-				res.Name, LabelBinaryScanPolicy, value.Policy, BinaryScanPolicyScan, BinaryScanPolicySkip)
+			return false, fmt.Errorf("%w: resource %q: label %s has unknown policy %q, must be %q or %q",
+				ErrInvalidScanPolicy, res.Name, LabelBinaryScanPolicy, value.Policy, BinaryScanPolicyScan, BinaryScanPolicySkip)
 		}
 	}
 	return false, nil
@@ -227,18 +228,22 @@ func sbomParts(ctx context.Context, src Source, res *descriptor.Resource) ([]Par
 	parts := make([]Part, 0, len(choices))
 	var unusable []string
 	for _, c := range choices {
-		sbom := cmp.Or(c.cyclonedx, c.spdx)
-		if sbom == nil {
+		sbom := SBOM{Format: SBOMFormatCycloneDX}
+		switch {
+		case c.cyclonedx != nil:
+			sbom.Document = c.cyclonedx.Data
+		case c.spdx != nil:
+			sbom.Format, sbom.Document = SBOMFormatSPDX, c.spdx.Data
+		default:
 			// A platform whose documents are of no known format is not covered.
 			unusable = append(unusable, cmp.Or(c.platform, "unknown"))
 			continue
 		}
-		mediaType := sbom.MediaType()
-		parts = append(parts, Part{
-			Platform:  c.platform,
-			MediaType: mediaType,
-			Content:   direct.NewFromBytes(sbom.Data, direct.WithMediaType(mediaType)),
-		})
+		part, err := NewSBOMPart(c.platform, sbom)
+		if err != nil {
+			return nil, fmt.Errorf("resource %q: %w", res.Name, err)
+		}
+		parts = append(parts, part)
 	}
 	if len(unusable) > 0 {
 		return nil, fmt.Errorf("%w: resource %q has neither a CycloneDX nor an SPDX document for %s",

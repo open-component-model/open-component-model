@@ -188,21 +188,21 @@ func TestClientRejectsBrokenAnswers(t *testing.T) {
 			status:      http.StatusOK,
 			contentType: "application/json",
 			body:        `{"target":"file","results":[{"findings":[{"type":"finding/vulnerability","data":{"package_name":"openssl","package_version":"1"}}]}],` + times + `}`,
-			wantMessage: "result 0: finding 0: a vulnerability needs package_name, package_version and cve",
+			wantMessage: "result 0: vulnerability 0: a vulnerability needs package_name, package_version and cve",
 		},
 		{
 			name:        "vulnerability without package version",
 			status:      http.StatusOK,
 			contentType: "application/json",
 			body:        `{"target":"file","results":[{"findings":[{"type":"finding/vulnerability","data":{"package_name":"openssl","cve":"CVE-1"}}]}],` + times + `}`,
-			wantMessage: "result 0: finding 0: a vulnerability needs package_name, package_version and cve",
+			wantMessage: "result 0: vulnerability 0: a vulnerability needs package_name, package_version and cve",
 		},
 		{
 			name:        "vulnerability without package name",
 			status:      http.StatusOK,
 			contentType: "application/json",
 			body:        `{"target":"file","results":[{"findings":[{"type":"finding/vulnerability","data":{"package_version":"1","cve":"CVE-1"}}]}],` + times + `}`,
-			wantMessage: "result 0: finding 0: a vulnerability needs package_name, package_version and cve",
+			wantMessage: "result 0: vulnerability 0: a vulnerability needs package_name, package_version and cve",
 		},
 		{
 			name:        "vulnerability whose score is a string",
@@ -274,7 +274,7 @@ func TestClientRejectsBrokenAnswers(t *testing.T) {
 
 func TestClientToleratesUnknownMembers(t *testing.T) {
 	client := answering(t, http.StatusOK, "application/json", `{
-		"target": "oci_layout",
+		"target": "file",
 		"new_member": {"a": 1},
 		"results": [{
 			"platform": "linux/amd64",
@@ -655,6 +655,18 @@ func TestScanEndsWhileContentStalls(t *testing.T) {
 			t.Fatal("the content was not closed once its read returned")
 		}
 	}
+	// requireStalled waits until the content has stalled. A scan that ends before it
+	// got that far fails the test instead of leaving it waiting.
+	requireStalled := func(t *testing.T, content *stalledBlob, done <-chan error) {
+		t.Helper()
+		select {
+		case <-content.reading:
+		case err := <-done:
+			t.Fatalf("Scan returned before the content stalled: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the content was never read")
+		}
+	}
 
 	t.Run("caller cancels", func(t *testing.T) {
 		scanner := &stubScanner{}
@@ -669,7 +681,7 @@ func TestScanEndsWhileContentStalls(t *testing.T) {
 			_, _, err := client.Scan(ctx, request)
 			done <- err
 		}()
-		<-content.reading
+		requireStalled(t, content, done)
 		cancel()
 
 		err := requireReturns(t, done)
@@ -680,10 +692,18 @@ func TestScanEndsWhileContentStalls(t *testing.T) {
 		requireClosed(t, content)
 	})
 	t.Run("scanner answers first", func(t *testing.T) {
-		// The scanner is not ready and says so without reading the upload.
-		scanner := &stubScanner{capabilities: func() (scan.Capabilities, error) { return scan.Capabilities{}, errors.New("starting") }}
-		_, client, _ := serve(t, scanner, 4)
+		// The scanner is not ready and says so without reading the upload, at the moment
+		// the content has stalled: answered any earlier, the client may end the upload
+		// before it has asked the content for anything, and nothing would have stalled.
 		content := newStalledBlob()
+		scanner := &stubScanner{capabilities: func() (scan.Capabilities, error) {
+			select {
+			case <-content.reading:
+			case <-time.After(10 * time.Second):
+			}
+			return scan.Capabilities{}, errors.New("starting")
+		}}
+		_, client, _ := serve(t, scanner, 4)
 		request := fileRequest(nil)
 		request.Target.Parts[0].Content = content
 
@@ -692,7 +712,7 @@ func TestScanEndsWhileContentStalls(t *testing.T) {
 			_, _, err := client.Scan(t.Context(), request)
 			done <- err
 		}()
-		<-content.reading
+		requireStalled(t, content, done)
 
 		err := requireReturns(t, done)
 		var answer *Error

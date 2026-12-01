@@ -126,7 +126,8 @@ type Scanner struct {
 	Timeout *typesv1.Duration `json:"timeout,omitzero"`
 
 	// SBOMFrom names the scanner whose stored SBOMs this scanner is given instead of
-	// content. It is meant for scanners that accept only SBOMs.
+	// content. It is meant for scanners that accept only SBOMs. The named scanner must
+	// scan content itself: it cannot have an sbomFrom of its own.
 	SBOMFrom string `json:"sbomFrom,omitempty"`
 
 	// ResyncInterval is how often every tracked artifact is read again from the scanner.
@@ -174,17 +175,27 @@ func (c *Config) validate(references bool) error {
 	if references {
 		for i := range c.Scanners {
 			s := &c.Scanners[i]
-			if _, ok := names[s.SBOMFrom]; s.SBOMFrom != "" && !ok {
+			if s.SBOMFrom == "" {
+				continue
+			}
+			from, ok := c.Scanner(s.SBOMFrom)
+			if ok && from.SBOMFrom != "" {
+				// The named scanner must take content itself: in a chain, and all the more
+				// in a cycle, nobody would ever produce the SBOMs the others wait for.
+				errs = append(errs, fmt.Errorf("scanners[%d]: sbomFrom %q of scanner %q names a scanner that has an sbomFrom itself (%q): it must name a scanner that scans content",
+					i, s.SBOMFrom, s.Name, from.SBOMFrom))
+			}
+			if !ok {
 				errs = append(errs, fmt.Errorf("scanners[%d]: sbomFrom %q of scanner %q is not a configured scanner", i, s.SBOMFrom, s.Name))
 			}
 		}
 	}
 
 	if c.ResolveConcurrency < 0 {
-		errs = append(errs, fmt.Errorf("invalid value for resolveConcurrency: %d, must be at least 1", c.ResolveConcurrency))
+		errs = append(errs, fmt.Errorf("invalid value for resolveConcurrency: %d, must not be negative (0 means the default of %d)", c.ResolveConcurrency, DefaultResolveConcurrency))
 	}
 	if c.MaxAttempts < 0 {
-		errs = append(errs, fmt.Errorf("invalid value for maxAttempts: %d, must be at least 1", c.MaxAttempts))
+		errs = append(errs, fmt.Errorf("invalid value for maxAttempts: %d, must not be negative (0 means the default of %d)", c.MaxAttempts, DefaultMaxAttempts))
 	}
 	errs = append(errs,
 		positive("resolveInterval", c.ResolveInterval),
@@ -192,10 +203,10 @@ func (c *Config) validate(references bool) error {
 	)
 	if limit := c.HostRateLimit; limit != nil {
 		if limit.RequestsPerSecond < 0 {
-			errs = append(errs, fmt.Errorf("invalid value for hostRateLimit.requestsPerSecond: %v, must be positive", limit.RequestsPerSecond))
+			errs = append(errs, fmt.Errorf("invalid value for hostRateLimit.requestsPerSecond: %v, must not be negative (0 means the default of %v)", limit.RequestsPerSecond, DefaultHostRequestsPerSecond))
 		}
 		if limit.Burst < 0 {
-			errs = append(errs, fmt.Errorf("invalid value for hostRateLimit.burst: %d, must be at least 1", limit.Burst))
+			errs = append(errs, fmt.Errorf("invalid value for hostRateLimit.burst: %d, must not be negative (0 means the default of %d)", limit.Burst, DefaultHostBurst))
 		}
 	}
 	return errors.Join(errs...)
@@ -210,7 +221,7 @@ func (s *Scanner) validate() error {
 		errs = append(errs, fmt.Errorf("invalid endpoint %q: must be an http:// or https:// URL", s.Endpoint))
 	}
 	if s.Concurrency < 0 {
-		errs = append(errs, fmt.Errorf("invalid value for concurrency: %d, must be at least 1", s.Concurrency))
+		errs = append(errs, fmt.Errorf("invalid value for concurrency: %d, must not be negative (0 means the default of %d)", s.Concurrency, DefaultScannerConcurrency))
 	}
 	errs = append(errs, positive("timeout", s.Timeout))
 	if s.ResyncInterval != nil && time.Duration(*s.ResyncInterval) < 0 {

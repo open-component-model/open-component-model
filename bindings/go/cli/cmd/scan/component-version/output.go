@@ -17,6 +17,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/internal/render"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
+	servicev1 "ocm.software/open-component-model/bindings/go/scan/service/v1"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
@@ -69,17 +70,10 @@ type scannerDocument struct {
 	DBUpdatedAt *time.Time `json:"db_updated_at"`
 }
 
-// resourceDocument is a resource in the form the scanner contract and the API of an
-// Open Delivery Gear service use.
-type resourceDocument struct {
-	ComponentName    string            `json:"component_name"`
-	ComponentVersion string            `json:"component_version"`
-	Name             string            `json:"name"`
-	Version          string            `json:"version,omitempty"`
-	Type             string            `json:"type"`
-	ExtraIdentity    map[string]string `json:"extra_identity,omitempty"`
-	Digest           string            `json:"digest,omitempty"`
-}
+// resourceDocument is a resource in the form of the scanner contract, which the API of
+// an Open Delivery Gear service uses as well: component_name, component_version, name,
+// version, type, extra_identity, digest and, for what is not a resource, kind.
+type resourceDocument = servicev1.Resource
 
 type resultDocument struct {
 	Resource resourceDocument `json:"resource"`
@@ -136,15 +130,7 @@ func newDocument(scanner scan.Capabilities, policy triage.Policy, results []resu
 	for i := range results {
 		res := &results[i]
 		entry := resultDocument{
-			Resource: resourceDocument{
-				ComponentName:    res.resource.ComponentName,
-				ComponentVersion: res.resource.ComponentVersion,
-				Name:             res.resource.Name,
-				Version:          res.resource.Version,
-				Type:             res.resource.Type,
-				ExtraIdentity:    res.resource.ExtraIdentity,
-				Digest:           res.resource.Digest,
-			},
+			Resource:  newResourceDocument(res.resource),
 			Target:    string(res.target),
 			Platforms: nonNil(res.platforms),
 			Status:    res.status,
@@ -293,4 +279,22 @@ func text(value any) string {
 		return s
 	}
 	return none
+}
+
+// newResourceDocument returns a resource in the form of the scanner contract. The kind
+// is left out for a resource, which is what a usage without a kind is.
+func newResourceDocument(res scan.Resource) resourceDocument {
+	doc := resourceDocument{
+		ComponentName:    res.ComponentName,
+		ComponentVersion: res.ComponentVersion,
+		Name:             res.Name,
+		Version:          res.Version,
+		Type:             res.Type,
+		ExtraIdentity:    res.ExtraIdentity,
+		Digest:           res.Digest,
+	}
+	if res.EffectiveKind() != scan.KindResource {
+		doc.Kind = servicev1.ResourceKind(res.Kind)
+	}
+	return doc
 }

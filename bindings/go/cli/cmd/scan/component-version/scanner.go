@@ -75,6 +75,13 @@ func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, er
 		return nil, fmt.Errorf("could not get scan configuration: %w", err)
 	}
 	if entry, ok := scanConfig.Scanner(name); ok {
+		// The databases of a scanner service are its own business.
+		for flag, given := range map[string]bool{FlagSkipDBUpdate: s.skipDBUpdate, FlagJavaDB: s.javaDB} {
+			if given {
+				s.logger.Warn("flag has no effect on a scanner service of the scan configuration",
+					slog.String("flag", "--"+flag), slog.String("scanner", name))
+			}
+		}
 		return s.remote(entry)
 	}
 
@@ -95,6 +102,10 @@ func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, er
 			opts = append(opts, trivy.WithOptionalJavaDB())
 			databases = "vulnerability database"
 		}
+		if s.skipDBUpdate {
+			// The scan was asked to use the database that is there, whatever its age.
+			opts = append(opts, trivy.WithoutDBMaxAge())
+		}
 		scanner := trivy.New(opts...)
 		return scanner, s.prepare(ctx, toolDatabases{
 			tool: name, what: databases,
@@ -112,9 +123,7 @@ func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, er
 		scanner := grype.New(grype.WithConfig(cfg), grype.WithTempDir(s.tempDir))
 		return scanner, s.prepare(ctx, toolDatabases{
 			tool: name, what: "vulnerability database",
-			load: scanner.LoadDB, refresh: scanner.RefreshDB,
-			// Its refresh asks whether there is a newer database before it downloads.
-			due:      func() bool { return true },
+			load: scanner.LoadDB, refresh: scanner.RefreshDB, due: scanner.RefreshDue,
 			notReady: grype.ErrNotReady, noExecutable: grype.ErrNoExecutable,
 		})
 	case license.Name:
@@ -134,11 +143,8 @@ func (s *scannerSetup) remote(entry scanv1alpha1.Scanner) (scan.Scanner, error) 
 	if err != nil {
 		return nil, fmt.Errorf("scanner %q: %w", entry.Name, err)
 	}
-	remote := service.NewRemote(client)
-	if entry.Timeout == nil || *entry.Timeout <= 0 {
-		return remote, nil
-	}
-	return &bounded{Scanner: remote, timeout: time.Duration(*entry.Timeout)}, nil
+	// The timeout of an entry is set, to its default when it is not configured.
+	return &bounded{Scanner: service.NewRemote(client), timeout: time.Duration(*entry.Timeout)}, nil
 }
 
 // bounded gives every scan of a scanner the timeout its configuration sets.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -41,6 +42,9 @@ type database struct {
 	version string
 	// built is when the database was built.
 	built time.Time
+	// checkedAt is when it was last made sure that the database is the newest there is,
+	// as far as files tell; zero when they do not.
+	checkedAt time.Time
 	// missing is nil when there is a database Grype accepts, else an error matching
 	// ErrNotReady.
 	missing error
@@ -54,8 +58,19 @@ type versionInfo struct {
 // statusInfo is the output of "grype db status -o json" for a database Grype accepts.
 type statusInfo struct {
 	Built time.Time `json:"built"`
+	Path  string    `json:"path"`
 	Valid bool      `json:"valid"`
 }
+
+const (
+	// updateCheckFile is the file beside its database in which Grype notes when
+	// "grype db update" last looked for a newer one, as an RFC 3339 time. Verified with
+	// Grype v0.122.1; "grype db check" does not write it.
+	updateCheckFile = "last_update_check"
+	// checkedFile is the file in the cache directory of the scanner in which it notes,
+	// in the same form, when "grype db check" last found nothing newer.
+	checkedFile = ".last-check"
+)
 
 // ready returns what is known about the database, or an error matching ErrNotReady.
 //
@@ -120,6 +135,7 @@ func (s *Scanner) load(ctx context.Context) error {
 			return fmt.Errorf("grype db status: unexpected output: %s", stdout)
 		}
 		current.built = status.Built
+		current.checkedAt = s.recordedCheck(status.Path)
 	}
 	s.database.Store(current)
 	return current.missing
@@ -172,6 +188,7 @@ func (s *Scanner) RefreshDB(ctx context.Context) error {
 		return err
 	}
 	if !available {
+		s.noteChecked(ctx)
 		if current := s.database.Load(); current != nil && current.missing == nil {
 			return nil
 		}
@@ -210,6 +227,9 @@ func (s *Scanner) RefreshDB(ctx context.Context) error {
 	if err := s.load(ctx); err != nil && len(errs) == 0 {
 		errs = append(errs, err)
 	}
+	if len(errs) == 0 {
+		s.checked.Store(time.Now().UnixNano())
+	}
 	return errors.Join(errs...)
 }
 
@@ -237,7 +257,66 @@ func (s *Scanner) refreshInPlace(ctx context.Context) error {
 	if err := s.load(ctx); err != nil {
 		errs = append(errs, err)
 	}
+	if len(errs) == 0 {
+		s.checked.Store(time.Now().UnixNano())
+	}
 	return errors.Join(errs...)
+}
+
+// recordedCheck returns when it was last made sure that the database at dbPath is the
+// newest, as files tell it: the note Grype leaves beside a database it updated, and the
+// note of the scanner in its cache directory. The zero time when there is neither.
+func (s *Scanner) recordedCheck(dbPath string) time.Time {
+	var latest time.Time
+	paths := make([]string, 0, 2)
+	if dbPath != "" {
+		paths = append(paths, filepath.Join(filepath.Dir(dbPath), updateCheckFile))
+	}
+	if s.cacheDir != "" {
+		paths = append(paths, filepath.Join(s.cacheDir, checkedFile))
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if noted, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data))); err == nil && noted.After(latest) {
+			latest = noted
+		}
+	}
+	return latest
+}
+
+// noteChecked remembers that the database in the cache directory is the newest right
+// now, in this process and in the cache directory for the next one.
+func (s *Scanner) noteChecked(ctx context.Context) {
+	now := time.Now()
+	s.checked.Store(now.UnixNano())
+	if err := os.WriteFile(filepath.Join(s.cacheDir, checkedFile), []byte(now.UTC().Format(time.RFC3339)), 0o600); err != nil {
+		// The next process looks for a newer database sooner than it had to.
+		slog.WarnContext(ctx, "grype: the check for a newer database could not be noted", "cache_dir", s.cacheDir, "error", err)
+	}
+}
+
+// RefreshDue reports whether it is time for [Scanner.RefreshDB]: the database is
+// missing, too old or has not been looked at yet ([Scanner.LoadDB]), or the interval of
+// [WithDBRefreshInterval] has passed since it was last made sure that the database is
+// the newest there is. That was when this scanner last refreshed, or, as far as files
+// tell, an earlier process did: Grype notes its own updates beside the database, the
+// scanner notes its checks in its cache directory.
+//
+// It is for callers that refresh on their own account instead of having [Scanner.Run]
+// do it, and that do not want to ask for a newer database with every start.
+func (s *Scanner) RefreshDue() bool {
+	current, err := s.ready()
+	if err != nil {
+		return true
+	}
+	checked := current.checkedAt
+	if here := s.checked.Load(); here != 0 && time.Unix(0, here).After(checked) {
+		checked = time.Unix(0, here)
+	}
+	return time.Since(checked) >= s.refreshInterval
 }
 
 // Run keeps the database fresh until ctx is done, and returns nil then.

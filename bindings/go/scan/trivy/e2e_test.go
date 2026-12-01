@@ -144,8 +144,9 @@ func TestRealTrivyWithoutJavaDB(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotReady)
 		require.True(t, scanner.RefreshDue())
 		require.NoError(t, scanner.RefreshDB(t.Context()))
+		// A database that was just downloaded is fresh; one that was there may be due.
+		require.False(t, scanner.RefreshDue())
 	}
-	require.False(t, scanner.RefreshDue())
 	_, err := os.Stat(filepath.Join(cacheDir, javaDB.dir))
 	require.ErrorIs(t, err, os.ErrNotExist, "the Java index database is not downloaded")
 

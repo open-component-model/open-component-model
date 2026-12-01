@@ -1,0 +1,605 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "serialNumber": "urn:uuid:1c199df7-5b85-4719-8530-02fe890a5041",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-27T13:49:37+00:00",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "manufacturer": {
+            "name": "Aqua Security Software Ltd."
+          },
+          "group": "aquasecurity",
+          "name": "trivy",
+          "version": "0.76.2"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "2555374c-7058-4c9c-83ac-fa10aa8612a2",
+      "type": "container",
+      "name": "layouts/built-amd64",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:SchemaVersion",
+          "value": "2"
+        },
+        {
+          "name": "aquasecurity:trivy:Size",
+          "value": "5875200"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "4edc0b58-c2f5-40cb-b57b-60b24be06e0b",
+      "type": "operating-system",
+      "name": "alpine",
+      "version": "3.15.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:Class",
+          "value": "os-pkgs"
+        },
+        {
+          "name": "aquasecurity:trivy:Type",
+          "value": "alpine"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/alpine-baselayout@3.2.0-r18?arch=x86_64&distro=3.15.0",
+      "type": "library",
+      "name": "alpine-baselayout",
+      "version": "3.2.0-r18",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-baselayout@3.2.0-r18?arch=x86_64&distro=3.15.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "alpine-baselayout@3.2.0-r18"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "alpine-baselayout"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "3.2.0-r18"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/busybox@1.34.1-r3?arch=x86_64&distro=3.15.0",
+      "type": "library",
+      "name": "busybox",
+      "version": "1.34.1-r3",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/busybox@1.34.1-r3?arch=x86_64&distro=3.15.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "busybox@1.34.1-r3"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "busybox"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "1.34.1-r3"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/libcrypto1.1@1.1.1l-r7?arch=x86_64&distro=3.15.0",
+      "type": "library",
+      "name": "libcrypto1.1",
+      "version": "1.1.1l-r7",
+      "licenses": [
+        {
+          "license": {
+            "id": "OpenSSL"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/libcrypto1.1@1.1.1l-r7?arch=x86_64&distro=3.15.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "libcrypto1.1@1.1.1l-r7"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "openssl"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "1.1.1l-r7"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/libssl1.1@1.1.1l-r7?arch=x86_64&distro=3.15.0",
+      "type": "library",
+      "name": "libssl1.1",
+      "version": "1.1.1l-r7",
+      "licenses": [
+        {
+          "license": {
+            "id": "OpenSSL"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/libssl1.1@1.1.1l-r7?arch=x86_64&distro=3.15.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "libssl1.1@1.1.1l-r7"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "openssl"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "1.1.1l-r7"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0",
+      "type": "library",
+      "name": "musl",
+      "version": "1.2.2-r7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "musl@1.2.2-r7"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "musl"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "1.2.2-r7"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/ssl_client@1.34.1-r3?arch=x86_64&distro=3.15.0",
+      "type": "library",
+      "name": "ssl_client",
+      "version": "1.34.1-r3",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/ssl_client@1.34.1-r3?arch=x86_64&distro=3.15.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "ssl_client@1.34.1-r3"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "busybox"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "1.34.1-r3"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/zlib@1.2.11-r3?arch=x86_64&distro=3.15.0",
+      "type": "library",
+      "name": "zlib",
+      "version": "1.2.11-r3",
+      "licenses": [
+        {
+          "license": {
+            "id": "Zlib"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/zlib@1.2.11-r3?arch=x86_64&distro=3.15.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "zlib@1.2.11-r3"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "zlib"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "1.2.11-r3"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:npm/lodash@4.17.4",
+      "type": "library",
+      "name": "lodash",
+      "version": "4.17.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:npm/lodash@4.17.4",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "app/node_modules/lodash/package.json"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "lodash@4.17.4"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "node-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/django@2.0",
+      "type": "library",
+      "name": "Django",
+      "version": "2.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/django@2.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/lib/python3.9/site-packages/Django-2.0.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/pyyaml@5.3",
+      "type": "library",
+      "name": "PyYAML",
+      "version": "5.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/pyyaml@5.3",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:FilePath",
+          "value": "usr/lib/python3.9/site-packages/PyYAML-5.3.dist-info/METADATA"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "python-pkg"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "2555374c-7058-4c9c-83ac-fa10aa8612a2",
+      "dependsOn": [
+        "4edc0b58-c2f5-40cb-b57b-60b24be06e0b",
+        "pkg:npm/lodash@4.17.4",
+        "pkg:pypi/django@2.0",
+        "pkg:pypi/pyyaml@5.3"
+      ]
+    },
+    {
+      "ref": "4edc0b58-c2f5-40cb-b57b-60b24be06e0b",
+      "dependsOn": [
+        "pkg:apk/alpine/alpine-baselayout@3.2.0-r18?arch=x86_64&distro=3.15.0",
+        "pkg:apk/alpine/ssl_client@1.34.1-r3?arch=x86_64&distro=3.15.0"
+      ]
+    },
+    {
+      "ref": "pkg:apk/alpine/alpine-baselayout@3.2.0-r18?arch=x86_64&distro=3.15.0",
+      "dependsOn": [
+        "pkg:apk/alpine/busybox@1.34.1-r3?arch=x86_64&distro=3.15.0",
+        "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0"
+      ]
+    },
+    {
+      "ref": "pkg:apk/alpine/busybox@1.34.1-r3?arch=x86_64&distro=3.15.0",
+      "dependsOn": [
+        "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0"
+      ]
+    },
+    {
+      "ref": "pkg:apk/alpine/libcrypto1.1@1.1.1l-r7?arch=x86_64&distro=3.15.0",
+      "dependsOn": [
+        "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0"
+      ]
+    },
+    {
+      "ref": "pkg:apk/alpine/libssl1.1@1.1.1l-r7?arch=x86_64&distro=3.15.0",
+      "dependsOn": [
+        "pkg:apk/alpine/libcrypto1.1@1.1.1l-r7?arch=x86_64&distro=3.15.0",
+        "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0"
+      ]
+    },
+    {
+      "ref": "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:apk/alpine/ssl_client@1.34.1-r3?arch=x86_64&distro=3.15.0",
+      "dependsOn": [
+        "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0"
+      ]
+    },
+    {
+      "ref": "pkg:apk/alpine/zlib@1.2.11-r3?arch=x86_64&distro=3.15.0",
+      "dependsOn": [
+        "pkg:apk/alpine/musl@1.2.2-r7?arch=x86_64&distro=3.15.0"
+      ]
+    },
+    {
+      "ref": "pkg:npm/lodash@4.17.4",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/django@2.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/pyyaml@5.3",
+      "dependsOn": []
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "id": "CVE-2018-16487",
+      "source": {
+        "name": "nodejs-security-wg",
+        "url": "https://github.com/nodejs/security-wg"
+      },
+      "ratings": [
+        {
+          "source": {
+            "name": "ghsa"
+          },
+          "severity": "high"
+        },
+        {
+          "source": {
+            "name": "nodejs-security-wg"
+          },
+          "severity": "high"
+        },
+        {
+          "source": {
+            "name": "nvd"
+          },
+          "score": 6.8,
+          "severity": "medium",
+          "method": "CVSSv2",
+          "vector": "AV:N/AC:M/Au:N/C:P/I:P/A:P"
+        },
+        {
+          "source": {
+            "name": "nvd"
+          },
+          "score": 5.6,
+          "severity": "medium",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L"
+        },
+        {
+          "source": {
+            "name": "redhat"
+          },
+          "score": 5.6,
+          "severity": "medium",
+          "method": "CVSSv3",
+          "vector": "CVSS:3.0/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L"
+        },
+        {
+          "source": {
+            "name": "ruby-advisory-db"
+          },
+          "severity": "medium"
+        },
+        {
+          "source": {
+            "name": "ubuntu"
+          },
+          "severity": "medium"
+        }
+      ],
+      "cwes": [
+        400
+      ],
+      "description": "A prototype pollution vulnerability was found in lodash <4.17.11 where the functions merge, mergeWith, and defaultsDeep can be tricked into adding or modifying properties of Object.prototype.",
+      "recommendation": "Upgrade lodash to version >=4.17.11",
+      "advisories": [
+        {
+          "url": "https://avd.aquasec.com/nvd/cve-2018-16487"
+        },
+        {
+          "url": "https://access.redhat.com/security/cve/CVE-2018-16487"
+        }
+      ],
+      "published": "2019-02-01T18:29:00+00:00",
+      "updated": "2026-06-17T01:44:22+00:00",
+      "affects": [
+        {
+          "ref": "pkg:npm/lodash@4.17.4",
+          "versions": [
+            {
+              "version": "4.17.4",
+              "status": "affected"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "CVE-2022-28391",
+      "source": {
+        "name": "alpine",
+        "url": "https://secdb.alpinelinux.org/"
+      },
+      "ratings": [
+        {
+          "source": {
+            "name": "amazon"
+          },
+          "severity": "medium"
+        },
+        {
+          "source": {
+            "name": "azure"
+          },
+          "severity": "high"
+        },
+        {
+          "source": {
+            "name": "cbl-mariner"
+          },
+          "severity": "high"
+        },
+        {
+          "source": {
+            "name": "nvd"
+          },
+          "score": 6.8,
+          "severity": "medium",
+          "method": "CVSSv2",
+          "vector": "AV:N/AC:M/Au:N/C:P/I:P/A:P"
+        },
+        {
+          "source": {
+            "name": "nvd"
+          },
+          "score": 8.8,
+          "severity": "high",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+        },
+        {
+          "source": {
+            "name": "redhat"
+          },
+          "score": 6.5,
+          "severity": "medium",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N"
+        }
+      ],
+      "cwes": [
+        88
+      ],
+      "description": "BusyBox through 1.35.0 allows remote attackers to execute arbitrary code if netstat is used to print a DNS PTR record's value to a VT compatible terminal. Alternatively, the attacker could choose to change the terminal's colors.",
+      "recommendation": "Upgrade busybox to version 1.34.1-r5; Upgrade ssl_client to version 1.34.1-r5",
+      "advisories": [
+        {
+          "url": "https://avd.aquasec.com/nvd/cve-2022-28391"
+        },
+        {
+          "url": "https://access.redhat.com/security/cve/CVE-2022-28391"
+        }
+      ],
+      "published": "2022-04-03T21:15:08+00:00",
+      "updated": "2026-06-17T04:38:29+00:00",
+      "affects": [
+        {
+          "ref": "pkg:apk/alpine/busybox@1.34.1-r3?arch=x86_64&distro=3.15.0",
+          "versions": [
+            {
+              "version": "1.34.1-r3",
+              "status": "affected"
+            }
+          ]
+        },
+        {
+          "ref": "pkg:apk/alpine/ssl_client@1.34.1-r3?arch=x86_64&distro=3.15.0",
+          "versions": [
+            {
+              "version": "1.34.1-r3",
+              "status": "affected"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

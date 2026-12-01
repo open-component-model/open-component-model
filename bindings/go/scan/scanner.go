@@ -1,12 +1,14 @@
 package scan
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
 	"time"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/blob/direct"
 	"ocm.software/open-component-model/bindings/go/repository"
 )
 
@@ -167,6 +169,59 @@ func (s SBOM) MediaType() string {
 	}
 }
 
+// NewSBOMPart returns the part of an sbom target that holds the SBOM of one platform,
+// "" for an SBOM that is not specific to one: the document as content, with the media
+// type of its format. It is how an SBOM a scanner returned, or one that is stored, is
+// scanned again. It fails for an SBOM of an unknown format or without a document.
+func NewSBOMPart(platform string, sbom SBOM) (Part, error) {
+	mediaType := sbom.MediaType()
+	switch {
+	case mediaType == "":
+		return Part{}, fmt.Errorf("unknown sbom format %q%s", sbom.Format, forPlatform(platform))
+	case len(sbom.Document) == 0:
+		return Part{}, fmt.Errorf("sbom%s has no document", forPlatform(platform))
+	}
+	return Part{
+		Platform:  platform,
+		MediaType: mediaType,
+		Content:   direct.NewFromBytes(sbom.Document, direct.WithMediaType(mediaType)),
+	}, nil
+}
+
+// SBOMTarget returns the sbom target that holds the SBOMs of the results of a content
+// scan: one part per result (NewSBOMPart), ordered by platform. Scanning it is how
+// another scanner, or the same scanner later, is given what the content scan saw
+// without the content.
+//
+// The error matches ErrSBOMNotAvailable when there are no results or one of them has
+// no SBOM: the scanner takes no inventory, or not of everything.
+func SBOMTarget(results []PlatformResult) (Target, error) {
+	if len(results) == 0 {
+		return Target{}, fmt.Errorf("%w: the scan has no results", ErrSBOMNotAvailable)
+	}
+	parts := make([]Part, 0, len(results))
+	for i := range results {
+		result := &results[i]
+		if result.SBOM == nil {
+			return Target{}, fmt.Errorf("%w: the scan returned none%s", ErrSBOMNotAvailable, forPlatform(result.Platform))
+		}
+		part, err := NewSBOMPart(result.Platform, *result.SBOM)
+		if err != nil {
+			return Target{}, err
+		}
+		parts = append(parts, part)
+	}
+	slices.SortStableFunc(parts, func(a, b Part) int { return cmp.Compare(a.Platform, b.Platform) })
+	return Target{Kind: TargetKindSBOM, Parts: parts}, nil
+}
+
+func forPlatform(platform string) string {
+	if platform == "" {
+		return ""
+	}
+	return " for " + platform
+}
+
 // PlatformResult is what a scan found for one platform of the target, or for the target
 // as a whole when the scanner cannot tell platforms apart.
 type PlatformResult struct {
@@ -211,6 +266,9 @@ type Report struct {
 	Target TargetKind
 	// Results holds one result per platform. It is never empty.
 	Results []PlatformResult
+	// ScannerVersion is the version of the scanner that ran the scan, as its
+	// Capabilities had it then. Empty when the scanner does not say.
+	ScannerVersion string
 	// DBUpdatedAt is the state of the scanner's vulnerability database the scan ran with.
 	// Zero when the scanner has none.
 	DBUpdatedAt time.Time
@@ -227,11 +285,13 @@ type Report struct {
 // Implementations are safe for concurrent use.
 type Scanner interface {
 	// Capabilities returns what the scanner declares about itself. It fails while the
-	// scanner is not ready to scan.
+	// scanner is not ready to scan; the drivers of this library then return an error
+	// matching ErrNotReady.
 	Capabilities(ctx context.Context) (Capabilities, error)
 	// Scan scans the target of req. It returns an error matching ErrUnsupported for a
-	// target or resource the scanner does not scan and one matching ErrBusy when it
-	// cannot take the scan right now.
+	// target or resource the scanner does not scan, one matching ErrBusy when it cannot
+	// take the scan right now, and one matching ErrNotReady when it has stopped being
+	// ready to scan.
 	Scan(ctx context.Context, req Request) (*Report, error)
 }
 

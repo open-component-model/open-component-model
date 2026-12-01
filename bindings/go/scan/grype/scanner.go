@@ -28,8 +28,15 @@ const Name = "grype"
 
 // ErrNotReady is matched by the error of a scanner that cannot scan yet, or not any
 // more: its database is missing or older than the maximum age. [Scanner.RefreshDB] and
-// [Scanner.LoadDB] change that.
-var ErrNotReady = errors.New("grype is not ready")
+// [Scanner.LoadDB] change that. It matches [scan.ErrNotReady] as well.
+var ErrNotReady error = notReadyError{}
+
+// notReadyError is ErrNotReady: an error of its own text that is a scan.ErrNotReady.
+type notReadyError struct{}
+
+func (notReadyError) Error() string { return "grype is not ready" }
+
+func (notReadyError) Unwrap() error { return scan.ErrNotReady }
 
 // ErrNoExecutable is matched by the error of a scanner whose grype executable cannot be
 // started: it is not installed, not on PATH, or not executable. Where the executable
@@ -62,6 +69,9 @@ type Scanner struct {
 	refreshInterval time.Duration
 	downloadTimeout time.Duration
 	maxAge          time.Duration
+	// tempDirErr is why the temporary directory could not be made absolute, nil when it
+	// could.
+	tempDirErr error
 
 	// files guards the database files. A scan holds it shared from its first to its
 	// last run of grype, so that it sees one database; a refresh holds it exclusively
@@ -71,6 +81,9 @@ type Scanner struct {
 	refreshing sync.Mutex
 	// database is what is known about the database in place; nil before the first look.
 	database atomic.Pointer[database]
+	// checked is when this process last made sure that the database in place is the
+	// newest, in nanoseconds since the Unix epoch; zero when it has not yet.
+	checked atomic.Int64
 }
 
 var _ scan.Scanner = (*Scanner)(nil)
@@ -100,7 +113,8 @@ func WithCacheDir(dir string) Option {
 
 // WithTempDir sets the directory scan targets are laid out in. Default: the system's.
 // A relative directory is resolved against the working directory when the scanner is
-// created: every path grype is pointed at is absolute.
+// created: every path grype is pointed at is absolute. When it cannot be resolved, for
+// want of a working directory, every scan fails and says so.
 func WithTempDir(dir string) Option {
 	return func(s *Scanner) { s.tempDir = dir }
 }
@@ -194,9 +208,11 @@ func New(opts ...Option) *Scanner {
 		opt(s)
 	}
 	// Resolved once, so that the files the scanner writes for grype have absolute
-	// paths like the units of a target. Without a working directory to resolve against
-	// the directory stays as it is, and no target can be laid out in it.
-	if dir, err := filepath.Abs(cmp.Or(s.tempDir, os.TempDir())); err == nil {
+	// paths like the units of a target.
+	dir, err := filepath.Abs(cmp.Or(s.tempDir, os.TempDir()))
+	if err != nil {
+		s.tempDirErr = fmt.Errorf("grype: temporary directory %q cannot be made absolute: %w", s.tempDir, err)
+	} else {
 		s.tempDir = dir
 	}
 	return s
@@ -242,6 +258,9 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	}
 	started := time.Now()
 
+	if s.tempDirErr != nil {
+		return nil, s.tempDirErr
+	}
 	units, cleanup, err := clitool.Units(ctx, req.Target, s.tempDir)
 	defer cleanup()
 	if err != nil {
@@ -257,10 +276,11 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	}
 
 	report := &scan.Report{
-		Target:      req.Target.Kind,
-		Results:     make([]scan.PlatformResult, 0, len(units)),
-		DBUpdatedAt: current.built,
-		StartedAt:   started,
+		Target:         req.Target.Kind,
+		Results:        make([]scan.PlatformResult, 0, len(units)),
+		ScannerVersion: current.version,
+		DBUpdatedAt:    current.built,
+		StartedAt:      started,
 	}
 	unrated := 0
 	for _, unit := range units {

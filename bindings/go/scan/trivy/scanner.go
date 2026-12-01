@@ -1,9 +1,12 @@
 package trivy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,8 +27,17 @@ import (
 const Name = "trivy"
 
 // ErrNotReady is matched by the error of a scanner that cannot scan yet, or not any
-// more: a database is missing. [Scanner.RefreshDB] and [Scanner.LoadDB] change that.
-var ErrNotReady = errors.New("trivy is not ready")
+// more: a database is missing, or the vulnerability database is older than the maximum
+// age. [Scanner.RefreshDB] and [Scanner.LoadDB] change that. It matches
+// [scan.ErrNotReady] as well.
+var ErrNotReady error = notReadyError{}
+
+// notReadyError is ErrNotReady: an error of its own text that is a scan.ErrNotReady.
+type notReadyError struct{}
+
+func (notReadyError) Error() string { return "trivy is not ready" }
+
+func (notReadyError) Unwrap() error { return scan.ErrNotReady }
 
 // ErrNoExecutable is matched by the error of a scanner whose trivy executable cannot be
 // started: it is not installed, not on PATH, or not executable. Where the executable
@@ -66,7 +78,11 @@ type Scanner struct {
 	timeout          time.Duration
 	refreshInterval  time.Duration
 	downloadTimeout  time.Duration
+	maxAge           time.Duration
 	optionalJavaDB   bool
+	// tempDirErr is why the temporary directory could not be made absolute, nil when it
+	// could.
+	tempDirErr error
 
 	// files guards the database files. A scan holds it shared from its first to its
 	// last run of trivy, so that it sees one database; a refresh holds it exclusively
@@ -105,6 +121,9 @@ func WithCacheDir(dir string) Option {
 }
 
 // WithTempDir sets the directory scan targets are laid out in. Default: the system's.
+// A relative directory is resolved against the working directory when the scanner is
+// created: every path trivy is pointed at is absolute. When it cannot be resolved, for
+// want of a working directory, every scan fails and says so.
 func WithTempDir(dir string) Option {
 	return func(s *Scanner) { s.tempDir = dir }
 }
@@ -149,6 +168,28 @@ func WithDBDownloadTimeout(timeout time.Duration) Option {
 	}
 }
 
+// WithDBMaxAge sets the age of the vulnerability database, counted from when it was
+// built, beyond which the scanner is not ready. Default: 120 hours. See
+// [WithoutDBMaxAge] for a scanner without the limit.
+func WithDBMaxAge(age time.Duration) Option {
+	return func(s *Scanner) {
+		if age > 0 && s.maxAge != noMaxAge {
+			s.maxAge = age
+		}
+	}
+}
+
+// WithoutDBMaxAge makes the scanner scan with a vulnerability database of any age. It
+// is for a caller that was told to scan with the database that is there, such as
+// "ocm scan --skip-db-update"; a scanner service keeps the limit. It overrides
+// [WithDBMaxAge] and the maximum age of [WithConfig], whatever the order.
+func WithoutDBMaxAge() Option {
+	return func(s *Scanner) { s.maxAge = noMaxAge }
+}
+
+// noMaxAge is the maximum age of a scanner without one.
+const noMaxAge time.Duration = -1
+
 // WithOptionalJavaDB makes the scanner work without the Java index database, for use
 // where downloading its gigabyte up front is not acceptable. The scanner is then ready
 // with the vulnerability database alone, and a refresh downloads only that one.
@@ -188,6 +229,9 @@ func WithConfig(cfg *trivyv1alpha1.Config) Option {
 		if cfg.DBDownloadTimeout != nil {
 			WithDBDownloadTimeout(time.Duration(*cfg.DBDownloadTimeout))(s)
 		}
+		if cfg.DBMaxAge != nil {
+			WithDBMaxAge(time.Duration(*cfg.DBMaxAge))(s)
+		}
 	}
 }
 
@@ -199,9 +243,18 @@ func New(opts ...Option) *Scanner {
 		timeout:         trivyv1alpha1.DefaultScanTimeout,
 		refreshInterval: trivyv1alpha1.DefaultDBRefreshInterval,
 		downloadTimeout: trivyv1alpha1.DefaultDBDownloadTimeout,
+		maxAge:          trivyv1alpha1.DefaultDBMaxAge,
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	// Resolved once, so that the files of a target have absolute paths whatever the
+	// working directory is when trivy runs.
+	dir, err := filepath.Abs(cmp.Or(s.tempDir, os.TempDir()))
+	if err != nil {
+		s.tempDirErr = fmt.Errorf("trivy: temporary directory %q cannot be made absolute: %w", s.tempDir, err)
+	} else {
+		s.tempDir = dir
 	}
 	return s
 }
@@ -243,6 +296,9 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	}
 	started := time.Now()
 
+	if s.tempDirErr != nil {
+		return nil, s.tempDirErr
+	}
 	units, cleanup, err := clitool.Units(ctx, req.Target, s.tempDir)
 	defer cleanup()
 	if err != nil {
@@ -258,10 +314,11 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	}
 
 	report := &scan.Report{
-		Target:      req.Target.Kind,
-		Results:     make([]scan.PlatformResult, 0, len(units)),
-		DBUpdatedAt: current.updatedAt,
-		StartedAt:   started,
+		Target:         req.Target.Kind,
+		Results:        make([]scan.PlatformResult, 0, len(units)),
+		ScannerVersion: current.version,
+		DBUpdatedAt:    current.updatedAt,
+		StartedAt:      started,
 	}
 	unrated := 0
 	for _, unit := range units {

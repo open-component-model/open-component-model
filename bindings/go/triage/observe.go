@@ -51,10 +51,10 @@ type observationID struct {
 // assessment are the ones of the first platform in alphabetical order that reports it,
 // its platforms are all that do. The observations are ordered by type and key.
 //
-// skipped counts the findings no policy can categorise and that are therefore left out:
-// vulnerabilities with neither score nor severity, and findings of other types that
-// carry what is needed to categorise them neither (FindingConfig.Categorise). A finding
-// is counted once per platform that reports it.
+// skipped counts the findings no policy can categorise and that are therefore left out
+// (Observe): vulnerabilities with neither score nor severity, and findings of other
+// types that carry what is needed to categorise them neither. A finding is counted once
+// per platform that reports it.
 //
 // It is an error when a finding has no key, or data that is not a JSON object.
 func Observations(r *scan.Report) (obs []Observation, skipped int, err error) {
@@ -75,10 +75,11 @@ func Observations(r *scan.Report) (obs []Observation, skipped int, err error) {
 
 	index := make(map[observationID]int, largest)
 	obs = make([]Observation, 0, largest)
-	observe := func(id observationID, platform string) (seen bool) {
-		i, seen := index[id]
-		if !seen {
-			index[id] = len(obs)
+	// seen reports whether the finding is an observation already, and adds the platform
+	// to it then.
+	seen := func(id observationID, platform string) bool {
+		i, ok := index[id]
+		if !ok {
 			return false
 		}
 		if platforms := obs[i].Platforms; platform != "" && (len(platforms) == 0 || platforms[len(platforms)-1] != platform) {
@@ -86,34 +87,37 @@ func Observations(r *scan.Report) (obs []Observation, skipped int, err error) {
 		}
 		return true
 	}
-	platforms := func(platform string) []string {
-		if platform == "" {
-			return nil
+	add := func(o Observation, platform string, assessment *scan.SourceAssessment) {
+		index[observationID{o.Type, o.Key}] = len(obs)
+		if platform != "" {
+			o.Platforms = []string{platform}
 		}
-		return []string{platform}
+		o.Assessment = assessment
+		obs = append(obs, o)
 	}
 
 	for _, ri := range order {
 		result := &r.Results[ri]
 		for vi := range result.Vulnerabilities {
 			v := &result.Vulnerabilities[vi]
-			if v.CVSSScore == nil && v.Severity == "" {
+			// The key is the one the data has (ObservationKey); taken from the finding
+			// itself, no data is built for a finding another platform reported already.
+			id := observationID{scan.FindingTypeVulnerability, v.Key()}
+			if seen(id, result.Platform) {
+				continue
+			}
+			o, ok, err := observation(Finding{Type: scan.FindingTypeVulnerability, Data: vulnerabilityData(v)}, id.key)
+			if err != nil {
+				return nil, 0, fmt.Errorf("result %d: vulnerability %d: %w", ri, vi, err)
+			}
+			if !ok {
 				skipped++
 				continue
 			}
 			if v.PackageName == "" || v.CVE == "" {
 				return nil, 0, fmt.Errorf("result %d: vulnerability %d has no key: package name %q, id %q", ri, vi, v.PackageName, v.CVE)
 			}
-			id := observationID{scan.FindingTypeVulnerability, v.Key()}
-			if observe(id, result.Platform) {
-				continue
-			}
-			obs = append(obs, Observation{
-				Finding:    Finding{Type: scan.FindingTypeVulnerability, Data: vulnerabilityData(v)},
-				Key:        id.key,
-				Platforms:  platforms(result.Platform),
-				Assessment: v.Assessment,
-			})
+			add(o, result.Platform, v.Assessment)
 		}
 		for fi := range result.Other {
 			f := &result.Other[fi]
@@ -124,32 +128,62 @@ func Observations(r *scan.Report) (obs []Observation, skipped int, err error) {
 			if err := json.Unmarshal(f.Data, &data); err != nil || data == nil {
 				return nil, 0, errors.Join(fmt.Errorf("result %d: the data of finding %d of type %s is not a JSON object", ri, fi, f.Type), err)
 			}
-			if !categorisable(f.Type, data) {
+			o, ok, err := Observe(Finding{Type: f.Type, Data: data})
+			if err != nil {
+				return nil, 0, fmt.Errorf("result %d: finding %d: %w", ri, fi, err)
+			}
+			if !ok {
 				skipped++
 				continue
 			}
-			key, err := ObservationKey(f.Type, data)
-			if err != nil {
-				return nil, 0, fmt.Errorf("result %d: finding %d of type %s: %w", ri, fi, f.Type, err)
-			}
-			if key == "" {
-				return nil, 0, fmt.Errorf("result %d: finding %d of type %s has no key", ri, fi, f.Type)
-			}
-			id := observationID{f.Type, key}
-			if observe(id, result.Platform) {
+			if seen(observationID{f.Type, o.Key}, result.Platform) {
 				continue
 			}
-			obs = append(obs, Observation{
-				Finding:    Finding{Type: f.Type, Data: data},
-				Key:        key,
-				Platforms:  platforms(result.Platform),
-				Assessment: f.Assessment,
-			})
+			add(o, result.Platform, f.Assessment)
 		}
 	}
 
 	slices.SortFunc(obs, compareObservations)
 	return obs, skipped, nil
+}
+
+// Observe returns the observation of one finding that does not come out of a scan
+// report: a finding that is stored, or one that is uploaded in the shape odg-core
+// stores. Its data is used as it is; platforms and assessment are left for the caller.
+//
+// It reports false for a finding no policy can ever categorise, which is therefore not
+// kept: a vulnerability with neither "cvss_score" nor "severity", a licence with neither
+// "severity" nor "license.name", a finding of any other type without "severity" (see
+// FindingConfig.Categorise). Observations applies this very rule to the findings of a
+// report and counts what it leaves out.
+//
+// It is an error when the finding has no type, no data or no key (ObservationKey).
+func Observe(f Finding) (Observation, bool, error) {
+	return observation(f, "")
+}
+
+// observation is Observe for a caller that may know the key of the finding already; an
+// empty key is worked out from the data.
+func observation(f Finding, key string) (Observation, bool, error) {
+	switch {
+	case f.Type == "":
+		return Observation{}, false, errors.New("finding has no type")
+	case f.Data == nil:
+		return Observation{}, false, fmt.Errorf("finding of type %s has no data", f.Type)
+	}
+	if !categorisable(f.Type, f.Data) {
+		return Observation{}, false, nil
+	}
+	if key == "" {
+		var err error
+		if key, err = ObservationKey(f.Type, f.Data); err != nil {
+			return Observation{}, false, fmt.Errorf("finding of type %s: %w", f.Type, err)
+		}
+		if key == "" {
+			return Observation{}, false, fmt.Errorf("finding of type %s has no key", f.Type)
+		}
+	}
+	return Observation{Finding: f, Key: key}, true, nil
 }
 
 func compareObservations(a, b Observation) int {

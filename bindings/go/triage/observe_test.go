@@ -236,7 +236,7 @@ func TestObservationsErrors(t *testing.T) {
 		{
 			name:    "a finding of another type without key",
 			result:  scan.PlatformResult{Other: []scan.Finding{{Type: "finding/custom", Data: []byte(`{"severity": "HIGH"}`)}}},
-			wantErr: "finding 0 of type finding/custom has no key",
+			wantErr: "finding 0: finding of type finding/custom has no key",
 		},
 		{
 			name:    "a finding without type",

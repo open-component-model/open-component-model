@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"ocm.software/open-component-model/bindings/go/blob"
-	"ocm.software/open-component-model/bindings/go/blob/direct"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/download/shared"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -203,32 +202,14 @@ func (r *scanRun) inventory(ctx context.Context, resource scan.Resource, content
 	if err != nil {
 		return scan.Target{}, fmt.Errorf("scanner %q, taking the inventory: %w", from.Name, err)
 	}
-	parts := make([]scan.Part, 0, len(report.Results))
-	for i := range report.Results {
-		result := &report.Results[i]
-		mediaType := ""
-		if result.SBOM != nil {
-			mediaType = result.SBOM.MediaType()
-		}
-		if mediaType == "" {
-			return scan.Target{}, fmt.Errorf("%w: scanner %q returned none%s", errNoSBOM, from.Name, forPlatform(result.Platform))
-		}
-		parts = append(parts, scan.Part{
-			Platform:  result.Platform,
-			MediaType: mediaType,
-			Content:   direct.NewFromBytes(result.SBOM.Document, direct.WithMediaType(mediaType)),
-		})
+	target, err := scan.SBOMTarget(report.Results)
+	switch {
+	case errors.Is(err, scan.ErrSBOMNotAvailable):
+		return scan.Target{}, fmt.Errorf("%w: scanner %q: %w", errNoSBOM, from.Name, err)
+	case err != nil:
+		return scan.Target{}, fmt.Errorf("scanner %q, taking the inventory: %w", from.Name, err)
 	}
-	// The parts of an sbom target are ordered by platform.
-	slices.SortStableFunc(parts, func(a, b scan.Part) int { return cmp.Compare(a.Platform, b.Platform) })
-	return scan.Target{Kind: scan.TargetKindSBOM, Parts: parts}, nil
-}
-
-func forPlatform(platform string) string {
-	if platform == "" {
-		return ""
-	}
-	return " for " + platform
+	return target, nil
 }
 
 // scannedPlatforms returns the platforms that were scanned, sorted: those the report

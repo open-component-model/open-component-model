@@ -36,6 +36,10 @@ const (
 	// RetryAfterSeconds is the Retry-After the handler answers a busy scanner with.
 	RetryAfterSeconds = 30
 
+	// maxUploadEpilogue is how much the handler reads of an upload behind its last
+	// part: nothing belongs there but the end of the body.
+	maxUploadEpilogue = 64 << 10
+
 	partRequest = "request"
 	partContent = "content"
 )
@@ -65,6 +69,13 @@ func WithRouteMiddleware(wrap func(pattern string, next http.Handler) http.Handl
 // s.Capabilities is called for every request and is expected to be cheap. A scan request
 // for a target kind or resource type the capabilities exclude is answered 422 before any
 // content is read. Scans are not accepted for later: getScan always answers 404.
+//
+// An error of s that matches [scan.ErrUnsupported] is answered 422, [scan.ErrBusy] 429,
+// [scan.ErrNotReady] 503 (as is every error of s.Capabilities) and a deadline that
+// passed 504; anything else is 500. So is a report of s that breaks the contract: it is
+// checked with [ValidateReport] against the request and the finding types s declares,
+// which is the check a [Client] applies to the answer. Members of a request the handler
+// does not know are ignored.
 func NewHandler(s scan.Scanner, maxConcurrent int, tempDir string, opts ...HandlerOption) http.Handler {
 	h := &handler{scanner: s, slots: make(chan struct{}, max(maxConcurrent, 1)), tempDir: tempDir}
 	for _, opt := range opts {
@@ -148,6 +159,12 @@ func (h *handler) GetChanges(w http.ResponseWriter, r *http.Request, params serv
 	case err != nil:
 		failureResponse(r, err).write(w)
 	default:
+		// A feed that breaks the contract is noticed where it runs: an empty next cursor
+		// would silently start the caller's feed over.
+		if err := validateChanges(digests, next); err != nil {
+			failureResponse(r, err).write(w)
+			return
+		}
 		if digests == nil {
 			digests = []string{}
 		}
@@ -231,10 +248,26 @@ func (h *handler) createScan(r *http.Request) response {
 		}
 		return errorResponse(http.StatusBadRequest, CodeInvalidArgument, message)
 	}
+	// The upload is read to the end of the request body, not just to its closing
+	// boundary: only then does the server watch the connection, and only then is the
+	// context of the request cancelled when the caller goes away. Without it a scan
+	// would run on for a caller that has given up whenever the end of the body arrives
+	// a moment behind the last part.
+	switch rest, err := io.Copy(io.Discard, io.LimitReader(r.Body, maxUploadEpilogue+1)); {
+	case err != nil:
+		return errorResponse(http.StatusBadRequest, CodeInvalidArgument, fmt.Sprintf("read the end of the upload: %v", err))
+	case rest > maxUploadEpilogue:
+		return errorResponse(http.StatusBadRequest, CodeInvalidArgument, "the upload does not end after its content parts")
+	}
 
 	report, err := h.scanner.Scan(ctx, request)
 	if err != nil {
 		return failureResponse(r, err)
+	}
+	// The check the caller applies to the answer: a report it would refuse is a failure
+	// of this scanner, noticed where the scanner runs.
+	if err := ValidateReport(report, &request.Target, capabilities.FindingTypes); err != nil {
+		return failureResponse(r, fmt.Errorf("the scanner returned an invalid report: %w", err))
 	}
 	wireReport, err := toWireReport(report)
 	if err != nil {
@@ -244,7 +277,9 @@ func (h *handler) createScan(r *http.Request) response {
 }
 
 // readRequestPart reads the first part of a scan upload and checks everything about it
-// the generated code does not: its size, unknown members, required members and enums.
+// the generated code does not: its size, required members and enums. Members it does
+// not know are ignored, as the contract asks of every scanner: a caller of a later
+// version of the contract may send more.
 func readRequestPart(parts *multipart.Reader) (*servicev1.ScanRequest, error) {
 	part, err := parts.NextPart()
 	if err != nil {
@@ -261,7 +296,7 @@ func readRequestPart(parts *multipart.Reader) (*servicev1.ScanRequest, error) {
 		return nil, fmt.Errorf("part %q is larger than %d bytes", partRequest, MaxRequestPartSize)
 	}
 	var request servicev1.ScanRequest
-	if err := json.Unmarshal(data, &request, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(data, &request); err != nil {
 		return nil, fmt.Errorf("part %q: %w", partRequest, err)
 	}
 	if err := validateResource(request.Resource.Name, request.Resource.Type, string(request.Resource.Kind)); err != nil {
@@ -369,6 +404,9 @@ func failureResponse(r *http.Request, err error) response {
 		return errorResponse(http.StatusUnprocessableEntity, CodeUnsupported, err.Error())
 	case errors.Is(err, scan.ErrBusy):
 		return busyResponse(err.Error())
+	case errors.Is(err, scan.ErrNotReady):
+		// The scanner was ready when the request came in and is not any more.
+		return errorResponse(http.StatusServiceUnavailable, CodeNotReady, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		return errorResponse(http.StatusGatewayTimeout, CodeTimeout, err.Error())
 	default:

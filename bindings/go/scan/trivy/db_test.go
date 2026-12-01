@@ -49,7 +49,7 @@ func downloads(runs [][]string) [][]string {
 func TestRefreshDBDownloadsIntoStagingAndSwaps(t *testing.T) {
 	r := require.New(t)
 	f := useFake(t)
-	first := time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC)
+	first := fakeBuilt.Add(-time.Hour)
 	t.Setenv(fakeUpdatedAt, first.Format(time.RFC3339))
 	scanner := New(f.options(
 		WithDBRepository("registry.example.org/trivy-db:2"),

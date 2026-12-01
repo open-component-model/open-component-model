@@ -328,6 +328,7 @@ func TestPrepare_ScanPolicyLabel(t *testing.T) {
 			_, err := scan.Prepare(t.Context(), src, image(label(value)), scan.ModeBinary)
 			r.ErrorContains(err, scan.LabelBinaryScanPolicy, value)
 			r.NotErrorIs(err, scan.ErrSkipped)
+			r.ErrorIs(err, scan.ErrInvalidScanPolicy, "preparing it again would fail the same way: %s", value)
 			r.Zero(src.downloads)
 		}
 	})

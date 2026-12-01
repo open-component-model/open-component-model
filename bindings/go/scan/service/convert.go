@@ -5,6 +5,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strings"
 	"time"
 
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/plugins"
@@ -129,24 +132,149 @@ func fromWireCapabilities(c servicev1.Capabilities) (*scan.Capabilities, error) 
 	return out, nil
 }
 
-// toWireReport converts the report of a scanner. It fails for a report that breaks the
-// contract, so that a faulty scanner is noticed where it runs.
-func toWireReport(r *scan.Report) (*servicev1.ScanReport, error) {
+// ValidateReport checks a report against the scanner contract. It is the one check
+// both ends of the contract apply: a scanner service to the report of its scanner
+// before it answers, and a caller to the report it was answered with.
+//
+// Always checked: the target kind exists; there is at least one result, and exactly one
+// for an archive or file target; a vulnerability has package_name, package_version and
+// cve, a cvss_score between 0 and 10, a severity in upper case and a cvss_vector
+// without its "CVSS:" prefix; any other finding has a type other than the vulnerability
+// type and a JSON object as data; an SBOM has a known format and a JSON object as
+// document.
+//
+// target is the target of the request the report answers, nil when it is not known,
+// for example for a report a scanner pushes. With it the report must be about a target
+// of that kind, and the results of an sbom target must be one per part, in part order,
+// each with the platform of its part, or exactly one without a platform.
+//
+// declared are the finding types the capabilities of the scanner declare, nil when
+// they are not known. With them the report must hold no finding of another type.
+func ValidateReport(r *scan.Report, target *scan.Target, declared []scan.FindingType) error {
 	switch {
 	case r == nil:
-		return nil, errors.New("no report")
+		return errors.New("no report")
 	case !r.Target.Valid():
-		return nil, fmt.Errorf("unknown target kind %q", r.Target)
+		return fmt.Errorf("unknown target kind %q", r.Target)
 	case len(r.Results) == 0:
-		return nil, errors.New("report has no results")
+		return errors.New("report has no results")
+	case (r.Target == scan.TargetKindArchive || r.Target == scan.TargetKindFile) && len(r.Results) != 1:
+		return fmt.Errorf("a report for a target of kind %q has exactly one result, got %d", r.Target, len(r.Results))
 	}
+	if target != nil {
+		if r.Target != target.Kind {
+			return fmt.Errorf("the report is for a target of kind %q, the request was for one of kind %q", r.Target, target.Kind)
+		}
+		if err := validateSBOMResults(r, target); err != nil {
+			return err
+		}
+	}
+	for i := range r.Results {
+		result := &r.Results[i]
+		if len(result.Vulnerabilities) > 0 && declared != nil && !slices.Contains(declared, scan.FindingTypeVulnerability) {
+			return fmt.Errorf("result %d: findings of type %q, which the scanner does not declare", i, scan.FindingTypeVulnerability)
+		}
+		for j := range result.Vulnerabilities {
+			if err := validateVulnerability(&result.Vulnerabilities[j]); err != nil {
+				return fmt.Errorf("result %d: vulnerability %d: %w", i, j, err)
+			}
+		}
+		for j := range result.Other {
+			finding := &result.Other[j]
+			switch {
+			case finding.Type == "":
+				return fmt.Errorf("result %d: finding %d: finding has no type", i, j)
+			case finding.Type == scan.FindingTypeVulnerability:
+				return fmt.Errorf("result %d: finding %d: a finding of type %q is reported as a vulnerability", i, j, finding.Type)
+			case finding.Data.Kind() != jsontext.KindBeginObject:
+				return fmt.Errorf("result %d: finding %d: data of a finding of type %q is not a JSON object", i, j, finding.Type)
+			case declared != nil && !slices.Contains(declared, finding.Type):
+				return fmt.Errorf("result %d: finding %d: type %q, which the scanner does not declare", i, j, finding.Type)
+			}
+		}
+		if sbom := result.SBOM; sbom != nil {
+			if sbom.MediaType() == "" {
+				return fmt.Errorf("result %d: unknown sbom format %q", i, sbom.Format)
+			}
+			if jsontext.Value(sbom.Document).Kind() != jsontext.KindBeginObject {
+				return fmt.Errorf("result %d: sbom document is not a JSON object", i)
+			}
+		}
+	}
+	return nil
+}
+
+// validateSBOMResults checks that the results of a report for an sbom target follow the
+// parts of that target.
+func validateSBOMResults(r *scan.Report, target *scan.Target) error {
+	if target.Kind != scan.TargetKindSBOM {
+		return nil
+	}
+	if len(r.Results) == 1 && r.Results[0].Platform == "" {
+		// One result for every part, from a scanner that attributes findings to no
+		// platform; it is also the one result of one part without a platform.
+		return nil
+	}
+	if len(r.Results) != len(target.Parts) {
+		return fmt.Errorf("the sbom target has %d parts, the report has %d results: it must have one per part, or one without a platform",
+			len(target.Parts), len(r.Results))
+	}
+	for i := range r.Results {
+		if r.Results[i].Platform != target.Parts[i].Platform {
+			return fmt.Errorf("result %d is for platform %q, part %d of the sbom target is for %q", i, r.Results[i].Platform, i, target.Parts[i].Platform)
+		}
+	}
+	return nil
+}
+
+// validateVulnerability checks a vulnerability against the VulnerabilityData schema of
+// the contract.
+func validateVulnerability(v *scan.VulnerabilityFinding) error {
+	switch {
+	case v.PackageName == "" || v.PackageVersion == "" || v.CVE == "":
+		return errors.New("a vulnerability needs package_name, package_version and cve")
+	case v.CVSSScore != nil && (*v.CVSSScore < 0 || *v.CVSSScore > 10 || math.IsNaN(*v.CVSSScore)):
+		return fmt.Errorf("cvss_score %v of %s is not between 0 and 10", *v.CVSSScore, v.CVE)
+	case v.Severity != strings.ToUpper(v.Severity):
+		return fmt.Errorf("severity %q of %s is not in upper case", v.Severity, v.CVE)
+	case strings.HasPrefix(v.CVSSVector, "CVSS:"):
+		return fmt.Errorf("cvss_vector %q of %s has its prefix", v.CVSSVector, v.CVE)
+	default:
+		return nil
+	}
+}
+
+// validateChanges checks an answer of a change feed, on both ends of the contract.
+func validateChanges(digests []string, next string) error {
+	if next == "" {
+		return errors.New("the change feed returned no next cursor")
+	}
+	if slices.Contains(digests, "") {
+		return errors.New("the change feed returned an empty digest")
+	}
+	return nil
+}
+
+// ReportToWire converts a report into the form of the scanner contract. It fails for a
+// report that breaks the contract ([ValidateReport] without a target and without
+// declared finding types).
+func ReportToWire(r *scan.Report) (*servicev1.ScanReport, error) {
+	if err := ValidateReport(r, nil, nil); err != nil {
+		return nil, err
+	}
+	return toWireReport(r)
+}
+
+// toWireReport converts a report that has been validated.
+func toWireReport(r *scan.Report) (*servicev1.ScanReport, error) {
 	out := &servicev1.ScanReport{
-		Target:      servicev1.TargetKind(r.Target),
-		Results:     make([]servicev1.PlatformResult, len(r.Results)),
-		DBUpdatedAt: toWireTime(r.DBUpdatedAt),
-		StartedAt:   r.StartedAt,
-		FinishedAt:  r.FinishedAt,
-		Details:     r.Details,
+		Target:         servicev1.TargetKind(r.Target),
+		Results:        make([]servicev1.PlatformResult, len(r.Results)),
+		ScannerVersion: r.ScannerVersion,
+		DBUpdatedAt:    toWireTime(r.DBUpdatedAt),
+		StartedAt:      r.StartedAt,
+		FinishedAt:     r.FinishedAt,
+		Details:        r.Details,
 	}
 	for i := range r.Results {
 		result := &r.Results[i]
@@ -165,9 +293,6 @@ func toWireReport(r *scan.Report) (*servicev1.ScanReport, error) {
 		}
 		for j := range result.Other {
 			finding := &result.Other[j]
-			if err := validateOtherFinding(string(finding.Type), finding.Data); err != nil {
-				return nil, fmt.Errorf("result %d: finding %d: %w", i, j, err)
-			}
 			findings = append(findings, servicev1.Finding{
 				Type:       string(finding.Type),
 				Data:       finding.Data,
@@ -176,32 +301,43 @@ func toWireReport(r *scan.Report) (*servicev1.ScanReport, error) {
 		}
 		out.Results[i] = servicev1.PlatformResult{Platform: result.Platform, Digest: result.Digest, Findings: findings}
 		if result.SBOM != nil {
-			sbom := &servicev1.SBOM{Format: servicev1.SBOMFormat(result.SBOM.Format), Document: result.SBOM.Document}
-			if err := validateSBOM(sbom); err != nil {
-				return nil, fmt.Errorf("result %d: %w", i, err)
-			}
-			out.Results[i].Sbom = sbom
+			out.Results[i].Sbom = &servicev1.SBOM{Format: servicev1.SBOMFormat(result.SBOM.Format), Document: result.SBOM.Document}
 		}
 	}
 	return out, nil
 }
 
-// fromWireReport converts the report a scanner service answered with. It fails for a
-// report that breaks the contract: a scanner service may be any implementation.
+// ReportFromWire converts a report in the form of the scanner contract, as a scanner
+// service answers with it or pushes it. It fails for a report that breaks the contract
+// ([ValidateReport] without a target and without declared finding types): a scanner
+// service may be any implementation. A caller that knows the request the report
+// answers, or what the scanner declares, validates the result once more with them.
+//
+// The result refers to the data of r.
+func ReportFromWire(r *servicev1.ScanReport) (*scan.Report, error) {
+	report, err := fromWireReport(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateReport(report, nil, nil); err != nil {
+		return nil, err
+	}
+	return report, nil
+}
+
+// fromWireReport converts a report without validating the result.
 func fromWireReport(r *servicev1.ScanReport) (*scan.Report, error) {
-	switch {
-	case !r.Target.Valid():
-		return nil, fmt.Errorf("unknown target kind %q", r.Target)
-	case len(r.Results) == 0:
-		return nil, errors.New("report has no results")
+	if r == nil {
+		return nil, errors.New("no report")
 	}
 	out := &scan.Report{
-		Target:      scan.TargetKind(r.Target),
-		Results:     make([]scan.PlatformResult, len(r.Results)),
-		DBUpdatedAt: fromWireTime(r.DBUpdatedAt),
-		Details:     r.Details,
-		StartedAt:   r.StartedAt,
-		FinishedAt:  r.FinishedAt,
+		Target:         scan.TargetKind(r.Target),
+		Results:        make([]scan.PlatformResult, len(r.Results)),
+		ScannerVersion: r.ScannerVersion,
+		DBUpdatedAt:    fromWireTime(r.DBUpdatedAt),
+		Details:        r.Details,
+		StartedAt:      r.StartedAt,
+		FinishedAt:     r.FinishedAt,
 	}
 	for i := range r.Results {
 		result := &r.Results[i]
@@ -209,9 +345,6 @@ func fromWireReport(r *servicev1.ScanReport) (*scan.Report, error) {
 		for j := range result.Findings {
 			finding := &result.Findings[j]
 			if finding.Type != string(scan.FindingTypeVulnerability) {
-				if err := validateOtherFinding(finding.Type, finding.Data); err != nil {
-					return nil, fmt.Errorf("result %d: finding %d: %w", i, j, err)
-				}
 				converted.Other = append(converted.Other, scan.Finding{
 					Type:       scan.FindingType(finding.Type),
 					Data:       finding.Data,
@@ -223,46 +356,15 @@ func fromWireReport(r *servicev1.ScanReport) (*scan.Report, error) {
 			if err := json.Unmarshal(finding.Data, &vulnerability); err != nil {
 				return nil, fmt.Errorf("result %d: finding %d: %w", i, j, err)
 			}
-			if vulnerability.PackageName == "" || vulnerability.PackageVersion == "" || vulnerability.CVE == "" {
-				return nil, fmt.Errorf("result %d: finding %d: a vulnerability needs package_name, package_version and cve", i, j)
-			}
 			vulnerability.Assessment = fromWireAssessment(finding.Assessment)
 			converted.Vulnerabilities = append(converted.Vulnerabilities, vulnerability)
 		}
 		if result.Sbom != nil {
-			if err := validateSBOM(result.Sbom); err != nil {
-				return nil, fmt.Errorf("result %d: %w", i, err)
-			}
 			converted.SBOM = &scan.SBOM{Format: string(result.Sbom.Format), Document: result.Sbom.Document}
 		}
 		out.Results[i] = converted
 	}
 	return out, nil
-}
-
-// validateOtherFinding checks a finding that is not a vulnerability. Vulnerabilities have
-// a typed form and are never carried as such a finding.
-func validateOtherFinding(findingType string, data jsontext.Value) error {
-	switch {
-	case findingType == "":
-		return errors.New("finding has no type")
-	case findingType == string(scan.FindingTypeVulnerability):
-		return fmt.Errorf("a finding of type %q is reported as a vulnerability", findingType)
-	case data.Kind() != jsontext.KindBeginObject:
-		return fmt.Errorf("data of a finding of type %q is not a JSON object", findingType)
-	default:
-		return nil
-	}
-}
-
-func validateSBOM(sbom *servicev1.SBOM) error {
-	if !sbom.Format.Valid() {
-		return fmt.Errorf("unknown sbom format %q", sbom.Format)
-	}
-	if sbom.Document.Kind() != jsontext.KindBeginObject {
-		return errors.New("sbom document is not a JSON object")
-	}
-	return nil
 }
 
 func toWireAssessment(a *scan.SourceAssessment) *servicev1.SourceAssessment {

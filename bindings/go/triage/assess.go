@@ -3,6 +3,7 @@ package triage
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -61,21 +62,53 @@ func (p Policy) Categorise(f Finding) (*Categorisation, bool) {
 }
 
 // SelectRescoring returns the rescoring among the candidates that decides about the
-// finding f in the usage res. Nil when none applies.
-//
-// A candidate applies when it is for the finding's type, its subject matches the
-// subject of the finding (Subject.Matches) and its scope applies to res
-// (RescoringScope.Applies). Of those the one with the most specific scope wins (single,
-// then artefact, component, global); among equals the one created last, and of those
-// the one with the greater ID.
+// finding f in the usage res: the first of ApplicableRescorings. Nil when none applies.
 //
 // The result points into candidates. Candidates that are not about the finding cost
 // little, so a caller may pass the rescorings of a whole batch of findings.
 func SelectRescoring(res scan.Resource, f Finding, candidates []Rescoring) (*Rescoring, error) {
-	return selectRescoring(&res, f, candidates, false)
+	return selectRescoring(&res, f, candidates, false, nil)
 }
 
-func selectRescoring(res *scan.Resource, f Finding, candidates []Rescoring, legacy bool) (*Rescoring, error) {
+// ApplicableRescorings returns the rescorings among the candidates that apply to the
+// finding f in the usage res, the one that decides first. Empty when none applies.
+//
+// A candidate applies when it is for the finding's type, its subject matches the
+// subject of the finding (Subject.Matches) and its scope applies to res
+// (RescoringScope.Applies). They are ordered by precedence: the most specific scope
+// first (single, then artefact, component, global); among equals the one created last,
+// and of those the one with the greater ID. This is the one order rescorings have:
+// SelectRescoring and Assess take its first element.
+//
+// The results point into candidates.
+func ApplicableRescorings(res scan.Resource, f Finding, candidates []Rescoring) ([]*Rescoring, error) {
+	var applicable []*Rescoring
+	if _, err := selectRescoring(&res, f, candidates, false, &applicable); err != nil {
+		return nil, err
+	}
+	// Stable: candidates that are equal in everything the order looks at keep the order
+	// they were given in, of which selectRescoring takes the first.
+	slices.SortStableFunc(applicable, func(a, b *Rescoring) int {
+		switch {
+		case a.precedes(b, false):
+			return -1
+		case b.precedes(a, false):
+			return 1
+		default:
+			return 0
+		}
+	})
+	return applicable, nil
+}
+
+// selectRescoring walks the candidates once and returns the one that decides: the first
+// of the applicable ones in the order of precedes. When all is not nil, every candidate
+// that applies is appended to it as well, in the order of the candidates.
+//
+// It is the one place that says which rescorings apply. It is what every assessment
+// runs, which is why it builds no list unless asked to, and why the loop is written out
+// here instead of calling something per candidate.
+func selectRescoring(res *scan.Resource, f Finding, candidates []Rescoring, legacy bool, all *[]*Rescoring) (*Rescoring, error) {
 	var (
 		best        *Rescoring
 		subject     Subject
@@ -110,6 +143,9 @@ func selectRescoring(res *scan.Resource, f Finding, candidates []Rescoring, lega
 		if !scopeApplies(&candidate.Scope, res, &extraID) {
 			continue
 		}
+		if all != nil {
+			*all = append(*all, candidate)
+		}
 		if best == nil || candidate.precedes(best, legacy) {
 			best = candidate
 		}
@@ -117,7 +153,8 @@ func selectRescoring(res *scan.Resource, f Finding, candidates []Rescoring, lega
 	return best, nil
 }
 
-// precedes reports whether r decides instead of other when both apply.
+// precedes reports whether r decides instead of other when both apply. It is the order
+// of ApplicableRescorings.
 func (r *Rescoring) precedes(other *Rescoring, legacy bool) bool {
 	if !legacy {
 		if rank, otherRank := Rank(r.Scope.Scope), Rank(other.Scope.Scope); rank != otherRank {
@@ -174,7 +211,7 @@ func (p Policy) Assess(
 
 	effective := categorisation
 	if len(candidates) > 0 {
-		rescoring, err := selectRescoring(&res, f, candidates, false)
+		rescoring, err := selectRescoring(&res, f, candidates, false, nil)
 		if err != nil {
 			return Assessment{}, false, err
 		}

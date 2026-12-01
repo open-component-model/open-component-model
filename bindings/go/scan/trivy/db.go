@@ -68,6 +68,9 @@ type dbMetadata struct {
 }
 
 // ready returns what is known about the databases, or an error matching ErrNotReady.
+//
+// A database gets too old without anything happening to it, so its age is checked
+// here.
 func (s *Scanner) ready() (*databases, error) {
 	current := s.databases.Load()
 	switch {
@@ -76,17 +79,21 @@ func (s *Scanner) ready() (*databases, error) {
 	case current.missing != nil:
 		return nil, current.missing
 	}
+	if age := time.Since(current.updatedAt); s.maxAge != noMaxAge && age > s.maxAge {
+		return nil, fmt.Errorf("%w: the %s%s was built %s ago, the maximum age is %s",
+			ErrNotReady, vulnerabilityDB.name, s.where(), age.Round(time.Minute), s.maxAge)
+	}
 	return current, nil
 }
 
 // LoadDB looks at the databases that are in the cache directory, without downloading
 // anything: afterwards the scanner is ready when those it needs are there (both, or
-// with [WithOptionalJavaDB] the vulnerability database). A scanner whose databases are
-// provided by other means, or were downloaded by an earlier process, is made ready this
-// way.
+// with [WithOptionalJavaDB] the vulnerability database) and the vulnerability database
+// is not older than the maximum age. A scanner whose databases are provided by other
+// means, or were downloaded by an earlier process, is made ready this way.
 //
-// The error matches [ErrNotReady] when a database is missing, and [ErrNoExecutable]
-// when trivy cannot be started.
+// The error matches [ErrNotReady] when a database is missing or too old, and
+// [ErrNoExecutable] when trivy cannot be started.
 func (s *Scanner) LoadDB(ctx context.Context) error {
 	s.files.Lock()
 	defer s.files.Unlock()
@@ -125,7 +132,8 @@ func (s *Scanner) load(ctx context.Context) error {
 		}
 	}
 	s.databases.Store(current)
-	return current.missing
+	_, err = s.ready()
+	return err
 }
 
 func (s *Scanner) where() string {
@@ -253,7 +261,8 @@ func (s *Scanner) refreshed() []database {
 
 // RefreshDue reports whether it is time for [Scanner.RefreshDB]: a database the scanner
 // needs is missing, the databases have not been looked at yet ([Scanner.LoadDB]), or
-// the interval of [WithDBRefreshInterval] has passed since they were downloaded.
+// the interval of [WithDBRefreshInterval] has passed since they were downloaded, or the
+// vulnerability database is older than the maximum age.
 //
 // It is for callers that refresh on their own account instead of having [Scanner.Run]
 // do it, and that do not want to download what is fresh: with a cache directory every

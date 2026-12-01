@@ -37,7 +37,7 @@ func (s *stubScanner) Capabilities(context.Context) (scan.Capabilities, error) {
 	return scan.Capabilities{
 		Name:         "stub",
 		Version:      "1.2.3",
-		FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+		FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability, scan.FindingTypeLicense},
 	}, nil
 }
 
@@ -127,10 +127,11 @@ func fullReport() *scan.Report {
 				SBOM:     &scan.SBOM{Format: scan.SBOMFormatSPDX, Document: []byte(`{"spdxVersion":"SPDX-2.3"}`)},
 			},
 		},
-		DBUpdatedAt: testTime.Add(-6 * time.Hour),
-		Details:     map[string]string{"unrated_vulnerabilities": "4"},
-		StartedAt:   testTime,
-		FinishedAt:  testTime.Add(42 * time.Second),
+		ScannerVersion: "1.2.3",
+		DBUpdatedAt:    testTime.Add(-6 * time.Hour),
+		Details:        map[string]string{"unrated_vulnerabilities": "4"},
+		StartedAt:      testTime,
+		FinishedAt:     testTime.Add(42 * time.Second),
 	}
 }
 

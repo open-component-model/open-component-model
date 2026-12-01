@@ -198,7 +198,7 @@ func (c *Client) Scan(ctx context.Context, req scan.Request) (*scan.Report, *Acc
 	} else {
 		// The answer is read before the upload is given up: giving it up breaks the
 		// connection the answer arrives on.
-		report, accepted, err = c.readScanResponse(ctx, rsp)
+		report, accepted, err = c.readScanResponse(ctx, rsp, &req.Target)
 		_ = rsp.Body.Close()
 		err = withAction(action, err)
 	}
@@ -226,6 +226,9 @@ var errAnswered = errors.New("the scanner answered before the upload was complet
 // Poll asks for the report of the accepted scan id. Exactly one of the report and the
 // accepted scan (still running) is returned without an error. An unknown or expired id is
 // an [*Error] of status 404, a failed scan one of status 500.
+//
+// Poll does not know the request the report answers: a caller that does checks the
+// report against it with [ValidateReport].
 func (c *Client) Poll(ctx context.Context, id string) (*scan.Report, *Accepted, error) {
 	action := fmt.Sprintf("get scan %q", id)
 	rsp, err := c.api.GetScan(ctx, id)
@@ -233,7 +236,7 @@ func (c *Client) Poll(ctx context.Context, id string) (*scan.Report, *Accepted, 
 		return nil, nil, requestError(ctx, action, err)
 	}
 	defer rsp.Body.Close()
-	report, accepted, err := c.readScanResponse(ctx, rsp)
+	report, accepted, err := c.readScanResponse(ctx, rsp, nil)
 	if err != nil {
 		return nil, nil, withAction(action, err)
 	}
@@ -264,6 +267,9 @@ func (c *Client) Changes(ctx context.Context, cursor string) (digests []string, 
 	var changes servicev1.Changes
 	if err := c.readJSON(ctx, rsp, &changes); err != nil {
 		return nil, "", fmt.Errorf("%s: %w", action, err)
+	}
+	if err := validateChanges(changes.Digests, changes.NextCursor); err != nil {
+		return nil, "", fmt.Errorf("%s: the scanner answered with invalid changes: %w", action, err)
 	}
 	return changes.Digests, changes.NextCursor, nil
 }
@@ -452,7 +458,8 @@ func fill(r io.Reader, buffer []byte) (n int, err error) {
 }
 
 // readScanResponse reads the answer to createScan and getScan.
-func (c *Client) readScanResponse(ctx context.Context, rsp *http.Response) (*scan.Report, *Accepted, error) {
+// target is the target of the request the answer is for, nil when it is not known.
+func (c *Client) readScanResponse(ctx context.Context, rsp *http.Response, target *scan.Target) (*scan.Report, *Accepted, error) {
 	switch rsp.StatusCode {
 	case http.StatusOK:
 		var wireReport servicev1.ScanReport
@@ -460,6 +467,11 @@ func (c *Client) readScanResponse(ctx context.Context, rsp *http.Response) (*sca
 			return nil, nil, err
 		}
 		report, err := fromWireReport(&wireReport)
+		if err == nil {
+			// What the scanner declares is not known here: its capabilities are asked
+			// for apart from a scan, and may be those of another replica.
+			err = ValidateReport(report, target, nil)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("the scanner answered with an invalid report: %w", err)
 		}

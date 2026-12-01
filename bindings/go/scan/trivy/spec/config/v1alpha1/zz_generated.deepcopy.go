@@ -35,6 +35,11 @@ func (in *Config) DeepCopyInto(out *Config) {
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.DBMaxAge != nil {
+		in, out := &in.DBMaxAge, &out.DBMaxAge
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	return
 }
 

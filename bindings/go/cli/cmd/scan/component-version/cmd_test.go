@@ -131,13 +131,18 @@ func TestScanAppliesRescorings(t *testing.T) {
 	_, err = ocmScan(t, app(t), "--config", cfg, "--rescorings", filepath.Join(t.TempDir(), "missing.yaml"))
 	r.ErrorContains(err, "opening the rescorings file failed")
 
-	// A rescoring to a severity the policy does not know is an error, not a finding
-	// that silently counts as nothing.
-	document, err = scanJSON(t, app(t), "--config", cfg, "--rescorings",
-		file(t, "rescorings.yaml", "- {finding_type: finding/vulnerability, subject: {package_name: openssl, cve: CVE-2024-0001}, scope: global, severity: NEGLIGIBLE}\n"))
-	r.ErrorContains(err, "1 resource(s) failed to scan")
-	r.Equal("failed", document.Results[0].Status)
-	r.Contains(document.Results[0].Reason, "NEGLIGIBLE")
+	// A rescoring to a severity the policy does not know is an error of the file, found
+	// when it is read: before anything is scanned, and once instead of per resource. A
+	// rescoring of a finding type the policy does not configure never applies and is
+	// left alone.
+	untouched, untouchedCfg := trivyService(t)
+	path := file(t, "rescorings.yaml", noneRescoring+
+		"- {finding_type: finding/sast, subject: {key: a}, scope: global, severity: WHATEVER}\n"+
+		"- {id: r-3, finding_type: finding/vulnerability, subject: {package_name: openssl, cve: CVE-2024-0001}, scope: global, severity: NEGLIGIBLE}\n")
+	_, err = ocmScan(t, app(t), "--config", untouchedCfg, "--rescorings", path)
+	r.EqualError(err, `invalid rescorings file "`+path+`": entry 3 (id "r-3") has the severity "NEGLIGIBLE", `+
+		`which is not a categorisation of finding/vulnerability in the triage policy; valid are NONE, postpone, LOW, MEDIUM, HIGH, CRITICAL`)
+	r.Empty(untouched.scanned(), "nothing is scanned")
 }
 
 func TestScanFailOn(t *testing.T) {
@@ -167,12 +172,17 @@ func TestScanFailOn(t *testing.T) {
 		require.Empty(t, scanner.scanned(), "nothing is scanned")
 	})
 
-	t.Run("a severity of another finding type than the scanner's is a usage error", func(t *testing.T) {
-		scanner := vulnerabilityScanner("trivy")
-		_, err := ocmScan(t, ref, "--config", config(t,
+	// twoTypes is a policy in which both finding types have a categorisation "BAD", of
+	// different values, and only licences have a "BLOCKER". Licences come first.
+	twoTypes := func(t *testing.T, scanner scan.Scanner) string {
+		t.Helper()
+		licenses := licenseFindings()
+		licenses["categorisations"] = append(licenses["categorisations"].([]any),
+			map[string]any{"id": "BAD", "display_name": "Bad", "value": 32, "rescoring": "manual"})
+		return config(t,
 			serve(t, map[string]scan.Scanner{"trivy": scanner}),
 			map[string]any{"type": "triage.config.ocm.software/v1alpha1", "findings": []any{
-				licenseFindings(),
+				licenses,
 				map[string]any{
 					"type": "finding/vulnerability",
 					"categorisations": []any{
@@ -181,9 +191,23 @@ func TestScanFailOn(t *testing.T) {
 					},
 				},
 			}},
-		), "--fail-on", "BLOCKER")
-		require.EqualError(t, err, `invalid --fail-on "BLOCKER": not a categorisation of finding/vulnerability; valid are FINE, BAD`)
-		require.Empty(t, scanner.scanned())
+		)
+	}
+
+	t.Run("a finding is compared with the value the severity has for its own type", func(t *testing.T) {
+		// The vulnerability is BAD (4). For licences, the first type of the policy, BAD
+		// is 32: compared with that, nothing would be found.
+		_, err := ocmScan(t, ref, "--config", twoTypes(t, vulnerabilityScanner("trivy")), "--fail-on", "BAD")
+		require.EqualError(t, err, "findings at or above BAD found")
+	})
+
+	t.Run("a severity its type does not have is compared by the value of the first type that has it", func(t *testing.T) {
+		// Vulnerabilities have no BLOCKER; for licences it is 16, and BAD (4) is below.
+		scanner := vulnerabilityScanner("trivy")
+		output, err := ocmScan(t, ref, "--config", twoTypes(t, scanner), "--fail-on", "BLOCKER")
+		require.NoError(t, err)
+		require.Contains(t, output, "CVE-2024-0001")
+		require.NotEmpty(t, scanner.scanned())
 	})
 }
 
@@ -522,7 +546,7 @@ func TestScanLicensesOfTheInventoryAnotherScannerTakes(t *testing.T) {
 		document, err := scanJSON(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "blind")
 		r.NoError(err)
 		r.Equal("skipped", document.Results[0].Status)
-		r.Equal(`no sbom available: scanner "blind" returned none`, document.Results[0].Reason)
+		r.Equal(`no sbom available: scanner "blind": no sbom available for every platform of the resource: the scan returned none`, document.Results[0].Reason)
 	})
 
 	t.Run("a scanner that only reads SBOMs itself takes no inventory", func(t *testing.T) {

@@ -40,6 +40,7 @@ func (r *remote) Capabilities(ctx context.Context) (scan.Capabilities, error) {
 
 func (r *remote) Scan(ctx context.Context, req scan.Request) (*scan.Report, error) {
 	report, accepted, err := r.client.Scan(ctx, req)
+	polled := false
 	for err == nil && report == nil {
 		timer := time.NewTimer(max(accepted.RetryAfter, r.minPollInterval))
 		select {
@@ -49,9 +50,16 @@ func (r *remote) Scan(ctx context.Context, req scan.Request) (*scan.Report, erro
 		case <-timer.C:
 		}
 		report, accepted, err = r.client.Poll(ctx, accepted.ID)
+		polled = true
 	}
 	if err != nil {
 		return nil, asScanError(err)
+	}
+	if polled {
+		// A report that was polled for has not been checked against the request yet.
+		if err := ValidateReport(report, &req.Target, nil); err != nil {
+			return nil, fmt.Errorf("the scanner answered with an invalid report: %w", err)
+		}
 	}
 	return report, nil
 }

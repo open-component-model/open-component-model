@@ -90,8 +90,10 @@ type Capabilities struct {
 	ChangeFeed bool `json:"change_feed,omitempty"`
 
 	// DBUpdatedAt When the vulnerability database was last updated; absent when the scanner has none
-	DBUpdatedAt  *time.Time `json:"db_updated_at,omitempty"`
-	FindingTypes []string   `json:"finding_types"`
+	DBUpdatedAt *time.Time `json:"db_updated_at,omitempty"`
+
+	// FindingTypes The types of the findings the scanner reports; it reports no other
+	FindingTypes []string `json:"finding_types"`
 
 	// MaxConcurrentScans The number of scans the scanner runs at once before it answers 429
 	MaxConcurrentScans int `json:"max_concurrent_scans,omitempty"`
@@ -109,10 +111,11 @@ type Capabilities struct {
 
 // Changes defines model for Changes.
 type Changes struct {
-	// Digests The artifact digests whose state may have changed since the cursor
+	// Digests The artifact digests whose state may have changed since the cursor, each as
+	// `<algorithm>:<hex>` like the `digest` of a Resource, for example `sha256:…`
 	Digests []string `json:"digests"`
 
-	// NextCursor The cursor to ask with next
+	// NextCursor The cursor to ask with next. It is never empty.
 	NextCursor string `json:"next_cursor"`
 }
 
@@ -129,11 +132,18 @@ type ErrorDetail struct {
 	Message string `json:"message"`
 }
 
-// Finding One finding. A finding of type `finding/vulnerability` has the data members
-// `package_name`, `package_version`, `cve` (required) and `purl`, `aliases`, `cvss_score`,
-// `cvss_vector`, `severity`, `rating_source`, `summary`, `recommendation`, `urls`
-// (optional). `cvss_score` is absent when the scanner has no score; such a finding
-// carries `severity`.
+// Finding One finding. What `data` holds follows the type:
+//
+//   - `finding/vulnerability`: a VulnerabilityData object.
+//   - `finding/license`: `{"package_name": string, "package_version": string or null,
+//     "license": {"name": string}}`, one finding per package and licence. It needs no
+//     `severity`: it is categorised by the licence name.
+//   - any other `finding/<name>`: an object in the shape of its type with the member
+//     `severity`, the id of the categorisation the finding has (a finding without it is
+//     not kept), and, for a type the caller does not know, the member `key`, a string
+//     that identifies the finding among the findings of its type for one artifact.
+//
+// A scanner reports only findings of the types its capabilities declare.
 type Finding struct {
 	// Assessment What the source of a finding itself says about it, for example a remediation state
 	Assessment *SourceAssessment `json:"assessment,omitempty"`
@@ -166,7 +176,7 @@ type Resource struct {
 	ComponentName    string `json:"component_name,omitempty"`
 	ComponentVersion string `json:"component_version,omitempty"`
 
-	// Digest The artifact digest as `<algorithm>:<hex>`; absent when unknown
+	// Digest The artifact digest as `<algorithm>:<hex>`, for example `sha256:…`; absent when unknown
 	Digest string `json:"digest,omitempty"`
 
 	// ExtraIdentity The extra identity of the resource, without `name`
@@ -188,7 +198,7 @@ type ResourceKind string
 
 // SBOM The inventory a scanner took of scanned content
 type SBOM struct {
-	// Document The SBOM document
+	// Document The SBOM document, CycloneDX JSON or SPDX JSON
 	Document jsontext.Value `json:"document"`
 	Format   SBOMFormat     `json:"format"`
 }
@@ -205,23 +215,32 @@ type ScanAccepted struct {
 	RetryAfterSeconds int64 `json:"retry_after_seconds"`
 }
 
-// ScanReport The result of a successful scan. Its results follow the target. `oci_layout`: one
-// result per image (attestation manifests excluded), each with the platform of its
-// image. `sbom`: one result per part, in part order, each with the platform of its part;
-// or, from a scanner that cannot attribute findings to platforms, exactly one result
-// without a platform that covers every part. `archive`, `file`: exactly one result.
-// A failure on any platform fails the whole scan.
+// ScanReport The result of a successful scan. Its `target` is the kind of the request's target,
+// and its results follow the target:
+//
+//   - `oci_layout`: one result per image (attestation manifests excluded), each with the
+//     platform of its image.
+//   - `sbom`: one result per part, in part order, each with the platform of its part; or,
+//     from a scanner that cannot attribute findings to platforms, exactly one result
+//     without a platform that covers every part.
+//   - `archive`, `file`: exactly one result.
+//
+// A failure on any platform fails the whole scan. A caller refuses a report that
+// breaks these rules.
 type ScanReport struct {
 	// DBUpdatedAt The state of the vulnerability database the scan ran with; absent when the scanner has none
 	DBUpdatedAt *time.Time `json:"db_updated_at,omitempty"`
 
-	// Details Scanner-specific facts about the scan
+	// Details Scanner-specific facts about the scan. Defined key: `unrated_vulnerabilities`, the
+	// number of vulnerabilities the scanner's source listed with neither a score nor a
+	// severity, as a decimal number; they are in no result. Absent when there are none.
 	Details    map[string]string `json:"details,omitempty"`
 	FinishedAt time.Time         `json:"finished_at"`
+	Results    []PlatformResult  `json:"results"`
 
-	// Results Never empty
-	Results   []PlatformResult `json:"results"`
-	StartedAt time.Time        `json:"started_at"`
+	// ScannerVersion The version of the scanner that ran the scan, as in its capabilities; absent when unknown
+	ScannerVersion string    `json:"scanner_version,omitempty"`
+	StartedAt      time.Time `json:"started_at"`
 
 	// Target The form in which content is handed to a scanner. `sbom`: SBOM documents, one part per
 	// platform. `oci_layout`: one part holding an OCI image layout as tar with every platform
@@ -230,7 +249,7 @@ type ScanReport struct {
 	Target TargetKind `json:"target"`
 }
 
-// ScanRequest The `request` part of a scan upload
+// ScanRequest The `request` part of a scan upload, at most 1 MiB
 type ScanRequest struct {
 	// Resource A usage of the scanned content: one resource of one component version. It is context
 	// for the scanner, not something it can resolve.
@@ -248,7 +267,8 @@ type ScanTarget struct {
 	// any other file.
 	Kind TargetKind `json:"kind"`
 
-	// Parts One entry per `content` part of the upload, in upload order. Never empty.
+	// Parts One entry per `content` part of the upload, in upload order. An `sbom` target has
+	// one part per platform, ordered by platform; every other kind has exactly one part.
 	Parts []TargetPart `json:"parts"`
 }
 
@@ -256,7 +276,7 @@ type ScanTarget struct {
 type ScanUpload struct {
 	Content *[]openapi_types.File `json:"content,omitempty"`
 
-	// Request The `request` part of a scan upload
+	// Request The `request` part of a scan upload, at most 1 MiB
 	Request ScanRequest `json:"request"`
 }
 
@@ -292,10 +312,52 @@ type TargetPart struct {
 	Platform string `json:"platform,omitempty"`
 }
 
+// VulnerabilityData The `data` of a finding of type `finding/vulnerability`. Members that are not listed
+// here are ignored. A vulnerability the scanner can rate by nothing, neither a score nor
+// a severity, is not reported; scanners count them in the report detail
+// `unrated_vulnerabilities`.
+type VulnerabilityData struct {
+	// Aliases Other ids the same vulnerability goes by
+	Aliases *[]string `json:"aliases,omitempty"`
+
+	// Cve The id of the vulnerability, a CVE id where the scanner knows one
+	Cve string `json:"cve"`
+
+	// CvssScore The CVSS base score; absent when the scanner has none
+	CvssScore *float64 `json:"cvss_score,omitempty"`
+
+	// CvssVector The CVSS v3 vector of the score without its `CVSS:3.x/` prefix, for example `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`
+	CvssVector *string `json:"cvss_vector,omitempty"`
+
+	// PackageName The name of the package the vulnerability is in
+	PackageName string `json:"package_name"`
+
+	// PackageVersion The version of that package
+	PackageVersion string `json:"package_version"`
+
+	// Purl The package URL of the package
+	Purl *string `json:"purl,omitempty"`
+
+	// RatingSource Who rated the vulnerability, for example `nvd`
+	RatingSource   *string `json:"rating_source,omitempty"`
+	Recommendation *string `json:"recommendation,omitempty"`
+
+	// Severity The severity literal of the scanner in upper case, for example `HIGH`. A finding
+	// without `cvss_score` is categorised by it.
+	Severity *string   `json:"severity,omitempty"`
+	Summary  *string   `json:"summary,omitempty"`
+	Urls     *[]string `json:"urls,omitempty"`
+}
+
+// Busy defines model for Busy.
+type Busy = Error
+
 // GetChangesParams defines parameters for GetChanges.
 type GetChangesParams struct {
 	// Cursor The `next_cursor` of the previous answer. Empty or absent: no digests are returned
-	// and `next_cursor` means "now".
+	// and `next_cursor` means "now". A cursor is opaque to the caller. A scanner that is
+	// given a cursor too old for its source to answer from starts again from "now"
+	// rather than fail; what changed in between is found by rescanning.
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
@@ -385,7 +447,9 @@ type ClientInterface interface {
 
 	// GetChanges Artifacts whose findings may have changed without a scan
 	//
-	// Answers 404 when the scanner has no change feed.
+	// Answers 404 when the scanner has no change feed, 400 for a cursor it cannot read, and
+	// 429, 503 or 504 when its source cannot be asked right now; the request can then be
+	// repeated with the same cursor.
 	//
 	// Corresponds with GET /v1/changes (the `GetChanges` operationId).
 	GetChanges(ctx context.Context, params *GetChangesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -394,10 +458,25 @@ type ClientInterface interface {
 	//
 	// The body is `multipart/form-data`. Its first part is named `request` and holds a
 	// ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-	// per entry of `target.parts`, in the same order.
+	// per entry of `target.parts`, in the same order. The body ends behind the last part: a
+	// scanner reads it to its end before it scans (a server notices only then that the
+	// caller has gone away, which ends a synchronous scan), and may answer 400 to an
+	// upload that goes on instead.
+	//
+	// The content of a part follows the kind of the target:
+	//
+	// * `sbom`: one SBOM document as JSON, CycloneDX (media type
+	//   `application/vnd.cyclonedx+json`) or SPDX (`application/spdx+json`). A part without
+	//   media type is told apart by its top-level member `bomFormat` or `spdxVersion`.
+	// * `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
+	// * `archive`: a tar archive, which may be gzip-compressed.
+	// * `file`: any other file.
 	//
 	// A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
 	// the report is then fetched with getScan.
+	//
+	// A request for a target kind or a resource type the scanner does not scan is answered
+	// 422, where possible before the content is read.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -405,6 +484,13 @@ type ClientInterface interface {
 	CreateScanWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetScan Fetch the report of an accepted scan
+	//
+	// Answers 202 while the scan runs and 200 with its report when it has finished. A scan
+	// that ended without a report is answered like createScan would have answered it: 422
+	// for a target or resource the scanner does not scan, 500 for a scan that failed, 504
+	// for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+	// the scan is still known and can be asked for again. 404 is an id the scanner does not
+	// know, or not any more.
 	//
 	// Corresponds with GET /v1/scans/{id} (the `GetScan` operationId).
 	GetScan(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -429,7 +515,9 @@ func (c *Client) GetCapabilities(ctx context.Context, reqEditors ...RequestEdito
 
 // GetChanges Artifacts whose findings may have changed without a scan
 //
-// Answers 404 when the scanner has no change feed.
+// Answers 404 when the scanner has no change feed, 400 for a cursor it cannot read, and
+// 429, 503 or 504 when its source cannot be asked right now; the request can then be
+// repeated with the same cursor.
 //
 // Corresponds with GET /v1/changes (the `GetChanges` operationId).
 func (c *Client) GetChanges(ctx context.Context, params *GetChangesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -448,10 +536,25 @@ func (c *Client) GetChanges(ctx context.Context, params *GetChangesParams, reqEd
 //
 // The body is `multipart/form-data`. Its first part is named `request` and holds a
 // ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-// per entry of `target.parts`, in the same order.
+// per entry of `target.parts`, in the same order. The body ends behind the last part: a
+// scanner reads it to its end before it scans (a server notices only then that the
+// caller has gone away, which ends a synchronous scan), and may answer 400 to an
+// upload that goes on instead.
+//
+// The content of a part follows the kind of the target:
+//
+//   - `sbom`: one SBOM document as JSON, CycloneDX (media type
+//     `application/vnd.cyclonedx+json`) or SPDX (`application/spdx+json`). A part without
+//     media type is told apart by its top-level member `bomFormat` or `spdxVersion`.
+//   - `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
+//   - `archive`: a tar archive, which may be gzip-compressed.
+//   - `file`: any other file.
 //
 // A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
 // the report is then fetched with getScan.
+//
+// A request for a target kind or a resource type the scanner does not scan is answered
+// 422, where possible before the content is read.
 //
 // Takes any type of body and a specified content type.
 //
@@ -469,6 +572,13 @@ func (c *Client) CreateScanWithBody(ctx context.Context, contentType string, bod
 }
 
 // GetScan Fetch the report of an accepted scan
+//
+// Answers 202 while the scan runs and 200 with its report when it has finished. A scan
+// that ended without a report is answered like createScan would have answered it: 422
+// for a target or resource the scanner does not scan, 500 for a scan that failed, 504
+// for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+// the scan is still known and can be asked for again. 404 is an id the scanner does not
+// know, or not any more.
 //
 // Corresponds with GET /v1/scans/{id} (the `GetScan` operationId).
 func (c *Client) GetScan(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -682,7 +792,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetChangesWithResponse Artifacts whose findings may have changed without a scan
 	//
-	// Answers 404 when the scanner has no change feed.
+	// Answers 404 when the scanner has no change feed, 400 for a cursor it cannot read, and
+	// 429, 503 or 504 when its source cannot be asked right now; the request can then be
+	// repeated with the same cursor.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -693,10 +805,25 @@ type ClientWithResponsesInterface interface {
 	//
 	// The body is `multipart/form-data`. Its first part is named `request` and holds a
 	// ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-	// per entry of `target.parts`, in the same order.
+	// per entry of `target.parts`, in the same order. The body ends behind the last part: a
+	// scanner reads it to its end before it scans (a server notices only then that the
+	// caller has gone away, which ends a synchronous scan), and may answer 400 to an
+	// upload that goes on instead.
+	//
+	// The content of a part follows the kind of the target:
+	//
+	// * `sbom`: one SBOM document as JSON, CycloneDX (media type
+	//   `application/vnd.cyclonedx+json`) or SPDX (`application/spdx+json`). A part without
+	//   media type is told apart by its top-level member `bomFormat` or `spdxVersion`.
+	// * `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
+	// * `archive`: a tar archive, which may be gzip-compressed.
+	// * `file`: any other file.
 	//
 	// A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
 	// the report is then fetched with getScan.
+	//
+	// A request for a target kind or a resource type the scanner does not scan is answered
+	// 422, where possible before the content is read.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -704,6 +831,13 @@ type ClientWithResponsesInterface interface {
 	CreateScanWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScanResponse, error)
 
 	// GetScanWithResponse Fetch the report of an accepted scan
+	//
+	// Answers 202 while the scan runs and 200 with its report when it has finished. A scan
+	// that ended without a report is answered like createScan would have answered it: 422
+	// for a target or resource the scanner does not scan, 500 for a scan that failed, 504
+	// for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+	// the scan is still known and can be asked for again. 404 is an id the scanner does not
+	// know, or not any more.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -759,15 +893,30 @@ func (r GetCapabilitiesResponse) ContentType() string {
 	return ""
 }
 
+// GetChangesResponse429Headers the declared response headers of an HTTP 429 response for GetChanges
+type GetChangesResponse429Headers struct {
+	RetryAfter *int
+}
+
 type GetChangesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Changes
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *Error
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *Busy
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
 	// JSON503 the response for an HTTP 503 `application/json` response
 	JSON503 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetChangesResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -775,14 +924,34 @@ func (r GetChangesResponse) GetJSON200() *Changes {
 	return r.JSON200
 }
 
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r GetChangesResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
 func (r GetChangesResponse) GetJSON404() *Error {
 	return r.JSON404
 }
 
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r GetChangesResponse) GetJSON429() *Busy {
+	return r.JSON429
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r GetChangesResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
 // GetJSON503 returns the response for an HTTP 503 `application/json` response
 func (r GetChangesResponse) GetJSON503() *Error {
 	return r.JSON503
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r GetChangesResponse) GetJSON504() *Error {
+	return r.JSON504
 }
 
 // GetBody returns the raw response body bytes
@@ -831,7 +1000,7 @@ type CreateScanResponse struct {
 	// JSON422 the response for an HTTP 422 `application/json` response
 	JSON422 *Error
 	// JSON429 the response for an HTTP 429 `application/json` response
-	JSON429 *Error
+	JSON429 *Busy
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *Error
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -863,7 +1032,7 @@ func (r CreateScanResponse) GetJSON422() *Error {
 }
 
 // GetJSON429 returns the response for an HTTP 429 `application/json` response
-func (r CreateScanResponse) GetJSON429() *Error {
+func (r CreateScanResponse) GetJSON429() *Busy {
 	return r.JSON429
 }
 
@@ -911,6 +1080,11 @@ func (r CreateScanResponse) ContentType() string {
 	return ""
 }
 
+// GetScanResponse429Headers the declared response headers of an HTTP 429 response for GetScan
+type GetScanResponse429Headers struct {
+	RetryAfter *int
+}
+
 type GetScanResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -920,8 +1094,18 @@ type GetScanResponse struct {
 	JSON202 *ScanAccepted
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *Busy
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetScanResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -939,9 +1123,29 @@ func (r GetScanResponse) GetJSON404() *Error {
 	return r.JSON404
 }
 
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r GetScanResponse) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r GetScanResponse) GetJSON429() *Busy {
+	return r.JSON429
+}
+
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
 func (r GetScanResponse) GetJSON500() *Error {
 	return r.JSON500
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r GetScanResponse) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r GetScanResponse) GetJSON504() *Error {
+	return r.JSON504
 }
 
 // GetBody returns the raw response body bytes
@@ -990,7 +1194,9 @@ func (c *ClientWithResponses) GetCapabilitiesWithResponse(ctx context.Context, r
 
 // GetChangesWithResponse Artifacts whose findings may have changed without a scan
 //
-// Answers 404 when the scanner has no change feed.
+// Answers 404 when the scanner has no change feed, 400 for a cursor it cannot read, and
+// 429, 503 or 504 when its source cannot be asked right now; the request can then be
+// repeated with the same cursor.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -1007,10 +1213,25 @@ func (c *ClientWithResponses) GetChangesWithResponse(ctx context.Context, params
 //
 // The body is `multipart/form-data`. Its first part is named `request` and holds a
 // ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-// per entry of `target.parts`, in the same order.
+// per entry of `target.parts`, in the same order. The body ends behind the last part: a
+// scanner reads it to its end before it scans (a server notices only then that the
+// caller has gone away, which ends a synchronous scan), and may answer 400 to an
+// upload that goes on instead.
+//
+// The content of a part follows the kind of the target:
+//
+//   - `sbom`: one SBOM document as JSON, CycloneDX (media type
+//     `application/vnd.cyclonedx+json`) or SPDX (`application/spdx+json`). A part without
+//     media type is told apart by its top-level member `bomFormat` or `spdxVersion`.
+//   - `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
+//   - `archive`: a tar archive, which may be gzip-compressed.
+//   - `file`: any other file.
 //
 // A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
 // the report is then fetched with getScan.
+//
+// A request for a target kind or a resource type the scanner does not scan is answered
+// 422, where possible before the content is read.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -1024,6 +1245,13 @@ func (c *ClientWithResponses) CreateScanWithBodyWithResponse(ctx context.Context
 }
 
 // GetScanWithResponse Fetch the report of an accepted scan
+//
+// Answers 202 while the scan runs and 200 with its report when it has finished. A scan
+// that ended without a report is answered like createScan would have answered it: 422
+// for a target or resource the scanner does not scan, 500 for a scan that failed, 504
+// for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+// the scan is still known and can be asked for again. 404 is an id the scanner does not
+// know, or not any more.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -1090,12 +1318,33 @@ func ParseGetChangesResponse(rsp *http.Response) (*GetChangesResponse, error) {
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest Error
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Busy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest Error
@@ -1104,6 +1353,26 @@ func ParseGetChangesResponse(rsp *http.Response) (*GetChangesResponse, error) {
 		}
 		response.JSON503 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetChangesResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -1152,7 +1421,7 @@ func ParseCreateScanResponse(rsp *http.Response) (*CreateScanResponse, error) {
 		response.JSON422 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest Error
+		var dest Busy
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -1232,6 +1501,20 @@ func ParseGetScanResponse(rsp *http.Response) (*GetScanResponse, error) {
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Busy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Error
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -1239,6 +1522,33 @@ func ParseGetScanResponse(rsp *http.Response) (*GetScanResponse, error) {
 		}
 		response.JSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetScanResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil

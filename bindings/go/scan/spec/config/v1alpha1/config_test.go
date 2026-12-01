@@ -233,12 +233,22 @@ configurations:
 		{name: "endpoint without scheme", yaml: scanner(`{name: trivy, endpoint: "trivy:8080"}`), wantErr: `invalid endpoint "trivy:8080"`},
 		{name: "endpoint with another scheme", yaml: scanner(`{name: trivy, endpoint: "grpc://trivy:8080"}`), wantErr: `invalid endpoint "grpc://trivy:8080"`},
 		{name: "endpoint without host", yaml: scanner(`{name: trivy, endpoint: "http:///v1"}`), wantErr: `invalid endpoint "http:///v1"`},
-		{name: "negative concurrency", yaml: scanner(`{name: trivy, endpoint: "http://a:8080", concurrency: -1}`), wantErr: `invalid value for concurrency: -1, must be at least 1`},
+		{name: "negative concurrency", yaml: scanner(`{name: trivy, endpoint: "http://a:8080", concurrency: -1}`), wantErr: `invalid value for concurrency: -1, must not be negative (0 means the default of 4)`},
 		{name: "timeout of zero", yaml: scanner(`{name: trivy, endpoint: "http://a:8080", timeout: 0s}`), wantErr: `invalid value for timeout: 0s, must be positive`},
 		{name: "negative timeout", yaml: scanner(`{name: trivy, endpoint: "http://a:8080", timeout: -1m}`), wantErr: `invalid value for timeout: -1m0s, must be positive`},
 		{name: "negative resync interval", yaml: scanner(`{name: trivy, endpoint: "http://a:8080", resyncInterval: -1h}`), wantErr: `invalid value for resyncInterval: -1h0m0s, must be zero or positive`},
 		{name: "sbomFrom names the scanner itself", yaml: scanner(`{name: trivy, endpoint: "http://a:8080", sbomFrom: trivy}`), wantErr: `scanner "trivy": sbomFrom must name another scanner`},
 		{name: "sbomFrom names no configured scanner", yaml: scanner(`{name: license, endpoint: "http://a:8080", sbomFrom: trivy}`), wantErr: `sbomFrom "trivy" of scanner "license" is not a configured scanner`},
+		{
+			name:    "sbomFrom names a scanner that has an sbomFrom itself",
+			yaml:    config(`scanners: [{name: trivy, endpoint: "http://a:8080"}, {name: license, endpoint: "http://b:8080", sbomFrom: trivy}, {name: blackduck, endpoint: "http://c:8080", sbomFrom: license}]`),
+			wantErr: `scanners[2]: sbomFrom "license" of scanner "blackduck" names a scanner that has an sbomFrom itself ("trivy")`,
+		},
+		{
+			name:    "sbomFrom cycle",
+			yaml:    config(`scanners: [{name: a, endpoint: "http://a:8080", sbomFrom: b}, {name: b, endpoint: "http://b:8080", sbomFrom: a}]`),
+			wantErr: `scanners[0]: sbomFrom "b" of scanner "a" names a scanner that has an sbomFrom itself ("a")`,
+		},
 		{
 			name:    "duplicate scanner name within an entry",
 			yaml:    config(`scanners: [{name: trivy, endpoint: "http://a:8080"}, {name: trivy, endpoint: "http://b:8080"}]`),
