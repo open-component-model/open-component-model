@@ -171,9 +171,44 @@ tasks:
 
   # Build
   build:
-    desc: "Build the controller manager binary"
-    deps: [manifests, generate, fmt, vet]
+    desc: "Build the controller manager binary, the odg service and the trivy scanner service"
+    deps: [manifests, generate, fmt, vet, build/odg, build/trivy-scanner]
     cmd: 'go build -o bin/manager {{.TASKFILE_DIR}}/cmd'
+
+  build/odg:
+    desc: "Build the Open Delivery Gear service binary with the dashboard embedded"
+    deps: [ui/build]
+    cmd: 'go build -tags odg_ui -o bin/odg {{.TASKFILE_DIR}}/cmd/odg'
+
+  build/trivy-scanner:
+    desc: "Build the trivy scanner service binary"
+    cmd: 'go build -o bin/trivy-scanner {{.TASKFILE_DIR}}/cmd/trivy-scanner'
+
+  # Open Delivery Gear dashboard (sources in ui/, ported from odg-ui, see ui/UPSTREAM.md).
+  # Dependencies are installed exactly as locked and without running their scripts.
+  ui/install:
+    desc: "Install the locked npm dependencies of the Open Delivery Gear dashboard"
+    dir: '{{.TASKFILE_DIR}}/ui'
+    sources:
+      - package.json
+      - package-lock.json
+    generates:
+      - node_modules/.package-lock.json
+    cmd: 'npm ci --ignore-scripts --no-audit --no-fund'
+
+  ui/lint:
+    desc: "Lint the sources of the Open Delivery Gear dashboard"
+    dir: '{{.TASKFILE_DIR}}/ui'
+    deps: [ui/install]
+    cmds:
+      - 'npm run lint'
+      - 'npm run lint:sast'
+
+  ui/build:
+    desc: "Build the Open Delivery Gear dashboard into internal/odg/ui/dist, where the odg binary embeds it from (build tag odg_ui)"
+    dir: '{{.TASKFILE_DIR}}/ui'
+    deps: [ui/install]
+    cmd: 'npm run build'
 
   build/debug:
     desc: "Build the controller manager binary with pprof enabled"

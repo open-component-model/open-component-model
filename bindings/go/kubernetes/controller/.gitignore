@@ -34,3 +34,7 @@ go.work.sum
 dist/
 output/
 /.project
+
+# Open Delivery Gear UI: npm dependencies and the build the service embeds
+ui/node_modules
+internal/odg/ui/dist
