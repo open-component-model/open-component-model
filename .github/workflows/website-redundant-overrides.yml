@@ -36,9 +36,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    environment:
-      name: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'pull-requests' || '' }}
-      deployment: false
+    outputs:
+      has-changes: ${{ steps.prepare.outputs.has-changes }}
     env:
       PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     steps:
@@ -85,14 +84,27 @@ jobs:
             ( cd "$dir" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund )
           done
 
-      # The remaining steps also run with zero candidates: create-pull-request
-      # then finds no diff with main and, with delete-branch, deletes the branch,
-      # which closes a stale removal PR. An empty count means the detector
-      # failed, so nothing runs. body-path must exist in both cases.
-      - name: Compose PR body
+      # Prepare the changes without secrets. Only a nonempty patch enables the
+      # environment-protected PR job; zero candidates leave any existing PR alone.
+      - name: Prepare removal patch
+        id: prepare
         if: >-
           env.PUBLISH == 'true' &&
-          steps.check.outputs.candidate-count != ''
+          steps.check.outputs.candidate-count != '' && steps.check.outputs.candidate-count != '0'
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/redundant-override-pr"
+          git diff --binary -- website/package.json website/package-lock.json \
+            .github/scripts/package.json .github/scripts/package-lock.json \
+            > "${RUNNER_TEMP}/redundant-override-pr/changes.patch"
+          if [[ -s "${RUNNER_TEMP}/redundant-override-pr/changes.patch" ]]; then
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compose PR body
+        if: steps.prepare.outputs.has-changes == 'true'
         env:
           WORKFLOW_NAME: ${{ github.workflow }}
         run: |
@@ -105,12 +117,55 @@ jobs:
             echo
             echo "---"
             echo "_If a listed override is actually a non-security pin, do not merge: add it to the \`IGNORE\` set in \`.github/scripts/check-redundant-overrides.js\` and close this PR._"
-          } > "${RUNNER_TEMP}/pr-body.md"
+          } > "${RUNNER_TEMP}/redundant-override-pr/pr-body.md"
+
+      - name: Upload prepared removals
+        if: steps.prepare.outputs.has-changes == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: redundant-override-pr
+          path: ${{ runner.temp }}/redundant-override-pr/
+          if-no-files-found: error
+
+  open_pr:
+    name: Open or update removal PR
+    needs: check
+    if: >-
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.check.outputs.has-changes == 'true'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment:
+      name: pull-requests
+      deployment: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github/scripts
+            website/package.json
+            website/package-lock.json
+          persist-credentials: false
+
+      - name: Download prepared removals
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: redundant-override-pr
+          path: ${{ runner.temp }}/redundant-override-pr
+
+      - name: Apply prepared removals
+        id: apply
+        shell: bash
+        run: |
+          test -s "${RUNNER_TEMP}/redundant-override-pr/changes.patch"
+          test -s "${RUNNER_TEMP}/redundant-override-pr/pr-body.md"
+          git apply "${RUNNER_TEMP}/redundant-override-pr/changes.patch"
 
       - name: Generate PR bot token
-        if: >-
-          env.PUBLISH == 'true' &&
-          steps.check.outputs.candidate-count != ''
         id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -120,13 +175,16 @@ jobs:
           permission-pull-requests: write
           permission-contents: write
 
-      - name: Open, update or close removal PR
-        if: >-
-          env.PUBLISH == 'true' &&
-          steps.check.outputs.candidate-count != ''
+      - name: Open or update removal PR
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ steps.token.outputs.token }}
+          base: main
+          add-paths: |
+            website/package.json
+            website/package-lock.json
+            .github/scripts/package.json
+            .github/scripts/package-lock.json
           title: "chore: remove redundant npm overrides"
           commit-message: "chore: remove redundant npm overrides"
           branch: automation/remove-redundant-overrides
@@ -134,4 +192,4 @@ jobs:
           sign-commits: true
           labels: |
             kind/chore
-          body-path: ${{ runner.temp }}/pr-body.md
+          body-path: ${{ runner.temp }}/redundant-override-pr/pr-body.md
