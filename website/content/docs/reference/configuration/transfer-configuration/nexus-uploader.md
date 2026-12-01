@@ -122,6 +122,10 @@ content the server already stores is not uploaded again. Nexus cannot reject mis
 bytes on deploy, so the uploader fails after the upload on a mismatch. Content
 extracted from an OCI artifact gets the SHA-256 of the uploaded bytes.
 
+A Helm chart from an HTTP(S) repository with an `ociArtifactDigest/v1` digest keeps
+that digest and its `helm.ocm.software/oci-created` label. The `.prov` file of a chart
+is uploaded next to the chart.
+
 ## Credentials
 
 Resolved for the `HelmChartRepository`y of

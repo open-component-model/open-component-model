@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
@@ -17,6 +18,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob/compression/gzippool"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
+	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/helm/internal"
 	"ocm.software/open-component-model/bindings/go/oci/spec/layout"
 	"ocm.software/open-component-model/bindings/go/oci/tar"
@@ -33,17 +35,20 @@ type Result struct {
 // Three OCI layers are expected: config, tgz contents and optionally a provenance file.
 // The result is tagged with the helm chart version.
 //
+// The manifest carries created, in UTC and to the second, as its creation annotation.
+// The manifest digest depends on it: the same chart and date always give the same digest.
+//
 // The OCI layout is written to the file at path, which is created or truncated, and
 // returned as a blob backed by it. Intermediate data is buffered in the directory of path.
 // The caller owns the file: it removes it when this call fails or the blob is no longer read.
 // See also: https://github.com/helm/community/blob/main/hips/hip-0006.md#2-support-for-provenance-files
-func CopyChartToOCILayout(ctx context.Context, chart *internal.ChartData, path string) (*Result, error) {
+func CopyChartToOCILayout(ctx context.Context, chart *internal.ChartData, path string, created time.Time) (*Result, error) {
 	file, err := os.Create(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file for OCI layout: %w", err)
 	}
 
-	imgDesc, err := writeOCILayout(ctx, chart, file, filepath.Dir(path))
+	imgDesc, err := writeOCILayout(ctx, chart, created, file, filepath.Dir(path))
 	// The file is closed before it is handed out: an open file can be neither
 	// removed nor have its directory removed on windows.
 	if err = errors.Join(err, file.Close()); err != nil {
@@ -59,9 +64,45 @@ func CopyChartToOCILayout(ctx context.Context, chart *internal.ChartData, path s
 	return &Result{Blob: blob, Desc: &imgDesc}, nil
 }
 
+// ManifestDescriptor returns the manifest descriptor CopyChartToOCILayout gives for the
+// same chart and created date, without keeping the layout. Intermediate data is
+// buffered in tempDir and removed before the call returns.
+func ManifestDescriptor(ctx context.Context, chart *internal.ChartData, created time.Time, tempDir string) (ociImageSpecV1.Descriptor, error) {
+	return writeOCILayout(ctx, chart, created, io.Discard, tempDir)
+}
+
+// VerifyChartDigest rebuilds the manifest of the chart with the created date and checks
+// that its digest is want. want must be an ociArtifactDigest/v1 digest with SHA-256, the
+// only digest a chart manifest built here can have.
+func VerifyChartDigest(ctx context.Context, chart *internal.ChartData, created time.Time, tempDir string, want *descruntime.Digest) error {
+	if want == nil {
+		return errors.New("no digest to verify the helm chart manifest against")
+	}
+	if want.NormalisationAlgorithm != ociArtifactDigestV1 {
+		return fmt.Errorf("normalisation algorithm mismatch: expected %s, got %s", ociArtifactDigestV1, want.NormalisationAlgorithm)
+	}
+	if want.HashAlgorithm != hashAlgorithmSHA256 {
+		return fmt.Errorf("hash algorithm mismatch: expected %s, got %s", hashAlgorithmSHA256, want.HashAlgorithm)
+	}
+
+	desc, err := ManifestDescriptor(ctx, chart, created, tempDir)
+	if err != nil {
+		return fmt.Errorf("failed to rebuild helm chart OCI manifest: %w", err)
+	}
+	if got := desc.Digest.Encoded(); got != want.Value {
+		return fmt.Errorf("digest value mismatch: expected %s, got %s", want.Value, got)
+	}
+	return nil
+}
+
+const (
+	ociArtifactDigestV1 = "ociArtifactDigest/v1"
+	hashAlgorithmSHA256 = "SHA-256"
+)
+
 // writeOCILayout writes the chart as a gzipped OCI layout tagged with the chart version
 // to out, buffering the layout in dir.
-func writeOCILayout(ctx context.Context, chart *internal.ChartData, out io.Writer, dir string) (_ ociImageSpecV1.Descriptor, err error) {
+func writeOCILayout(ctx context.Context, chart *internal.ChartData, created time.Time, out io.Writer, dir string) (_ ociImageSpecV1.Descriptor, err error) {
 	zippedBuf := gzippool.Get(out)
 	defer gzippool.Put(zippedBuf)
 
@@ -89,6 +130,11 @@ func writeOCILayout(ctx context.Context, chart *internal.ChartData, out io.Write
 	imgDesc, err := oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "", oras.PackManifestOptions{
 		ConfigDescriptor: configLayer,
 		Layers:           layers,
+		// Set explicitly: oras otherwise writes the current time, and the digest
+		// would change on every build.
+		ManifestAnnotations: map[string]string{
+			ociImageSpecV1.AnnotationCreated: created.UTC().Truncate(time.Second).Format(time.RFC3339),
+		},
 	})
 	if err != nil {
 		return ociImageSpecV1.Descriptor{}, fmt.Errorf("failed to create OCI image manifest: %w", err)

@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	helmdigest "ocm.software/open-component-model/bindings/go/helm/digest"
 	helmresource "ocm.software/open-component-model/bindings/go/helm/repository/resource"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
 	helmaccessv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
@@ -77,8 +79,18 @@ func Test_Integration_NexusUploader(t *testing.T) {
 		chartTgzBytes, err := os.ReadFile("../../helm/testdata/mychart-0.1.0.tgz")
 		r.NoError(err)
 
-		// The helm downloader with helmChart "mychart-0.1.0.tgz" GETs the file directly.
-		srcSrv := httptest.NewServer(http.FileServer(http.Dir("../../helm/testdata/provenance")))
+		// The helm downloader with helmChart "mychart-0.1.0.tgz" GETs the file directly; with
+		// "mychart:0.1.0" it looks the chart up in index.yaml.
+		index := fmt.Sprintf("apiVersion: v1\nentries:\n  mychart:\n  - apiVersion: v2\n    name: mychart\n    version: 0.1.0\n    urls: [mychart-0.1.0.tgz]\n    digest: %s\n",
+			digestOf(chartTgzBytes).Encoded())
+		files := http.FileServer(http.Dir("../../helm/testdata/provenance"))
+		srcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/index.yaml" {
+				_, _ = w.Write([]byte(index))
+				return
+			}
+			files.ServeHTTP(w, req)
+		}))
 		t.Cleanup(srcSrv.Close)
 		const component, version = "ocm.software/nexus-helm-uploader-test", "1.0.0"
 		sourcePath := t.TempDir()
@@ -121,6 +133,44 @@ func Test_Integration_NexusUploader(t *testing.T) {
 		// Nexus stores the chart under the path it derives from Chart.yaml and indexes it.
 		r.Equal(chartTgzBytes, nexusGet(t, helmRepo+"/mychart-0.1.0.tgz", adminPassword))
 		r.Contains(string(nexusGet(t, helmRepo+"/index.yaml", adminPassword)), "mychart:")
+		provBytes, err := os.ReadFile("../../helm/testdata/provenance/mychart-0.1.0.tgz.prov")
+		r.NoError(err)
+		r.Equal(provBytes, nexusGet(t, helmRepo+"/mychart-0.1.0.tgz.prov", adminPassword), "the .prov is stored next to the chart")
+
+		// A chart whose digest `ocm add cv` recorded as an OCI artifact keeps that digest and
+		// the label with the creation date of its manifest.
+		const ociComponent = "ocm.software/nexus-helm-uploader-oci-digest-test"
+		recorded, err := helmdigest.NewDigestProcessor(t.TempDir(), helmdigest.WithHTTPConfig(plainHTTPConfig())).
+			ProcessResourceDigest(t.Context(), &descriptor.Resource{
+				ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: "chart-resource", Version: "0.1.0"}},
+				Type:        "helmChart",
+				Relation:    descriptor.ExternalRelation,
+				Access: &helmaccessv1.Helm{
+					Type:           runtime.NewVersionedType(helmaccessv1.LegacyType, helmaccessv1.LegacyTypeVersion),
+					HelmRepository: srcSrv.URL,
+					HelmChart:      "mychart:0.1.0",
+				},
+			}, nil)
+		r.NoError(err)
+		r.Equal(descriptor.OCIArtifactDigestV1, recorded.Digest.NormalisationAlgorithm)
+		recordedAccess := &runtime.Raw{}
+		r.NoError(helmaccess.Scheme.Convert(recorded.Access, recordedAccess))
+		recorded.Access = recordedAccess
+		r.NoError(ctfRepo.AddComponentVersion(t.Context(), &descriptor.Descriptor{
+			Meta: descriptor.Meta{Version: "v2"},
+			Component: descriptor.Component{
+				ComponentMeta: descriptor.ComponentMeta{ObjectMeta: descriptor.ObjectMeta{Name: ociComponent, Version: version}},
+				Provider:      descriptor.Provider{Name: "test-provider"},
+				Resources:     []descriptor.Resource{*recorded},
+			},
+		}))
+		ociTargetPath, ociTargetSpec := newTargetCTF(t)
+		transferOnce(t, ctfRepo, sourceSpec, ociTargetSpec, up, helmresource.NewResourceRepository(nil, helmresource.WithHTTPConfig(plainHTTPConfig())), creds, ociComponent, version)
+		ociDesc, err := createCTFRepository(t, ociTargetPath).GetComponentVersion(t.Context(), ociComponent, version)
+		r.NoError(err)
+		r.Len(ociDesc.Component.Resources, 1)
+		r.Equal(recorded.Digest, ociDesc.Component.Resources[0].Digest, "the recorded digest is kept")
+		r.Equal(recorded.Labels, ociDesc.Component.Resources[0].Labels, "the creation date label is kept")
 	})
 
 	// The second transfer finds the stored file by HEAD and the asset search, which the uploader

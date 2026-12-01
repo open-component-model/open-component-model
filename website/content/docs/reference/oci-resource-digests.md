@@ -52,11 +52,39 @@ verifying them. An incomplete historical generic label is completed using
 an archive-byte checksum is not accepted as a manifest digest, and ordinary
 blob verification is unchanged.
 
-Helm chart digests follow the same distinction: HTTP chart repositories hash
-chart archive bytes with `genericBlobDigest/v1`, while `oci://` chart references
-and charts converted to OCI layouts identify a manifest with
-`ociArtifactDigest/v1`. Complete historical generic labels on OCI chart
-references are verified against the manifest and preserved.
+## Helm Charts by Reference
+
+A Helm chart by reference gets an `ociArtifactDigest/v1` digest, so the digest
+stays valid when a transfer copies the chart into an OCI artifact:
+
+- For a chart in an `oci://` repository, it is the digest of the manifest in the
+  registry. A transfer copies that manifest unchanged.
+- For a chart in an HTTP(S) repository, it is the digest of the OCI manifest that
+  OCM builds from the chart, its `.prov` file and a creation date. OCM stores the
+  date in the resource label `helm.ocm.software/oci-created`, for example
+  `"2026-11-30T22:15:04Z"`. Every later conversion uses this date and builds the
+  same manifest.
+
+OCM writes the `helm.ocm.software/oci-created` label with `signing: true`, so the
+signature of the component version covers it. Without the label OCM cannot check the digest: download, verification and transfer fail
+with an error that names the label, and `ocm transfer cv --copy-resources` fails
+before it copies anything. To check the digest, OCM downloads the chart and the
+`.prov` file and builds the manifest again.
+
+A chart from an HTTP(S) repository may still carry a `genericBlobDigest/v1`
+digest, the hash of the chart archive, for example from OCM v1. OCM still
+verifies it against the `.tgz`. A copy to OCI keeps only an
+`ociArtifactDigest/v1` digest, so `ocm transfer cv --copy-resources` fails
+before it copies anything for an HTTP(S) chart with any other digest.
+
+A chart from an `oci://` repository may carry a complete historical
+`genericBlobDigest/v1` digest. OCM verifies it against the manifest, and a
+transfer by reference keeps it. A copy keeps only an `ociArtifactDigest/v1`
+digest, so `ocm transfer cv --copy-resources` fails before it copies anything
+for an `oci://` chart with any other digest.
+
+In both cases, transfer the component version without `--copy-resources`, or
+create it again with a current OCM.
 
 ## Archive Checksums and Digest Pins
 

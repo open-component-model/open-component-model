@@ -39,6 +39,7 @@ func sha256Hex(data []byte) string {
 type uploadRun struct {
 	repo *nexustest.FakeRepository
 	reqs []nexustest.Request // of the last transfer
+	out  *descriptorv2.Resource
 }
 
 // requests returns the method and path of the requests of the last transfer.
@@ -62,6 +63,9 @@ func TestTransform(t *testing.T) {
 	hello, jar, npmTarball := []byte("hello"), []byte("jar bytes"), []byte("npm tarball")
 	helloDigest, jarDigest, npmDigest := sha256Hex(hello), sha256Hex(jar), sha256Hex(npmTarball)
 	otherDigest := strings.Repeat("ab", 32)
+	prov := []byte("-----BEGIN PGP SIGNED MESSAGE-----\nprovenance\n")
+	chartAndProv := uploadtest.HelmDownload(t, chartTGZ, prov)
+	ociSource := uploadtest.HelmHTTPSource("ociArtifactDigest/v1", otherDigest)
 
 	scheme := runtime.NewScheme()
 	scheme.MustRegisterScheme(uploadv1alpha1.Scheme)
@@ -156,6 +160,56 @@ func TestTransform(t *testing.T) {
 			resource: withDigest(otherDigest),
 			wantErr:  "digest mismatch: expected sha256:" + otherDigest + ", got sha256:" + chartDigest,
 			check:    func(r *require.Assertions, u uploadRun) { r.False(u.hasRequest(http.MethodDelete)) },
+		},
+		{
+			name:         "helm chart from an HTTP repository keeps its OCI digest and gets its .prov next to it",
+			content:      chartAndProv,
+			resource:     ociSource,
+			wantAccess:   access{helmChart: "mychart:0.1.0"},
+			wantRequests: []string{detect, chartPut, search, "PUT " + repoPath + "mychart-0.1.0.tgz.prov"},
+			check: func(r *require.Assertions, u uploadRun) {
+				r.Equal(chartTGZ, u.repo.Content("mychart-0.1.0"))
+				r.Equal(prov, u.repo.Content("mychart-0.1.0.tgz.prov"), "the .prov sits next to the chart nexus stores")
+				r.Equal(&descriptorv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: otherDigest}, u.out.Digest)
+				r.Equal(uploadtest.OCICreatedLabels(), u.out.Labels)
+			},
+		},
+		{
+			name:         "helm re-transfer into a repository rejecting redeploys finds the stored .prov",
+			content:      chartAndProv,
+			resource:     ociSource,
+			seed:         func(repo *nexustest.FakeRepository) { repo.AllowOnce = true },
+			transfers:    2,
+			wantAccess:   access{helmChart: "mychart:0.1.0"},
+			wantRequests: []string{detect, chartPut, search, search, "PUT " + repoPath + "mychart-0.1.0.tgz.prov", "HEAD " + repoPath + "mychart-0.1.0.tgz.prov", searchAssets},
+		},
+		{
+			name:     "helm redeploy rejection of a different .prov fails",
+			content:  chartAndProv,
+			resource: ociSource,
+			seed: func(repo *nexustest.FakeRepository) {
+				repo.AllowOnce = true
+				repo.Store("mychart-0.1.0.tgz.prov", otherDigest)
+			},
+			wantErr: "returned status 409",
+		},
+		{
+			name:         "helm chart from an HTTP repository with a genericBlobDigest/v1 keeps today's rules",
+			content:      chartAndProv,
+			resource:     uploadtest.HelmHTTPSource("genericBlobDigest/v1", chartDigest),
+			wantAccess:   access{helmChart: "mychart:0.1.0"},
+			wantDigest:   chartDigest,
+			wantRequests: []string{detect, search, chartPut, search, "PUT " + repoPath + "mychart-0.1.0.tgz.prov"},
+		},
+		{
+			name:     "an OCI digest of a source that is no helm chart is rejected",
+			repoType: "raw",
+			content:  hello,
+			resource: func(res *descriptorv2.Resource) {
+				res.Digest = &descriptorv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: otherDigest}
+			},
+			wantErr: "unsupported normalisation algorithm",
+			check:   nothingWritten,
 		},
 		{
 			name:    "helm content nexus does not recognize as a chart fails",
@@ -479,11 +533,12 @@ func TestTransform(t *testing.T) {
 				}
 			}
 
+			var published *descriptorv2.Resource
 			if tc.wantErr != "" {
 				r.ErrorContains(err, strings.ReplaceAll(tc.wantErr, "{url}", srv.URL))
 			} else {
 				r.NoError(err)
-				published := out.(*uploadv1alpha1.NexusUpload).Output.Resource
+				published = out.(*uploadv1alpha1.NexusUpload).Output.Resource
 				switch {
 				case tc.wantAccess.helmChart != "":
 					var access helmaccessv1.Helm
@@ -506,7 +561,7 @@ func TestTransform(t *testing.T) {
 				r.Equal(tc.wantRequests, uploadRun{reqs: reqs}.requests())
 			}
 			if tc.check != nil {
-				tc.check(r, uploadRun{repo: repo, reqs: reqs})
+				tc.check(r, uploadRun{repo: repo, reqs: reqs, out: published})
 			}
 		})
 	}

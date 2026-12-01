@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,10 +27,14 @@ import (
 	"helm.sh/helm/v4/pkg/registry"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helmdigest "ocm.software/open-component-model/bindings/go/helm/digest"
+	helminternal "ocm.software/open-component-model/bindings/go/helm/internal"
+	"ocm.software/open-component-model/bindings/go/helm/internal/oci"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
+	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredentialsspecv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -280,6 +286,135 @@ func TestDownloadResource_VerifiesChartDigest(t *testing.T) {
 			}
 			r.NoError(err)
 			r.NotNil(b)
+		})
+	}
+}
+
+// provenanceChartServer serves the chart of testdata/provenance at /mychart-0.1.0.tgz.
+// provStatus is the status the .prov request gets; 200 serves the file.
+func provenanceChartServer(t *testing.T, provStatus int) *httptest.Server {
+	t.Helper()
+	files := http.FileServer(http.Dir(filepath.Join("..", "..", "testdata", "provenance")))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/mychart-0.1.0.tgz.prov" && provStatus != http.StatusOK {
+			w.WriteHeader(provStatus)
+			return
+		}
+		files.ServeHTTP(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// provenanceManifestDigest is the manifest digest of the testdata/provenance chart and its
+// .prov as an OCI artifact created at created.
+func provenanceManifestDigest(t *testing.T, created time.Time) string {
+	t.Helper()
+	dir := t.TempDir()
+	chart := &helminternal.ChartData{Name: "mychart", Version: "0.1.0", ChartDir: dir}
+	var err error
+	chart.ChartBlob, err = filesystem.GetBlobFromOSPath(filepath.Join("..", "..", "testdata", "provenance", "mychart-0.1.0.tgz"))
+	require.NoError(t, err)
+	chart.ProvBlob, err = filesystem.GetBlobFromOSPath(filepath.Join("..", "..", "testdata", "provenance", "mychart-0.1.0.tgz.prov"))
+	require.NoError(t, err)
+	desc, err := oci.ManifestDescriptor(t.Context(), chart, created, dir)
+	require.NoError(t, err)
+	return desc.Digest.Encoded()
+}
+
+func TestDownloadResource_HTTP_OCIDigest(t *testing.T) {
+	created := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	manifest := provenanceManifestDigest(t, created)
+	tgz, err := os.ReadFile(filepath.Join("..", "..", "testdata", "provenance", "mychart-0.1.0.tgz"))
+	require.NoError(t, err)
+
+	ociDigest := func(value string) *descriptor.Digest {
+		return &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.OCIArtifactDigestV1, Value: value}
+	}
+	createdLabel := descriptor.Label{Name: helmv1.LabelOCICreated, Value: jsontext.Value(`"2020-01-02T03:04:05Z"`)}
+
+	for _, tc := range []struct {
+		name       string
+		digest     *descriptor.Digest
+		labels     []descriptor.Label
+		provStatus int
+		wantErr    string
+		notErr     string
+	}{
+		{name: "matching OCI digest with its date", digest: ociDigest(manifest), labels: []descriptor.Label{createdLabel}},
+		{
+			name:    "OCI digest with another value",
+			digest:  ociDigest(digest.FromString("other").Encoded()),
+			labels:  []descriptor.Label{createdLabel},
+			wantErr: "does not match the digest of resource",
+		},
+		{
+			name:    "OCI digest without its date",
+			digest:  ociDigest(manifest),
+			wantErr: helmv1.LabelOCICreated,
+			notErr:  "mismatch",
+		},
+		{
+			name:    "OCI digest with an unparsable date",
+			digest:  ociDigest(manifest),
+			labels:  []descriptor.Label{{Name: helmv1.LabelOCICreated, Value: jsontext.Value(`"yesterday"`)}},
+			wantErr: helmv1.LabelOCICreated,
+		},
+		{
+			name:       "provenance file that cannot be fetched",
+			digest:     ociDigest(manifest),
+			labels:     []descriptor.Label{createdLabel},
+			provStatus: http.StatusInternalServerError,
+			wantErr:    ".prov",
+		},
+		{
+			name: "generic blob digest of the chart",
+			digest: &descriptor.Digest{
+				HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: digest.FromBytes(tgz).Encoded(),
+			},
+		},
+		{name: "no digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			provStatus := tc.provStatus
+			if provStatus == 0 {
+				provStatus = http.StatusOK
+			}
+			srv := provenanceChartServer(t, provStatus)
+			res := helmResource(t, srv.URL, "mychart-0.1.0.tgz")
+			res.Name = "mychart"
+			res.Digest = tc.digest
+			res.Labels = tc.labels
+
+			// Retries are off: the client would retry the .prov answer 500 with backoff.
+			cfg := plainHTTPConfig()
+			cfg.Retry = &httpv1alpha1.RetryConfig{MaxRetries: new(-1)}
+			b, err := NewResourceRepository(nil, WithHTTPConfig(cfg)).DownloadResource(t.Context(), res, nil)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				if tc.notErr != "" {
+					r.NotContains(err.Error(), tc.notErr)
+				}
+				return
+			}
+			r.NoError(err)
+
+			rc, err := b.ReadCloser()
+			r.NoError(err)
+			t.Cleanup(func() { _ = rc.Close() })
+			var names []string
+			tr := tar.NewReader(rc)
+			for {
+				hdr, err := tr.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				r.NoError(err)
+				names = append(names, hdr.Name)
+			}
+			r.Contains(names, "mychart-0.1.0.tgz")
+			r.Contains(names, "mychart-0.1.0.tgz.prov")
 		})
 	}
 }

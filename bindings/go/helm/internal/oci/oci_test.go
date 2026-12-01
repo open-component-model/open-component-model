@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
@@ -18,6 +19,7 @@ import (
 	"helm.sh/helm/v4/pkg/registry"
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
+	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/helm/internal"
 	"ocm.software/open-component-model/bindings/go/helm/internal/oci"
 	"ocm.software/open-component-model/bindings/go/oci/spec/layout"
@@ -54,7 +56,7 @@ func TestCopyChartToOCILayout_Success(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			chart := newReadOnlyChart(t, tt.path)
 
-			result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t))
+			result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t), testCreated)
 			require.NoError(t, err)
 			require.NotNil(t, result)
 
@@ -116,7 +118,7 @@ func TestCopyChartToOCILayout_TagMatchesVersion(t *testing.T) {
 
 	chart := newReadOnlyChart(t, filepath.Join(testDataDir, "mychart-0.1.0.tgz"))
 
-	result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t))
+	result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t), testCreated)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -138,7 +140,7 @@ func TestCopyChartToOCILayout_ConfigContent(t *testing.T) {
 
 	chart := newReadOnlyChart(t, filepath.Join(testDataDir, "mychart-0.1.0.tgz"))
 
-	result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t))
+	result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t), testCreated)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -247,7 +249,7 @@ func TestCopyChartToOCILayout_Matrix(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			chart := tt.chart(t)
-			result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t))
+			result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t), testCreated)
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			tt.check(t, result, chart)
@@ -277,7 +279,7 @@ func TestCopyChartToOCILayout_DigestsMatchContent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			chart := newReadOnlyChart(t, tt.path)
 
-			result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t))
+			result, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t), testCreated)
 			require.NoError(t, err)
 			require.NotNil(t, result)
 
@@ -347,7 +349,7 @@ func TestCopyChartToOCILayout_NilChartBlobReturnsError(t *testing.T) {
 		ChartBlob: nil,
 	}
 
-	_, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t))
+	_, err := oci.CopyChartToOCILayout(ctx, chart, layoutPath(t), testCreated)
 	require.Error(t, err, "nil ChartBlob should cause an error")
 	assert.Contains(t, err.Error(), "chart blob must not be nil")
 }
@@ -410,4 +412,145 @@ func newReadOnlyChart(t *testing.T, path string) *internal.ChartData {
 	}
 
 	return result
+}
+
+// testCreated is the creation date the tests build manifests with.
+var testCreated = time.Date(2026, 11, 30, 22, 15, 4, 0, time.UTC)
+
+func TestManifestDescriptor_Reproducible(t *testing.T) {
+	r := require.New(t)
+	created := testCreated
+
+	a, err := oci.ManifestDescriptor(t.Context(), chartData(t, true), created, t.TempDir())
+	r.NoError(err)
+	b, err := oci.ManifestDescriptor(t.Context(), chartData(t, true), created, t.TempDir())
+	r.NoError(err)
+	r.Equal(a.Digest, b.Digest)
+
+	other, err := oci.ManifestDescriptor(t.Context(), chartData(t, true), created.Add(time.Second), t.TempDir())
+	r.NoError(err)
+	r.NotEqual(a.Digest, other.Digest)
+
+	noProv, err := oci.ManifestDescriptor(t.Context(), chartData(t, false), created, t.TempDir())
+	r.NoError(err)
+	r.NotEqual(a.Digest, noProv.Digest)
+
+	res, err := oci.CopyChartToOCILayout(t.Context(), chartData(t, true), filepath.Join(t.TempDir(), "layout"), created)
+	r.NoError(err)
+	r.Equal(a.Digest, res.Desc.Digest)
+	r.Equal(a.Size, res.Desc.Size)
+}
+
+func TestManifestDescriptor_LeavesNoFileBehind(t *testing.T) {
+	r := require.New(t)
+	dir := t.TempDir()
+
+	_, err := oci.ManifestDescriptor(t.Context(), chartData(t, true), testCreated, dir)
+	r.NoError(err)
+
+	entries, err := os.ReadDir(dir)
+	r.NoError(err)
+	r.Empty(entries)
+}
+
+func TestCopyChartToOCILayout_CreatedAnnotation(t *testing.T) {
+	r := require.New(t)
+	// A local time with sub-second precision is written as UTC, truncated to the second.
+	created := time.Date(2026, 11, 30, 23, 15, 4, 700_000_000, time.FixedZone("CET", 3600))
+
+	result, err := oci.CopyChartToOCILayout(t.Context(), chartData(t, true), layoutPath(t), created)
+	r.NoError(err)
+
+	_, manifest := readManifest(t, t.Context(), result)
+	r.Equal("2026-11-30T22:15:04Z", manifest.Annotations[ociImageSpecV1.AnnotationCreated])
+}
+
+func TestVerifyChartDigest(t *testing.T) {
+	desc, err := oci.ManifestDescriptor(t.Context(), chartData(t, true), testCreated, t.TempDir())
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		created time.Time
+		want    *descruntime.Digest
+		wantErr string
+	}{
+		{
+			name:    "matching digest",
+			created: testCreated,
+			want: &descruntime.Digest{
+				HashAlgorithm:          "SHA-256",
+				NormalisationAlgorithm: "ociArtifactDigest/v1",
+				Value:                  desc.Digest.Encoded(),
+			},
+		},
+		{
+			name:    "other creation date",
+			created: testCreated.Add(time.Second),
+			want: &descruntime.Digest{
+				HashAlgorithm:          "SHA-256",
+				NormalisationAlgorithm: "ociArtifactDigest/v1",
+				Value:                  desc.Digest.Encoded(),
+			},
+			wantErr: "digest value mismatch: expected " + desc.Digest.Encoded(),
+		},
+		{
+			name:    "other value",
+			created: testCreated,
+			want: &descruntime.Digest{
+				HashAlgorithm:          "SHA-256",
+				NormalisationAlgorithm: "ociArtifactDigest/v1",
+				Value:                  digest.FromString("other").Encoded(),
+			},
+			wantErr: "digest value mismatch",
+		},
+		{
+			name:    "generic blob digest",
+			created: testCreated,
+			want: &descruntime.Digest{
+				HashAlgorithm:          "SHA-256",
+				NormalisationAlgorithm: "genericBlobDigest/v1",
+				Value:                  desc.Digest.Encoded(),
+			},
+			wantErr: "normalisation algorithm",
+		},
+		{
+			name:    "other hash algorithm",
+			created: testCreated,
+			want: &descruntime.Digest{
+				HashAlgorithm:          "SHA-512",
+				NormalisationAlgorithm: "ociArtifactDigest/v1",
+				Value:                  desc.Digest.Encoded(),
+			},
+			wantErr: "hash algorithm",
+		},
+		{
+			name:    "no digest",
+			created: testCreated,
+			wantErr: "no digest",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			err := oci.VerifyChartDigest(t.Context(), chartData(t, true), tt.created, t.TempDir(), tt.want)
+			if tt.wantErr == "" {
+				r.NoError(err)
+				return
+			}
+			r.ErrorContains(err, tt.wantErr)
+		})
+	}
+}
+
+// chartData returns the chart of testdata/provenance, with or without its provenance file.
+func chartData(t *testing.T, withProv bool) *internal.ChartData {
+	t.Helper()
+
+	chart := newReadOnlyChart(t, filepath.Join("../../testdata", "provenance", "mychart-0.1.0.tgz"))
+	require.NotNil(t, chart.ProvBlob)
+	if !withProv {
+		chart.ProvBlob = nil
+	}
+	return chart
 }

@@ -20,6 +20,9 @@ import (
 	"ocm.software/open-component-model/bindings/go/ctf"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	helmdigest "ocm.software/open-component-model/bindings/go/helm/digest"
+	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
+	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/oci"
@@ -151,6 +154,7 @@ func Test_Integration_ResourceVerification(t *testing.T) {
 	cases = append(cases, externalCases("wget", "blob", wgetAccess, blobDigest(godigest.FromBytes(wgetContent)))...)
 	cases = append(cases, externalCases("helm-index-digest", "helmChart", helmAccess("with-digest"), blobDigest(chartDigest))...)
 	cases = append(cases, externalCases("helm-chart-download", "helmChart", helmAccess("without-digest"), blobDigest(chartDigest))...)
+	cases = append(cases, helmManifestCases(t, ocmConfig, helmAccess("with-digest"))...)
 	if gitServer != nil {
 		gitAccess := rawAccess(t, map[string]any{
 			"type":       "Git/v1",
@@ -284,10 +288,49 @@ func localBlobCases(t *testing.T, repo *oci.Repository) []verificationCase {
 	return cases
 }
 
+// helmManifestCases are the cases of a chart from an HTTP repository that records the digest
+// of its OCI manifest and the label with the creation date of that manifest, as `ocm add cv`
+// records them: verified, with another digest (failed), and without the label (failed).
+// The digest comes from a Helm processor set up as in `ocm add cv`, not as in the
+// controller: the controller only verifies, so it would record the digest of the .tgz.
+func helmManifestCases(t *testing.T, ocmConfig []byte, access runtime.Typed) []verificationCase {
+	t.Helper()
+	r := require.New(t)
+
+	cfg := &genericv1.Config{}
+	r.NoError(json.Unmarshal(ocmConfig, cfg))
+	httpCfg, err := httpv1alpha1.LookupConfig(cfg)
+	r.NoError(err)
+	processor := helmdigest.NewDigestProcessor(t.TempDir(), helmdigest.WithHTTPConfig(httpCfg))
+	recorded, err := processor.ProcessResourceDigest(t.Context(), &descruntime.Resource{Type: "helmChart", Relation: descruntime.ExternalRelation, Access: access}, nil)
+	r.NoError(err)
+	r.NotNil(recorded.Digest)
+	r.Equal(descruntime.OCIArtifactDigestV1, recorded.Digest.NormalisationAlgorithm)
+	r.Len(recorded.Labels, 1)
+	r.Equal(helmv1.LabelOCICreated, recorded.Labels[0].Name)
+
+	other := *recorded.DeepCopy()
+	other.Digest.Value = godigest.FromString("other").Encoded()
+	unlabeled := *recorded.DeepCopy()
+	unlabeled.Labels = nil
+	return []verificationCase{
+		{name: "helm-oci-manifest", resource: *recorded, wantDigest: descruntime.ConvertToV2Digest(recorded.Digest)},
+		{name: "helm-oci-manifest-other-digest", resource: other, wantMessages: []string{"failed processing resource digest", "mismatch"}},
+		{name: "helm-oci-manifest-without-label", resource: unlabeled, wantMessages: []string{"failed processing resource digest", helmv1.LabelOCICreated}},
+	}
+}
+
 // gitArchiveDigest is the digest of the archive the git plugin builds of access. The
 // archive format is the plugin's, so the digest is taken from the plugin the controller
 // registers, configured as in the controller.
 func gitArchiveDigest(t *testing.T, ocmConfig []byte, access runtime.Typed) *v2.Digest {
+	t.Helper()
+	return descruntime.ConvertToV2Digest(processResourceDigest(t, ocmConfig, &descruntime.Resource{Access: access}).Digest)
+}
+
+// processResourceDigest is res with the digest the plugin the controller registers for its
+// access records, configured as in the controller.
+func processResourceDigest(t *testing.T, ocmConfig []byte, res *descruntime.Resource) *descruntime.Resource {
 	t.Helper()
 	r := require.New(t)
 
@@ -297,12 +340,12 @@ func gitArchiveDigest(t *testing.T, ocmConfig []byte, access runtime.Typed) *v2.
 	r.NoError(err)
 	t.Cleanup(func() { r.NoError(pm.Shutdown(t.Context())) })
 
-	res := &descruntime.Resource{Access: access}
-	processor, err := pm.DigestProcessorRegistry.GetPlugin(t.Context(), access)
+	processor, err := pm.DigestProcessorRegistry.GetPlugin(t.Context(), res.Access)
 	r.NoError(err)
 	processed, err := processor.ProcessResourceDigest(t.Context(), res, nil)
 	r.NoError(err)
-	return descruntime.ConvertToV2Digest(processed.Digest)
+	r.NotNil(processed.Digest)
+	return processed
 }
 
 func blobDigest(digest godigest.Digest) *v2.Digest {

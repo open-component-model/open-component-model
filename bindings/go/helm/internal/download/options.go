@@ -64,6 +64,9 @@ type option struct {
 	// OCIManifestDigest pins an oci:// chart to this manifest digest: the chart is pulled by
 	// digest instead of by tag, so the registry client verifies it against the manifest.
 	OCIManifestDigest godigest.Digest
+
+	// StrictProv makes a failed .prov request of an HTTP/S chart an error, unless it is a 404.
+	StrictProv bool
 }
 
 // Option configures the behavior of [NewReadOnlyChartFromRemote].
@@ -135,5 +138,15 @@ func WithHTTPConfig(cfg *httpv1alpha1.Config) Option {
 func WithOCIManifestDigest(d godigest.Digest) Option {
 	return func(t *option) {
 		t.OCIManifestDigest = d
+	}
+}
+
+// WithStrictProv makes the .prov file of an HTTP/S chart required to be fetched: only a 404 on
+// <chart URL>.prov means the chart has no provenance file, and any other failure of that request
+// is an error. Helm only warns on such a failure, so a chart digest that covers the .prov would
+// otherwise depend on whether the request happened to succeed. oci:// charts are not affected.
+func WithStrictProv(strict bool) Option {
+	return func(t *option) {
+		t.StrictProv = strict
 	}
 }

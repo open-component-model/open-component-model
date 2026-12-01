@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,8 +18,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/helm/digest"
+	helminternal "ocm.software/open-component-model/bindings/go/helm/internal"
+	"ocm.software/open-component-model/bindings/go/helm/internal/oci"
 	"ocm.software/open-component-model/bindings/go/helm/spec/access"
 	"ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -75,6 +80,12 @@ func helmAccessResource(t *testing.T, helmRepository, helmChart string) *descrun
 		Data: raw,
 	}
 	return r
+}
+
+// blobDigest is a recorded genericBlobDigest/v1 digest: the hash of the chart .tgz. It keeps
+// the processor on the repository index path, which a new digest of an HTTP chart does not use.
+func blobDigest(value string) *descruntime.Digest {
+	return &descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: value}
 }
 
 func TestGetResourceRepositoryScheme(t *testing.T) {
@@ -180,10 +191,11 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	t.Run("applies digest from index with sha256 prefix", func(t *testing.T) {
+	t.Run("verifies a digest from index with sha256 prefix", func(t *testing.T) {
 		t.Parallel()
 		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "mychart:1.0.0")
+		resource.Digest = &descruntime.Digest{NormalisationAlgorithm: "genericBlobDigest/v1", Value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
 
 		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
 		require.NoError(t, err)
@@ -195,10 +207,11 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 		assert.Equal(t, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", result.Digest.Value)
 	})
 
-	t.Run("applies digest from index with bare hex", func(t *testing.T) {
+	t.Run("verifies a digest from index with bare hex", func(t *testing.T) {
 		t.Parallel()
 		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "barehex:1.0.0")
+		resource.Digest = &descruntime.Digest{NormalisationAlgorithm: "genericBlobDigest/v1", Value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
 
 		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
 		require.NoError(t, err)
@@ -213,13 +226,14 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 		t.Parallel()
 		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "mychart:1.0.0")
+		resource.Digest = &descruntime.Digest{NormalisationAlgorithm: "genericBlobDigest/v1", Value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
 
 		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
 		require.NoError(t, err)
 		require.NotNil(t, result)
 
-		assert.Nil(t, resource.Digest, "original resource should not be mutated")
-		assert.NotNil(t, result.Digest)
+		assert.Empty(t, resource.Digest.HashAlgorithm, "original resource should not be mutated")
+		assert.Equal(t, "SHA-256", result.Digest.HashAlgorithm)
 	})
 
 	t.Run("verifies matching existing digest", func(t *testing.T) {
@@ -282,7 +296,9 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 		t.Parallel()
 		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
 
-		result, err := p.ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, "mychart:v1.0.0"), nil)
+		resource := helmAccessResource(t, srv.URL, "mychart:v1.0.0")
+		resource.Digest = blobDigest("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
 		require.NoError(t, err)
 		assert.Equal(t, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", result.Digest.Value)
 	})
@@ -293,6 +309,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 		t.Parallel()
 		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "mychart")
+		resource.Digest = blobDigest("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 
 		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
 		require.NoError(t, err)
@@ -375,14 +392,15 @@ func TestProcessResourceDigest_HTTPIndexWithoutDigest(t *testing.T) {
 				return
 			}
 			r.NoError(err)
-			r.Equal(godigest.FromBytes(tgz).Encoded(), result.Digest.Value)
-			r.Equal("genericBlobDigest/v1", result.Digest.NormalisationAlgorithm)
+			r.Equal("ociArtifactDigest/v1", result.Digest.NormalisationAlgorithm)
+			r.Equal(chartManifestDigest(t, tgz, result), result.Digest.Value)
 		})
 	}
 }
 
-// The chart the index selects is downloaded from the URL the index lists, resolved against
-// the repository, without fetching the index again. Credentials go to the repository host only.
+// For a recorded genericBlobDigest/v1, the chart the index selects is downloaded from the URL
+// the index lists, resolved against the repository, without fetching the index again.
+// Credentials go to the repository host only.
 func TestProcessResourceDigest_HTTPIndexWithoutDigestDownloadsListedURL(t *testing.T) {
 	tgz, err := os.ReadFile("../testdata/mychart-0.1.0.tgz")
 	require.NoError(t, err)
@@ -431,7 +449,9 @@ func TestProcessResourceDigest_HTTPIndexWithoutDigestDownloadsListedURL(t *testi
 			}))
 			t.Cleanup(srv.Close)
 
-			result, err := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig())).ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, "mychart:0.1.0"), creds)
+			resource := helmAccessResource(t, srv.URL, "mychart:0.1.0")
+			resource.Digest = blobDigest(godigest.FromBytes(tgz).Encoded())
+			result, err := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig())).ProcessResourceDigest(t.Context(), resource, creds)
 			r.NoError(err)
 			r.Equal(godigest.FromBytes(tgz).Encoded(), result.Digest.Value)
 			r.Equal(int32(1), indexFetches.Load(), "the index is fetched once")
@@ -491,6 +511,27 @@ func TestProcessResourceDigest_RealRepo(t *testing.T) {
 	require.NotNil(t, result.Digest)
 
 	assert.Equal(t, "SHA-256", result.Digest.HashAlgorithm)
-	assert.Equal(t, "genericBlobDigest/v1", result.Digest.NormalisationAlgorithm)
-	assert.Equal(t, "b244a04ccfac950853080eede6bf1b716b2966ca707e69f6f3623b3d690e36b8", result.Digest.Value)
+	assert.Equal(t, "ociArtifactDigest/v1", result.Digest.NormalisationAlgorithm)
+	assert.Len(t, result.Digest.Value, 64)
+	assert.True(t, slices.ContainsFunc(result.Labels, func(l descruntime.Label) bool { return l.Name == v1.LabelOCICreated }))
+}
+
+// chartManifestDigest is the manifest digest of the chart tgz without a .prov as an OCI
+// artifact, created at the date the result records in its label.
+func chartManifestDigest(t *testing.T, tgz []byte, result *descruntime.Resource) string {
+	t.Helper()
+	r := require.New(t)
+	i := slices.IndexFunc(result.Labels, func(l descruntime.Label) bool { return l.Name == v1.LabelOCICreated })
+	r.GreaterOrEqual(i, 0, "the result must carry the label %s", v1.LabelOCICreated)
+	created, err := v1.ParseOCICreated(result.Labels[i].Value)
+	r.NoError(err)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mychart-0.1.0.tgz")
+	r.NoError(os.WriteFile(path, tgz, 0o600))
+	chartBlob, err := filesystem.GetBlobFromOSPath(path)
+	r.NoError(err)
+	desc, err := oci.ManifestDescriptor(t.Context(), &helminternal.ChartData{Name: "mychart", Version: "0.1.0", ChartDir: dir, ChartBlob: chartBlob}, created, dir)
+	r.NoError(err)
+	return desc.Digest.Encoded()
 }

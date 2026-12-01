@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 
@@ -16,6 +17,7 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helminternal "ocm.software/open-component-model/bindings/go/helm/internal"
 	helmdownload "ocm.software/open-component-model/bindings/go/helm/internal/download"
+	helmoci "ocm.software/open-component-model/bindings/go/helm/internal/oci"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
 	"ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	helmcreds "ocm.software/open-component-model/bindings/go/helm/spec/credentials"
@@ -157,6 +159,18 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 		}
 	}
 
+	// A chart from an HTTP/S repository with an ociArtifactDigest/v1 digest is checked against
+	// the OCI manifest rebuilt from the chart, its .prov, and the date of its label. The .prov
+	// is a layer of that manifest, so a .prov that exists but cannot be fetched is an error.
+	verifyManifest := !isOCI && resource.Digest != nil && resource.Digest.NormalisationAlgorithm == descriptor.OCIArtifactDigestV1
+	var created time.Time
+	if verifyManifest {
+		if created, err = ociCreated(resource); err != nil {
+			return nil, err
+		}
+		opts = append(opts, helmdownload.WithStrictProv(true))
+	}
+
 	result, err := helmdownload.NewReadOnlyChartFromRemote(ctx, helmURL, downloadDir, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("error downloading helm chart %q: %w", helmURL, err)
@@ -165,10 +179,15 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 	// Verification covers the chart .tgz as downloaded. A pinned chart is bound through its
 	// manifest: the registry client pulls it by that digest and checks the chart layer against
 	// the digest the manifest lists, so the .tgz on disk is that layer. Otherwise the resource
-	// digest must describe the .tgz itself. The tar returned below is no transform of the chart:
-	// it only packs the verified .tgz (and its .prov) byte for byte, read back from downloadDir,
-	// which this function created and nothing else writes to.
-	if pin == "" {
+	// digest must describe the .tgz itself, or the manifest built from it. The tar returned below
+	// is no transform of the chart: it only packs the verified .tgz (and its .prov) byte for
+	// byte, read back from downloadDir, which this function created and nothing else writes to.
+	switch {
+	case verifyManifest:
+		if err := helmoci.VerifyChartDigest(ctx, result, created, downloadDir, resource.Digest); err != nil {
+			return nil, fmt.Errorf("helm chart %q does not match the digest of resource %q: %w", helmURL, resource.Name, err)
+		}
+	case pin == "":
 		if err := integrity.VerifyContent(ctx, resource.Digest, result.ChartBlob,
 			integrity.WithLogAttrs(slog.Any("resource", resource.ToIdentity()))); err != nil {
 			return nil, fmt.Errorf("helm chart %q does not match the digest of resource %q: %w", helmURL, resource.Name, err)
@@ -196,6 +215,19 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 	slog.DebugContext(ctx, "Created tar archive from downloaded helm chart files")
 
 	return tarBlob, nil
+}
+
+// ociCreated returns the creation date of the chart manifest from the helmv1.LabelOCICreated
+// label of resource. Without it the manifest an ociArtifactDigest/v1 digest names cannot
+// be rebuilt, so a missing label is an error, not a digest mismatch.
+func ociCreated(resource *descriptor.Resource) (time.Time, error) {
+	for _, l := range resource.Labels {
+		if l.Name == v1.LabelOCICreated {
+			return v1.ParseOCICreated(l.Value)
+		}
+	}
+	return time.Time{}, fmt.Errorf("resource %q has an %s digest but no label %s with the creation date of its manifest",
+		resource.Name, descriptor.OCIArtifactDigestV1, v1.LabelOCICreated)
 }
 
 // manifestPin returns the manifest digest an oci:// chart must be pulled by, or "" if the resource

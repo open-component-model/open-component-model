@@ -63,6 +63,14 @@ type Store interface {
 	Publish(ctx context.Context, stored digest.Digest, mediaType string) (runtime.Typed, error)
 }
 
+// ProvenanceStore is a chart Store that also stores the provenance file (.prov) of a chart where
+// Helm fetches it: at the URL of the chart with .prov appended.
+type ProvenanceStore interface {
+	// PutProvenance stores prov, with digest known, next to the chart Publish published. It
+	// never overwrites a .prov the store did not upload for this resource.
+	PutProvenance(ctx context.Context, prov blob.ReadOnlyBlob, known digest.Digest) error
+}
+
 // NotRecognizedError reports content the server did not recognize as the package the repository expects.
 type NotRecognizedError struct {
 	// Kind is what the content should have been, e.g. "a helm chart" or "an npm package".
@@ -97,17 +105,19 @@ func (u *Uploader) Upload(ctx context.Context, spec *uploadv1alpha1.RepositoryUp
 		return nil, err
 	}
 	fromOCI := ociSource(src, mediaType)
+	var prov blob.ReadOnlyBlob
 	if st.Chart() {
-		located, layoutChart, err := chart.Locate(ctx, content, mediaType, src.ToIdentity())
+		located, locatedProv, layoutChart, err := chart.Locate(ctx, content, mediaType, src.ToIdentity())
 		if err != nil {
 			return nil, err
 		}
-		content, fromOCI, mediaType = located, fromOCI || layoutChart, compression.MediaTypeGzip
+		content, prov, fromOCI, mediaType = located, locatedProv, fromOCI || layoutChart, compression.MediaTypeGzip
 	} else {
 		mediaType = contentType(mediaType, spec.Resource)
 	}
+	keep := st.Chart() && !fromOCI && keepsOCIDigest(src)
 
-	expected, known, err := knownDigest(src.Digest, content, fromOCI)
+	expected, known, err := knownDigest(src.Digest, content, fromOCI || keep)
 	if err != nil {
 		return nil, err
 	}
@@ -147,10 +157,25 @@ func (u *Uploader) Upload(ctx context.Context, spec *uploadv1alpha1.RepositoryUp
 	if err != nil {
 		return nil, err
 	}
+	if prov != nil {
+		if err := putProvenance(ctx, st, prov); err != nil {
+			return nil, fmt.Errorf("failed uploading the provenance file of resource %s: %w", src.ToIdentity(), err)
+		}
+	}
 	out := src.DeepCopy()
 	out.Access = access
-	out.Digest = uploadedDigest(src.Digest, expected, dgst)
+	out.Digest = uploadedDigest(src.Digest, expected, dgst, keep)
 	return u.output(out)
+}
+
+// putProvenance stores the .prov of the published chart; a store that cannot store it fails
+// the upload, as Helm would no longer find the .prov the chart was signed with.
+func putProvenance(ctx context.Context, st Store, prov blob.ReadOnlyBlob) error {
+	ps, ok := st.(ProvenanceStore)
+	if !ok {
+		return fmt.Errorf("the store at %s cannot store a provenance file", client.RedactURL(st.URL()))
+	}
+	return ps.PutProvenance(ctx, prov, reportedDigest(prov))
 }
 
 // discard removes uploaded content that must not be published, logging where it was left otherwise.

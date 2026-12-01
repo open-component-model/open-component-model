@@ -126,6 +126,10 @@ content by checksum; a SHA-512 digest is verified after the upload, and a
 mismatching file is deleted. Content extracted from an OCI artifact
 gets the SHA-256 of the uploaded bytes (the OCI layout tar or chart .tgz).
 
+A Helm chart from an HTTP(S) repository with an `ociArtifactDigest/v1` digest keeps
+that digest and its `helm.ocm.software/oci-created` label. The `.prov` file of a chart
+is uploaded next to the chart.
+
 ## Credentials
 
 Resolved for the `HelmChartRepository`y of

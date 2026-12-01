@@ -595,22 +595,56 @@ func Test_Integration_HelmTransformer(t *testing.T) {
 
 // Test_Integration_DownloadResource_HelmAccess verifies that a resource with helm access
 // can be downloaded from a CTF. The download triggers the Helm ResourceRepository to
-// fetch the chart from the remote helm repository and return it as a blob.
+// fetch the chart from the remote helm repository and return it as a blob. The download
+// checks the chart against the digest the resource records: none, the digest of the chart as
+// an OCI artifact that `add cv` records today, or the hash of the .tgz of an old component
+// version.
 func Test_Integration_DownloadResource_HelmAccess(t *testing.T) {
 	t.Parallel()
-	r := require.New(t)
-	ctx := t.Context()
 
 	root := getRepoRootBasedOnGit(t)
 	chartDir := filepath.Join(root, "bindings/go/helm/testdata/provenance")
+	chartPath := filepath.Join(chartDir, "mychart-0.1.0.tgz")
+	provPath := filepath.Join(chartDir, "mychart-0.1.0.tgz.prov")
+	chart, err := os.ReadFile(chartPath)
+	require.NoError(t, err)
 
-	srv := httptest.NewServer(http.FileServer(http.Dir(chartDir)))
-	t.Cleanup(srv.Close)
+	srv := newIndexedHelmChartRepoServer(t, chartDir)
 
-	componentName := "ocm.software/helm-access-download"
-	componentVersion := "v1.0.0"
+	for _, tc := range []struct {
+		name      string
+		helmChart string
+		extra     string
+		addArgs   []string
+	}{
+		{
+			name:      "without digest",
+			helmChart: "mychart-0.1.0.tgz",
+			addArgs:   []string{"--skip-reference-digest-processing"},
+		},
+		{
+			name:      "with OCI artifact digest and label",
+			helmChart: "mychart:0.1.0",
+		},
+		{
+			name:      "with .tgz digest of an old component version",
+			helmChart: "mychart:0.1.0",
+			extra: fmt.Sprintf(`
+    digest:
+      hashAlgorithm: SHA-256
+      normalisationAlgorithm: genericBlobDigest/v1
+      value: %s`, godigest.FromBytes(chart).Encoded()),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := require.New(t)
+			ctx := t.Context()
 
-	constructor := fmt.Sprintf(`components:
+			componentName := "ocm.software/helm-access-download"
+			componentVersion := "v1.0.0"
+
+			constructor := fmt.Sprintf(`components:
 - name: %s
   version: %s
   provider:
@@ -622,49 +656,50 @@ func Test_Integration_DownloadResource_HelmAccess(t *testing.T) {
     access:
       type: helm/v1
       helmRepository: %s
-      helmChart: mychart-0.1.0.tgz
-`, componentName, componentVersion, srv.URL)
+      helmChart: %s%s
+`, componentName, componentVersion, srv.URL, tc.helmChart, tc.extra)
 
-	tempDir := t.TempDir()
-	constructorPath := filepath.Join(tempDir, "constructor.yaml")
-	r.NoError(os.WriteFile(constructorPath, []byte(constructor), os.ModePerm))
+			tempDir := t.TempDir()
+			constructorPath := filepath.Join(tempDir, "constructor.yaml")
+			r.NoError(os.WriteFile(constructorPath, []byte(constructor), os.ModePerm))
 
-	ctfDir := filepath.Join(tempDir, "ctf")
-
-	addCMD := cmd.New()
-	addCMD.SetArgs([]string{
-		"add",
-		"component-version",
-		"--repository", fmt.Sprintf("ctf::%s", ctfDir),
-		"--constructor", constructorPath,
-		"--skip-reference-digest-processing",
-	})
-	r.NoError(addCMD.ExecuteContext(ctx), "add component-version should succeed")
-	// The chart server runs without TLS, and an http:// URL alone no longer selects plain HTTP.
-	cfgPath := filepath.Join(tempDir, "ocmconfig.yaml")
-	r.NoError(os.WriteFile(cfgPath, []byte(`type: generic.config.ocm.software/v1
+			// The chart server runs without TLS, and an http:// URL alone no longer selects plain HTTP.
+			cfgPath := filepath.Join(tempDir, "ocmconfig.yaml")
+			r.NoError(os.WriteFile(cfgPath, []byte(`type: generic.config.ocm.software/v1
 configurations:
 - type: http.config.ocm.software/v1alpha1
   plainHTTP: true
 `), os.ModePerm))
 
-	output := filepath.Join(t.TempDir(), "downloaded-chart")
-	downloadCMD := cmd.New()
-	downloadCMD.SetArgs([]string{
-		"download",
-		"resource",
-		fmt.Sprintf("ctf::%s//%s:%s", ctfDir, componentName, componentVersion),
-		"--identity", "name=mychart,version=0.1.0",
-		"--output", output,
-		"--extraction-policy", "disable",
-		"--config", cfgPath,
-	})
-	r.NoError(downloadCMD.ExecuteContext(ctx), "download resource with helm access should succeed")
+			ctfDir := filepath.Join(tempDir, "ctf")
 
-	// The ResourceRepository returns a tar archive containing the chart .tgz and .prov files.
-	chartPath := filepath.Join(chartDir, "mychart-0.1.0.tgz")
-	provPath := filepath.Join(chartDir, "mychart-0.1.0.tgz.prov")
-	assertHelmChartTar(t, output, chartPath, provPath)
+			addCMD := cmd.New()
+			addCMD.SetArgs(append([]string{
+				"add",
+				"component-version",
+				"--repository", fmt.Sprintf("ctf::%s", ctfDir),
+				"--constructor", constructorPath,
+				"--config", cfgPath,
+			}, tc.addArgs...))
+			r.NoError(addCMD.ExecuteContext(ctx), "add component-version should succeed")
+
+			output := filepath.Join(t.TempDir(), "downloaded-chart")
+			downloadCMD := cmd.New()
+			downloadCMD.SetArgs([]string{
+				"download",
+				"resource",
+				fmt.Sprintf("ctf::%s//%s:%s", ctfDir, componentName, componentVersion),
+				"--identity", "name=mychart,version=0.1.0",
+				"--output", output,
+				"--extraction-policy", "disable",
+				"--config", cfgPath,
+			})
+			r.NoError(downloadCMD.ExecuteContext(ctx), "download resource with helm access should succeed")
+
+			// The ResourceRepository returns a tar archive containing the chart .tgz and .prov files.
+			assertHelmChartTar(t, output, chartPath, provPath)
+		})
+	}
 }
 
 // assertHelmChartTar verifies that a tar file contains the expected chart and

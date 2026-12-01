@@ -420,8 +420,8 @@ The `target` identifier is replaced by a map literal of the target spec and
 `resource` by the resource's path in the graph environment. The expression
 evaluates during the transfer to `ghcr.io/target-org/ocm/stefanprodan/podinfo:6.5.0`.
 
-For a Helm chart resource, you will see `GetHelmChart`, `ConvertHelmToOCI`, and
-then `AddOCIArtifact/v1alpha1` whose `spec.resource.access.imageReference`
+For a Helm chart resource, you will see `GetHelmChart`, `ConvertHelmToOCI`
+(`GetHelmChartOCIArtifact` for a chart from an `oci://` repository), and then `AddOCIArtifact/v1alpha1` whose `spec.resource.access.imageReference`
 evaluates to `ghcr.io/target-org/ocm/podinfo/podinfo:6.5.0`.
 
 With a relocation template and a CTF target, the dry-run shows the unevaluated

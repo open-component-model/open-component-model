@@ -30,6 +30,10 @@ type discoveryValue struct {
 	// component version is pinned to it (see [repository.DigestPinnableRepository]), else empty.
 	// Local resources are then read from the same artifact.
 	Pin string
+	// ReferencedWithDigest is true if a parent's component reference pins the descriptor
+	// digest. Like a signature, that digest covers the resource digests, so they must not
+	// change in the copy.
+	ReferencedWithDigest bool
 }
 
 // multiResolver dispatches component version resolution to per-component resolvers.
@@ -108,10 +112,11 @@ func (r *multiResolver) Resolve(ctx context.Context, key string) (*discoveryValu
 
 	// Every digest a parent's reference expects must match. They may be spelled differently
 	// (hash or normalisation algorithm) and still all be valid for the same descriptor.
-	for _, expected := range r.expectedDigests(runtime.Identity{
+	expectedDigests := r.expectedDigests(runtime.Identity{
 		descriptor.IdentityAttributeName:    component,
 		descriptor.IdentityAttributeVersion: version,
-	}) {
+	})
+	for _, expected := range expectedDigests {
 		slog.DebugContext(ctx, "verifying digest for resolved descriptor",
 			"component", component, "version", version,
 			"expectedDigest", expected.Value)
@@ -128,8 +133,9 @@ func (r *multiResolver) Resolve(ctx context.Context, key string) (*discoveryValu
 		"references", len(desc.Component.References))
 
 	value := &discoveryValue{
-		Descriptor:       desc,
-		SourceRepository: repoSpec,
+		Descriptor:           desc,
+		SourceRepository:     repoSpec,
+		ReferencedWithDigest: len(expectedDigests) > 0,
 	}
 	if pin != nil && pin.NormalisationAlgorithm == "" {
 		value.Pin = repository.FormatDigestPin(pin)

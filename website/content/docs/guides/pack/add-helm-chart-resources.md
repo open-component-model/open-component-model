@@ -128,8 +128,8 @@ transfer.
 {{< tab "Reference an HTTP chart (access)" >}}
 
 When the chart lives in a classic HTTP/HTTPS Helm chart repository and is not
-available over OCI, reference it with the `Helm/v1` access. Nothing is copied at
-build time, and the resource is marked `external`.
+available over OCI, reference it with the `Helm/v1` access. The chart is not
+stored in the component version, and the resource is marked `external`.
 
 {{< steps >}}
 {{< step >}}
@@ -171,6 +171,14 @@ ocm add cv --repository ctf::./transport-archive \
 
 The component version now records a reference to the chart. The chart is resolved
 on access rather than stored in the component.
+
+To compute the resource digest, the build downloads the chart and its `.prov`
+file, if there is one. It records an `ociArtifactDigest/v1` digest, the digest of
+the OCI artifact a transfer builds from the chart, and stores the creation date
+of that artifact in the resource label `helm.ocm.software/oci-created`. The label
+is signed with the component version (`signing: true`). Without it, download,
+verification, and transfer fail. See
+[Reference: OCI Resource Digests]({{< relref "docs/reference/oci-resource-digests.md" >}}#helm-charts-by-reference).
 
 {{< /step >}}
 {{< /steps >}}
@@ -256,7 +264,8 @@ ocm get cv ./transport-archive//example.com/my-app:1.0.0 -o yaml
 
 An OCI-referenced chart keeps its `OCIImage/v1` access, an HTTP-referenced chart
 keeps its `Helm/v1` access, and an embedded chart appears with a `localBlob`
-access. Download an embedded chart to verify it was packaged correctly:
+access. An HTTP-referenced chart also carries an `ociArtifactDigest/v1` digest
+and the `helm.ocm.software/oci-created` label. Download an embedded chart to verify it was packaged correctly:
 
 ```bash
 ocm download resource \

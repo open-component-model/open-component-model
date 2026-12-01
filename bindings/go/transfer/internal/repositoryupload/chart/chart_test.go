@@ -61,6 +61,19 @@ func TestLocate(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, tw.Close())
+	// The helm resource repository packs the chart before its .prov; a .prov of another chart
+	// is not taken.
+	var chartFirstTar bytes.Buffer
+	tw = tar.NewWriter(&chartFirstTar)
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{{"mychart-0.1.0.tgz", chartTGZ}, {"mychart-0.1.0.tgz.prov", []byte("chart provenance")}, {"other-1.0.0.tgz.prov", []byte("other")}} {
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: f.name, Size: int64(len(f.data)), Mode: 0o644}))
+		_, err := tw.Write(f.data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tw.Close())
 	fromBytes := func(data []byte) blob.ReadOnlyBlob {
 		return inmemory.New(bytes.NewReader(data), inmemory.WithSize(int64(len(data))))
 	}
@@ -81,12 +94,31 @@ func TestLocate(t *testing.T) {
 	verifiedBytes := func(data []byte) blob.ReadOnlyBlob {
 		return verified.New(fromBytes(data), verified.Metadata{Digest: digest.FromBytes(data), Size: int64(len(data))})
 	}
+	// tarWithProv builds a helm downloader tar whose .prov holds prov, to test the bound on
+	// the .prov read into memory.
+	tarWithProv := func(t *testing.T, prov []byte) blob.ReadOnlyBlob {
+		t.Helper()
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, f := range []struct {
+			name string
+			data []byte
+		}{{"mychart-0.1.0.tgz", chartTGZ}, {"mychart-0.1.0.tgz.prov", prov}} {
+			require.NoError(t, tw.WriteHeader(&tar.Header{Name: f.name, Size: int64(len(f.data)), Mode: 0o644}))
+			_, err := tw.Write(f.data)
+			require.NoError(t, err)
+		}
+		require.NoError(t, tw.Close())
+		return fromBytes(buf.Bytes())
+	}
+	provOfMaxSize := bytes.Repeat([]byte{'p'}, maxProvSize)
 
 	tests := []struct {
 		name        string
 		content     func(t *testing.T) blob.ReadOnlyBlob
 		mediaType   string
 		want        []byte
+		wantProv    []byte // nil: no .prov located
 		wantFromOCI bool
 		wantErr     string
 	}{
@@ -96,14 +128,38 @@ func TestLocate(t *testing.T) {
 			want:    chartTGZ,
 		},
 		{
-			name:    "first .tgz of a helm downloader tar",
-			content: func(*testing.T) blob.ReadOnlyBlob { return fromBytes(helmTar.Bytes()) },
-			want:    chartTGZ,
+			name:     "first .tgz of a helm downloader tar and its .prov",
+			content:  func(*testing.T) blob.ReadOnlyBlob { return fromBytes(helmTar.Bytes()) },
+			want:     chartTGZ,
+			wantProv: []byte("provenance"),
+		},
+		{
+			name:     "chart followed by its .prov in a verified source",
+			content:  func(*testing.T) blob.ReadOnlyBlob { return verifiedBytes(chartFirstTar.Bytes()) },
+			want:     chartTGZ,
+			wantProv: []byte("chart provenance"),
 		},
 		{
 			name:    "chart in a verified source read only in part to locate it",
 			content: func(*testing.T) blob.ReadOnlyBlob { return verifiedBytes(paddedTar.Bytes()) },
 			want:    chartTGZ,
+		},
+		{
+			name: ".prov of exactly the size limit",
+			content: func(t *testing.T) blob.ReadOnlyBlob {
+				t.Helper()
+				return tarWithProv(t, provOfMaxSize)
+			},
+			want:     chartTGZ,
+			wantProv: provOfMaxSize,
+		},
+		{
+			name: ".prov larger than the size limit",
+			content: func(t *testing.T) blob.ReadOnlyBlob {
+				t.Helper()
+				return tarWithProv(t, bytes.Repeat([]byte{'p'}, maxProvSize+1))
+			},
+			wantErr: "provenance file mychart-0.1.0.tgz.prov is larger than 1048576 bytes",
 		},
 		{
 			name: "chart layer of a helm chart OCI layout",
@@ -133,7 +189,7 @@ func TestLocate(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			chart, fromOCI, err := Locate(t.Context(), tc.content(t), tc.mediaType, runtime.Identity{"name": "mychart"})
+			chart, prov, fromOCI, err := Locate(t.Context(), tc.content(t), tc.mediaType, runtime.Identity{"name": "mychart"})
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				return
@@ -147,6 +203,19 @@ func TestLocate(t *testing.T) {
 				got, err := io.ReadAll(rc)
 				r.NoError(errors.Join(err, rc.Close()))
 				r.Equal(tc.want, got)
+			}
+			if tc.wantProv == nil {
+				r.Nil(prov)
+			} else {
+				r.NotNil(prov)
+				rc, err := prov.ReadCloser()
+				r.NoError(err)
+				got, err := io.ReadAll(rc)
+				r.NoError(errors.Join(err, rc.Close()))
+				r.Equal(tc.wantProv, got)
+				d, known := prov.(blob.DigestAware).Digest()
+				r.True(known, "the .prov digest is known up front")
+				r.Equal(digest.FromBytes(tc.wantProv).String(), d)
 			}
 			if tc.wantFromOCI {
 				d, known := chart.(blob.DigestAware).Digest()
@@ -164,9 +233,10 @@ func TestLocate_DeclaredChartIsNotRead(t *testing.T) {
 		opened++
 		return io.NopCloser(bytes.NewReader([]byte("chart"))), nil
 	})
-	chart, fromOCI, err := Locate(t.Context(), content, registry.ChartLayerMediaType, runtime.Identity{"name": "mychart"})
+	chart, prov, fromOCI, err := Locate(t.Context(), content, registry.ChartLayerMediaType, runtime.Identity{"name": "mychart"})
 	r.NoError(err)
 	r.False(fromOCI)
+	r.Nil(prov)
 	r.Zero(opened, "a declared packaged chart needs no probe")
 	r.NotNil(chart)
 }

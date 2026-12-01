@@ -446,10 +446,10 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 		}
 		return nil, nil
 	case *helmv1.Helm:
-		if err := processHelm(resource, id, val, tgd, toSpec, resourceTransformIDs, i, ""); err != nil {
+		if err := processHelm(resource, acc, id, val, tgd, toSpec, resourceTransformIDs, i, ""); err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
 		}
-		return helmFileExpressions(id, resourceID), nil
+		return helmFileExpressions(id, resourceID, acc), nil
 	case *wgetv1.Wget:
 		// A wget resource is a plain blob: download it and embed it as a local blob in the
 		// target. There is no OCI-artifact representation.
@@ -558,8 +558,12 @@ func (u *unmatchedResources) report(ctx context.Context) error {
 }
 
 // helmFileExpressions returns the CEL spec-field expressions of the file buffers a Helm
-// chart transfer produces (see processHelm), for cleanup.
-func helmFileExpressions(id, resourceID string) []string {
+// chart transfer produces (see processHelm), for cleanup. The copy of a chart from an oci://
+// repository buffers only the OCI layout the add step reads.
+func helmFileExpressions(id, resourceID string, access *helmv1.Helm) []string {
+	if isOCIHelmRepository(access) {
+		return []string{fmt.Sprintf("${%sAdd%s.spec.file}", id, resourceID)}
+	}
 	convertResourceID := fmt.Sprintf("%sConvert%s", id, resourceID)
 	return []string{
 		fmt.Sprintf("${%s.spec.chartFile}", convertResourceID),

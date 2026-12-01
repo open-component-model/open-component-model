@@ -123,9 +123,17 @@ reference used for download.
 
 ### Digest Processing
 
-The Helm digest processor resolves chart digests from the remote repository. For HTTP/HTTPS repositories it downloads
-the `index.yaml` and extracts the digest for the specified chart and version. For OCI-based Helm repositories it
-resolves the OCI manifest digest via the registry API.
+The Helm digest processor records the `ociArtifactDigest/v1` digest the chart has as an OCI artifact, so the digest
+stays valid when a transfer copies the chart:
+
+- For OCI-based Helm repositories it resolves the OCI manifest digest via the registry API.
+- For HTTP/HTTPS repositories it downloads the chart and its `.prov` file and builds the OCI manifest. The creation date
+  of this manifest goes into the resource label `helm.ocm.software/oci-created`. The label has `signing: true`: a
+  recorded digest is checked by building the manifest again with this date.
+
+A recorded `genericBlobDigest/v1` digest on an HTTP/HTTPS chart is still verified against the chart archive. A transfer
+with `--copy-resources` cannot keep it and fails. See
+[OCI Resource Digests]({{< relref "oci-resource-digests.md" >}}#helm-charts-by-reference).
 
 ---
 

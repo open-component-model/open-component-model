@@ -2,14 +2,20 @@
 package uploadtest
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	helmaccessv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -74,4 +80,43 @@ func (p *StubRepositoryProvider) GetComponentVersionRepositoryCredentialConsumer
 
 func (p *StubRepositoryProvider) GetComponentVersionRepository(context.Context, runtime.Typed, runtime.Typed) (repository.ComponentVersionRepository, error) {
 	return p.Repository, nil
+}
+
+// OCICreated is the creation date the OCI digest of a [HelmHTTPSource] is built with.
+const OCICreated = `"2026-11-30T22:15:04Z"`
+
+// HelmHTTPSource makes the resource a chart in an HTTP Helm repository with a digest of
+// normalisation and value and the helmv1.LabelOCICreated label of [OCICreatedLabels].
+func HelmHTTPSource(normalisation, value string) func(*descriptorv2.Resource) {
+	return func(res *descriptorv2.Resource) {
+		res.Access = &runtime.Raw{
+			Type: runtime.NewVersionedType(helmaccessv1.Type, helmaccessv1.Version),
+			Data: []byte(`{"type":"Helm/v1","helmRepository":"https://charts.example.com","helmChart":"mychart:0.1.0"}`),
+		}
+		res.Digest = &descriptorv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: normalisation, Value: value}
+		res.Labels = OCICreatedLabels()
+	}
+}
+
+// OCICreatedLabels returns the labels of a [HelmHTTPSource].
+func OCICreatedLabels() []descriptorv2.Label {
+	return []descriptorv2.Label{{Name: helmaccessv1.LabelOCICreated, Value: []byte(OCICreated)}}
+}
+
+// HelmDownload returns the tar the helm resource repository downloads: chart as
+// mychart-0.1.0.tgz, followed by prov as mychart-0.1.0.tgz.prov.
+func HelmDownload(t *testing.T, chart, prov []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{{"mychart-0.1.0.tgz", chart}, {"mychart-0.1.0.tgz.prov", prov}} {
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: f.name, Size: int64(len(f.data)), Mode: 0o644, Typeflag: tar.TypeReg}))
+		_, err := tw.Write(f.data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tw.Close())
+	return buf.Bytes()
 }

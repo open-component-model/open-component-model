@@ -655,3 +655,123 @@ func TestChartPlainHTTP(t *testing.T) {
 		})
 	}
 }
+
+// TestNewReadOnlyChartFromRemote_StrictProv verifies that with WithStrictProv only a 404 on the
+// .prov URL means "no provenance file"; any other failure of that request is an error, so a
+// caller never records a chart digest without the .prov a later fetch would find.
+func TestNewReadOnlyChartFromRemote_StrictProv(t *testing.T) {
+	workDir, err := os.Getwd()
+	require.NoError(t, err)
+	provDir := filepath.Join(workDir, "..", "..", "testdata", "provenance")
+
+	noRetry := -1
+	clients := map[string]struct {
+		newServer func(http.Handler) *httptest.Server
+		opts      func(srv *httptest.Server) []Option
+	}{
+		"default client": {
+			newServer: httptest.NewTLSServer,
+			opts: func(srv *httptest.Server) []Option {
+				return []Option{WithCACert(certPEM(srv))}
+			},
+		},
+		"http config": {
+			newServer: httptest.NewServer,
+			opts: func(*httptest.Server) []Option {
+				cfg := plainHTTPConfig()
+				cfg.Retry = &httpv1alpha1.RetryConfig{MaxRetries: &noRetry}
+				return []Option{WithHTTPConfig(cfg)}
+			},
+		},
+	}
+
+	tests := []struct {
+		name     string
+		strict   bool
+		prov     http.HandlerFunc
+		wantProv bool
+		wantErr  string
+	}{
+		{
+			name:   "found",
+			strict: true,
+			prov: func(w http.ResponseWriter, req *http.Request) {
+				http.ServeFile(w, req, filepath.Join(provDir, "mychart-0.1.0.tgz.prov"))
+			},
+			wantProv: true,
+		},
+		{
+			name:   "not found",
+			strict: true,
+			prov:   http.NotFound,
+		},
+		{
+			// Some static hosts answer a missing object with 403; that is still an error,
+			// so a protected .prov never drops silently out of the digest.
+			name:   "forbidden",
+			strict: true,
+			prov: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+			},
+			wantErr: "only a 404 means the chart has no provenance file",
+		},
+		{
+			name:   "server error",
+			strict: true,
+			prov: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "boom", http.StatusInternalServerError)
+			},
+			wantErr: "only a 404 means the chart has no provenance file",
+		},
+		{
+			name:   "connection closed",
+			strict: true,
+			prov: func(w http.ResponseWriter, _ *http.Request) {
+				hj, ok := w.(http.Hijacker)
+				if !assert.True(t, ok) {
+					return
+				}
+				conn, _, err := hj.Hijack()
+				if assert.NoError(t, err) {
+					_ = conn.Close()
+				}
+			},
+			wantErr: ".prov",
+		},
+		{
+			name: "server error without strict",
+			prov: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "boom", http.StatusInternalServerError)
+			},
+		},
+	}
+
+	for clientName, client := range clients {
+		for _, tc := range tests {
+			t.Run(clientName+"/"+tc.name, func(t *testing.T) {
+				r := require.New(t)
+				var srvURL string
+				mux := http.NewServeMux()
+				mux.HandleFunc("/index.yaml", func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  mychart:\n  - name: mychart\n    version: 0.1.0\n    apiVersion: v2\n    urls:\n    - %s/charts/mychart-0.1.0.tgz\n", srvURL)
+				})
+				mux.HandleFunc("/charts/mychart-0.1.0.tgz", func(w http.ResponseWriter, req *http.Request) {
+					http.ServeFile(w, req, filepath.Join(provDir, "mychart-0.1.0.tgz"))
+				})
+				mux.HandleFunc("/charts/mychart-0.1.0.tgz.prov", tc.prov)
+				srv := client.newServer(mux)
+				t.Cleanup(srv.Close)
+				srvURL = srv.URL
+
+				opts := append(client.opts(srv), WithStrictProv(tc.strict))
+				chart, err := NewReadOnlyChartFromRemote(t.Context(), srv.URL+"/mychart:0.1.0", t.TempDir(), opts...)
+				if tc.wantErr != "" {
+					r.ErrorContains(err, tc.wantErr)
+					return
+				}
+				r.NoError(err)
+				r.Equal(tc.wantProv, chart.ProvBlob != nil)
+			})
+		}
+	}
+}

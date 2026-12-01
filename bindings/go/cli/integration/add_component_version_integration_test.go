@@ -635,10 +635,13 @@ func Test_Integration_HelmInput_LocalPath(t *testing.T) {
 	layout.AssertHelmChartLayer(t)
 }
 
+// Test_Integration_HelmAccess_DigestProcessor checks the digest `add cv` records for a chart
+// in an HTTP chart repository. A new component version gets the digest the chart has as an
+// OCI artifact and the label with the creation date of that artifact. A digest pinned in the
+// constructor as the hash of the .tgz, as an old component version records it, is verified
+// and kept.
 func Test_Integration_HelmAccess_DigestProcessor(t *testing.T) {
 	t.Parallel()
-	r := require.New(t)
-	ctx := t.Context()
 
 	// Serve the test chart and an index.yaml from a local HTTP server.
 	// The digest is the SHA-256 of mychart-0.1.0.tgz as recorded in the index.
@@ -672,7 +675,45 @@ generated: "2024-01-01T00:00:00.000000000Z"
 	componentName := "ocm.software/helm-access-digest"
 	componentVersion := "0.1.0"
 
-	constructorContent := fmt.Sprintf(`components:
+	for _, tc := range []struct {
+		name   string
+		digest string
+		assert func(r *require.Assertions, resource descriptor.Resource)
+	}{
+		{
+			name: "new component version records the OCI artifact digest",
+			assert: func(r *require.Assertions, resource descriptor.Resource) {
+				r.Equal("SHA-256", resource.Digest.HashAlgorithm)
+				r.Equal(descriptor.OCIArtifactDigestV1, resource.Digest.NormalisationAlgorithm)
+				r.NotEqual(chartDigest, resource.Digest.Value, "the digest is not the hash of the .tgz")
+				created := ociCreatedLabel(t, resource)
+				_, err := time.Parse(time.RFC3339, created)
+				r.NoError(err, "the label holds an RFC 3339 date")
+			},
+		},
+		{
+			name: "old component version keeps the pinned .tgz digest",
+			digest: fmt.Sprintf(`
+    digest:
+      hashAlgorithm: SHA-256
+      normalisationAlgorithm: genericBlobDigest/v1
+      value: %s`, chartDigest),
+			assert: func(r *require.Assertions, resource descriptor.Resource) {
+				r.Equal(&descriptor.Digest{
+					HashAlgorithm:          "SHA-256",
+					NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
+					Value:                  chartDigest,
+				}, resource.Digest)
+				r.Empty(resource.Labels, "a genericBlobDigest/v1 digest gets no creation date label")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := require.New(t)
+			ctx := t.Context()
+
+			constructorContent := fmt.Sprintf(`components:
 - name: %s
   version: %s
   provider:
@@ -684,48 +725,49 @@ generated: "2024-01-01T00:00:00.000000000Z"
     access:
       type: helm/v1
       helmRepository: %s
-      helmChart: mychart:0.1.0
-`, componentName, componentVersion, srv.URL)
+      helmChart: mychart:0.1.0%s
+`, componentName, componentVersion, srv.URL, tc.digest)
 
-	tempDir := t.TempDir()
-	constructorPath := filepath.Join(tempDir, "constructor.yaml")
-	r.NoError(os.WriteFile(constructorPath, []byte(constructorContent), os.ModePerm))
+			tempDir := t.TempDir()
+			constructorPath := filepath.Join(tempDir, "constructor.yaml")
+			r.NoError(os.WriteFile(constructorPath, []byte(constructorContent), os.ModePerm))
 
-	ctfDir := filepath.Join(tempDir, "ctf")
-	// The chart server runs without TLS, and an http:// URL alone no longer selects plain HTTP.
-	cfgPath := filepath.Join(tempDir, "ocmconfig.yaml")
-	r.NoError(os.WriteFile(cfgPath, []byte(`type: generic.config.ocm.software/v1
+			ctfDir := filepath.Join(tempDir, "ctf")
+			// The chart server runs without TLS, and an http:// URL alone no longer selects plain HTTP.
+			cfgPath := filepath.Join(tempDir, "ocmconfig.yaml")
+			r.NoError(os.WriteFile(cfgPath, []byte(`type: generic.config.ocm.software/v1
 configurations:
 - type: http.config.ocm.software/v1alpha1
   plainHTTP: true
 `), os.ModePerm))
 
-	addCMD := cmd.New()
-	addCMD.SetArgs([]string{
-		"add",
-		"component-version",
-		"--repository", fmt.Sprintf("ctf::%s", ctfDir),
-		"--constructor", constructorPath,
-		"--config", cfgPath,
-	})
-	r.NoError(addCMD.ExecuteContext(ctx), "add cv with helm access should succeed and trigger digest processor")
+			addCMD := cmd.New()
+			addCMD.SetArgs([]string{
+				"add",
+				"component-version",
+				"--repository", fmt.Sprintf("ctf::%s", ctfDir),
+				"--constructor", constructorPath,
+				"--config", cfgPath,
+			})
+			r.NoError(addCMD.ExecuteContext(ctx), "add cv with helm access should succeed and trigger digest processor")
 
-	// Open the CTF and verify the resource has a digest set by the Helm digest processor.
-	fs, err := filesystem.NewFS(ctfDir, os.O_RDONLY)
-	r.NoError(err)
-	archive := ctf.NewFileSystemCTF(fs)
-	repo, err := oci.NewRepository(ocictf.WithCTF(ocictf.NewFromCTF(archive)))
-	r.NoError(err)
+			// Open the CTF and verify the resource has a digest set by the Helm digest processor.
+			fs, err := filesystem.NewFS(ctfDir, os.O_RDONLY)
+			r.NoError(err)
+			archive := ctf.NewFileSystemCTF(fs)
+			repo, err := oci.NewRepository(ocictf.WithCTF(ocictf.NewFromCTF(archive)))
+			r.NoError(err)
 
-	desc, err := repo.GetComponentVersion(ctx, componentName, componentVersion)
-	r.NoError(err)
-	r.Len(desc.Component.Resources, 1)
+			desc, err := repo.GetComponentVersion(ctx, componentName, componentVersion)
+			r.NoError(err)
+			r.Len(desc.Component.Resources, 1)
 
-	resource := desc.Component.Resources[0]
-	r.Equal("mychart", resource.Name)
-	r.NotNil(resource.Digest, "helm digest processor should have set a digest on the resource")
-	r.Equal("SHA-256", resource.Digest.HashAlgorithm)
-	r.Equal(chartDigest, resource.Digest.Value)
+			resource := desc.Component.Resources[0]
+			r.Equal("mychart", resource.Name)
+			r.NotNil(resource.Digest, "helm digest processor should have set a digest on the resource")
+			tc.assert(r, resource)
+		})
+	}
 }
 
 func Test_Integration_HelmInput_RemoteRepository(t *testing.T) {

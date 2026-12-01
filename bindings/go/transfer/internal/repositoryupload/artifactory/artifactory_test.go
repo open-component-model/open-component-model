@@ -97,6 +97,9 @@ func TestTransform(t *testing.T) {
 	hello := []byte("hello")
 	helloDigest := sha256Hex(hello)
 	chartLayout := helmChartLayout(t, chartTGZ)
+	prov := []byte("-----BEGIN PGP SIGNED MESSAGE-----\nprovenance\n")
+	chartAndProv := uploadtest.HelmDownload(t, chartTGZ, prov)
+	ociDigest := strings.Repeat("ab", 32)
 
 	scheme := runtime.NewScheme()
 	scheme.MustRegisterScheme(uploadv1alpha1.Scheme)
@@ -249,6 +252,51 @@ func TestTransform(t *testing.T) {
 			resource: withDigest(digest.SHA512.FromBytes(hello).Encoded(), "genericBlobDigest/v1", "SHA-512"),
 			wantErr:  "digest mismatch: expected sha512:" + digest.SHA512.FromBytes(hello).Encoded() + ", got sha512:" + digest.SHA512.FromBytes(chartTGZ).Encoded(),
 			check:    func(r *require.Assertions, u uploadRun) { r.False(u.repo.Stored(file + ".tgz")) },
+		},
+		{
+			name:       "helm chart from an HTTP repository keeps its OCI digest and gets its .prov next to it",
+			content:    chartAndProv,
+			resource:   uploadtest.HelmHTTPSource("ociArtifactDigest/v1", ociDigest),
+			wantAccess: access{helmChart: "mychart:0.1.0"},
+			wantRequests: []string{
+				detect, fileInfo + ".tgz", put + ".tgz", fileInfo + ".tgz" + chartProps,
+				fileInfo + ".tgz.prov", put + ".tgz.prov", put + ".tgz.prov",
+			},
+			check: func(r *require.Assertions, u uploadRun) {
+				puts := u.bodyPUTs()
+				r.Len(puts, 2, "the chart, then its .prov")
+				r.Equal(chartTGZ, puts[0].Body)
+				r.Empty(puts[0].Checksum, "the OCI digest does not describe the chart bytes")
+				r.Equal("/artifactory/helm-local/"+file+".tgz.prov", puts[1].Path)
+				r.Equal(prov, puts[1].Body)
+				r.Equal(sha256Hex(prov), puts[1].Checksum)
+				r.Equal(owner, puts[1].Properties)
+				r.Equal(&descriptorv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: ociDigest}, u.out.Digest)
+				r.Equal(uploadtest.OCICreatedLabels(), u.out.Labels)
+			},
+		},
+		{
+			name:         "re-transfer of a chart with .prov writes nothing for the stored .prov",
+			content:      chartAndProv,
+			resource:     uploadtest.HelmHTTPSource("ociArtifactDigest/v1", ociDigest),
+			transfers:    2,
+			wantRequests: []string{detect, fileInfo + ".tgz", fileInfo + ".tgz" + ownerProps, put + ".tgz", fileInfo + ".tgz" + chartProps, fileInfo + ".tgz.prov"},
+		},
+		{
+			name:         "helm chart from an HTTP repository with a genericBlobDigest/v1 keeps today's rules",
+			content:      chartAndProv,
+			resource:     uploadtest.HelmHTTPSource("genericBlobDigest/v1", chartDigest),
+			wantAccess:   access{helmChart: "mychart:0.1.0"},
+			wantDigest:   chartDigest,
+			wantRequests: []string{detect, fileInfo + ".tgz", put + ".tgz", put + ".tgz", fileInfo + ".tgz" + chartProps, fileInfo + ".tgz.prov", put + ".tgz.prov", put + ".tgz.prov"},
+		},
+		{
+			name:     "a generic repository does not keep the OCI digest of a helm chart",
+			repoType: "generic",
+			content:  chartAndProv,
+			resource: uploadtest.HelmHTTPSource("ociArtifactDigest/v1", ociDigest),
+			wantErr:  "unsupported normalisation algorithm",
+			check:    nothingWritten,
 		},
 		{
 			name:         "invalid source digest fails before uploading",

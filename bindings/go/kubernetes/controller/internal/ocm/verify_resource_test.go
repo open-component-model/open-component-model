@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	testgit "ocm.software/open-component-model/bindings/go/internal/testutils/git"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
@@ -44,6 +46,8 @@ var _ = Describe("VerifyResource", Ordered, func() {
 		servers map[string]string
 		gitRepo string
 		commit  string
+		// chartDigest is the SHA-256 of the chart .tgz the Helm HTTP repository serves.
+		chartDigest digest.Digest
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -61,11 +65,16 @@ var _ = Describe("VerifyResource", Ordered, func() {
 			http.Redirect(w, r, "https://"+r.Host+"/codeload/acme/app", http.StatusFound)
 		})
 		mux.HandleFunc("/codeload/acme/app", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(content) })
-		// Helm HTTP repository whose index lists the chart digest
+		// Helm HTTP repository whose index lists the chart digest. A recorded OCI artifact digest
+		// is checked against the OCI manifest built from the chart, so a real chart is served.
+		chart, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "helm", "testdata", "mychart-0.1.0.tgz"))
+		Expect(err).NotTo(HaveOccurred())
+		chartDigest = digest.FromBytes(chart)
 		mux.HandleFunc("/charts/index.yaml", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  app:\n    - urls: [%s/charts/app-1.0.0.tgz]\n      name: app\n      version: 1.0.0\n      apiVersion: v2\n      digest: %s\n",
-				srv.URL, digest.FromBytes(content).Encoded())
+			_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  mychart:\n    - urls: [%s/charts/mychart-0.1.0.tgz]\n      name: mychart\n      version: 0.1.0\n      apiVersion: v2\n      digest: %s\n",
+				srv.URL, chartDigest.Encoded())
 		})
+		mux.HandleFunc("/charts/mychart-0.1.0.tgz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(chart) })
 		// OCI registry with one image, test/app:1.0.0
 		serveOCIImage(mux, "test/app", "1.0.0")
 
@@ -83,7 +92,6 @@ var _ = Describe("VerifyResource", Ordered, func() {
 				}),
 			}},
 		}
-		var err error
 		pm, err = setup.NewPluginManager(ctx, cfg, slog.Default(), setup.WithTempDir(GinkgoT().TempDir()))
 		Expect(err).NotTo(HaveOccurred())
 
@@ -127,7 +135,7 @@ var _ = Describe("VerifyResource", Ordered, func() {
 			return map[string]any{"type": "helm/v1", "helmRepository": "oci://" + servers["host"] + "/test", "helmChart": "app:1.0.0"}
 		}),
 		Entry("Helm chart in an HTTP repository", func() map[string]any {
-			return map[string]any{"type": "helm/v1", "helmRepository": servers["https"] + "/charts", "helmChart": "app:1.0.0"}
+			return helmHTTPAccess(servers["https"])
 		}),
 		Entry("wget", func() map[string]any {
 			return map[string]any{"type": "wget/v1", "url": servers["https"] + "/files/content"}
@@ -143,6 +151,41 @@ var _ = Describe("VerifyResource", Ordered, func() {
 		}),
 	)
 
+	// An OCI artifact digest depends on the current time, so the controller records the .tgz
+	// digest instead: each reconcile must get the same digest.
+	It("records the same .tgz digest on every call for a Helm chart in an HTTP repository", func(ctx SpecContext) {
+		first, err := ocm.VerifyResource(ctx, pm, helmHTTPResource(servers["https"], nil), nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(first.Digest).To(Equal(&descriptor.Digest{
+			HashAlgorithm:          "SHA-256",
+			NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
+			Value:                  chartDigest.Encoded(),
+		}))
+		Expect(first.Labels).NotTo(ContainElement(HaveField("Name", helmv1.LabelOCICreated)))
+
+		second, err := ocm.VerifyResource(ctx, pm, helmHTTPResource(servers["https"], nil), nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(second).To(Equal(first))
+	})
+
+	// A component version created before the OCI artifact digest records the hash of the .tgz.
+	It("verifies the .tgz digest of an old component version with a Helm chart in an HTTP repository", func(ctx SpecContext) {
+		old := helmHTTPResource(servers["https"], &descriptor.Digest{
+			HashAlgorithm:          "SHA-256",
+			NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
+			Value:                  chartDigest.Encoded(),
+		})
+		verified, err := ocm.VerifyResource(ctx, pm, old, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(verified.Digest).To(Equal(old.Digest))
+		Expect(verified.Labels).To(BeEmpty())
+
+		other := old.DeepCopy()
+		other.Digest.Value = digest.FromString("other").Encoded()
+		_, err = ocm.VerifyResource(ctx, pm, other, nil)
+		Expect(err).To(MatchError(ContainSubstring("mismatch")))
+	})
+
 	It("fails a resource whose access type no digest processor supports", func(ctx SpecContext) {
 		res := &descriptor.Resource{
 			ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: "data"}},
@@ -157,6 +200,25 @@ var _ = Describe("VerifyResource", Ordered, func() {
 		Expect(err).To(MatchError(ContainSubstring("has no access")))
 	})
 })
+
+// helmHTTPAccess is the access of the chart the Helm HTTP repository at baseURL serves.
+func helmHTTPAccess(baseURL string) map[string]any {
+	return map[string]any{"type": "helm/v1", "helmRepository": baseURL + "/charts", "helmChart": "mychart:0.1.0"}
+}
+
+// helmHTTPResource is a resource of the chart the Helm HTTP repository at baseURL serves,
+// recording d.
+func helmHTTPResource(baseURL string, d *descriptor.Digest) *descriptor.Resource {
+	access := &runtime.Raw{}
+	Expect(json.Unmarshal(mustJSON(helmHTTPAccess(baseURL)), access)).To(Succeed())
+	return &descriptor.Resource{
+		ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: "chart", Version: "0.1.0"}},
+		Type:        "helmChart",
+		Relation:    descriptor.ExternalRelation,
+		Access:      access,
+		Digest:      d,
+	}
+}
 
 // serveOCIImage serves one image manifest of repo under tag, with its config blob.
 func serveOCIImage(mux *http.ServeMux, repo, tag string) {

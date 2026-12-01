@@ -79,10 +79,12 @@ func (backend) Store(ctx context.Context, c *client.Client, spec *uploadv1alpha1
 	if err != nil {
 		return nil, err
 	}
-	file := repo.File(path, api.Owner(spec.ComponentVersion, src), interval)
+	owner := api.Owner(spec.ComponentVersion, src)
+	file := repo.File(path, owner, interval)
 	switch packageType {
 	case "helm":
-		return helm.New(file, repo.HelmURL), nil
+		// Helm fetches the .prov of a chart at the chart URL with .prov appended.
+		return helm.New(file, repo.File(path+".prov", owner, interval), repo.HelmURL), nil
 	case "npm":
 		return npm.New(file), nil
 	default:

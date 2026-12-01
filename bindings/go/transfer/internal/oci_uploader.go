@@ -93,7 +93,7 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 	}
 
 	resourceID := identityToTransformationID(resource.ToIdentity())
-	switch access.(type) {
+	switch acc := access.(type) {
 	case *ociv1.OCIImage:
 		// Streaming (TransferOCIArtifact) produces no temp file, so there is nothing to clean up.
 		if err := processOCIArtifactStreaming(resource, id, tgd, resourceTransformIDs, i, imageReference, transferLabel(&val.Descriptor.Component, resource.Name, "OCIArtifact", toSpec)); err != nil {
@@ -101,10 +101,10 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 		}
 		return nil, nil
 	case *helmv1.Helm:
-		if err := processHelm(resource, id, val, tgd, toSpec, resourceTransformIDs, i, imageReference); err != nil {
+		if err := processHelm(resource, acc, id, val, tgd, toSpec, resourceTransformIDs, i, imageReference); err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
 		}
-		return helmFileExpressions(id, resourceID), nil
+		return helmFileExpressions(id, resourceID, acc), nil
 	default: // *descriptorv2.LocalBlob holding an OCI manifest or artifact set, or *ociv1.RelativeOCIReference
 		// Streamed (TransferLocalBlobToOCIArtifact): no file buffer to clean up.
 		if err := processLocalBlob(resource, id, val, tgd, toSpec, resourceTransformIDs, i, imageReference); err != nil {

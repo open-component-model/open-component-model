@@ -204,6 +204,11 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 		return nil, fmt.Errorf("error creating blob from downloaded chart %q: %w", savedPath, err)
 	}
 	provPath := savedPath + ".prov"
+	if opt.StrictProv {
+		if err := fetchProvStrict(dl, resolvedRepo, provPath); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := os.Stat(provPath); err == nil {
 		if result.ProvBlob, err = filesystem.GetBlobFromOSPath(provPath); err != nil {
 			return nil, fmt.Errorf("error creating blob from provenance file %q: %w", provPath, err)
@@ -267,6 +272,52 @@ func pullChart(dl *downloader.ChartDownloader, helmRepo, resolvedRepo, wantVersi
 		}
 	}
 	return savedPath, chart, nil
+}
+
+// fetchProvStrict writes <chartURL>.prov to provPath when Helm did not save it. Helm skips the
+// .prov unless it verifies, and only warns when that request fails, so it is requested once more
+// with the getter and options Helm used for the chart. Only a 404 means there is no .prov.
+func fetchProvStrict(dl *downloader.ChartDownloader, chartURL, provPath string) error {
+	u, err := url.Parse(chartURL)
+	if err != nil {
+		return fmt.Errorf("invalid chart URL %q: %w", chartURL, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil
+	}
+	if _, err := os.Stat(provPath); err == nil {
+		return nil
+	}
+	g, err := dl.Getters.ByScheme(u.Scheme)
+	if err != nil {
+		return fmt.Errorf("error creating getter for provenance file of chart %q: %w", chartURL, err)
+	}
+	provURL := u.String() + ".prov"
+	body, err := g.Get(provURL, dl.Options...)
+	if isNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		// Some hosts answer a missing object with 403. Treating that as "absent" would let a
+		// protected .prov drop silently out of the OCI digest, so the message names the rule.
+		return fmt.Errorf("error fetching provenance file %q, which the OCI digest of the chart includes "+
+			"(only a 404 means the chart has no provenance file): %w", provURL, err)
+	}
+	if err := os.WriteFile(provPath, body.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("error writing provenance file %q: %w", provPath, err)
+	}
+	return nil
+}
+
+// isNotFound reports whether err is a 404 answer of a Helm HTTP getter. Neither Helm's getter nor
+// httpConfigGetter returns the status code, only the text "failed to fetch <url> : <status>".
+func isNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	i := strings.LastIndex(msg, " : ")
+	return i >= 0 && strings.HasPrefix(msg[i+len(" : "):], "404")
 }
 
 // pinnedChartName returns the file name a pull of chartRef by tag produces, so that a digest

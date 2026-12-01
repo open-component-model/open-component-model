@@ -58,7 +58,7 @@ type FakeRepository struct {
 	NPM map[string]Package
 	// BasePath is the context path the repository is served under, e.g. /nexus.
 	BasePath string
-	// AllowOnce rejects redeploying a stored chart or npm package, like the "allow once"
+	// AllowOnce rejects redeploying a stored chart, file or npm package, like the "allow once"
 	// deployment policy.
 	AllowOnce bool
 	// Format and Type are reported by GET /service/rest/v1/repositories/<key>; empty means helm
@@ -247,6 +247,9 @@ func (f *FakeRepository) put(w http.ResponseWriter, path string, body []byte) {
 			http.Error(w, Key+"/"+path+".tgz -  cannot be updated as asset already exists and redeploy is not allowed", http.StatusConflict)
 			return
 		}
+	} else if _, exists := f.files[path]; exists && f.AllowOnce {
+		http.Error(w, Key+"/"+path+" -  cannot be updated as asset already exists and redeploy is not allowed", http.StatusConflict)
+		return
 	}
 	f.store(path, file{sha256: sha256Hex, content: body})
 	w.WriteHeader(http.StatusOK)

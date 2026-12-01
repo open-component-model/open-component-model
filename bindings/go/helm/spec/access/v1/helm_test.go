@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"encoding/json/jsontext"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -207,6 +208,28 @@ func TestHelm_Validate(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestParseOCICreated_Invalid(t *testing.T) {
+	tests := []struct {
+		name  string
+		value jsontext.Value
+	}{
+		{name: "not a date", value: jsontext.Value(`"yesterday"`)},
+		{name: "number", value: jsontext.Value(`123`)},
+		{name: "offset instead of UTC", value: jsontext.Value(`"2026-11-30T23:15:04+01:00"`)},
+		{name: "fractional seconds", value: jsontext.Value(`"2026-11-30T22:15:04.5Z"`)},
+		{name: "empty", value: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			_, err := ParseOCICreated(tt.value)
+			r.Error(err)
+			r.Contains(err.Error(), LabelOCICreated)
+			r.Contains(err.Error(), "helm.ocm.software/oci-created")
 		})
 	}
 }

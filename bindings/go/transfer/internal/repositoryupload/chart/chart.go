@@ -13,6 +13,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	orascontent "github.com/oras-project/oras-go/v3/content"
 	"helm.sh/helm/v4/pkg/registry"
@@ -29,32 +30,47 @@ import (
 // Locate returns the packaged Helm chart (.tgz) in content: content itself when it is gzip, the
 // first .tgz of a tar (helm downloader output), or the chart layer of a Helm chart OCI layout.
 // Content whose media type declares a packaged chart is taken as is without reading it.
+// prov is the provenance file <chart>.prov of a tar, nil when the tar has none: Helm fetches it
+// next to the chart, and the OCI digest of a chart from an HTTP repository covers it.
 // fromOCI reports that the chart came from an OCI artifact, so the source digest does not describe it.
 // The chart is located, not parsed: the target repository reads and validates it.
-func Locate(ctx context.Context, content blob.ReadOnlyBlob, mediaType string, id runtime.Identity) (chart blob.ReadOnlyBlob, fromOCI bool, err error) {
+func Locate(ctx context.Context, content blob.ReadOnlyBlob, mediaType string, id runtime.Identity) (chart, prov blob.ReadOnlyBlob, fromOCI bool, err error) {
 	switch {
 	case layout.IsOCILayoutMediaType(mediaType):
 		chart, err := fromLayout(ctx, content, id)
-		return chart, true, err
+		return chart, nil, true, err
 	case mediaType == registry.ChartLayerMediaType:
-		return content, false, nil
+		return content, nil, false, nil
 	}
-	chart, err = fromArchive(content, id)
-	return chart, false, err
+	chart, prov, err = fromArchive(content, id)
+	return chart, prov, false, err
+}
+
+// FromHTTPRepository reports whether src is a Helm chart in an HTTP(S) Helm repository.
+func FromHTTPRepository(src *descriptor.Resource) bool {
+	ref, ok := chartReference(src)
+	return ok && !strings.HasPrefix(ref, "oci://")
 }
 
 // FromOCIRegistry reports whether src is a Helm chart stored in an OCI registry. Its digest is that
 // of the chart manifest (see helm/digest), not of the downloaded chart.
 func FromOCIRegistry(src *descriptor.Resource) bool {
+	ref, ok := chartReference(src)
+	return ok && strings.HasPrefix(ref, "oci://")
+}
+
+// chartReference returns the chart reference of the Helm access of src; ok is false for any
+// other access.
+func chartReference(src *descriptor.Resource) (ref string, ok bool) {
 	if src.Access == nil || !helmaccess.Scheme.IsRegistered(src.Access.GetType()) {
-		return false
+		return "", false
 	}
 	var access helmaccessv1.Helm
 	if err := helmaccess.Scheme.Convert(src.Access, &access); err != nil {
-		return false
+		return "", false
 	}
 	ref, err := access.ChartReference()
-	return err == nil && strings.HasPrefix(ref, "oci://")
+	return ref, err == nil
 }
 
 // fromManifest resolves the chart layer of the helm chart OCI image manifest root in store.
@@ -104,18 +120,66 @@ func fromLayout(ctx context.Context, b blob.ReadOnlyBlob, id runtime.Identity) (
 
 // fromArchive accepts a packaged chart (gzip) as is, or a tar whose first .tgz regular file
 // is the packaged chart (the helm downloader output: chart and provenance file). b is read
-// once here to find the chart and again on every read of the returned blob, which holds
-// nothing open in between.
-func fromArchive(b blob.ReadOnlyBlob, id runtime.Identity) (blob.ReadOnlyBlob, error) {
+// here to find the chart and its .prov, and again on every read of the returned chart, which
+// holds nothing open in between.
+func fromArchive(b blob.ReadOnlyBlob, id runtime.Identity) (chart, prov blob.ReadOnlyBlob, err error) {
 	rc, size, err := openChart(b)
 	if err != nil {
-		return nil, fmt.Errorf("content of resource %s: %w", id, err)
+		return nil, nil, fmt.Errorf("content of resource %s: %w", id, err)
 	}
 	// Only the start of the content was read to find the chart; a verifying source rejects
 	// that partial read on Close, which is expected. Every read of the returned blob is
 	// verified in full.
 	_ = rc.Close()
-	return &chartBlob{source: b, size: size}, nil
+	chart = &chartBlob{source: b, size: size}
+	tc, ok := rc.(*tarChart)
+	if !ok {
+		return chart, nil, nil
+	}
+	if prov, err = provenance(b, tc.name+".prov"); err != nil {
+		return nil, nil, fmt.Errorf("content of resource %s: %w", id, err)
+	}
+	return chart, prov, nil
+}
+
+// maxProvSize bounds the provenance file read into memory; a .prov holds Chart.yaml, the chart
+// digest and a signature, a few KiB.
+const maxProvSize = 1 << 20
+
+// provenance reads the regular file name of the tar b into memory, nil when there is none. The
+// tar is read to its end, so a source verifying its content checks it on Close.
+func provenance(b blob.ReadOnlyBlob, name string) (_ blob.ReadOnlyBlob, err error) {
+	rc, err := b.ReadCloser()
+	if err != nil {
+		return nil, fmt.Errorf("failed opening content: %w", err)
+	}
+	defer func() { err = errors.Join(err, rc.Close()) }()
+	var prov blob.ReadOnlyBlob
+	tr := tar.NewReader(rc)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed reading tar: %w", err)
+		}
+		if prov != nil || hdr.Typeflag != tar.TypeReg || hdr.Name != name {
+			continue
+		}
+		if hdr.Size > maxProvSize {
+			return nil, fmt.Errorf("provenance file %s is larger than %d bytes", name, maxProvSize)
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, fmt.Errorf("failed reading provenance file %s: %w", name, err)
+		}
+		prov = &descriptorBlob{data: data, desc: ocispec.Descriptor{Digest: digest.FromBytes(data), Size: int64(len(data))}}
+	}
+	if _, err := io.Copy(io.Discard, rc); err != nil {
+		return nil, fmt.Errorf("failed reading content: %w", err)
+	}
+	return prov, nil
 }
 
 // openChart opens b and returns a reader of the packaged chart in it and its size.
@@ -140,7 +204,7 @@ func openChart(b blob.ReadOnlyBlob) (io.ReadCloser, int64, error) {
 			return nil, 0, errors.New("neither a packaged helm chart, a tar containing one, nor a helm chart OCI artifact")
 		}
 		if hdr.Typeflag == tar.TypeReg && strings.HasSuffix(hdr.Name, ".tgz") {
-			return &tarChart{tr: tr, rest: r, Closer: rc}, hdr.Size, nil
+			return &tarChart{tr: tr, rest: r, Closer: rc, name: hdr.Name}, hdr.Size, nil
 		}
 	}
 }
@@ -153,6 +217,8 @@ type tarChart struct {
 	rest io.Reader
 	io.Closer
 	done bool
+	// name is the name of the chart entry.
+	name string
 }
 
 func (c *tarChart) Read(p []byte) (int, error) {

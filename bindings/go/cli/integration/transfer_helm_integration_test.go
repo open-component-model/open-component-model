@@ -2,6 +2,9 @@ package integration
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/json/v2"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,18 +13,28 @@ import (
 	"testing"
 	"time"
 
+	godigest "github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/require"
 
+	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	"ocm.software/open-component-model/bindings/go/cli/cmd"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/configuration"
 	"ocm.software/open-component-model/bindings/go/cli/integration/internal"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	"ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
+	"ocm.software/open-component-model/bindings/go/ctf"
+	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
+	helmaccessv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
+	"ocm.software/open-component-model/bindings/go/oci"
+	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
 	ociaccess "ocm.software/open-component-model/bindings/go/oci/spec/access"
 	ociaccessv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
+	ocitar "ocm.software/open-component-model/bindings/go/oci/tar"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -585,4 +598,262 @@ configurations:
 		// No provenance file — pass empty string for originalProvPath
 		downloadAndVerifyResource(t, ctx, targetRef, componentName, componentVersion, cfgPath, chartFile, "")
 	})
+}
+
+// Test_Integration_Transfer_SignedHelmChart_CopyResources reproduces issue 1368: a signed
+// component version with a chart from an HTTP chart repository is copied with
+// --copy-resources into a CTF and still verifies, because `add cv` recorded the digest the
+// chart has as an OCI artifact. The copy is checked against that digest, then copied once
+// more, CTF to CTF.
+func Test_Integration_Transfer_SignedHelmChart_CopyResources(t *testing.T) {
+	t.Parallel()
+	root := getRepoRootBasedOnGit(t)
+	cfgPath := writeHelmSigningConfig(t)
+
+	for _, tc := range []struct {
+		name     string
+		chartDir string
+		prov     string
+	}{
+		{name: "chart with provenance", chartDir: "bindings/go/helm/testdata/provenance", prov: "mychart-0.1.0.tgz.prov"},
+		{name: "chart without provenance", chartDir: "bindings/go/helm/testdata"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := require.New(t)
+			ctx := t.Context()
+			chartDir := filepath.Join(root, tc.chartDir)
+			chartFile := filepath.Join(chartDir, "mychart-0.1.0.tgz")
+			provFile := ""
+			if tc.prov != "" {
+				provFile = filepath.Join(chartDir, tc.prov)
+			}
+			srv := newIndexedHelmChartRepoServer(t, chartDir)
+
+			const componentName, componentVersion = "ocm.software/signed-helm-copy", "1.0.0"
+			sourceCTF := addHelmComponentVersion(t, cfgPath, componentName, componentVersion, srv.URL, "")
+			source := helmChartResource(t, sourceCTF, componentName, componentVersion)
+			r.Equal(descriptor.OCIArtifactDigestV1, source.Digest.NormalisationAlgorithm)
+			r.Equal("SHA-256", source.Digest.HashAlgorithm)
+			created := ociCreatedLabel(t, source)
+			_, err := time.Parse(time.RFC3339, created)
+			r.NoError(err, "the label holds an RFC 3339 date")
+
+			ref := func(ctfPath string) string {
+				return fmt.Sprintf("ctf::%s//%s:%s", ctfPath, componentName, componentVersion)
+			}
+			r.NoError(runOCM(t, nil, "sign", "cv", ref(sourceCTF), "--config", cfgPath))
+
+			copyAndVerify := func(from string) string {
+				t.Helper()
+				to := filepath.Join(t.TempDir(), "target-ctf")
+				r.NoError(runOCM(t, nil, "transfer", "cv", ref(from), "ctf::"+to, "--copy-resources", "--config", cfgPath))
+				r.NoError(runOCM(t, nil, "verify", "cv", ref(to), "--config", cfgPath), "the signature stays valid after the copy")
+
+				target := helmChartResource(t, to, componentName, componentVersion)
+				r.Equal(source.Digest, target.Digest, "the recorded digest is kept")
+				r.Equal(created, ociCreatedLabel(t, target), "the creation date label is kept")
+				assertStoredChartDigest(t, to, componentName, componentVersion, target)
+				downloadAndVerifyResource(t, ctx, "ctf::"+to, componentName, componentVersion, cfgPath, chartFile, provFile)
+				return to
+			}
+			first := copyAndVerify(sourceCTF)
+			copyAndVerify(first)
+		})
+	}
+}
+
+// Test_Integration_Transfer_HelmChart_GenericDigest_FailsUpFront covers a signed component
+// version whose chart digest is the hash of the .tgz (genericBlobDigest/v1), as OCM v1 and
+// older OCM versions record it. A copy into an OCI artifact cannot keep that digest, so the
+// transfer with --copy-resources fails before it writes anything; without it the component
+// version is transferred by reference and still verifies.
+func Test_Integration_Transfer_HelmChart_GenericDigest_FailsUpFront(t *testing.T) {
+	t.Parallel()
+	r := require.New(t)
+	chartDir := filepath.Join(getRepoRootBasedOnGit(t), "bindings/go/helm/testdata/provenance")
+	chart, err := os.ReadFile(filepath.Join(chartDir, "mychart-0.1.0.tgz"))
+	r.NoError(err)
+	srv := newIndexedHelmChartRepoServer(t, chartDir)
+	cfgPath := writeHelmSigningConfig(t)
+
+	const componentName, componentVersion = "ocm.software/helm-generic-digest", "1.0.0"
+	pinned := fmt.Sprintf(`
+    digest:
+      hashAlgorithm: SHA-256
+      normalisationAlgorithm: genericBlobDigest/v1
+      value: %s`, godigest.FromBytes(chart).Encoded())
+	sourceCTF := addHelmComponentVersion(t, cfgPath, componentName, componentVersion, srv.URL, pinned)
+	source := helmChartResource(t, sourceCTF, componentName, componentVersion)
+	r.Equal(&descriptor.Digest{
+		HashAlgorithm:          "SHA-256",
+		NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
+		Value:                  godigest.FromBytes(chart).Encoded(),
+	}, source.Digest, "a pinned digest is kept")
+	for _, l := range source.Labels {
+		r.NotEqual(helmaccessv1.LabelOCICreated, l.Name, "a genericBlobDigest/v1 digest gets no creation date label")
+	}
+
+	sourceRef := fmt.Sprintf("ctf::%s//%s:%s", sourceCTF, componentName, componentVersion)
+	r.NoError(runOCM(t, nil, "sign", "cv", sourceRef, "--config", cfgPath))
+
+	t.Run("copy fails before anything is written", func(t *testing.T) {
+		r := require.New(t)
+		target := filepath.Join(t.TempDir(), "target-ctf")
+		err := runOCM(t, nil, "transfer", "cv", sourceRef, "ctf::"+target, "--copy-resources", "--config", cfgPath)
+		r.ErrorContains(err, "cannot keep")
+		r.ErrorContains(err, "--copy-resources")
+		r.NoDirExists(target, "the failed transfer writes no component version")
+	})
+
+	t.Run("transfer by reference verifies", func(t *testing.T) {
+		r := require.New(t)
+		target := filepath.Join(t.TempDir(), "target-ctf")
+		targetRef := fmt.Sprintf("ctf::%s//%s:%s", target, componentName, componentVersion)
+		r.NoError(runOCM(t, nil, "transfer", "cv", sourceRef, "ctf::"+target, "--config", cfgPath))
+		r.NoError(runOCM(t, nil, "verify", "cv", targetRef, "--config", cfgPath))
+
+		got := helmChartResource(t, target, componentName, componentVersion)
+		r.Equal(source.Digest, got.Digest)
+		var access helmaccessv1.Helm
+		r.NoError(helmaccess.Scheme.Convert(got.Access, &access), "the resource keeps its helm access")
+		r.Equal(srv.URL, access.HelmRepository)
+	})
+}
+
+// newIndexedHelmChartRepoServer serves dir as a Helm chart repository: the files in dir and an
+// index.yaml that lists mychart 0.1.0 with the digest of dir/mychart-0.1.0.tgz.
+func newIndexedHelmChartRepoServer(t *testing.T, dir string) *httptest.Server {
+	t.Helper()
+	chart, err := os.ReadFile(filepath.Join(dir, "mychart-0.1.0.tgz"))
+	require.NoError(t, err)
+	index := fmt.Sprintf(`apiVersion: v1
+entries:
+  mychart:
+  - apiVersion: v2
+    name: mychart
+    version: 0.1.0
+    urls:
+    - mychart-0.1.0.tgz
+    digest: %s
+`, godigest.FromBytes(chart).Encoded())
+	files := http.FileServer(http.Dir(dir))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/index.yaml" {
+			_, _ = w.Write([]byte(index))
+			return
+		}
+		files.ServeHTTP(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// writeHelmSigningConfig writes an OCM configuration with plain HTTP and a new RSA key pair for
+// the default signature.
+func writeHelmSigningConfig(t *testing.T) string {
+	t.Helper()
+	k := mustRSAKey(t)
+	privPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)})
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&k.PublicKey)})
+	cfg := fmt.Sprintf(`type: generic.config.ocm.software/v1
+configurations:
+- type: credentials.config.ocm.software
+  consumers:
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: default
+    credentials:
+    - type: Credentials/v1
+      properties:
+        public_key_pem: %q
+        private_key_pem: %q
+- type: http.config.ocm.software/v1alpha1
+  plainHTTP: true
+`, pubPEM, privPEM)
+	cfgPath := filepath.Join(t.TempDir(), "ocmconfig.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(cfg), 0o600))
+	return cfgPath
+}
+
+// addHelmComponentVersion runs `ocm add cv` into a new CTF for a component version with one
+// resource "mychart" that references mychart:0.1.0 in repoURL, and returns the CTF path. The
+// digest processor runs; extra is appended to the resource in the constructor.
+func addHelmComponentVersion(t *testing.T, cfgPath, componentName, componentVersion, repoURL, extra string) string {
+	t.Helper()
+	r := require.New(t)
+	constructor := fmt.Sprintf(`components:
+- name: %s
+  version: %s
+  provider:
+    name: ocm.software
+  resources:
+  - name: mychart
+    version: 0.1.0
+    type: helmChart
+    access:
+      type: helm/v1
+      helmRepository: %s
+      helmChart: mychart:0.1.0%s
+`, componentName, componentVersion, repoURL, extra)
+	dir := t.TempDir()
+	constructorPath := filepath.Join(dir, "constructor.yaml")
+	r.NoError(os.WriteFile(constructorPath, []byte(constructor), 0o600))
+	ctfPath := filepath.Join(dir, "source-ctf")
+	r.NoError(runOCM(t, nil, "add", "cv", "--repository", "ctf::"+ctfPath, "--constructor", constructorPath, "--config", cfgPath))
+	return ctfPath
+}
+
+// openCTFRepository opens the CTF at path read-only.
+func openCTFRepository(t *testing.T, path string) *oci.Repository {
+	t.Helper()
+	r := require.New(t)
+	fs, err := filesystem.NewFS(path, os.O_RDONLY)
+	r.NoError(err)
+	repo, err := oci.NewRepository(ocictf.WithCTF(ocictf.NewFromCTF(ctf.NewFileSystemCTF(fs))), oci.WithTempDir(t.TempDir()))
+	r.NoError(err)
+	return repo
+}
+
+// helmChartResource returns the only resource of the component version in the CTF at path.
+func helmChartResource(t *testing.T, path, componentName, componentVersion string) descriptor.Resource {
+	t.Helper()
+	r := require.New(t)
+	desc, err := openCTFRepository(t, path).GetComponentVersion(t.Context(), componentName, componentVersion)
+	r.NoError(err)
+	r.Len(desc.Component.Resources, 1)
+	res := desc.Component.Resources[0]
+	r.NotNil(res.Digest, "the resource has a digest")
+	return res
+}
+
+// ociCreatedLabel returns the date of the helmaccessv1.LabelOCICreated label of res.
+func ociCreatedLabel(t *testing.T, res descriptor.Resource) string {
+	t.Helper()
+	for _, l := range res.Labels {
+		if l.Name == helmaccessv1.LabelOCICreated {
+			var created string
+			require.NoError(t, json.Unmarshal(l.Value, &created), "the label value is a JSON string")
+			return created
+		}
+	}
+	require.Failf(t, "label missing", "resource %q has no label %s", res.Name, helmaccessv1.LabelOCICreated)
+	return ""
+}
+
+// assertStoredChartDigest checks that res is stored in the CTF at path as an OCI layout whose
+// manifest has the digest res records.
+func assertStoredChartDigest(t *testing.T, path, componentName, componentVersion string, res descriptor.Resource) {
+	t.Helper()
+	r := require.New(t)
+	ctx := t.Context()
+	stored, _, err := openCTFRepository(t, path).GetLocalResource(ctx, componentName, componentVersion, res.ToIdentity())
+	r.NoError(err)
+	store, err := ocitar.ReadOCILayout(ctx, stored)
+	r.NoError(err)
+	t.Cleanup(func() { _ = store.Close() })
+	roots := store.MainArtifacts(ctx)
+	r.Len(roots, 1)
+	r.NoError(integrity.VerifyOCIArtifact(ctx, res.Digest, roots[0].Digest), "the copied artifact matches the recorded digest")
 }

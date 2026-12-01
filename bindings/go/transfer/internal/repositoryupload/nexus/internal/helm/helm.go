@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -26,9 +27,14 @@ type Store struct {
 	repo     *api.Repository
 	putURL   string
 	interval time.Duration
+	// chartFile is the path Nexus stores the published chart under, see Publish.
+	chartFile string
 }
 
-var _ repositoryupload.Store = (*Store)(nil)
+var (
+	_ repositoryupload.Store           = (*Store)(nil)
+	_ repositoryupload.ProvenanceStore = (*Store)(nil)
+)
 
 // New returns the store uploading the chart as file into repo.
 func New(repo *api.Repository, file string, interval time.Duration) *Store {
@@ -87,8 +93,39 @@ func (s *Store) Publish(ctx context.Context, stored digest.Digest, _ string) (ru
 	if !found {
 		return nil, &repositoryupload.NotRecognizedError{Kind: "a helm chart", Reason: "nexus recorded no chart name and version for " + client.RedactURL(s.putURL)}
 	}
-	return chart.Access("nexus", s.repo.URL, name, version, client.RedactURL(s.putURL))
+	access, err := chart.Access("nexus", s.repo.URL, name, version, client.RedactURL(s.putURL))
+	if err != nil {
+		return nil, err
+	}
+	s.chartFile = url.PathEscape(name + "-" + version + ".tgz")
+	return access, nil
 }
+
+// PutProvenance uploads prov next to the chart Publish published: Nexus stores the chart under
+// <name>-<version>.tgz, and Helm fetches the .prov at that path with .prov appended. A
+// repository that rejects redeploying the .prov still stores it from an earlier transfer, so a
+// rejected upload succeeds when the repository stores the same content there.
+func (s *Store) PutProvenance(ctx context.Context, prov blob.ReadOnlyBlob, known digest.Digest) error {
+	if s.chartFile == "" {
+		return fmt.Errorf("no chart published in nexus repository %s to put a provenance file next to", s.repo.Name)
+	}
+	path := s.chartFile + ".prov"
+	computed, complete, err := s.repo.Client.PutBlob(ctx, s.repo.URL+"/"+path, prov, known, http.Header{"Content-Type": {provMediaType}}, nil)
+	if err == nil || !complete {
+		return err
+	}
+	// The asset search of a helm repository does not find a .prov by name, so it is looked up
+	// by its checksum.
+	query, _ := api.ChecksumQuery(computed)
+	if stored, storedErr := s.repo.StoredFile(ctx, "helm", path, query, computed, s.interval); storedErr != nil || !stored {
+		return err
+	}
+	slog.InfoContext(ctx, "helm repository already stores the provenance file the upload was rejected for", "server", "nexus", "url", client.RedactURL(s.repo.URL+"/"+path))
+	return nil
+}
+
+// provMediaType is the content type of an uploaded .prov, an OpenPGP clear-signed message.
+const provMediaType = "application/pgp-signature"
 
 // chart polls the component search until it finds the content and fails when the content is
 // stored as more than one chart name and version.

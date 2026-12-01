@@ -21,6 +21,15 @@ var schemaConvertHelmToOCISpec []byte
 //go:embed schemas/GetHelmChart.schema.json
 var schemaGetHelmChart []byte
 
+//go:embed schemas/GetHelmChartOCIArtifact.schema.json
+var schemaGetHelmChartOCIArtifact []byte
+
+//go:embed schemas/GetHelmChartOCIArtifactOutput.schema.json
+var schemaGetHelmChartOCIArtifactOutput []byte
+
+//go:embed schemas/GetHelmChartOCIArtifactSpec.schema.json
+var schemaGetHelmChartOCIArtifactSpec []byte
+
 //go:embed schemas/GetHelmChartOutput.schema.json
 var schemaGetHelmChartOutput []byte
 
@@ -45,6 +54,21 @@ func (ConvertHelmToOCISpec) JSONSchema() []byte {
 // JSONSchema returns the JSON Schema for GetHelmChart.
 func (GetHelmChart) JSONSchema() []byte {
 	return schemaGetHelmChart
+}
+
+// JSONSchema returns the JSON Schema for GetHelmChartOCIArtifact.
+func (GetHelmChartOCIArtifact) JSONSchema() []byte {
+	return schemaGetHelmChartOCIArtifact
+}
+
+// JSONSchema returns the JSON Schema for GetHelmChartOCIArtifactOutput.
+func (GetHelmChartOCIArtifactOutput) JSONSchema() []byte {
+	return schemaGetHelmChartOCIArtifactOutput
+}
+
+// JSONSchema returns the JSON Schema for GetHelmChartOCIArtifactSpec.
+func (GetHelmChartOCIArtifactSpec) JSONSchema() []byte {
+	return schemaGetHelmChartOCIArtifactSpec
 }
 
 // JSONSchema returns the JSON Schema for GetHelmChartOutput.

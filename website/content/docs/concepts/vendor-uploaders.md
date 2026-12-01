@@ -86,6 +86,8 @@ uploader verifies after the upload and fails on mismatch. On Artifactory the mis
 file is deleted automatically; on Nexus it is left in the repository and operators must
 remove it manually. Content extracted from an OCI artifact is uploaded as a gzipped OCI
 layout tar and gets the SHA-256 of the uploaded bytes.
+A Helm chart from an HTTP(S) repository with an `ociArtifactDigest/v1` digest keeps that
+digest and its `helm.ocm.software/oci-created` label, and its `.prov` file is uploaded too.
 
 ### Existing files at the upload path
 
