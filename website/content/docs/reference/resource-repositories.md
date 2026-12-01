@@ -419,7 +419,7 @@ directly, so no working tree is checked out. The archive is deterministic:
 The same commit therefore gives the same archive bytes with the same OCM version. A different Go version in a later
 OCM release may compress differently.
 
-The archive is streamed to a file under the `tempFolder` of the `filesystem.config.ocm.software/v1alpha1`
+The archive is streamed to a file under the `tempFolder` of the `filesystem.config.ocm.software/v1`
 configuration type. When `tempFolder` is unset, OCM uses the temporary directory of the operating system. The temporary
 Git storage is removed after the download.
 

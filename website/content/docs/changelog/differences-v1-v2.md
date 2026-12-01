@@ -196,7 +196,7 @@ search. On first start, OCM v2 writes `~/.ocm/config` with your Docker credentia
 | OCM v1 type | OCM v2 |
 | ----------- | ------ |
 | `credentials.config.ocm.software` | Works, with changes, see [Credentials](#credentials) |
-| `ocm.config.ocm.software` resolvers | Deprecated, still read. Use `resolvers.config.ocm.software/v1alpha1`, see [Migrate Legacy Resolvers]({{< docref "docs/changelog/migrate-legacy-resolvers.md" >}}). A resolver with `type: OCIRegistry` makes every command fail that reads a component version, such as `get`, `verify` and `transfer`; use `OCIRepository`. |
+| `ocm.config.ocm.software` resolvers | Deprecated, still read. Use `resolvers.config.ocm.software/v1`, see [Migrate Legacy Resolvers]({{< docref "docs/changelog/migrate-legacy-resolvers.md" >}}). A resolver with `type: OCIRegistry` makes every command fail that reads a component version, such as `get`, `verify` and `transfer`; use `OCIRepository`. |
 | `http.config.ocm.software` | Works. The v2 type adds retries, TLS roots and per-host `plainHTTP`, see [HTTP Client]({{< docref "docs/reference/configuration/http-client.md" >}}). |
 | `transport.ocm.config.ocm.software`, `uploader.ocm.config.ocm.software`, `scripts.ocm.config.ocm.software`, `oci.uploader.config.ocm.software` | Ignored. Use `transfer.config.ocm.software/v1alpha1` and the uploader configurations, see [Transfer Configuration]({{< docref "docs/reference/configuration/transfer-configuration/_index.md" >}}). |
 | `keys.config.ocm.software` | Ignored. Keys are credentials, see [Configure Signing Credentials]({{< docref "docs/guides/sign/configure-signing-credentials.md" >}}). |

@@ -14,13 +14,13 @@ aliases:
 ## Goal
 
 Replace the deprecated `ocm.config.ocm.software` fallback resolver configuration with the new
-`resolvers.config.ocm.software/v1alpha1` glob-based
+`resolvers.config.ocm.software/v1` glob-based
 resolvers.
 
 {{< callout context="caution" >}}
 The fallback resolver (`ocm.config.ocm.software`) is deprecated. It uses priority-based ordering with prefix matching
 and probes multiple
-repositories until one succeeds. The glob-based resolver (`resolvers.config.ocm.software/v1alpha1`) replaces it with
+repositories until one succeeds. The glob-based resolver (`resolvers.config.ocm.software/v1`) replaces it with
 first-match glob-based matching
 against component names and optional semver version constraints, which is simpler and more efficient.
 {{< /callout >}}
@@ -73,13 +73,13 @@ The following steps walk you through each change needed to migrate to glob-based
 {{< steps >}}
 
 {{< step >}}
-**Change the config type from `ocm.config.ocm.software` to `resolvers.config.ocm.software/v1alpha1`**
+**Change the config type from `ocm.config.ocm.software` to `resolvers.config.ocm.software/v1`**
 
 Replace the configuration type:
 
 ```yaml
 configurations:
-  - type: resolvers.config.ocm.software/v1alpha1  # was: ocm.config.ocm.software
+  - type: resolvers.config.ocm.software/v1  # was: ocm.config.ocm.software
     resolvers:
       ...
 ```
@@ -159,7 +159,7 @@ Your migrated config should now look like this:
 ```yaml
 type: generic.config.ocm.software/v1
 configurations:
-  - type: resolvers.config.ocm.software/v1alpha1
+  - type: resolvers.config.ocm.software/v1
     resolvers:
       - repository:
           type: OCIRepository/v1
@@ -239,7 +239,7 @@ For how `versionConstraint` and first-match ordering decide the outcome, see
 {{< tab "Glob-based (after)" >}}
 
 ```yaml
-- type: resolvers.config.ocm.software/v1alpha1
+- type: resolvers.config.ocm.software/v1
   resolvers:
     - repository:
         type: OCIRepository/v1
@@ -263,7 +263,7 @@ For the full version constraint syntax, see
 
 ## Key Differences
 
-|                      | Fallback (`ocm.config.ocm.software`)                              | Glob-based (`resolvers.config.ocm.software/v1alpha1`)                                  |
+|                      | Fallback (`ocm.config.ocm.software`)                              | Glob-based (`resolvers.config.ocm.software/v1`)                                  |
 |----------------------|-------------------------------------------------------------------|----------------------------------------------------------------------------------------|
 | **Matching**         | String prefix on component name                                   | Glob pattern (`*`, `?`, `[...]`) on component name, optional semver version constraint |
 | **Resolution order** | Priority-based (highest first), then fallback through all matches | First match wins (list order)                                                          |

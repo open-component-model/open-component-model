@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob"
-	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	ociaccess "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
@@ -111,10 +111,10 @@ func TestAddOCIArtifact_Transform(t *testing.T) {
 				Type:     "ociImage",
 				Relation: v2.LocalRelation,
 			},
-			File: blobv1alpha1.File{
+			File: filev1.File{
 				Type: runtime.Type{
-					Name:    blobv1alpha1.FileType,
-					Version: blobv1alpha1.Version,
+					Name:    filev1.FileType,
+					Version: filev1.Version,
 				},
 				URI:       fileURI(t, testFile),
 				MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
@@ -175,7 +175,7 @@ func TestAddOCIArtifact_ValidationErrors(t *testing.T) {
 			name: "missing resource",
 			spec: &v1alpha1.AddOCIArtifactSpec{
 				Resource: nil,
-				File: blobv1alpha1.File{
+				File: filev1.File{
 					URI: "file:///tmp/test",
 				},
 			},
@@ -185,7 +185,7 @@ func TestAddOCIArtifact_ValidationErrors(t *testing.T) {
 			name: "missing file URI",
 			spec: &v1alpha1.AddOCIArtifactSpec{
 				Resource: &v2.Resource{},
-				File: blobv1alpha1.File{
+				File: filev1.File{
 					URI: "",
 				},
 			},

@@ -18,7 +18,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/direct"
 	"ocm.software/open-component-model/bindings/go/blob/transformer"
-	"ocm.software/open-component-model/bindings/go/configuration/extract/v1alpha1/spec"
+	"ocm.software/open-component-model/bindings/go/configuration/extract/v1/spec"
 	ocitar "ocm.software/open-component-model/bindings/go/oci/tar"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )

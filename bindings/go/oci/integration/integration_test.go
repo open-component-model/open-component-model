@@ -40,9 +40,9 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	filesystemaccess "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access"
-	filesystemaccessv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	credconfigv1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
 	"ocm.software/open-component-model/bindings/go/ctf"
@@ -496,7 +496,7 @@ func Test_Integration_Transformers(t *testing.T) {
 		}
 
 		t.Run("get oci artifact", func(t *testing.T) {
-			resourceRepo := resource.NewResourceRepository(&filesystemv1alpha1.Config{}, resource.WithHTTPConfig(plainHTTPConfig()))
+			resourceRepo := resource.NewResourceRepository(&filesystemv1.Config{}, resource.WithHTTPConfig(plainHTTPConfig()))
 
 			t.Run("get oci transformation", func(t *testing.T) {
 				transformGetOCIArtifact(t, resourceRepo, testUsername, password, "ghcr.io/test:v1.0.0", reference("new-test:v1.0.0"))
@@ -504,7 +504,7 @@ func Test_Integration_Transformers(t *testing.T) {
 		})
 
 		t.Run("add oci artifact", func(t *testing.T) {
-			resourceRepo := resource.NewResourceRepository(&filesystemv1alpha1.Config{}, resource.WithHTTPConfig(plainHTTPConfig()))
+			resourceRepo := resource.NewResourceRepository(&filesystemv1.Config{}, resource.WithHTTPConfig(plainHTTPConfig()))
 
 			t.Run("add oci transformation", func(t *testing.T) {
 				transformAddOCIArtifact(t, resourceRepo, testUsername, password, reference("add-test:v1.0.0"))
@@ -1223,8 +1223,8 @@ func transformAddOCIArtifact(t *testing.T, repo repository.ResourceRepository, u
 		ID:   "test-add-oci-transform",
 		Spec: &v1alpha1.AddOCIArtifactSpec{
 			Resource: v2Resource,
-			File: filesystemaccessv1alpha1.File{
-				Type: ocmruntime.NewVersionedType(filesystemaccessv1alpha1.FileType, filesystemaccessv1alpha1.Version),
+			File: filev1.File{
+				Type: ocmruntime.NewVersionedType(filev1.FileType, filev1.Version),
 				URI:  "file://" + tmpFile,
 			},
 		},
@@ -1964,7 +1964,7 @@ func Test_Integration_OCIImageLayer(t *testing.T) {
 
 	t.Run("resource plugin resolves the credential consumer identity", func(t *testing.T) {
 		r := require.New(t)
-		resourceRepo := resource.NewResourceRepository(&filesystemv1alpha1.Config{})
+		resourceRepo := resource.NewResourceRepository(&filesystemv1.Config{})
 
 		// This returned an error before the fix, which the constructor swallows and then
 		// proceeds without credentials, so a private registry failed as an opaque auth error.
@@ -1981,7 +1981,7 @@ func Test_Integration_OCIImageLayer(t *testing.T) {
 
 	t.Run("resource plugin processes and downloads with credentials", func(t *testing.T) {
 		r := require.New(t)
-		resourceRepo := resource.NewResourceRepository(&filesystemv1alpha1.Config{}, resource.WithHTTPConfig(plainHTTPConfig()))
+		resourceRepo := resource.NewResourceRepository(&filesystemv1.Config{}, resource.WithHTTPConfig(plainHTTPConfig()))
 
 		// The path `ocm add cv` takes, where issue #2873 surfaced.
 		newRes, err := resourceRepo.ProcessResourceDigest(
@@ -2005,7 +2005,7 @@ func Test_Integration_OCIImageLayer(t *testing.T) {
 
 	t.Run("legacy ociBlob access type is routed the same way", func(t *testing.T) {
 		r := require.New(t)
-		resourceRepo := resource.NewResourceRepository(&filesystemv1alpha1.Config{}, resource.WithHTTPConfig(plainHTTPConfig()))
+		resourceRepo := resource.NewResourceRepository(&filesystemv1.Config{}, resource.WithHTTPConfig(plainHTTPConfig()))
 
 		// ociBlob/v1 is the name the old CLI wrote, an alias of OCIImageLayer.
 		// Deserialize through the scheme so the alias is what gets routed.
@@ -2035,7 +2035,7 @@ func Test_Integration_OCIImageLayer(t *testing.T) {
 
 	t.Run("layer is rejected as an upload target", func(t *testing.T) {
 		r := require.New(t)
-		resourceRepo := resource.NewResourceRepository(&filesystemv1alpha1.Config{})
+		resourceRepo := resource.NewResourceRepository(&filesystemv1.Config{})
 
 		// A layer names one existing blob, so it cannot describe where to push to.
 		_, err := resourceRepo.UploadResource(

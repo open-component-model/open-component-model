@@ -10,7 +10,7 @@ import (
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 
-	filev1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	gitv1 "ocm.software/open-component-model/bindings/go/git/spec/access/v1"
 	identityv1 "ocm.software/open-component-model/bindings/go/git/spec/identity/v1"
@@ -113,7 +113,7 @@ func processGit(ctx context.Context, resource descriptorv2.Resource, access *git
 	}
 	// Mark the local blob as a Git archive so an explicit git uploader match can select it.
 	addResourceTransform.Spec.Data["file"] = map[string]any{
-		"type":      runtime.NewVersionedType(filev1alpha1.FileType, filev1alpha1.Version).String(),
+		"type":      runtime.NewVersionedType(filev1.FileType, filev1.Version).String(),
 		"uri":       fmt.Sprintf("${%s.output.file.uri}", getResourceID),
 		"mediaType": transferv1alpha1.GitLocalBlobMediaType,
 	}

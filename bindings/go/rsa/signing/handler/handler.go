@@ -24,7 +24,7 @@ import (
 	rsacredentials "ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/credentials"
 	rsasignature "ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/pem"
 	"ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/rfc2253"
-	"ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	rsacredentialspec "ocm.software/open-component-model/bindings/go/rsa/spec/credentials"
 	rsacredentialsv1 "ocm.software/open-component-model/bindings/go/rsa/spec/credentials/v1"
 	identityv1 "ocm.software/open-component-model/bindings/go/rsa/spec/identity/v1"
@@ -64,7 +64,7 @@ func New(scheme *runtime.Scheme, useSystemRoots bool) (*Handler, error) {
 }
 
 func (h *Handler) GetSigningHandlerScheme() *runtime.Scheme {
-	return v1alpha1.Scheme
+	return rsasigningv1.Scheme
 }
 
 // ---- SPI ----
@@ -78,7 +78,7 @@ func (h *Handler) Sign(
 	rawCfg runtime.Typed,
 	creds runtime.Typed,
 ) (descruntime.SignatureInfo, error) {
-	var supported v1alpha1.Config
+	var supported rsasigningv1.Config
 	if err := h.GetSigningHandlerScheme().Convert(rawCfg, &supported); err != nil {
 		return descruntime.SignatureInfo{}, fmt.Errorf("convert config: %w", err)
 	}
@@ -112,7 +112,7 @@ func (h *Handler) Sign(
 	}
 
 	switch supported.GetSignatureEncodingPolicy() {
-	case v1alpha1.SignatureEncodingPolicyPEM:
+	case rsasigningv1.SignatureEncodingPolicyPEM:
 		slog.WarnContext(ctx, "signing with PEM encoding is experimental")
 		chain, err := rsacredentials.CertificateChainFromCredentials(rsaCreds)
 		if err != nil {
@@ -121,10 +121,10 @@ func (h *Handler) Sign(
 		pem := rsasignature.SignatureBytesToPem(string(algorithm), rawSig, chain...)
 		return descruntime.SignatureInfo{
 			Algorithm: string(algorithm),
-			MediaType: v1alpha1.MediaTypePEM,
+			MediaType: rsasigningv1.MediaTypePEM,
 			Value:     string(pem),
 		}, nil
-	case v1alpha1.SignatureEncodingPolicyPlain:
+	case rsasigningv1.SignatureEncodingPolicyPlain:
 		fallthrough
 	default:
 		return descruntime.SignatureInfo{
@@ -165,7 +165,7 @@ func (h *Handler) Verify(
 	}
 
 	switch signed.Signature.MediaType {
-	case v1alpha1.MediaTypePlainRSASSAPSS, v1alpha1.MediaTypePlainRSASSAPKCS1V15:
+	case rsasigningv1.MediaTypePlainRSASSAPSS, rsasigningv1.MediaTypePlainRSASSAPKCS1V15:
 		if pubFromCreds == nil {
 			return ErrMissingPublicKey
 		}
@@ -179,7 +179,7 @@ func (h *Handler) Verify(
 		}
 		return verifyRSA(alg, pubFromCreds.PublicKey, hash, dig, sig)
 
-	case v1alpha1.MediaTypePEM:
+	case rsasigningv1.MediaTypePEM:
 		slog.WarnContext(ctx, "verifying signatures with PEM encoding is experimental")
 		return h.verifyPEMSignature(ctx, signed, hash, dig, rsaCreds)
 
@@ -239,7 +239,7 @@ func (h *Handler) verifyPEMSignature(
 		return fmt.Errorf("issuer verification based on leaf certificate failed: %w", err)
 	}
 
-	return verifyRSA(v1alpha1.SignatureAlgorithm(algFromPEM), rsaPub, hash, dig, sig)
+	return verifyRSA(rsasigningv1.SignatureAlgorithm(algFromPEM), rsaPub, hash, dig, sig)
 }
 
 // GetSigningCredentialConsumerIdentity requests credentials for signing.
@@ -250,8 +250,8 @@ func (*Handler) GetSigningCredentialConsumerIdentity(
 	_ descruntime.Digest,
 	rawCfg runtime.Typed,
 ) (runtime.Identity, error) {
-	var supported v1alpha1.Config
-	if err := v1alpha1.Scheme.Convert(rawCfg, &supported); err != nil {
+	var supported rsasigningv1.Config
+	if err := rsasigningv1.Scheme.Convert(rawCfg, &supported); err != nil {
 		return nil, fmt.Errorf("convert config: %w", err)
 	}
 	id := baseIdentity(supported.GetSignatureAlgorithm())
@@ -270,7 +270,7 @@ func (*Handler) GetVerifyingCredentialConsumerIdentity(
 ) (runtime.Identity, error) {
 	alg := signature.Signature.Algorithm
 
-	if signature.Signature.MediaType == v1alpha1.MediaTypePEM {
+	if signature.Signature.MediaType == rsasigningv1.MediaTypePEM {
 		_, pemAlg, _, err := rsasignature.GetSignatureFromPem([]byte(signature.Signature.Value))
 		if err != nil {
 			return nil, fmt.Errorf("parse pem signature: %w", err)
@@ -287,7 +287,7 @@ func (*Handler) GetVerifyingCredentialConsumerIdentity(
 		}
 	}
 
-	id := baseIdentity(v1alpha1.SignatureAlgorithm(alg))
+	id := baseIdentity(rsasigningv1.SignatureAlgorithm(alg))
 	id.Signature = signature.Name
 	return rsaIdentityToMap(id), nil
 }
@@ -295,12 +295,12 @@ func (*Handler) GetVerifyingCredentialConsumerIdentity(
 // ---- internal helpers ----
 
 // algorithmFromPlainMedia infers the RSA algorithm from a plain media type.
-func algorithmFromPlainMedia(mt string) (v1alpha1.SignatureAlgorithm, error) {
+func algorithmFromPlainMedia(mt string) (rsasigningv1.SignatureAlgorithm, error) {
 	switch mt {
-	case v1alpha1.MediaTypePlainRSASSAPSS:
-		return v1alpha1.AlgorithmRSASSAPSS, nil
-	case v1alpha1.MediaTypePlainRSASSAPKCS1V15:
-		return v1alpha1.AlgorithmRSASSAPKCS1V15, nil
+	case rsasigningv1.MediaTypePlainRSASSAPSS:
+		return rsasigningv1.AlgorithmRSASSAPSS, nil
+	case rsasigningv1.MediaTypePlainRSASSAPKCS1V15:
+		return rsasigningv1.AlgorithmRSASSAPKCS1V15, nil
 	default:
 		return "", fmt.Errorf("unsupported media type %q", mt)
 	}
@@ -432,7 +432,7 @@ func verifyIssuerForLeafCert(signed descruntime.Signature, leaf *x509.Certificat
 }
 
 // baseIdentity builds a typed RSA credential consumer identity.
-func baseIdentity(algorithm v1alpha1.SignatureAlgorithm) *identityv1.RSAIdentity {
+func baseIdentity(algorithm rsasigningv1.SignatureAlgorithm) *identityv1.RSAIdentity {
 	return &identityv1.RSAIdentity{
 		Type:      identityv1.V1Alpha1Type,
 		Algorithm: string(algorithm),

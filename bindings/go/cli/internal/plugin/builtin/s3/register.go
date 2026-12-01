@@ -3,7 +3,7 @@ package s3
 import (
 	"fmt"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/credentialtyperepository"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/digestprocessor"
@@ -20,7 +20,7 @@ func Register(inputRegistry *input.RepositoryRegistry,
 	digestProcessorRegistry *digestprocessor.RepositoryRegistry,
 	credentialTypeRegistry *credentialtyperepository.CredentialTypeRegistry,
 	httpConfig *httpv1alpha1.Config,
-	filesystemConfig *filesystemv1alpha1.Config,
+	filesystemConfig *filesystemv1.Config,
 ) error {
 	method := &s3input.InputMethod{HTTPConfig: httpConfig}
 	if filesystemConfig != nil && filesystemConfig.TempFolder != nil {

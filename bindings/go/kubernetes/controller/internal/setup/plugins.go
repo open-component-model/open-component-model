@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	gitrepository "ocm.software/open-component-model/bindings/go/git/repository"
 	githubdigest "ocm.software/open-component-model/bindings/go/github/digest"
@@ -29,7 +29,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/oci/transformer"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	"ocm.software/open-component-model/bindings/go/rsa/signing/handler"
-	signingv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	s3repository "ocm.software/open-component-model/bindings/go/s3/repository"
 	sigstorehandler "ocm.software/open-component-model/bindings/go/sigstore/signing/handler"
@@ -96,7 +96,7 @@ func NewPluginManager(ctx context.Context, cfg *genericv1.Config, logger *slog.L
 		return nil, fmt.Errorf("failed to look up checksum configuration: %w", err)
 	}
 
-	fsCfg := &filesystemv1alpha1.Config{}
+	fsCfg := &filesystemv1.Config{}
 	if options.TempDir != "" {
 		fsCfg.TempFolder = &options.TempDir
 	}
@@ -114,7 +114,7 @@ func NewPluginManager(ctx context.Context, cfg *genericv1.Config, logger *slog.L
 	}
 	repositoryProvider := provider.NewComponentVersionRepositoryProvider(providerOpts...)
 
-	signingHandler, err := handler.New(signingv1alpha1.Scheme, true)
+	signingHandler, err := handler.New(rsasigningv1.Scheme, true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create signing handler: %w", err)
 	}

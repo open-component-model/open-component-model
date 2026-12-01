@@ -6,7 +6,7 @@
 package internal
 
 import (
-	v1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	v1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	runtime "ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -31,11 +31,11 @@ func (in *FileCleanupSpec) DeepCopyInto(out *FileCleanupSpec) {
 	*out = *in
 	if in.Files != nil {
 		in, out := &in.Files, &out.Files
-		*out = make([]*v1alpha1.File, len(*in))
+		*out = make([]*v1.File, len(*in))
 		for i := range *in {
 			if (*in)[i] != nil {
 				in, out := &(*in)[i], &(*out)[i]
-				*out = new(v1alpha1.File)
+				*out = new(v1.File)
 				**out = **in
 			}
 		}

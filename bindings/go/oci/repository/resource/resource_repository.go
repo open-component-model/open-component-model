@@ -10,7 +10,7 @@ import (
 	remotecredentials "github.com/oras-project/oras-go/v3/registry/remote/credentials"
 
 	"ocm.software/open-component-model/bindings/go/blob"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -65,7 +65,7 @@ func WithHTTPConfig(cfg *httpv1alpha1.Config) Option {
 }
 
 type ResourceRepository struct {
-	filesystemConfig *filesystemv1alpha1.Config
+	filesystemConfig *filesystemv1.Config
 	userAgent        string
 	httpClient       *http.Client
 	// httpConfig is what httpClient was built from; the URL resolver reads
@@ -79,7 +79,7 @@ var (
 	_ repository.OwnershipAwareRepository = (*ResourceRepository)(nil)
 )
 
-func NewResourceRepository(filesystemConfig *filesystemv1alpha1.Config, opts ...Option) *ResourceRepository {
+func NewResourceRepository(filesystemConfig *filesystemv1.Config, opts ...Option) *ResourceRepository {
 	options := &Options{}
 	for _, opt := range opts {
 		opt(options)
@@ -254,7 +254,7 @@ func rejectReadOnlyAccess(access runtime.Typed) error {
 func createRepository(
 	spec *ociv1.Repository,
 	credentials *ocicredsv1.OCICredentials,
-	filesystemConfig *filesystemv1alpha1.Config,
+	filesystemConfig *filesystemv1.Config,
 	userAgent string,
 	httpClient *http.Client,
 	httpConfig *httpv1alpha1.Config,

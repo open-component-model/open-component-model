@@ -4,7 +4,7 @@ import (
 	"errors"
 	"log/slog"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/oci/cache"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
@@ -28,7 +28,7 @@ func Register(
 	blobTransformerRegistry *blobtransformer.Registry,
 	compListRegistry *componentlister.ComponentListerRegistry,
 	credTypeRegistry *credentialtyperepository.CredentialTypeRegistry,
-	filesystemConfig *filesystemv1alpha1.Config,
+	filesystemConfig *filesystemv1.Config,
 	httpConfig *httpv1alpha1.Config,
 	cacheConfig *ocicachev1alpha1.Config,
 	logger *slog.Logger,

@@ -21,7 +21,7 @@ import (
 	credentialsv1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	internalpem "ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/pem"
-	"ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	rsacredentialsv1 "ocm.software/open-component-model/bindings/go/rsa/spec/credentials/v1"
 	identityv1 "ocm.software/open-component-model/bindings/go/rsa/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -39,7 +39,7 @@ func Test_RSA_Handler(t *testing.T) {
 	bCert := mustSelfSigned(t, "other", bKey)
 	_, bPub := writeKeyAndChain(t, t.TempDir(), bKey, bCert)
 
-	h, err := New(v1alpha1.Scheme, false)
+	h, err := New(rsasigningv1.Scheme, false)
 	require.NoError(t, err)
 
 	testData := []byte("hello world")
@@ -50,9 +50,9 @@ func Test_RSA_Handler(t *testing.T) {
 		crypto.SHA512,
 	} {
 		t.Run(hashCfg.String(), func(t *testing.T) {
-			for _, alg := range []v1alpha1.SignatureAlgorithm{
-				v1alpha1.AlgorithmRSASSAPSS,
-				v1alpha1.AlgorithmRSASSAPKCS1V15,
+			for _, alg := range []rsasigningv1.SignatureAlgorithm{
+				rsasigningv1.AlgorithmRSASSAPSS,
+				rsasigningv1.AlgorithmRSASSAPKCS1V15,
 			} {
 				d := digestHex(hashCfg, testData)
 
@@ -69,9 +69,9 @@ func Test_RSA_Handler(t *testing.T) {
 
 					signPlain := func(t *testing.T, privPath string) descruntime.Signature {
 						t.Helper()
-						cfg := v1alpha1.Config{
+						cfg := rsasigningv1.Config{
 							SignatureAlgorithm:      alg,
-							SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain,
+							SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 						}
 						si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 							Type:              rsacredentialsv1.VersionedType,
@@ -83,9 +83,9 @@ func Test_RSA_Handler(t *testing.T) {
 
 					signPEM := func(t *testing.T, privPath, pubPath string) descruntime.Signature {
 						t.Helper()
-						cfg := v1alpha1.Config{
+						cfg := rsasigningv1.Config{
 							SignatureAlgorithm:      alg,
-							SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+							SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 						}
 						si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 							Type:              rsacredentialsv1.VersionedType,
@@ -172,9 +172,9 @@ func Test_RSA_Handler(t *testing.T) {
 								dir := t.TempDir()
 								pkcs8Path := writePKCS8PrivateKeyPEM(t, dir, aKey)
 
-								cfg := v1alpha1.Config{
+								cfg := rsasigningv1.Config{
 									SignatureAlgorithm:      alg,
-									SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain,
+									SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 								}
 								si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 									Type: rsacredentialsv1.VersionedType, PrivateKeyPEMFile: pkcs8Path,
@@ -256,9 +256,9 @@ func Test_RSA_Handler(t *testing.T) {
 
 								embedded := writeCertsPEM(t, dir, "embedded.pem", c.leaf, c.interm)
 
-								cfg := v1alpha1.Config{
+								cfg := rsasigningv1.Config{
 									SignatureAlgorithm:      alg,
-									SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+									SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 								}
 								si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 									Type:              rsacredentialsv1.VersionedType,
@@ -304,9 +304,9 @@ func Test_RSA_Handler(t *testing.T) {
 								// Embed full chain including the self-signed root.
 								embedded := writeCertsPEM(t, dir, "embedded.pem", c.leaf, c.interm, c.root)
 
-								cfg := v1alpha1.Config{
+								cfg := rsasigningv1.Config{
 									SignatureAlgorithm:      alg,
-									SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+									SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 								}
 								si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 									Type:              rsacredentialsv1.VersionedType,
@@ -338,9 +338,9 @@ func Test_RSA_Handler(t *testing.T) {
 								// Root is NOT embedded — it will come from credentials.
 								embedded := writeCertsPEM(t, dir, "embedded.pem", c.leaf, c.interm)
 
-								cfg := v1alpha1.Config{
+								cfg := rsasigningv1.Config{
 									SignatureAlgorithm:      alg,
-									SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+									SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 								}
 								si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 									Type:              rsacredentialsv1.VersionedType,
@@ -384,9 +384,9 @@ func Test_RSA_Handler(t *testing.T) {
 								// Root is NOT embedded — it will come from credentials.
 								embedded := writeCertsPEM(t, dir, "embedded.pem", c.leaf, c.interm)
 
-								cfg := v1alpha1.Config{
+								cfg := rsasigningv1.Config{
 									SignatureAlgorithm:      alg,
-									SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+									SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 								}
 								si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 									Type:              rsacredentialsv1.VersionedType,
@@ -430,9 +430,9 @@ func Test_RSA_Handler(t *testing.T) {
 								// Root is NOT embedded — it will come from credentials.
 								embedded := writeCertsPEM(t, dir, "embedded.pem", c.leaf, c.interm)
 
-								cfg := v1alpha1.Config{
+								cfg := rsasigningv1.Config{
 									SignatureAlgorithm:      alg,
-									SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+									SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 								}
 								si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 									Type:              rsacredentialsv1.VersionedType,
@@ -499,9 +499,9 @@ func Test_RSA_Handler(t *testing.T) {
 								writePEMFile(t, privPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(c.leafKey))
 								embedded := writeCertsPEM(t, dir, "embedded.pem", c.leaf, c.interm)
 
-								cfg := v1alpha1.Config{
+								cfg := rsasigningv1.Config{
 									SignatureAlgorithm:      alg,
-									SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+									SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 								}
 								si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 									Type:              rsacredentialsv1.VersionedType,
@@ -576,9 +576,9 @@ func Test_RSA_Handler(t *testing.T) {
 								writePEMFile(t, privPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(c.leafKey))
 								leafOnly := writeCertsPEM(t, dir, "leaf.pem", c.leaf)
 
-								cfg := v1alpha1.Config{
+								cfg := rsasigningv1.Config{
 									SignatureAlgorithm:      alg,
-									SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+									SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 								}
 								si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 									Type:              rsacredentialsv1.VersionedType,
@@ -679,7 +679,7 @@ func Test_RSA_Handler(t *testing.T) {
 //     falls back to system roots; if no system root covers the chain it fails.
 func Test_RSA_Credentials_Override_SystemRoots(t *testing.T) {
 	// Use a handler that has system roots loaded.
-	h, err := New(v1alpha1.Scheme, true)
+	h, err := New(rsasigningv1.Scheme, true)
 	if err != nil {
 		t.Skipf("cannot load system roots: %v", err)
 	}
@@ -692,9 +692,9 @@ func Test_RSA_Credentials_Override_SystemRoots(t *testing.T) {
 	sum := sha256.Sum256([]byte("payload"))
 	d := descruntime.Digest{HashAlgorithm: crypto.SHA256.String(), Value: hex.EncodeToString(sum[:])}
 
-	cfg := v1alpha1.Config{
-		SignatureAlgorithm:      v1alpha1.AlgorithmRSASSAPSS,
-		SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+	cfg := rsasigningv1.Config{
+		SignatureAlgorithm:      rsasigningv1.AlgorithmRSASSAPSS,
+		SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 	}
 	si, err := h.Sign(t.Context(), d, &cfg, &rsacredentialsv1.RSACredentials{
 		Type:              rsacredentialsv1.VersionedType,
@@ -769,9 +769,9 @@ func Test_RSA_Credentials_Override_SystemRoots(t *testing.T) {
 }
 
 func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
-	for _, alg := range []v1alpha1.SignatureAlgorithm{v1alpha1.AlgorithmRSASSAPSS, v1alpha1.AlgorithmRSASSAPKCS1V15} {
+	for _, alg := range []rsasigningv1.SignatureAlgorithm{rsasigningv1.AlgorithmRSASSAPSS, rsasigningv1.AlgorithmRSASSAPKCS1V15} {
 		t.Run(string(alg), func(t *testing.T) {
-			h, err := New(v1alpha1.Scheme, false)
+			h, err := New(rsasigningv1.Scheme, false)
 			require.NoError(t, err)
 
 			// Keys and certs.
@@ -785,9 +785,9 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 			d := descruntime.Digest{HashAlgorithm: crypto.SHA256.String(), Value: hex.EncodeToString(sum[:])}
 
 			// Sign a PEM signature that embeds the cert.
-			cfgPEM := v1alpha1.Config{
+			cfgPEM := rsasigningv1.Config{
 				SignatureAlgorithm:      alg,
-				SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+				SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 			}
 			si, err := h.Sign(t.Context(), d, &cfgPEM, &rsacredentialsv1.RSACredentials{
 				Type:              rsacredentialsv1.VersionedType,
@@ -797,9 +797,9 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 			require.NoError(t, err)
 
 			t.Run("missing public key for plain media", func(t *testing.T) {
-				cfgPlain := v1alpha1.Config{
+				cfgPlain := rsasigningv1.Config{
 					SignatureAlgorithm:      alg,
-					SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain,
+					SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 				}
 				plain, err := h.Sign(t.Context(), d, &cfgPlain, &rsacredentialsv1.RSACredentials{
 					Type:              rsacredentialsv1.VersionedType,
@@ -925,17 +925,17 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 }
 
 func Test_RSA_Identity(t *testing.T) {
-	h, err := New(v1alpha1.Scheme, false)
+	h, err := New(rsasigningv1.Scheme, false)
 	require.NoError(t, err)
 
 	d := descruntime.Digest{HashAlgorithm: "sha256", Value: "00"} // value irrelevant for identity
 
 	t.Run("GetSigningCredentialConsumerIdentity", func(t *testing.T) {
-		for _, alg := range []v1alpha1.SignatureAlgorithm{v1alpha1.AlgorithmRSASSAPSS, v1alpha1.AlgorithmRSASSAPKCS1V15} {
+		for _, alg := range []rsasigningv1.SignatureAlgorithm{rsasigningv1.AlgorithmRSASSAPSS, rsasigningv1.AlgorithmRSASSAPKCS1V15} {
 			t.Run(string(alg), func(t *testing.T) {
-				cfg := v1alpha1.Config{
+				cfg := rsasigningv1.Config{
 					SignatureAlgorithm:      alg,
-					SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain,
+					SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 				}
 				id, err := h.GetSigningCredentialConsumerIdentity(t.Context(), "sigA", d, &cfg)
 				require.NoError(t, err)
@@ -958,12 +958,12 @@ func Test_RSA_Identity(t *testing.T) {
 					Name:   "pss-plain",
 					Digest: descruntime.Digest{HashAlgorithm: "sha256", Value: "aa"},
 					Signature: descruntime.SignatureInfo{
-						Algorithm: string(v1alpha1.AlgorithmRSASSAPSS),
-						MediaType: v1alpha1.MediaTypePlainRSASSAPSS,
+						Algorithm: string(rsasigningv1.AlgorithmRSASSAPSS),
+						MediaType: rsasigningv1.MediaTypePlainRSASSAPSS,
 						Value:     "deadbeef",
 					},
 				},
-				want: string(v1alpha1.AlgorithmRSASSAPSS),
+				want: string(rsasigningv1.AlgorithmRSASSAPSS),
 			},
 			{
 				name: "plain_pkcs1_infer_algorithm_from_media_when_empty",
@@ -971,11 +971,11 @@ func Test_RSA_Identity(t *testing.T) {
 					Name:   "pkcs1-plain",
 					Digest: descruntime.Digest{HashAlgorithm: "sha256", Value: "bb"},
 					Signature: descruntime.SignatureInfo{
-						MediaType: v1alpha1.MediaTypePlainRSASSAPKCS1V15,
+						MediaType: rsasigningv1.MediaTypePlainRSASSAPKCS1V15,
 						Value:     "deadbeef",
 					},
 				},
-				want: string(v1alpha1.AlgorithmRSASSAPKCS1V15),
+				want: string(rsasigningv1.AlgorithmRSASSAPKCS1V15),
 			},
 		}
 
@@ -1009,12 +1009,12 @@ func Test_RSA_Identity(t *testing.T) {
 					Name:   "pem-pss",
 					Digest: d,
 					Signature: descruntime.SignatureInfo{
-						Algorithm: string(v1alpha1.AlgorithmRSASSAPSS),
-						MediaType: v1alpha1.MediaTypePEM,
-						Value:     newPEM(t, string(v1alpha1.AlgorithmRSASSAPSS)),
+						Algorithm: string(rsasigningv1.AlgorithmRSASSAPSS),
+						MediaType: rsasigningv1.MediaTypePEM,
+						Value:     newPEM(t, string(rsasigningv1.AlgorithmRSASSAPSS)),
 					},
 				},
-				wantAlg: string(v1alpha1.AlgorithmRSASSAPSS),
+				wantAlg: string(rsasigningv1.AlgorithmRSASSAPSS),
 			},
 			{
 				name: "pem_pkcs1_declared_matches",
@@ -1022,12 +1022,12 @@ func Test_RSA_Identity(t *testing.T) {
 					Name:   "pem-pkcs1",
 					Digest: d,
 					Signature: descruntime.SignatureInfo{
-						Algorithm: string(v1alpha1.AlgorithmRSASSAPKCS1V15),
-						MediaType: v1alpha1.MediaTypePEM,
-						Value:     newPEM(t, string(v1alpha1.AlgorithmRSASSAPKCS1V15)),
+						Algorithm: string(rsasigningv1.AlgorithmRSASSAPKCS1V15),
+						MediaType: rsasigningv1.MediaTypePEM,
+						Value:     newPEM(t, string(rsasigningv1.AlgorithmRSASSAPKCS1V15)),
 					},
 				},
-				wantAlg: string(v1alpha1.AlgorithmRSASSAPKCS1V15),
+				wantAlg: string(rsasigningv1.AlgorithmRSASSAPKCS1V15),
 			},
 			{
 				name: "pem_declared_empty_uses_pem_alg",
@@ -1036,11 +1036,11 @@ func Test_RSA_Identity(t *testing.T) {
 					Digest: d,
 					Signature: descruntime.SignatureInfo{
 						Algorithm: "",
-						MediaType: v1alpha1.MediaTypePEM,
-						Value:     newPEM(t, string(v1alpha1.AlgorithmRSASSAPSS)),
+						MediaType: rsasigningv1.MediaTypePEM,
+						Value:     newPEM(t, string(rsasigningv1.AlgorithmRSASSAPSS)),
 					},
 				},
-				wantAlg: string(v1alpha1.AlgorithmRSASSAPSS),
+				wantAlg: string(rsasigningv1.AlgorithmRSASSAPSS),
 			},
 			{
 				name: "pem_declared_mismatch_errors",
@@ -1048,9 +1048,9 @@ func Test_RSA_Identity(t *testing.T) {
 					Name:   "pem-mismatch",
 					Digest: d,
 					Signature: descruntime.SignatureInfo{
-						Algorithm: string(v1alpha1.AlgorithmRSASSAPSS),
-						MediaType: v1alpha1.MediaTypePEM,
-						Value:     newPEM(t, string(v1alpha1.AlgorithmRSASSAPKCS1V15)),
+						Algorithm: string(rsasigningv1.AlgorithmRSASSAPSS),
+						MediaType: rsasigningv1.MediaTypePEM,
+						Value:     newPEM(t, string(rsasigningv1.AlgorithmRSASSAPKCS1V15)),
 					},
 				},
 				wantErr: "algorithm mismatch",
@@ -1061,8 +1061,8 @@ func Test_RSA_Identity(t *testing.T) {
 					Name:   "pem-invalid",
 					Digest: d,
 					Signature: descruntime.SignatureInfo{
-						Algorithm: string(v1alpha1.AlgorithmRSASSAPSS),
-						MediaType: v1alpha1.MediaTypePEM,
+						Algorithm: string(rsasigningv1.AlgorithmRSASSAPSS),
+						MediaType: rsasigningv1.MediaTypePEM,
 						Value:     "-----BEGIN SIGNATURE-----\nnot-pem\n-----END SIGNATURE-----",
 					},
 				},
@@ -1087,7 +1087,7 @@ func Test_RSA_Identity(t *testing.T) {
 }
 
 func Test_RSA_Verify_TrustedSigningTime(t *testing.T) {
-	h, err := New(v1alpha1.Scheme, false)
+	h, err := New(rsasigningv1.Scheme, false)
 	require.NoError(t, err)
 
 	key := mustKey(t)
@@ -1095,9 +1095,9 @@ func Test_RSA_Verify_TrustedSigningTime(t *testing.T) {
 	privPath, chainPath := writeKeyAndChain(t, t.TempDir(), key, cert)
 
 	d := digestHex(crypto.SHA256, []byte("payload"))
-	si, err := h.Sign(t.Context(), d, &v1alpha1.Config{
-		SignatureAlgorithm:      v1alpha1.AlgorithmRSASSAPSS,
-		SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+	si, err := h.Sign(t.Context(), d, &rsasigningv1.Config{
+		SignatureAlgorithm:      rsasigningv1.AlgorithmRSASSAPSS,
+		SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 	}, &rsacredentialsv1.RSACredentials{
 		Type:              rsacredentialsv1.VersionedType,
 		PrivateKeyPEMFile: privPath,

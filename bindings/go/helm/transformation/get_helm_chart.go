@@ -11,7 +11,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helmblob "ocm.software/open-component-model/bindings/go/helm/blob"
@@ -158,7 +158,7 @@ const provFileSuffix = ".prov"
 // writeChartAndProvFiles buffers the chart archive and, if present, the provenance file
 // to disk at chartOutputPath and chartOutputPath+provFileSuffix respectively, returning file
 // specs for each. The prov file spec is nil when no provenance file is present in the download.
-func writeChartAndProvFiles(ctx context.Context, chartBlob *helmblob.ChartBlob, chartArchive blob.ReadOnlyBlob, chartOutputPath string) (*blobv1alpha1.File, *blobv1alpha1.File, error) {
+func writeChartAndProvFiles(ctx context.Context, chartBlob *helmblob.ChartBlob, chartArchive blob.ReadOnlyBlob, chartOutputPath string) (*filev1.File, *filev1.File, error) {
 	chartFileSpec, err := filesystem.BlobToSpec(chartArchive, chartOutputPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed buffering chart blob to file: %w", err)

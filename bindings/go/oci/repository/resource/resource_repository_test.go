@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ociaccess "ocm.software/open-component-model/bindings/go/oci/spec/access"
@@ -176,12 +176,12 @@ func TestCreateRepositoryWithFilesystemConfig(t *testing.T) {
 	tempFolder := "/tmp/test"
 	tests := []struct {
 		name             string
-		filesystemConfig *filesystemv1alpha1.Config
+		filesystemConfig *filesystemv1.Config
 		expectError      bool
 	}{
 		{
 			name: "with filesystem config",
-			filesystemConfig: &filesystemv1alpha1.Config{
+			filesystemConfig: &filesystemv1.Config{
 				TempFolder: &tempFolder,
 			},
 			expectError: false,

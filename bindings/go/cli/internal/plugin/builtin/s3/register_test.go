@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/credentialtyperepository"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/digestprocessor"
@@ -30,7 +30,7 @@ func TestRegister_InputMethodUsesConfiguredTempFolder(t *testing.T) {
 		digestprocessor.NewDigestProcessorRegistry(ctx),
 		credentialtyperepository.NewCredentialTypeRegistry(ctx),
 		&httpv1alpha1.Config{},
-		&filesystemv1alpha1.Config{TempFolder: &tempFolder},
+		&filesystemv1.Config{TempFolder: &tempFolder},
 	))
 
 	plugin, err := inputRegistry.GetResourceInputPlugin(ctx, &v2.S3{

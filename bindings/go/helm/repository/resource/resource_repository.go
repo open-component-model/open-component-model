@@ -12,7 +12,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	"ocm.software/open-component-model/bindings/go/blob/inmemory/cache"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helminternal "ocm.software/open-component-model/bindings/go/helm/internal"
 	helmdownload "ocm.software/open-component-model/bindings/go/helm/internal/download"
@@ -32,7 +32,7 @@ import (
 // It supports downloading charts from HTTP/HTTPS and OCI-based Helm repositories
 // and resolving credential consumer identities for authentication.
 type ResourceRepository struct {
-	filesystemConfig *filesystemv1alpha1.Config
+	filesystemConfig *filesystemv1.Config
 	httpConfig       *httpv1alpha1.Config
 }
 
@@ -54,9 +54,9 @@ var _ repository.ResourceRepository = (*ResourceRepository)(nil)
 // NewResourceRepository creates a ResourceRepository. If filesystemConfig is non-nil,
 // its TempFolder is used for intermediate download directories; otherwise os.TempDir
 // is used.
-func NewResourceRepository(filesystemConfig *filesystemv1alpha1.Config, opts ...Option) *ResourceRepository {
+func NewResourceRepository(filesystemConfig *filesystemv1.Config, opts ...Option) *ResourceRepository {
 	if filesystemConfig == nil {
-		filesystemConfig = &filesystemv1alpha1.Config{}
+		filesystemConfig = &filesystemv1.Config{}
 	}
 	r := &ResourceRepository{
 		filesystemConfig: filesystemConfig,

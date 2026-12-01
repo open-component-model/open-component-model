@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/git/repository"
@@ -72,7 +72,7 @@ func Test_Integration_GitOCMv1Compatibility(t *testing.T) {
 				res := &desc.Component.Resources[0]
 
 				tempDir := t.TempDir()
-				repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempDir})
+				repo := repository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempDir})
 				b, err := repo.DownloadResource(t.Context(), res, nil)
 				r.NoError(err)
 				archive := assertArchive(t, b, revision.content)

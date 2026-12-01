@@ -1,7 +1,7 @@
 package v1alpha1
 
 import (
-	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -31,7 +31,7 @@ type AddGitResourceSpec struct {
 	// commit. Its digest, if set, is verified against the archive.
 	Resource *v2.Resource `json:"resource"`
 	// File is the Git archive to push.
-	File v1alpha1.File `json:"file"`
+	File filev1.File `json:"file"`
 }
 
 // AddGitResourceOutput carries the published resource, with Git access to the target

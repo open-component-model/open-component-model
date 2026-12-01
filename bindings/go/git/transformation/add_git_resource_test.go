@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
-	filesystemconfig "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
+	filesystemconfig "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	gitrepository "ocm.software/open-component-model/bindings/go/git/repository"
@@ -103,7 +103,7 @@ func TestAddGitResourceInvalidInput(t *testing.T) {
 	}{
 		{name: "invalid type", step: &runtime.Raw{Data: []byte(`{"type":"Unknown/v1"}`)}, want: "failed converting"},
 		{name: "missing spec", step: &v1alpha1.AddGitResource{Type: v1alpha1.AddGitResourceV1alpha1}, want: "spec is required"},
-		{name: "missing resource", step: &v1alpha1.AddGitResource{Type: v1alpha1.AddGitResourceV1alpha1, Spec: &v1alpha1.AddGitResourceSpec{File: filesystemv1alpha1.File{URI: "file:///archive.tgz"}}}, want: "resource is required"},
+		{name: "missing resource", step: &v1alpha1.AddGitResource{Type: v1alpha1.AddGitResourceV1alpha1, Spec: &v1alpha1.AddGitResourceSpec{File: filev1.File{URI: "file:///archive.tgz"}}}, want: "resource is required"},
 		{name: "missing file", step: &v1alpha1.AddGitResource{Type: v1alpha1.AddGitResourceV1alpha1, Spec: &v1alpha1.AddGitResourceSpec{Resource: resource}}, want: "file is required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

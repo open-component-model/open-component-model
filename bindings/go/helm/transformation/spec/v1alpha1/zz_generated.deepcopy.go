@@ -6,7 +6,7 @@
 package v1alpha1
 
 import (
-	accessv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	v1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	runtime "ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -74,7 +74,7 @@ func (in *ConvertHelmToOCISpec) DeepCopyInto(out *ConvertHelmToOCISpec) {
 	out.ChartFile = in.ChartFile
 	if in.ProvFile != nil {
 		in, out := &in.ProvFile, &out.ProvFile
-		*out = new(accessv1alpha1.File)
+		*out = new(v1.File)
 		**out = **in
 	}
 	if in.Resource != nil {
@@ -136,7 +136,7 @@ func (in *GetHelmChartOutput) DeepCopyInto(out *GetHelmChartOutput) {
 	out.ChartFile = in.ChartFile
 	if in.ProvFile != nil {
 		in, out := &in.ProvFile, &out.ProvFile
-		*out = new(accessv1alpha1.File)
+		*out = new(v1.File)
 		**out = **in
 	}
 	if in.Resource != nil {

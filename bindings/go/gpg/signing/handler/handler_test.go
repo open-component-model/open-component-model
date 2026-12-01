@@ -142,7 +142,7 @@ func TestGPGHandler_CredentialsAndConfigTypes(t *testing.T) {
 	})
 
 	unknownCreds := &runtime.Raw{Type: runtime.NewVersionedType("OCIRegistryCredentials", "v1"), Data: []byte(`{"type":"OCIRegistryCredentials/v1"}`)}
-	unknownCfg := &runtime.Raw{Type: runtime.NewVersionedType("RSASigningConfiguration", "v1alpha1"), Data: []byte(`{"type":"RSASigningConfiguration/v1alpha1"}`)}
+	unknownCfg := &runtime.Raw{Type: runtime.NewVersionedType("RSASigningConfiguration", "v1alpha1"), Data: []byte(`{"type":"RSASigningConfiguration/v1"}`)}
 	tests := []struct {
 		name    string
 		cfg     runtime.Typed

@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"ocm.software/open-component-model/bindings/go/cli/internal/subsystem"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
@@ -61,7 +61,7 @@ type Context struct {
 	// filesystemConfig is the central filesystem configuration for OCM.
 	// It defines filesystem-related settings like temporary folder locations
 	// that can be used by plugins and other components.
-	filesystemConfig *filesystemv1alpha1.Config
+	filesystemConfig *filesystemv1.Config
 
 	// subsystemRegistry is the registry containing all registered subsystems.
 	// Subsystems are logical groupings of OCM types that provide runtime scheme
@@ -88,7 +88,7 @@ func WithCredentialGraph(ctx context.Context, graph credentials.Resolver) contex
 // WithFilesystemConfig creates a new context with the given filesystem configuration.
 // After this function is called, the filesystem configuration can be retrieved from the context
 // using [FromContext] and [Context.FilesystemConfig].
-func WithFilesystemConfig(ctx context.Context, cfg *filesystemv1alpha1.Config) context.Context {
+func WithFilesystemConfig(ctx context.Context, cfg *filesystemv1.Config) context.Context {
 	ctx, ocmctx := retrieveOrCreateOCMContext(ctx)
 	ocmctx.mu.Lock()
 	defer ocmctx.mu.Unlock()
@@ -176,7 +176,7 @@ func (ctx *Context) Configuration() *genericv1.Config {
 	return ctx.configuration
 }
 
-func (ctx *Context) FilesystemConfig() *filesystemv1alpha1.Config {
+func (ctx *Context) FilesystemConfig() *filesystemv1.Config {
 	if ctx == nil {
 		return nil
 	}

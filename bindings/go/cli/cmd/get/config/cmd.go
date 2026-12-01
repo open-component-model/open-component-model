@@ -12,11 +12,11 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/internal/flags/enum"
 	pluginsv2alpha1 "ocm.software/open-component-model/bindings/go/cli/internal/plugin/spec/config/v2alpha1"
 	"ocm.software/open-component-model/bindings/go/cli/internal/render"
-	extractv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/extract/v1alpha1/spec"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	extractv1 "ocm.software/open-component-model/bindings/go/configuration/extract/v1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	ocmv1 "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/spec"
-	resolversv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1alpha1/spec"
+	resolversv1 "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1/spec"
 	versioningv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	credentialsruntime "ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
 	credentialsv1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
@@ -126,7 +126,7 @@ func getEffectiveConfig(cfg *genericv1.Config) (*effectiveConfig, error) {
 		Type: runtime.NewVersionedType(genericv1.ConfigType, genericv1.Version),
 	}
 
-	if fsCfg, err := filesystemv1alpha1.LookupConfig(cfg); err != nil {
+	if fsCfg, err := filesystemv1.LookupConfig(cfg); err != nil {
 		return nil, fmt.Errorf("config lookup failed for filesystem: %w", err)
 	} else if fsCfg != nil {
 		result.Configurations = append(result.Configurations, fsCfg)
@@ -151,7 +151,7 @@ func getEffectiveConfig(cfg *genericv1.Config) (*effectiveConfig, error) {
 		result.Configurations = append(result.Configurations, ocmCfg)
 	}
 
-	if resolversCfg, err := resolversv1alpha1.Lookup(cfg); err != nil {
+	if resolversCfg, err := resolversv1.Lookup(cfg); err != nil {
 		return nil, fmt.Errorf("config lookup failed for resolvers: %w", err)
 	} else if resolversCfg != nil {
 		result.Configurations = append(result.Configurations, resolversCfg)
@@ -175,20 +175,20 @@ func getEffectiveConfig(cfg *genericv1.Config) (*effectiveConfig, error) {
 		result.Configurations = append(result.Configurations, pluginsCfg)
 	}
 
-	// bindings/go/configuration/extract/v1alpha1/spec/config.go merge is no-op, so the result is always empty
+	// bindings/go/configuration/extract/v1/spec/config.go merge is no-op, so the result is always empty
 	// Serialize the typed config directly without merging
 	filtered, err := genericv1.Filter(cfg, &genericv1.FilterOptions{
 		ConfigTypes: []runtime.Type{
-			runtime.NewVersionedType(extractv1alpha1.ConfigType, extractv1alpha1.Version),
-			runtime.NewUnversionedType(extractv1alpha1.ConfigType),
+			runtime.NewVersionedType(extractv1.ConfigType, extractv1.Version),
+			runtime.NewUnversionedType(extractv1.ConfigType),
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to filter config for %s: %w", extractv1alpha1.ConfigType, err)
+		return nil, fmt.Errorf("failed to filter config for %s: %w", extractv1.ConfigType, err)
 	}
 	for _, entry := range filtered.Configurations {
-		var config extractv1alpha1.Config
-		if err := extractv1alpha1.Scheme.Convert(entry, &config); err != nil {
+		var config extractv1.Config
+		if err := extractv1.Scheme.Convert(entry, &config); err != nil {
 			return nil, fmt.Errorf("failed to decode extract config: %w", err)
 		}
 		result.Configurations = append(result.Configurations, &config)

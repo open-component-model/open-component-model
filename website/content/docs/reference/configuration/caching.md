@@ -61,7 +61,7 @@ writes the same cache.
 The CLI takes the temporary folder from the first of these that is set:
 
 1. The `--temp-folder` flag.
-2. The `tempFolder` field of the `filesystem.config.ocm.software/v1alpha1` configuration type.
+2. The `tempFolder` field of the `filesystem.config.ocm.software/v1` configuration type.
 3. The temporary directory of the operating system (Go
    [`os.TempDir`](https://pkg.go.dev/os#TempDir)). On Linux and macOS this is `$TMPDIR`, or `/tmp` if `$TMPDIR` is
    empty. On Windows it is the first of `%TMP%`, `%TEMP%`, `%USERPROFILE%`, or the Windows directory.
@@ -71,21 +71,21 @@ If both the flag and the configuration field are set, the CLI uses the flag and 
 ```yaml
 type: generic.config.ocm.software/v1
 configurations:
-  - type: filesystem.config.ocm.software/v1alpha1
+  - type: filesystem.config.ocm.software/v1
     tempFolder: /var/cache/ocm
 ```
 
 The same temporary folder is also used for other short-lived files, for example extracted CTF archives,
 downloaded resource content, and the files `ocm transfer cv` buffers a resource in before it is uploaded.
 
-#### `filesystem.config.ocm.software/v1alpha1` Fields
+#### `filesystem.config.ocm.software/v1` Fields
 
 | Field              | Type   | Default                              | Description                                                                                                             |
 |--------------------|--------|--------------------------------------|-------------------------------------------------------------------------------------------------------------------------|
 | `tempFolder`       | string | Operating system temporary directory | Directory for short-lived files and for the OCI caches.                                                                 |
 | `workingDirectory` | string | Current working directory            | Base directory for resolving relative file paths. Not related to caching. Overridden by the `--working-directory` flag. |
 
-If the configuration file contains more than one `filesystem.config.ocm.software/v1alpha1` entry, the last value set
+If the configuration file contains more than one `filesystem.config.ocm.software/v1` entry, the last value set
 for each field wins.
 
 #### Spooled Blobs

@@ -9,7 +9,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/stretchr/testify/require"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	gitrepository "ocm.software/open-component-model/bindings/go/git/repository"
@@ -82,7 +82,7 @@ func Test_Integration_TransferGit_CTFToOCI(t *testing.T) {
 	// Pin the digest the way the constructor does. Without it the target would just compute a
 	// digest from whatever it stored, and the check below would never fail.
 	tempFolder := t.TempDir()
-	resourceRepo := gitrepository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempFolder})
+	resourceRepo := gitrepository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempFolder})
 	digested, err := resourceRepo.ProcessResourceDigest(t.Context(), &sourceResource, nil)
 	r.NoError(err)
 	r.NotNil(digested.Digest, "digest processor must pin a digest")
@@ -198,7 +198,7 @@ func Test_Integration_TransferGit_GitUploader(t *testing.T) {
 	ctfRepo := createCTFRepository(t, sourceCTFPath, oci.WithScheme(sourceScheme))
 
 	tempFolder := t.TempDir()
-	resourceRepo := gitrepository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempFolder})
+	resourceRepo := gitrepository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempFolder})
 	digested, err := resourceRepo.ProcessResourceDigest(t.Context(), &descriptor.Resource{
 		ElementMeta: descriptor.ElementMeta{
 			ObjectMeta: descriptor.ObjectMeta{Name: "repo-source", Version: "1.0.0"},

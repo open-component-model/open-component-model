@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/input/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/credentialtyperepository"
@@ -18,7 +18,7 @@ func TestRegister(t *testing.T) {
 	registry := input.NewInputRepositoryRegistry(ctx)
 	credentialTypeRegistry := credentialtyperepository.NewCredentialTypeRegistry(ctx)
 	tempFolder := t.TempDir()
-	cfg := &filesystemv1alpha1.Config{
+	cfg := &filesystemv1.Config{
 		TempFolder: &tempFolder,
 	}
 

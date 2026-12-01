@@ -110,7 +110,7 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
       signatureAlgorithm: RSASSA-PKCS1-V1_5
 ```
 
@@ -166,7 +166,7 @@ configurations:
             publicKeyPEMFile: /path/to/keys/chain.pem
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
       signatureEncodingPolicy: PEM
 ```
 

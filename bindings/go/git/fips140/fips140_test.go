@@ -22,7 +22,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/stretchr/testify/require"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/git/repository"
 	"ocm.software/open-component-model/bindings/go/git/spec/access"
@@ -37,7 +37,7 @@ func TestResourceDigestAndDownload(t *testing.T) {
 
 	path, commit := newRepository(t)
 	dir := t.TempDir()
-	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &dir})
+	repo := repository.NewResourceRepository(&filesystemv1.Config{TempFolder: &dir})
 
 	res := &descriptor.Resource{Access: &v1.Git{Type: runtime.NewUnversionedType("git"), Repository: testgit.Serve(t, path), Ref: "refs/heads/main"}}
 	pinned, err := repo.ProcessResourceDigest(t.Context(), res, nil)

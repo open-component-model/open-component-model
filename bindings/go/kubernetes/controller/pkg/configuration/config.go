@@ -19,7 +19,7 @@ import (
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	ocmconfigv1spec "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/spec"
-	resolversv1alpha1spec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1alpha1/spec"
+	resolversv1 "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1/spec"
 	credentialsv1spec "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -46,8 +46,8 @@ var allowedConfigTypes = slices.Concat(
 		runtime.NewVersionedType(credentialsv1spec.ConfigType, credentialsv1spec.Version),
 		runtime.NewUnversionedType(credentialsv1spec.ConfigType),
 		// path-matcher resolvers (v1alpha1)
-		runtime.NewVersionedType(resolversv1alpha1spec.ConfigType, resolversv1alpha1spec.Version),
-		runtime.NewUnversionedType(resolversv1alpha1spec.ConfigType),
+		runtime.NewVersionedType(resolversv1.ConfigType, resolversv1.Version),
+		runtime.NewUnversionedType(resolversv1.ConfigType),
 	},
 	// transfer settings and the uploaders that only write into the replication target or keep
 	// resources by reference. The HTTP, Artifactory, Nexus and Git uploaders are not accepted:

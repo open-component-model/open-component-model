@@ -15,7 +15,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	filesystemaccess "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access"
-	filev1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	descv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/helm/spec/access"
 	v1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
@@ -70,7 +70,7 @@ func TestConvertHelmChartToOCI_Transform(t *testing.T) {
 			Type: runtime.NewVersionedType(v1alpha1.ConvertHelmToOCIType, v1alpha1.Version),
 			ID:   "test-convert-helm-to-oci",
 			Spec: &v1alpha1.ConvertHelmToOCISpec{
-				ChartFile: filev1alpha1.File{
+				ChartFile: filev1.File{
 					URI: fileURI(t, chartPath),
 				},
 				Resource: &descv2.Resource{
@@ -145,10 +145,10 @@ func TestConvertHelmChartToOCI_Transform(t *testing.T) {
 			Type: runtime.NewVersionedType(v1alpha1.ConvertHelmToOCIType, v1alpha1.Version),
 			ID:   "test-convert-helm-to-oci-prov",
 			Spec: &v1alpha1.ConvertHelmToOCISpec{
-				ChartFile: filev1alpha1.File{
+				ChartFile: filev1.File{
 					URI: fileURI(t, chartPath),
 				},
-				ProvFile: &filev1alpha1.File{
+				ProvFile: &filev1.File{
 					URI: fileURI(t, provPath),
 				},
 				Resource: &descv2.Resource{
@@ -220,7 +220,7 @@ func TestConvertHelmChartToOCI_Transform(t *testing.T) {
 			Type: runtime.NewVersionedType(v1alpha1.ConvertHelmToOCIType, v1alpha1.Version),
 			ID:   "test-convert-no-output-path",
 			Spec: &v1alpha1.ConvertHelmToOCISpec{
-				ChartFile: filev1alpha1.File{
+				ChartFile: filev1.File{
 					URI: fileURI(t, chartPath),
 				},
 				Resource: &descv2.Resource{
@@ -289,7 +289,7 @@ func TestConvertHelmChartToOCI_Transform(t *testing.T) {
 			Type: runtime.NewVersionedType(v1alpha1.ConvertHelmToOCIType, v1alpha1.Version),
 			ID:   "test-convert-cleanup-on-error",
 			Spec: &v1alpha1.ConvertHelmToOCISpec{
-				ChartFile: filev1alpha1.File{
+				ChartFile: filev1.File{
 					URI: fileURI(t, chartPath),
 				},
 				Resource: &descv2.Resource{

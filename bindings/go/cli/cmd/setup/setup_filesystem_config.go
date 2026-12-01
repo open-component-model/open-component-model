@@ -9,12 +9,12 @@ import (
 	ocmcmd "ocm.software/open-component-model/bindings/go/cli/cmd/internal/cmd"
 	ocmctx "ocm.software/open-component-model/bindings/go/cli/internal/context"
 	"ocm.software/open-component-model/bindings/go/configuration"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
-func overrideTempFolder(cmd *cobra.Command, fsCfg *filesystemv1alpha1.Config, value string) {
+func overrideTempFolder(cmd *cobra.Command, fsCfg *filesystemv1.Config, value string) {
 	if fsCfg.TempFolder != nil && *fsCfg.TempFolder != "" {
 		slog.WarnContext(cmd.Context(), "temp folder was defined in ocm config with value, will be overwritten by value", slog.String("original", *fsCfg.TempFolder), slog.String("new", value))
 	}
@@ -22,7 +22,7 @@ func overrideTempFolder(cmd *cobra.Command, fsCfg *filesystemv1alpha1.Config, va
 	fsCfg.TempFolder = &value
 }
 
-func overrideWorkingDirectory(cmd *cobra.Command, fsCfg *filesystemv1alpha1.Config, value string) {
+func overrideWorkingDirectory(cmd *cobra.Command, fsCfg *filesystemv1.Config, value string) {
 	if fsCfg.WorkingDirectory != nil && *fsCfg.WorkingDirectory != "" {
 		slog.WarnContext(cmd.Context(), "working-directory was defined in ocm config with value, will be overwritten by value", slog.String("original", *fsCfg.WorkingDirectory), slog.String("new", value))
 	}
@@ -30,7 +30,7 @@ func overrideWorkingDirectory(cmd *cobra.Command, fsCfg *filesystemv1alpha1.Conf
 	fsCfg.WorkingDirectory = &value
 }
 
-func ensureFilesystemConfig(cmd *cobra.Command, cfg *genericv1.Config, fsCfg *filesystemv1alpha1.Config) {
+func ensureFilesystemConfig(cmd *cobra.Command, cfg *genericv1.Config, fsCfg *filesystemv1.Config) {
 	// If we have a CLI flag but no filesystem config in the config,
 	// we need to add it to the configuration
 	if cfg != nil && !hasFilesystemConfig(cfg) {
@@ -49,14 +49,14 @@ type FilesystemConfigOptions struct {
 func FilesystemConfig(cmd *cobra.Command, opts FilesystemConfigOptions) {
 	ocmCtx := ocmctx.FromContext(cmd.Context())
 	cfg := ocmCtx.Configuration()
-	var fsCfg *filesystemv1alpha1.Config
+	var fsCfg *filesystemv1.Config
 	if cfg == nil {
 		slog.WarnContext(cmd.Context(), "could not get configuration to initialize filesystem config")
-		fsCfg = &filesystemv1alpha1.Config{}
+		fsCfg = &filesystemv1.Config{}
 	} else {
-		if _fsCfg, err := filesystemv1alpha1.LookupConfig(cfg); err != nil {
+		if _fsCfg, err := filesystemv1.LookupConfig(cfg); err != nil {
 			slog.DebugContext(cmd.Context(), "could not get filesystem configuration", slog.String("error", err.Error()))
-			fsCfg = &filesystemv1alpha1.Config{}
+			fsCfg = &filesystemv1.Config{}
 		} else {
 			fsCfg = _fsCfg
 		}
@@ -94,8 +94,8 @@ func hasFilesystemConfig(cfg *genericv1.Config) bool {
 	// This handles both versioned and unversioned configurations
 	filtered, err := genericv1.Filter(cfg, &genericv1.FilterOptions{
 		ConfigTypes: []runtime.Type{
-			runtime.NewVersionedType(filesystemv1alpha1.ConfigType, filesystemv1alpha1.Version),
-			runtime.NewUnversionedType(filesystemv1alpha1.ConfigType),
+			runtime.NewVersionedType(filesystemv1.ConfigType, filesystemv1.Version),
+			runtime.NewUnversionedType(filesystemv1.ConfigType),
 		},
 	})
 	if err != nil {
@@ -106,7 +106,7 @@ func hasFilesystemConfig(cfg *genericv1.Config) bool {
 }
 
 // addFilesystemConfigToCentralConfig adds the filesystem configuration to the central configuration
-func addFilesystemConfigToCentralConfig(cmd *cobra.Command, fsCfg *filesystemv1alpha1.Config) error {
+func addFilesystemConfigToCentralConfig(cmd *cobra.Command, fsCfg *filesystemv1.Config) error {
 	ocmCtx := ocmctx.FromContext(cmd.Context())
 	cfg := ocmCtx.Configuration()
 	if cfg == nil {

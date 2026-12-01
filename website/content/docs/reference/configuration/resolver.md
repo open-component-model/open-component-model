@@ -21,13 +21,13 @@ For more information about the OCM configuration file,
 see [.ocmconfig documentation](https://github.com/open-component-model/ocm/blob/main/docs/reference/ocm_configfile.md).
 {{</callout>}}
 
-The resolver configuration uses the type `resolvers.config.ocm.software/v1alpha1` inside a generic OCM configuration
+The resolver configuration uses the type `resolvers.config.ocm.software/v1` inside a generic OCM configuration
 type:
 
 ```yaml
 type: generic.config.ocm.software/v1
 configurations:
-  - type: resolvers.config.ocm.software/v1alpha1
+  - type: resolvers.config.ocm.software/v1
     resolvers:
       - repository:
           type: OCIRepository/v1
@@ -39,7 +39,7 @@ configurations:
 
 ## Schema
 
-{{< schema-renderer url="/schemas/bindings/go/configuration/resolvers/v1alpha1/Config.schema.json" >}}
+{{< schema-renderer url="/schemas/bindings/go/configuration/resolvers/v1/Config.schema.json" >}}
 
 ## Repository Types
 

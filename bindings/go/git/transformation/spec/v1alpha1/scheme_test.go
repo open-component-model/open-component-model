@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	filev1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -20,7 +20,7 @@ func TestScheme(t *testing.T) {
 	step := &GetGitResource{
 		Type: GetGitResourceV1alpha1, ID: "git",
 		Spec:   &GetGitResourceSpec{Resource: &v2.Resource{Access: &runtime.Raw{Type: runtime.NewVersionedType("Git", "v1"), Data: []byte(`{"ref":"HEAD","repository":"https://example.com/repo","type":"Git/v1"}`)}}},
-		Output: &GetGitResourceOutput{Resource: &v2.Resource{}, File: filev1alpha1.File{Type: runtime.NewVersionedType("File", "v1alpha1")}},
+		Output: &GetGitResourceOutput{Resource: &v2.Resource{}, File: filev1.File{Type: runtime.NewVersionedType("File", "v1alpha1")}},
 	}
 	raw := &runtime.Raw{}
 	r.NoError(Scheme.Convert(step, raw))

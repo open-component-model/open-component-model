@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	accessv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	transformv1alpha1 "ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1"
 )
@@ -27,12 +27,12 @@ func TestFileCleanup_Transform(t *testing.T) {
 
 	tests := []struct {
 		name            string
-		setup           func(t *testing.T) []*accessv1alpha1.File
+		setup           func(t *testing.T) []*filev1.File
 		expectedCleaned int
 	}{
 		{
 			name: "cleans up multiple temp files",
-			setup: func(t *testing.T) []*accessv1alpha1.File {
+			setup: func(t *testing.T) []*filev1.File {
 				t.Helper()
 				dir := t.TempDir()
 
@@ -41,7 +41,7 @@ func TestFileCleanup_Transform(t *testing.T) {
 				require.NoError(t, os.WriteFile(f1, []byte("blob1"), 0o600))
 				require.NoError(t, os.WriteFile(f2, []byte("blob2"), 0o600))
 
-				return []*accessv1alpha1.File{
+				return []*filev1.File{
 					{URI: fileURI(t, f1)},
 					{URI: fileURI(t, f2)},
 				}
@@ -50,9 +50,9 @@ func TestFileCleanup_Transform(t *testing.T) {
 		},
 		{
 			name: "skips non-existent files",
-			setup: func(t *testing.T) []*accessv1alpha1.File {
+			setup: func(t *testing.T) []*filev1.File {
 				t.Helper()
-				return []*accessv1alpha1.File{
+				return []*filev1.File{
 					{URI: "file:///tmp/does-not-exist-cleanup-test-12345"},
 				}
 			},
@@ -60,13 +60,13 @@ func TestFileCleanup_Transform(t *testing.T) {
 		},
 		{
 			name: "skips nil and empty URIs",
-			setup: func(t *testing.T) []*accessv1alpha1.File {
+			setup: func(t *testing.T) []*filev1.File {
 				t.Helper()
 				dir := t.TempDir()
 				f := filepath.Join(dir, "real-file")
 				require.NoError(t, os.WriteFile(f, []byte("data"), 0o600))
 
-				return []*accessv1alpha1.File{
+				return []*filev1.File{
 					nil,
 					{URI: ""},
 					{URI: fileURI(t, f)},
@@ -77,13 +77,13 @@ func TestFileCleanup_Transform(t *testing.T) {
 		},
 		{
 			name: "handles mixed existing and non-existing files",
-			setup: func(t *testing.T) []*accessv1alpha1.File {
+			setup: func(t *testing.T) []*filev1.File {
 				t.Helper()
 				dir := t.TempDir()
 				existing := filepath.Join(dir, "exists")
 				require.NoError(t, os.WriteFile(existing, []byte("data"), 0o600))
 
-				return []*accessv1alpha1.File{
+				return []*filev1.File{
 					{URI: fileURI(t, existing)},
 					{URI: "file:///tmp/cleanup-nonexistent-xyz"},
 				}
@@ -92,9 +92,9 @@ func TestFileCleanup_Transform(t *testing.T) {
 		},
 		{
 			name: "handles empty file list",
-			setup: func(t *testing.T) []*accessv1alpha1.File {
+			setup: func(t *testing.T) []*filev1.File {
 				t.Helper()
-				return []*accessv1alpha1.File{}
+				return []*filev1.File{}
 			},
 			expectedCleaned: 0,
 		},
@@ -160,7 +160,7 @@ func TestFileCleanup_Transform_VerifiesFilesRemoved(t *testing.T) {
 		Type: FileCleanupVersionedType,
 		ID:   "testCleanup",
 		Spec: &FileCleanupSpec{
-			Files: []*accessv1alpha1.File{
+			Files: []*filev1.File{
 				{URI: fileURI(t, f1)},
 			},
 		},

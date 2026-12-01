@@ -11,7 +11,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/direct"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -24,7 +24,7 @@ func TestGetBlobFromSpec_SingleFile(t *testing.T) {
 	testFile := createTestFile(t, tmpDir, "test.txt", testContent)
 
 	// Create File spec with file:// URI
-	spec := &v1alpha1.File{
+	spec := &filev1.File{
 		URI:       fileURI(t, testFile),
 		MediaType: "text/plain",
 	}
@@ -48,7 +48,7 @@ func TestGetBlobFromSpec_Directory(t *testing.T) {
 	createTestFile(t, tmpDir, "file2.txt", "content2")
 
 	// Create File spec with file:// URI pointing to directory
-	spec := &v1alpha1.File{
+	spec := &filev1.File{
 		URI:       fileURI(t, tmpDir),
 		MediaType: "application/x-tar",
 	}
@@ -72,7 +72,7 @@ func TestGetBlobFromSpec_MediaTypePreserved(t *testing.T) {
 
 	// Create File spec with custom media type
 	customMediaType := "application/json"
-	spec := &v1alpha1.File{
+	spec := &filev1.File{
 		URI:       fileURI(t, testFile),
 		MediaType: customMediaType,
 	}
@@ -102,7 +102,7 @@ func TestGetBlobFromSpec_UncleanPath(t *testing.T) {
 
 	// file:// URIs must use absolute paths per RFC 8089; dot segments are
 	// resolved lexically, so the missing "sub" directory does not matter.
-	spec := &v1alpha1.File{
+	spec := &filev1.File{
 		URI: fileURI(t, tmpDir) + "/sub/../test.txt",
 	}
 
@@ -120,7 +120,7 @@ func TestGetBlobFromSpec_InvalidURI(t *testing.T) {
 	r := require.New(t)
 
 	// Create File spec with invalid URI
-	spec := &v1alpha1.File{
+	spec := &filev1.File{
 		URI: "not a valid uri with spaces and ://?#",
 	}
 
@@ -134,7 +134,7 @@ func TestGetBlobFromSpec_EmptyPath(t *testing.T) {
 	r := require.New(t)
 
 	// Create File spec with empty path
-	spec := &v1alpha1.File{
+	spec := &filev1.File{
 		URI: "file://",
 	}
 
@@ -160,7 +160,7 @@ func TestGetBlobFromSpec_UnsupportedScheme(t *testing.T) {
 			r := require.New(t)
 
 			// Create File spec with unsupported URI scheme
-			spec := &v1alpha1.File{
+			spec := &filev1.File{
 				URI: tt.scheme,
 			}
 
@@ -176,7 +176,7 @@ func TestGetBlobFromSpec_NonExistentFile(t *testing.T) {
 	r := require.New(t)
 
 	// Create File spec with non-existent file path
-	spec := &v1alpha1.File{
+	spec := &filev1.File{
 		URI: "file:///this/path/does/not/exist/file.txt",
 	}
 
@@ -349,7 +349,7 @@ func TestBlobSpec_Roundtrip(t *testing.T) {
 	originalFile := createTestFile(t, tmpDir, "original.txt", originalContent)
 
 	// Step 1: Create spec from original file
-	originalSpec := &v1alpha1.File{
+	originalSpec := &filev1.File{
 		URI:       fileURI(t, originalFile),
 		MediaType: "text/plain",
 	}

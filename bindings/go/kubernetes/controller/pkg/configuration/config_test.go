@@ -18,7 +18,7 @@ import (
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	ocmconfigv1spec "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/spec"
-	resolversv1alpha1spec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1alpha1/spec"
+	resolversv1 "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1/spec"
 	credentialsv1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -275,7 +275,7 @@ func TestLoadConfigurations(t *testing.T) {
 						"repositories": []
 					},
 					{
-						"type": "resolvers.config.ocm.software/v1alpha1",
+						"type": "resolvers.config.ocm.software/v1",
 						"resolvers": []
 					}
 				]
@@ -337,7 +337,7 @@ func TestLoadConfigurations(t *testing.T) {
 						"repositories": []
 					},
 					{
-						"type": "filesystem.config.ocm.software/v1alpha1",
+						"type": "filesystem.config.ocm.software/v1",
 						"tempFolder": "/tmp"
 					}
 				]
@@ -355,7 +355,7 @@ func TestLoadConfigurations(t *testing.T) {
 				"type": "generic.config.ocm.software/v1",
 				"configurations": [
 					{
-						"type": "resolvers.config.ocm.software/v1alpha1",
+						"type": "resolvers.config.ocm.software/v1",
 						"resolvers": []
 					},
 					{
@@ -431,7 +431,7 @@ func TestLoadConfigurations(t *testing.T) {
 					cfg.Configurations[0].GetType(),
 				)
 				assert.Equal(t,
-					ocmruntime.NewVersionedType(resolversv1alpha1spec.ConfigType, resolversv1alpha1spec.Version),
+					ocmruntime.NewVersionedType(resolversv1.ConfigType, resolversv1.Version),
 					cfg.Configurations[1].GetType(),
 				)
 			},
@@ -707,7 +707,7 @@ func TestFilterAllowedConfigTypes(t *testing.T) {
 	t.Run("only allowed types pass through", func(t *testing.T) {
 		cfg := makeGenericConfig(
 			`{"type":"credentials.config.ocm.software/v1","repositories":[]}`,
-			`{"type":"resolvers.config.ocm.software/v1alpha1","resolvers":[]}`,
+			`{"type":"resolvers.config.ocm.software/v1","resolvers":[]}`,
 			`{"type":"ocm.config.ocm.software/v1","resolvers":[]}`,
 		)
 		result, err := filterAllowedConfigTypes(t.Context(), cfg)
@@ -715,14 +715,14 @@ func TestFilterAllowedConfigTypes(t *testing.T) {
 		require.Len(t, result.Configurations, 3)
 		types := []ocmruntime.Type{result.Configurations[0].GetType(), result.Configurations[1].GetType(), result.Configurations[2].GetType()}
 		assert.Contains(t, types, ocmruntime.NewVersionedType(credentialsv1.ConfigType, credentialsv1.Version))
-		assert.Contains(t, types, ocmruntime.NewVersionedType(resolversv1alpha1spec.ConfigType, resolversv1alpha1spec.Version))
+		assert.Contains(t, types, ocmruntime.NewVersionedType(resolversv1.ConfigType, resolversv1.Version))
 		assert.Contains(t, types, ocmruntime.NewVersionedType(ocmconfigv1spec.ConfigType, ocmconfigv1spec.Version))
 	})
 
 	t.Run("disallowed types are removed", func(t *testing.T) {
 		cfg := makeGenericConfig(
 			`{"type":"credentials.config.ocm.software/v1","repositories":[]}`,
-			`{"type":"filesystem.config.ocm.software/v1alpha1","tempFolder":"/tmp"}`,
+			`{"type":"filesystem.config.ocm.software/v1","tempFolder":"/tmp"}`,
 			`{"type":"whatever.config.ocm.software/v1alpha1","whatever":"whatever"}`,
 		)
 		result, err := filterAllowedConfigTypes(t.Context(), cfg)
@@ -744,7 +744,7 @@ func TestFilterAllowedConfigTypes(t *testing.T) {
 		require.Len(t, result.Configurations, 2)
 		types := []ocmruntime.Type{result.Configurations[0].GetType(), result.Configurations[1].GetType()}
 		assert.Contains(t, types, ocmruntime.NewUnversionedType(credentialsv1.ConfigType))
-		assert.Contains(t, types, ocmruntime.NewUnversionedType(resolversv1alpha1spec.ConfigType))
+		assert.Contains(t, types, ocmruntime.NewUnversionedType(resolversv1.ConfigType))
 	})
 
 	t.Run("uploaders sending content to configured URLs are dropped", func(t *testing.T) {
@@ -817,14 +817,14 @@ func TestFilterAllowedConfigTypes(t *testing.T) {
 
 	t.Run("resolvers v1alpha1 passes through unchanged", func(t *testing.T) {
 		cfg := makeGenericConfig(
-			`{"type":"resolvers.config.ocm.software/v1alpha1","resolvers":[{"repository":{"type":"OCIRegistry","baseUrl":"ghcr.io"},"componentNamePattern":"ocm.software/*"}]}`,
+			`{"type":"resolvers.config.ocm.software/v1","resolvers":[{"repository":{"type":"OCIRegistry","baseUrl":"ghcr.io"},"componentNamePattern":"ocm.software/*"}]}`,
 		)
 		result, err := filterAllowedConfigTypes(t.Context(), cfg)
 		require.NoError(t, err)
 		require.Len(t, result.Configurations, 1)
 
-		var resolverCfg resolversv1alpha1spec.Config
-		require.NoError(t, resolversv1alpha1spec.Scheme.Convert(result.Configurations[0], &resolverCfg))
+		var resolverCfg resolversv1.Config
+		require.NoError(t, resolversv1.Scheme.Convert(result.Configurations[0], &resolverCfg))
 		require.Len(t, resolverCfg.Resolvers, 1)
 		assert.Equal(t, "ocm.software/*", resolverCfg.Resolvers[0].ComponentNamePattern)
 	})
@@ -863,7 +863,7 @@ func TestFilterAllowedConfigTypes(t *testing.T) {
 	t.Run("filesystem config is dropped even alongside allowed http config", func(t *testing.T) {
 		cfg := makeGenericConfig(
 			`{"type":"http.config.ocm.software/v1alpha1","timeout":"45s"}`,
-			`{"type":"filesystem.config.ocm.software/v1alpha1","tempFolder":"/etc","workingDirectory":"/etc"}`,
+			`{"type":"filesystem.config.ocm.software/v1","tempFolder":"/etc","workingDirectory":"/etc"}`,
 		)
 		result, err := filterAllowedConfigTypes(t.Context(), cfg)
 		require.NoError(t, err)
@@ -892,7 +892,7 @@ func TestFilterAllowedConfigTypes(t *testing.T) {
 	t.Run("dropped types are logged at V(1)", func(t *testing.T) {
 		cfg := makeGenericConfig(
 			`{"type":"credentials.config.ocm.software/v1","repositories":[]}`,
-			`{"type":"filesystem.config.ocm.software/v1alpha1","tempFolder":"/tmp"}`,
+			`{"type":"filesystem.config.ocm.software/v1","tempFolder":"/tmp"}`,
 			`{"type":"whatever.config.ocm.software/v1alpha1","whatever":"whatever"}`,
 		)
 		var logLines []string
@@ -905,7 +905,7 @@ func TestFilterAllowedConfigTypes(t *testing.T) {
 		require.Len(t, result.Configurations, 1)
 		require.Len(t, logLines, 1)
 		assert.Contains(t, logLines[0], "dropping config entries with types not in allowlist")
-		assert.Contains(t, logLines[0], "filesystem.config.ocm.software/v1alpha1")
+		assert.Contains(t, logLines[0], "filesystem.config.ocm.software/v1")
 		assert.Contains(t, logLines[0], "whatever.config.ocm.software/v1alpha1")
 	})
 }
@@ -927,7 +927,7 @@ func TestLoadConfigurationsHTTPConfig(t *testing.T) {
 						"retry": {"maxRetries": 3}
 					},
 					{
-						"type": "filesystem.config.ocm.software/v1alpha1",
+						"type": "filesystem.config.ocm.software/v1",
 						"tempFolder": "/etc"
 					}
 				]

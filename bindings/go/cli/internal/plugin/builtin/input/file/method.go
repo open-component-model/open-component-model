@@ -3,19 +3,19 @@ package file
 import (
 	"fmt"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	"ocm.software/open-component-model/bindings/go/input/file"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/input"
 )
 
-func Register(inputRegistry *input.RepositoryRegistry, filesystemConfig *filesystemv1alpha1.Config) error {
+func Register(inputRegistry *input.RepositoryRegistry, filesystemConfig *filesystemv1.Config) error {
 	if err := RegisterFileInputV1(inputRegistry, filesystemConfig); err != nil {
 		return err
 	}
 	return nil
 }
 
-func RegisterFileInputV1(inputRegistry *input.RepositoryRegistry, filesystemConfig *filesystemv1alpha1.Config) error {
+func RegisterFileInputV1(inputRegistry *input.RepositoryRegistry, filesystemConfig *filesystemv1.Config) error {
 	var workingDirectory string
 	if filesystemConfig.WorkingDirectory != nil {
 		workingDirectory = *filesystemConfig.WorkingDirectory

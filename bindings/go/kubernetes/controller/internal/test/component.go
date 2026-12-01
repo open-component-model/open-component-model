@@ -30,7 +30,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
-	signingv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	rsacredentialsv1 "ocm.software/open-component-model/bindings/go/rsa/spec/credentials/v1"
 )
 
@@ -86,12 +86,12 @@ func MockComponent(
 	return component
 }
 
-func SignComponent(ctx context.Context, signatureName string, signAlgo signingv1alpha1.SignatureAlgorithm, normalised []byte, pm *manager.PluginManager) (descruntime.Signature, string) {
+func SignComponent(ctx context.Context, signatureName string, signAlgo rsasigningv1.SignatureAlgorithm, normalised []byte, pm *manager.PluginManager) (descruntime.Signature, string) {
 	GinkgoHelper()
 
-	cfg := &signingv1alpha1.Config{
+	cfg := &rsasigningv1.Config{
 		SignatureAlgorithm:      signAlgo,
-		SignatureEncodingPolicy: signingv1alpha1.SignatureEncodingPolicyPlain,
+		SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 	}
 
 	handler, err := pm.SigningRegistry.GetPlugin(ctx, cfg)

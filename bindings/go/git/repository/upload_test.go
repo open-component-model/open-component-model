@@ -19,7 +19,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/git/repository"
 	accessv1 "ocm.software/open-component-model/bindings/go/git/spec/access/v1"
@@ -283,7 +283,7 @@ func TestLocalUploadTargetRejected(t *testing.T) {
 func newUploader(t *testing.T) *repository.ResourceRepository {
 	t.Helper()
 	tempDir := t.TempDir()
-	return repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempDir})
+	return repository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempDir})
 }
 
 // downloadResource pins and digests a source resource and returns its archive.

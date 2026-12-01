@@ -3,7 +3,7 @@ package oidc
 import (
 	"fmt"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/credentialplugin"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/credentialtyperepository"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/signinghandler"
@@ -15,7 +15,7 @@ import (
 func Register(
 	signingHandlerRegistry *signinghandler.SigningRegistry,
 	credentialTypeRegistry *credentialtyperepository.CredentialTypeRegistry,
-	filesystemConfig *filesystemv1alpha1.Config,
+	filesystemConfig *filesystemv1.Config,
 ) error {
 	var tempDir string
 	if filesystemConfig.TempFolder != nil {

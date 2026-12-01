@@ -245,7 +245,7 @@ configurations:
       - repository:
           type: DockerConfig/v1
           dockerConfigFile: "~/.docker/config.json"
-  - type: resolvers.config.ocm.software/v1alpha1
+  - type: resolvers.config.ocm.software/v1
     resolvers:
       - repository:
           type: OCIRepository/v1
@@ -321,7 +321,7 @@ configurations:
       - repository:
           type: DockerConfig/v1
           dockerConfigFile: "~/.docker/config.json"
-  - type: resolvers.config.ocm.software/v1alpha1
+  - type: resolvers.config.ocm.software/v1
     resolvers:
       - repository:
           type: OCIRepository/v1

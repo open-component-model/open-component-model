@@ -1,7 +1,7 @@
 package v1alpha1
 
 import (
-	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -37,6 +37,6 @@ type GetGitResourceSpec struct {
 // +k8s:deepcopy-gen=true
 // +ocm:jsonschema-gen=true
 type GetGitResourceOutput struct {
-	File     v1alpha1.File `json:"file"`
-	Resource *v2.Resource  `json:"resource"`
+	File     filev1.File  `json:"file"`
+	Resource *v2.Resource `json:"resource"`
 }

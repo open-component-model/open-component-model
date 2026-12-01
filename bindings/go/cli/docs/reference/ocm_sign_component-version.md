@@ -102,7 +102,7 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
 # (see the per-signature example below); without it the entry applies to all.
 #
 # Supported signer fields:
-#   type:                    RSASigningConfiguration/v1alpha1
+#   type:                    RSASigningConfiguration/v1
 #   signatureAlgorithm:      RSASSA-PSS (default) | RSASSA-PKCS1-V1_5
 #   signatureEncodingPolicy: Plain (default) | PEM
 #
@@ -115,7 +115,7 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
     configurations:
     - type: signing.config.ocm.software/v1alpha1
       signer:
-        type: RSASigningConfiguration/v1alpha1
+        type: RSASigningConfiguration/v1
         signatureAlgorithm: RSASSA-PSS
         signatureEncodingPolicy: Plain
 
@@ -125,7 +125,7 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
     configurations:
     - type: signing.config.ocm.software/v1alpha1
       signer:
-        type: RSASigningConfiguration/v1alpha1
+        type: RSASigningConfiguration/v1
         signatureAlgorithm: RSASSA-PSS
         signatureEncodingPolicy: PEM
 
@@ -143,7 +143,7 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
         type: SigstoreSigningConfiguration/v1alpha1
     - type: signing.config.ocm.software/v1alpha1
       signer:
-        type: RSASigningConfiguration/v1alpha1
+        type: RSASigningConfiguration/v1
 
 ## Example Signer Config - Sigstore keyless (SigstoreSigningConfiguration/v1alpha1)
 #

@@ -34,7 +34,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/descriptor/normalisation/json/v4alpha1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	rsahandler "ocm.software/open-component-model/bindings/go/rsa/signing/handler"
-	"ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	v1 "ocm.software/open-component-model/bindings/go/rsa/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/signing"
 )
@@ -230,12 +230,12 @@ func TestExample_RSASignAndVerifyPlain(t *testing.T) {
 	r.NoError(err)
 
 	// 4. Create the RSA signing handler and sign.
-	handler, err := rsahandler.New(v1alpha1.Scheme, false)
+	handler, err := rsahandler.New(rsasigningv1.Scheme, false)
 	r.NoError(err)
 
-	cfg := &v1alpha1.Config{
-		SignatureAlgorithm:      v1alpha1.AlgorithmRSASSAPSS,
-		SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain,
+	cfg := &rsasigningv1.Config{
+		SignatureAlgorithm:      rsasigningv1.AlgorithmRSASSAPSS,
+		SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 	}
 	sigInfo, err := handler.Sign(ctx, *dig, cfg, &v1.RSACredentials{
 		Type:              v1.VersionedType,
@@ -289,12 +289,12 @@ func TestExample_RSASignAndVerifyPEM(t *testing.T) {
 	r.NoError(err)
 
 	// Sign with PEM encoding (embeds certificate chain in signature).
-	handler, err := rsahandler.New(v1alpha1.Scheme, false)
+	handler, err := rsahandler.New(rsasigningv1.Scheme, false)
 	r.NoError(err)
 
-	cfg := &v1alpha1.Config{
-		SignatureAlgorithm:      v1alpha1.AlgorithmRSASSAPSS,
-		SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPEM,
+	cfg := &rsasigningv1.Config{
+		SignatureAlgorithm:      rsasigningv1.AlgorithmRSASSAPSS,
+		SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPEM,
 	}
 	sigInfo, err := handler.Sign(ctx, *dig, cfg, &v1.RSACredentials{
 		Type:              v1.VersionedType,
@@ -302,7 +302,7 @@ func TestExample_RSASignAndVerifyPEM(t *testing.T) {
 		PublicKeyPEMFile:  pubPath,
 	})
 	r.NoError(err)
-	r.Equal(v1alpha1.MediaTypePEM, sigInfo.MediaType)
+	r.Equal(rsasigningv1.MediaTypePEM, sigInfo.MediaType)
 
 	// Verify: the trust anchor (self-signed cert) is provided via credentials.
 	fullSig := descriptor.Signature{
@@ -345,12 +345,12 @@ func TestExample_RSAVerifyTamperedDigest(t *testing.T) {
 	dig, err := signing.GenerateDigest(ctx, desc, logger, v4alpha1.Algorithm, crypto.SHA256.String())
 	r.NoError(err)
 
-	handler, err := rsahandler.New(v1alpha1.Scheme, false)
+	handler, err := rsahandler.New(rsasigningv1.Scheme, false)
 	r.NoError(err)
 
-	cfg := &v1alpha1.Config{
-		SignatureAlgorithm:      v1alpha1.AlgorithmRSASSAPSS,
-		SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain,
+	cfg := &rsasigningv1.Config{
+		SignatureAlgorithm:      rsasigningv1.AlgorithmRSASSAPSS,
+		SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 	}
 	sigInfo, err := handler.Sign(ctx, *dig, cfg, &v1.RSACredentials{
 		Type:              v1.VersionedType,
@@ -419,12 +419,12 @@ func TestExample_RSAVerifyWrongKey(t *testing.T) {
 	dig, err := signing.GenerateDigest(ctx, desc, logger, v4alpha1.Algorithm, crypto.SHA256.String())
 	r.NoError(err)
 
-	handler, err := rsahandler.New(v1alpha1.Scheme, false)
+	handler, err := rsahandler.New(rsasigningv1.Scheme, false)
 	r.NoError(err)
 
-	cfg := &v1alpha1.Config{
-		SignatureAlgorithm:      v1alpha1.AlgorithmRSASSAPSS,
-		SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain,
+	cfg := &rsasigningv1.Config{
+		SignatureAlgorithm:      rsasigningv1.AlgorithmRSASSAPSS,
+		SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 	}
 	sigInfo, err := handler.Sign(ctx, *dig, cfg, &v1.RSACredentials{
 		Type:              v1.VersionedType,

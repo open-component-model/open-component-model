@@ -1,7 +1,7 @@
 package transformers
 
 import (
-	extractspecv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/extract/v1alpha1/spec"
+	extractv1 "ocm.software/open-component-model/bindings/go/configuration/extract/v1/spec"
 )
 
 const (
@@ -17,15 +17,15 @@ const (
 	LegacyChartLayerMediaType = "application/tar+gzip"
 )
 
-var HELMTransformerConfig = extractspecv1alpha1.Config{
-	Rules: []extractspecv1alpha1.Rule{
+var HELMTransformerConfig = extractv1.Config{
+	Rules: []extractv1.Rule{
 		{
-			LayerSelectors: []*extractspecv1alpha1.LayerSelector{
+			LayerSelectors: []*extractv1.LayerSelector{
 				{
-					MatchExpressions: []extractspecv1alpha1.LayerSelectorRequirement{
+					MatchExpressions: []extractv1.LayerSelectorRequirement{
 						{
-							Key:      extractspecv1alpha1.LayerMediaTypeKey,
-							Operator: extractspecv1alpha1.LayerSelectorOpIn,
+							Key:      extractv1.LayerMediaTypeKey,
+							Operator: extractv1.LayerSelectorOpIn,
 							Values: []string{
 								ChartLayerMediaType,
 								LegacyChartLayerMediaType,
@@ -36,12 +36,12 @@ var HELMTransformerConfig = extractspecv1alpha1.Config{
 			},
 		},
 		{
-			LayerSelectors: []*extractspecv1alpha1.LayerSelector{
+			LayerSelectors: []*extractv1.LayerSelector{
 				{
-					MatchExpressions: []extractspecv1alpha1.LayerSelectorRequirement{
+					MatchExpressions: []extractv1.LayerSelectorRequirement{
 						{
-							Key:      extractspecv1alpha1.LayerMediaTypeKey,
-							Operator: extractspecv1alpha1.LayerSelectorOpIn,
+							Key:      extractv1.LayerMediaTypeKey,
+							Operator: extractv1.LayerSelectorOpIn,
 							Values: []string{
 								ProvLayerMediaType,
 							},

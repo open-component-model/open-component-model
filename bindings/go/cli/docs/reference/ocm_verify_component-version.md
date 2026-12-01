@@ -124,7 +124,7 @@ verify component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
     configurations:
     - type: signing.config.ocm.software/v1alpha1
       verifier:
-        type: RSASigningConfiguration/v1alpha1
+        type: RSASigningConfiguration/v1
 
 ## Example Verifier Config - one verifier per signature
 #
@@ -144,7 +144,7 @@ verify component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
         certificateIdentity: jane.doe@example.com
     - type: signing.config.ocm.software/v1alpha1
       verifier:
-        type: RSASigningConfiguration/v1alpha1
+        type: RSASigningConfiguration/v1
 
 ## Example Verifier Config - Sigstore keyless (SigstoreVerificationConfiguration/v1alpha1)
 #

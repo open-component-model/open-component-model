@@ -75,7 +75,7 @@ configurations:
 - type: signing.config.ocm.software/v1alpha1
   signature: default
   verifier:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
 - type: credentials.config.ocm.software
   consumers:
   - identity:
@@ -98,7 +98,7 @@ one merely supplies the verifier that named entries fall back to, so it does not
 on by itself.
 
 The `verifier` field is optional and defaults to RSASSA-PSS. Set it to select a different
-verification handler; the controller ships with `RSASigningConfiguration/v1alpha1`,
+verification handler; the controller ships with `RSASigningConfiguration/v1`,
 `GPGSigningConfiguration/v1alpha1`, and `SigstoreVerificationConfiguration/v1alpha1` handlers
 registered.
 {{< /callout >}}
@@ -209,7 +209,7 @@ kubectl logs -n ocm-k8s-toolkit-system deploy/ocm-k8s-toolkit-controller-manager
 <summary>Expected output</summary>
 
 ```text
-{"level":"info","ts":"2026-04-28T15:58:14Z","msg":"verified signature","signature":"default","verifier":"RSASigningConfiguration/v1alpha1"}
+{"level":"info","ts":"2026-04-28T15:58:14Z","msg":"verified signature","signature":"default","verifier":"RSASigningConfiguration/v1"}
 ```
 </details>
 

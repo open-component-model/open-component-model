@@ -172,7 +172,7 @@ func pemSigningConfigYAML(consumers string) string {
 configurations:
 - type: signing.config.ocm.software/v1alpha1
   signer:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
     signatureEncodingPolicy: PEM
 - type: credentials.config.ocm.software
   consumers:` + consumers + "\n"

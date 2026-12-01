@@ -274,7 +274,7 @@ configuration. For unsigned public-object downloads, set `anonymous: true` in
 This optional boolean defaults to `false`; missing credentials or authentication errors never enable it automatically.
 {{< /callout >}}
 
-OCM streams the object to a file under the `tempFolder` of the `filesystem.config.ocm.software/v1alpha1` configuration
+OCM streams the object to a file under the `tempFolder` of the `filesystem.config.ocm.software/v1` configuration
 type. It does not hold the object in memory, so the size of the object does not change the memory use.
 
 OCM v1 has no S3 input type.
@@ -329,7 +329,7 @@ Do not put credentials in `repository`, such as `https://user:token@host/...`. T
 use the same `Git` consumer identity, so one consumer entry covers both.
 {{< /callout >}}
 
-OCM streams the archive to a file under the `tempFolder` of the `filesystem.config.ocm.software/v1alpha1`
+OCM streams the archive to a file under the `tempFolder` of the `filesystem.config.ocm.software/v1`
 configuration type. For the archive format and its digest, see
 [Resource Repositories: Git]({{< relref "resource-repositories.md" >}}#git-resource-repository).
 
@@ -592,11 +592,11 @@ Two differences need attention:
   OCM v1 `pathprefix` attribute. See
   [Credential Consumer Identities: Git]({{< relref "credential-consumer-identities.md" >}}#git).
 
-### `File/v1alpha1`
+### `File/v1`
 
 References a file by URI ([RFC 8089](https://datatracker.ietf.org/doc/html/rfc8089)). Legacy alias: `file`.
 
-{{< schema-renderer url="/schemas/bindings/go/access/file/v1alpha1/File.schema.json" >}}
+{{< schema-renderer url="/schemas/bindings/go/access/file/v1/File.schema.json" >}}
 
 **Example**
 
@@ -606,7 +606,7 @@ resources:
     type: blob
     relation: external
     access:
-      type: File/v1alpha1
+      type: File/v1
       uri: file:///path/to/readme.md
       mediaType: text/markdown
 ```

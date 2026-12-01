@@ -28,7 +28,7 @@ func init() {
 //
 // The [Config.Signer] and [Config.Verifier] fields hold the polymorphic signer
 // and verifier specifications unchanged: their runtime type (for example
-// RSASigningConfiguration/v1alpha1 or SigstoreSigningConfiguration/v1alpha1)
+// RSASigningConfiguration/v1 or SigstoreSigningConfiguration/v1alpha1)
 // is what selects the signing handler plugin. They are stored as [runtime.Raw]
 // so this package does not need to depend on any concrete signer
 // implementation; the consumer resolves them at the point of use.
@@ -37,12 +37,12 @@ func init() {
 //	configurations:
 //	  - type: signing.config.ocm.software/v1alpha1
 //	    signer:
-//	      type: RSASigningConfiguration/v1alpha1
+//	      type: RSASigningConfiguration/v1
 //	      signatureAlgorithm: RSASSA-PSS
 //	      signatureEncodingPolicy: Plain
 //	      signature: release
 //	    verifier:
-//	      type: RSASigningConfiguration/v1alpha1
+//	      type: RSASigningConfiguration/v1
 //
 // +k8s:deepcopy-gen:interfaces=ocm.software/open-component-model/bindings/go/runtime.Typed
 // +k8s:deepcopy-gen=true

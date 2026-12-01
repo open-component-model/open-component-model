@@ -333,7 +333,7 @@ tasks:
         - type: signing.config.ocm.software/v1alpha1
           signature: default
           verifier:
-            type: RSASigningConfiguration/v1alpha1
+            type: RSASigningConfiguration/v1
         - type: credentials.config.ocm.software
           consumers:
           - identity:

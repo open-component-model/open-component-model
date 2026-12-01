@@ -5,7 +5,7 @@ import (
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/pkg/configuration"
-	rsasigningv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	signingspec "ocm.software/open-component-model/bindings/go/signing/v1alpha1/spec"
 )
@@ -105,8 +105,8 @@ func verifierForSignature(cfg *genericv1.Config, signature string) (runtime.Type
 		return signingCfg.Verifier, nil
 	}
 
-	spec := &rsasigningv1alpha1.Config{}
-	if _, err := rsasigningv1alpha1.Scheme.DefaultType(spec); err != nil {
+	spec := &rsasigningv1.Config{}
+	if _, err := rsasigningv1.Scheme.DefaultType(spec); err != nil {
 		return nil, fmt.Errorf("failed to default verifier specification for signature %q: %w", signature, err)
 	}
 

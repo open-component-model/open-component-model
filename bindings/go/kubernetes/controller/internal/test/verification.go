@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	signingv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 )
 
 // SignatureHandler selects the signing/verification handler variant emitted into .ocmconfig.
@@ -30,7 +30,7 @@ const (
 // For GPG entries set Handler to SignatureHandlerGPG; Algorithm is then ignored.
 type SignatureVerification struct {
 	Signature string
-	Algorithm signingv1alpha1.SignatureAlgorithm
+	Algorithm rsasigningv1.SignatureAlgorithm
 	PublicKey string
 	Handler   SignatureHandler
 }
@@ -87,7 +87,7 @@ func SignatureVerificationOCMConfig(verifications ...SignatureVerification) stri
 			fmt.Fprintf(&builder, `- type: signing.config.ocm.software/v1alpha1
   signature: %[1]s
   verifier:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
 - type: credentials.config.ocm.software
   consumers:
   - identity:

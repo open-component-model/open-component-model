@@ -1,7 +1,7 @@
 package v1alpha1
 
 import (
-	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -35,7 +35,7 @@ type AddOCIArtifactSpec struct {
 	// (such as digest information) or to steer implementation (such as a reference name)
 	Resource *v2.Resource `json:"resource"`
 	// File is the access specification to the file that should be added
-	File v1alpha1.File `json:"file"`
+	File filev1.File `json:"file"`
 }
 
 // AddOCIArtifactOutput is the output specification for the

@@ -7,13 +7,13 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access"
-	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 // GetBlobFromSpec converts a typed access specification to a ReadOnlyBlob.
 //
-// The function supports File access specifications (v1alpha1.File) with "file://" URI schemes.
+// The function supports File access specifications (filev1.File) with "file://" URI schemes.
 // It extracts the file path from the URI, resolves it to an absolute path, and creates
 // a blob using GetBlobFromPath with the media type from the spec (if provided).
 //
@@ -27,7 +27,7 @@ import (
 //   - The absolute path cannot be resolved
 //   - The blob cannot be created from the path
 func GetBlobFromSpec(ctx context.Context, spec runtime.Typed) (blob.ReadOnlyBlob, error) {
-	var file v1alpha1.File
+	var file filev1.File
 	if err := access.Scheme.Convert(spec, &file); err != nil {
 		return nil, fmt.Errorf("cannot convert spec to File: %w", err)
 	}
@@ -55,7 +55,7 @@ func GetBlobFromSpec(ctx context.Context, spec runtime.Typed) (blob.ReadOnlyBlob
 // Returns an error if:
 //   - The blob content cannot be copied to the path
 //   - The absolute path cannot be resolved
-func BlobToSpec(content blob.ReadOnlyBlob, path string) (*v1alpha1.File, error) {
+func BlobToSpec(content blob.ReadOnlyBlob, path string) (*filev1.File, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot resolve absolute path: %w", err)
@@ -77,7 +77,7 @@ func BlobToSpec(content blob.ReadOnlyBlob, path string) (*v1alpha1.File, error) 
 // access scheme registry.
 //
 // Returns an error if the absolute path cannot be resolved.
-func FileToSpec(content blob.ReadOnlyBlob, path string) (*v1alpha1.File, error) {
+func FileToSpec(content blob.ReadOnlyBlob, path string) (*filev1.File, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot resolve absolute path: %w", err)
@@ -96,7 +96,7 @@ func FileToSpec(content blob.ReadOnlyBlob, path string) (*v1alpha1.File, error) 
 	if err != nil {
 		return nil, err
 	}
-	spec := &v1alpha1.File{
+	spec := &filev1.File{
 		URI:       uri,
 		MediaType: mediaType,
 		Digest:    digest,

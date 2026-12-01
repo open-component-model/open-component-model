@@ -14,7 +14,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
 	"ocm.software/open-component-model/bindings/go/cli/cmd"
 	"ocm.software/open-component-model/bindings/go/cli/integration/internal"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	ocires "ocm.software/open-component-model/bindings/go/oci/repository/resource"
@@ -112,7 +112,7 @@ func Test_Integration_TransferWithTransferConfig_FileDrivesLocalBlobUploader(t *
 		},
 	}
 
-	resourceRepo := ocires.NewResourceRepository(&filesystemv1alpha1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
+	resourceRepo := ocires.NewResourceRepository(&filesystemv1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
 	uploaded, err := resourceRepo.UploadResource(ctx, &resource, inmemory.New(bytes.NewReader(imageData)), &ocicredsv1.OCICredentials{
 		Type:     ocicredsv1.OCICredentialsVersionedType,
 		Username: sourceRegistry.User,

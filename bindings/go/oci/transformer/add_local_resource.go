@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
@@ -36,7 +36,7 @@ func (t *AddLocalResource) Transform(ctx context.Context, step runtime.Typed) (r
 	}
 
 	var repoSpec runtime.Typed
-	var contentSpec blobv1alpha1.File
+	var contentSpec filev1.File
 	var component, version string
 	var resource *v2.Resource
 	var output any

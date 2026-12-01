@@ -195,7 +195,7 @@ configurations:
         public_key_pem_file: %[6]q
 - type: signing.config.ocm.software/v1alpha1
   signer:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
     signatureAlgorithm: RSASSA-PSS
     signatureEncodingPolicy: PEM
 - type: http.config.ocm.software/v1alpha1

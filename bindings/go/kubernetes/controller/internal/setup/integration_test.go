@@ -70,7 +70,7 @@ func TestIntegration_MultipleConfigSources(t *testing.T) {
 				"type": "generic.config.ocm.software/v1",
 				"configurations": [
 					{
-						"type": "resolvers.config.ocm.software/v1alpha1",
+						"type": "resolvers.config.ocm.software/v1",
 						"resolvers": [
 							{
 								"repository": {

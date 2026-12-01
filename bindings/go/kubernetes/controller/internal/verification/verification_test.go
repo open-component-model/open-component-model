@@ -44,7 +44,7 @@ type: generic.config.ocm.software/v1
 configurations:
 - type: signing.config.ocm.software/v1alpha1
   verifier:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
 `))
 		require.NoError(t, err)
 		assert.Empty(t, verifications)
@@ -85,7 +85,7 @@ configurations:
 - type: signing.config.ocm.software/v1alpha1
   signature: release
   verifier:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
 - type: signing.config.ocm.software/v1alpha1
   signature: release
   verifier:
@@ -138,7 +138,7 @@ configurations:
 - type: signing.config.ocm.software/v1alpha1
   signature: release
   verifier:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
 - type: signing.config.ocm.software/v1alpha1
   signature: nightly
   verifier:

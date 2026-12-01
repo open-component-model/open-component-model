@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	constructorruntime "ocm.software/open-component-model/bindings/go/constructor/runtime"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	gitinput "ocm.software/open-component-model/bindings/go/git/input"
@@ -86,7 +86,7 @@ func Test_Integration_GitHTTPSAuthentication(t *testing.T) {
 	newRepo := func(t *testing.T) *gitrepository.ResourceRepository {
 		t.Helper()
 		tempDir := t.TempDir()
-		return gitrepository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempDir})
+		return gitrepository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempDir})
 	}
 
 	for _, method := range authMethods {
@@ -205,7 +205,7 @@ func Test_Integration_GitSSHAuthentication(t *testing.T) {
 	newRepo := func(t *testing.T, hostKey ssh.PublicKey) *gitrepository.ResourceRepository {
 		t.Helper()
 		tempDir := t.TempDir()
-		return gitrepository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempDir}, gitrepository.WithHostKeyCallback(ssh.FixedHostKey(hostKey)))
+		return gitrepository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempDir}, gitrepository.WithHostKeyCallback(ssh.FixedHostKey(hostKey)))
 	}
 	assertSSHAccess := func(t *testing.T, gitCreds runtime.Typed) {
 		t.Helper()

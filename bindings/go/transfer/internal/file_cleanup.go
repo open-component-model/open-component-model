@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	accessv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	transformv1alpha1 "ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1/meta"
@@ -29,7 +29,7 @@ type FileCleanupSpec struct {
 	// Each entry references a file that was buffered during a Get transformation.
 	// Entries may be nil when an optional CEL expression (e.g. provFile)
 	// resolves to null at runtime; nil entries are silently skipped.
-	Files []*accessv1alpha1.File `json:"files"`
+	Files []*filev1.File `json:"files"`
 }
 
 // FileCleanupOutput is the output of a FileCleanup transformation.

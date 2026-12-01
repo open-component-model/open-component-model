@@ -121,7 +121,7 @@ entry can share the same `componentNamePattern` but restrict matching to a semve
 so the first entry whose pattern **and** constraint match wins:
 
 ```yaml
-- type: resolvers.config.ocm.software/v1alpha1
+- type: resolvers.config.ocm.software/v1
   resolvers:
     - repository:
         type: OCIRepository/v1

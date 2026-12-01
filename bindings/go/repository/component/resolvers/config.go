@@ -6,7 +6,7 @@ import (
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	resolverruntime "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/runtime"
 	resolverv1 "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/spec"
-	resolverspec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1alpha1/spec"
+	resolverspec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1/spec"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 

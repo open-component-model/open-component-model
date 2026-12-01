@@ -16,7 +16,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/cmd/configuration"
 	ocmcmd "ocm.software/open-component-model/bindings/go/cli/cmd/internal/cmd"
 	ocmctx "ocm.software/open-component-model/bindings/go/cli/internal/context"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -24,7 +24,7 @@ import (
 )
 
 func init() {
-	genericv1.Scheme.MustRegisterWithAlias(&filesystemv1alpha1.Config{}, runtime.NewVersionedType(filesystemv1alpha1.ConfigType, filesystemv1alpha1.Version))
+	genericv1.Scheme.MustRegisterWithAlias(&filesystemv1.Config{}, runtime.NewVersionedType(filesystemv1.ConfigType, filesystemv1.Version))
 }
 
 // createConfigWithFilesystemConfig creates a v1.Config with filesystem configuration from JSON
@@ -32,7 +32,7 @@ func createConfigWithFilesystemConfig(tempFolder string) *genericv1.Config {
 	configJSON := `{
 		"configurations": [
 			{
-				"type": "filesystem.config.ocm.software/v1alpha1",
+				"type": "filesystem.config.ocm.software/v1",
 				"tempFolder": "` + tempFolder + `"
 			}
 		]
@@ -165,9 +165,9 @@ func TestSetupTempFolderFilesystemConfig(t *testing.T) {
 				// Verify the filesystem config was added correctly
 				found := false
 				for _, cfg := range centralCfg.Configurations {
-					if cfg.Name == filesystemv1alpha1.ConfigType {
+					if cfg.Name == filesystemv1.ConfigType {
 						found = true
-						fsConfig := &filesystemv1alpha1.Config{}
+						fsConfig := &filesystemv1.Config{}
 						err := genericv1.Scheme.Convert(cfg, fsConfig)
 						r.NoError(err, "should convert to filesystem config")
 						r.Equal(tt.expectedTempFolder, *fsConfig.TempFolder, "merged config should have correct temp folder")
@@ -184,7 +184,7 @@ func createWorkingDirConfigWithFilesystemConfig(workingDir string) *genericv1.Co
 	configJSON := `{
 		"configurations": [
 			{
-				"type": "filesystem.config.ocm.software/v1alpha1",
+				"type": "filesystem.config.ocm.software/v1",
 				"workingDirectory": "` + workingDir + `"
 			}
 		]
@@ -293,9 +293,9 @@ func TestSetupWorkingDirFilesystemConfig(t *testing.T) {
 				// Verify the filesystem config was added correctly
 				found := false
 				for _, cfg := range centralCfg.Configurations {
-					if cfg.Name == filesystemv1alpha1.ConfigType {
+					if cfg.Name == filesystemv1.ConfigType {
 						found = true
-						fsConfig := &filesystemv1alpha1.Config{}
+						fsConfig := &filesystemv1.Config{}
 						err := genericv1.Scheme.Convert(cfg, fsConfig)
 						r.NoError(err, "should convert to filesystem config")
 						var mergedWorkingDir string
@@ -360,7 +360,7 @@ func TestHasFilesystemConfig(t *testing.T) {
 							"type": "other.type/v1"
 						},
 						{
-							"type": "filesystem.config.ocm.software/v1alpha1",
+							"type": "filesystem.config.ocm.software/v1",
 							"tempFolder": "/tmp/test"
 						}
 					]
@@ -398,7 +398,7 @@ func TestHasFilesystemConfig(t *testing.T) {
 				configJSON := `{
 					"configurations": [
 						{
-							"type": "filesystem.config.ocm.software/v1alpha1",
+							"type": "filesystem.config.ocm.software/v1",
 							"workingDirectory": "/wd/test"
 						}
 					]
@@ -417,7 +417,7 @@ func TestHasFilesystemConfig(t *testing.T) {
 				configJSON := `{
 					"configurations": [
 						{
-							"type": "filesystem.config.ocm.software/v1alpha1",
+							"type": "filesystem.config.ocm.software/v1",
 							"tempFolder": "/tmp/test",
 							"workingDirectory": "/wd/test"
 						}
@@ -445,14 +445,14 @@ func TestAddFilesystemConfigToCentralConfig(t *testing.T) {
 	tests := []struct {
 		name          string
 		initialConfig *genericv1.Config
-		fsCfg         *filesystemv1alpha1.Config
+		fsCfg         *filesystemv1.Config
 		expectedError bool
 		expectedCount int
 	}{
 		{
 			name:          "add to empty config",
 			initialConfig: &genericv1.Config{},
-			fsCfg: &filesystemv1alpha1.Config{
+			fsCfg: &filesystemv1.Config{
 				TempFolder: new("/tmp/test"),
 			},
 			expectedError: false,
@@ -474,7 +474,7 @@ func TestAddFilesystemConfigToCentralConfig(t *testing.T) {
 				}
 				return config
 			}(),
-			fsCfg: &filesystemv1alpha1.Config{
+			fsCfg: &filesystemv1.Config{
 				TempFolder: new("/tmp/test"),
 			},
 			expectedError: false,
@@ -483,7 +483,7 @@ func TestAddFilesystemConfigToCentralConfig(t *testing.T) {
 		{
 			name:          "nil central config",
 			initialConfig: nil,
-			fsCfg: &filesystemv1alpha1.Config{
+			fsCfg: &filesystemv1.Config{
 				TempFolder: new("/tmp/test"),
 			},
 			expectedError: true,
@@ -525,9 +525,9 @@ func TestAddFilesystemConfigToCentralConfig(t *testing.T) {
 			// Verify the filesystem config was added correctly
 			found := false
 			for _, cfg := range centralCfg.Configurations {
-				if cfg.Name == filesystemv1alpha1.ConfigType {
+				if cfg.Name == filesystemv1.ConfigType {
 					found = true
-					fsConfig := &filesystemv1alpha1.Config{}
+					fsConfig := &filesystemv1.Config{}
 					err := genericv1.Scheme.Convert(cfg, fsConfig)
 					r.NoError(err, "should convert to filesystem config")
 					r.Equal(tt.fsCfg.TempFolder, fsConfig.TempFolder, "should have correct temp folder")

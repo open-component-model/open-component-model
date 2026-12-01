@@ -356,7 +356,7 @@ func TestResolveComponentVersion_ConfiguredMatcherOverridesBaseRepository(t *tes
 	ocmConfig := fmt.Sprintf(`{
 		"type": "generic.config.ocm.software/v1",
 		"configurations": [{
-			"type": "resolvers.config.ocm.software/v1alpha1",
+			"type": "resolvers.config.ocm.software/v1",
 			"resolvers": [{
 				"repository": {"type": "OCIRepository/v1", "baseUrl": %q},
 				"componentNamePattern": "test-component"

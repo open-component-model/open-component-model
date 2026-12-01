@@ -16,7 +16,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
-	"ocm.software/open-component-model/bindings/go/configuration/extract/v1alpha1/spec"
+	"ocm.software/open-component-model/bindings/go/configuration/extract/v1/spec"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 

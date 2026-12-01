@@ -13,7 +13,7 @@ import (
 )
 
 func rsaSignerType() runtime.Type {
-	return runtime.NewVersionedType("RSASigningConfiguration", "v1alpha1")
+	return runtime.NewVersionedType("RSASigningConfiguration", "v1")
 }
 
 func sigstoreSignerType() runtime.Type {
@@ -34,11 +34,11 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
       signatureAlgorithm: RSASSA-PSS
       signatureEncodingPolicy: Plain
     verifier:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
 `,
 			wantSigner:   ptr(rsaSignerType()),
 			wantVerifier: ptr(rsaSignerType()),
@@ -69,7 +69,7 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: signing.config.ocm.software
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
 `,
 			wantSigner: ptr(rsaSignerType()),
 		},
@@ -125,7 +125,7 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
       signatureAlgorithm: RSASSA-PSS
       signatureEncodingPolicy: PEM
 `
@@ -144,7 +144,7 @@ configurations:
 }
 
 func TestConfig_Validate(t *testing.T) {
-	rawWithType := &runtime.Raw{Type: rsaSignerType(), Data: []byte(`{"type":"RSASigningConfiguration/v1alpha1"}`)}
+	rawWithType := &runtime.Raw{Type: rsaSignerType(), Data: []byte(`{"type":"RSASigningConfiguration/v1"}`)}
 	rawWithoutType := &runtime.Raw{Data: []byte(`{}`)}
 
 	tests := []struct {
@@ -175,7 +175,7 @@ func TestConfig_Validate(t *testing.T) {
 }
 
 func TestMerge(t *testing.T) {
-	rsa := &runtime.Raw{Type: rsaSignerType(), Data: []byte(`{"type":"RSASigningConfiguration/v1alpha1"}`)}
+	rsa := &runtime.Raw{Type: rsaSignerType(), Data: []byte(`{"type":"RSASigningConfiguration/v1"}`)}
 	sigstore := &runtime.Raw{Type: sigstoreSignerType(), Data: []byte(`{"type":"SigstoreSigningConfiguration/v1alpha1"}`)}
 
 	t.Run("empty returns nil", func(t *testing.T) {
@@ -244,7 +244,7 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
 `)
 		cfg, err := spec.LookupConfig(generic)
 		require.NoError(t, err)
@@ -260,9 +260,9 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
     verifier:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
   - type: signing.config.ocm.software/v1alpha1
     signer:
       type: SigstoreSigningConfiguration/v1alpha1
@@ -318,7 +318,7 @@ configurations:
       type: SigstoreSigningConfiguration/v1alpha1
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
       signatureAlgorithm: RSASSA-PSS
 `
 
@@ -366,7 +366,7 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: signing.config.ocm.software/v1alpha1
     verifier:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
   - type: signing.config.ocm.software/v1alpha1
     signature: release
     signer:
@@ -386,7 +386,7 @@ configurations:
   - type: signing.config.ocm.software/v1alpha1
     signature: release
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
   - type: signing.config.ocm.software/v1alpha1
     signature: release
     signer:

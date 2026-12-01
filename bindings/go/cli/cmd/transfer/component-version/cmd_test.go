@@ -985,7 +985,7 @@ func TestTransferComponentVersion_BuffersInConfiguredTempFolder(t *testing.T) {
 	r.NoError(os.WriteFile(configFile, []byte(
 		"type: generic.config.ocm.software/v1\nconfigurations:\n"+
 			"  - type: localblob.uploader.transfer.config.ocm.software/v1alpha1\n"+
-			"  - type: filesystem.config.ocm.software/v1alpha1\n    tempFolder: "+tempFolder+"\n"), 0o644))
+			"  - type: filesystem.config.ocm.software/v1\n    tempFolder: "+tempFolder+"\n"), 0o644))
 
 	toPath := t.TempDir()
 	fromRef := compref.Ref{

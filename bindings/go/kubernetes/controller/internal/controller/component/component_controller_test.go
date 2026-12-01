@@ -23,7 +23,7 @@ import (
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
-	signingv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 )
 
 const (
@@ -780,7 +780,7 @@ var _ = Describe("Component Controller", func() {
 
 			normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signature, pubKey := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			signature, pubKey := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 
 			desc.Signatures = append(desc.Signatures, signature)
 			Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
@@ -792,7 +792,7 @@ var _ = Describe("Component Controller", func() {
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification",
 				test.SignatureVerification{
 					Signature: signatureName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: pubKey,
 				})
 
@@ -848,13 +848,13 @@ var _ = Describe("Component Controller", func() {
 
 			normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signature, _ := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			signature, _ := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 
 			desc.Signatures = append(desc.Signatures, signature)
 			Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
 
 			By("signing a second time to obtain an unrelated public key")
-			_, foreignPubKey := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			_, foreignPubKey := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 
 			By("mocking an ocm repository")
 			repositoryObj = test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
@@ -863,7 +863,7 @@ var _ = Describe("Component Controller", func() {
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification",
 				test.SignatureVerification{
 					Signature: signatureName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: foreignPubKey,
 				})
 
@@ -917,7 +917,7 @@ var _ = Describe("Component Controller", func() {
 
 			normalisedSecret, err := normalisation.Normalise(descSecret, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signatureSecret, pubKeySecret := test.SignComponent(ctx, signatureNameSecret, signingv1alpha1.AlgorithmRSASSAPSS, normalisedSecret, pm)
+			signatureSecret, pubKeySecret := test.SignComponent(ctx, signatureNameSecret, rsasigningv1.AlgorithmRSASSAPSS, normalisedSecret, pm)
 
 			descSecret.Signatures = append(descSecret.Signatures, signatureSecret)
 			Expect(repo.AddComponentVersion(ctx, descSecret)).To(Succeed())
@@ -930,7 +930,7 @@ var _ = Describe("Component Controller", func() {
 
 			normalisedValue, err := normalisation.Normalise(descValue, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signatureValue, pubKeyValue := test.SignComponent(ctx, signatureNameValue, signingv1alpha1.AlgorithmRSASSAPKCS1V15, normalisedValue, pm)
+			signatureValue, pubKeyValue := test.SignComponent(ctx, signatureNameValue, rsasigningv1.AlgorithmRSASSAPKCS1V15, normalisedValue, pm)
 
 			descValue.Signatures = append(descValue.Signatures, signatureValue)
 			Expect(repo.AddComponentVersion(ctx, descValue)).To(Succeed())
@@ -942,12 +942,12 @@ var _ = Describe("Component Controller", func() {
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification",
 				test.SignatureVerification{
 					Signature: signatureNameSecret,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: pubKeySecret,
 				},
 				test.SignatureVerification{
 					Signature: signatureNameValue,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPKCS1V15,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPKCS1V15,
 					PublicKey: pubKeyValue,
 				})
 
@@ -1003,13 +1003,13 @@ var _ = Describe("Component Controller", func() {
 
 			normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signature, pubKeyA := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			signature, pubKeyA := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 
 			desc.Signatures = append(desc.Signatures, signature)
 			Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
 
 			By("generating an unrelated key B for the same identity")
-			_, pubKeyB := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			_, pubKeyB := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 
 			By("mocking an ocm repository")
 			repositoryObj = test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
@@ -1018,12 +1018,12 @@ var _ = Describe("Component Controller", func() {
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification",
 				test.SignatureVerification{
 					Signature: signatureName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: pubKeyA,
 				},
 				test.SignatureVerification{
 					Signature: signatureName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: pubKeyB,
 				})
 
@@ -1216,7 +1216,7 @@ var _ = Describe("Component Controller", func() {
 
 			normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			rsaSig, rsaPubKey := test.SignComponent(ctx, rsaSigName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			rsaSig, rsaPubKey := test.SignComponent(ctx, rsaSigName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 			desc.Signatures = append(desc.Signatures, rsaSig)
 
 			By("signing the same component with GPG")
@@ -1233,7 +1233,7 @@ var _ = Describe("Component Controller", func() {
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification",
 				test.SignatureVerification{
 					Signature: rsaSigName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: rsaPubKey,
 				},
 				test.SignatureVerification{

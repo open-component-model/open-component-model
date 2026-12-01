@@ -2007,7 +2007,7 @@ configurations:
     type: SigstoreSigningConfiguration/v1alpha1
 - type: signing.config.ocm.software/v1alpha1
   signer:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
 `), 0o600))
 
 	reference := archiveFilePath + "//" + name + ":" + version
@@ -2033,7 +2033,7 @@ func Test_Sign_With_Deprecated_Signer_Spec_Flag_Fails(t *testing.T) {
 
 	signerSpecFilePath := filepath.Join(tmp, "signer-spec.yaml")
 	r.NoError(os.WriteFile(signerSpecFilePath,
-		[]byte("type: RSASigningConfiguration/v1alpha1\n"), 0o600))
+		[]byte("type: RSASigningConfiguration/v1\n"), 0o600))
 
 	_, err := test.OCM(t, test.WithArgs("sign", "component-version",
 		filepath.Join(tmp, "transport-archive")+"//ocm.software/whatever:1.0.0",
@@ -2050,7 +2050,7 @@ func Test_Verify_With_Deprecated_Verifier_Spec_Flag_Fails(t *testing.T) {
 
 	verifierSpecFilePath := filepath.Join(tmp, "verifier-spec.yaml")
 	r.NoError(os.WriteFile(verifierSpecFilePath,
-		[]byte("type: RSASigningConfiguration/v1alpha1\n"), 0o600))
+		[]byte("type: RSASigningConfiguration/v1\n"), 0o600))
 
 	_, err := test.OCM(t, test.WithArgs("verify", "component-version",
 		filepath.Join(tmp, "transport-archive")+"//ocm.software/whatever:1.0.0",
@@ -2130,7 +2130,7 @@ configurations:
 - type: signing.config.ocm.software/v1alpha1
   signature: release
   verifier:
-    type: RSASigningConfiguration/v1alpha1
+    type: RSASigningConfiguration/v1
 - type: signing.config.ocm.software/v1alpha1
   verifier:
     type: NonExistentVerificationConfiguration/v1alpha1
@@ -2734,7 +2734,7 @@ func Test_Get_Config(t *testing.T) {
 			args: []string{"get", "config"},
 			expectedOutput: fmt.Sprintf(`configurations:
 - tempFolder: %s
-  type: filesystem.config.ocm.software/v1alpha1
+  type: filesystem.config.ocm.software/v1
 type: generic.config.ocm.software/v1
 `, os.TempDir()),
 		},
@@ -2744,12 +2744,12 @@ type: generic.config.ocm.software/v1
 			configsYAML: []string{`
 type: generic.config.ocm.software/v1
 configurations:
-- type: filesystem.config.ocm.software/v1alpha1
+- type: filesystem.config.ocm.software/v1
   tempFolder: /tmp/custom
   workingDirectory: /work`},
 			expectedOutput: `configurations:
 - tempFolder: /tmp/custom
-  type: filesystem.config.ocm.software/v1alpha1
+  type: filesystem.config.ocm.software/v1
   workingDirectory: /work
 type: generic.config.ocm.software/v1
 `,
@@ -2761,7 +2761,7 @@ type: generic.config.ocm.software/v1
 			configsYAML: []string{`
 type: generic.config.ocm.software/v1
 configurations:
-- type: filesystem.config.ocm.software/v1alpha1
+- type: filesystem.config.ocm.software/v1
   tempFolder: /tmp/overridden
   workingDirectory: /work
 - type: http.config.ocm.software/v1alpha1
@@ -2769,12 +2769,12 @@ configurations:
 `, `
 type: generic.config.ocm.software/v1
 configurations:
-- type: filesystem.config.ocm.software/v1alpha1
+- type: filesystem.config.ocm.software/v1
   tempFolder: /tmp/custom
   workingDirectory: /work`},
 			expectedOutput: `configurations:
 - tempFolder: /tmp/custom
-  type: filesystem.config.ocm.software/v1alpha1
+  type: filesystem.config.ocm.software/v1
   workingDirectory: /work
 - timeout: 1m0s
   type: http.config.ocm.software/v1alpha1
@@ -2787,14 +2787,14 @@ type: generic.config.ocm.software/v1
 			configsYAML: []string{`
 type: generic.config.ocm.software/v1
 configurations:
-- type: filesystem.config.ocm.software/v1alpha1
+- type: filesystem.config.ocm.software/v1
   tempFolder: /tmp/custom
   workingDirectory: /work`},
 			expectedOutput: `{
   "type": "generic.config.ocm.software/v1",
   "configurations": [
     {
-      "type": "filesystem.config.ocm.software/v1alpha1",
+      "type": "filesystem.config.ocm.software/v1",
       "tempFolder": "/tmp/custom",
       "workingDirectory": "/work"
     }
@@ -2807,10 +2807,10 @@ configurations:
 			configsYAML: []string{`
 type: generic.config.ocm.software/v1
 configurations:
-- type: filesystem.config.ocm.software/v1alpha1
+- type: filesystem.config.ocm.software/v1
   tempFolder: /tmp/custom
   workingDirectory: /work`},
-			expectedOutput: `{"type":"generic.config.ocm.software/v1","configurations":[{"type":"filesystem.config.ocm.software/v1alpha1","tempFolder":"/tmp/custom","workingDirectory":"/work"}]}`,
+			expectedOutput: `{"type":"generic.config.ocm.software/v1","configurations":[{"type":"filesystem.config.ocm.software/v1","tempFolder":"/tmp/custom","workingDirectory":"/work"}]}`,
 		},
 		{
 			name: "multiple config types",
@@ -2818,13 +2818,13 @@ configurations:
 			configsYAML: []string{`
 type: generic.config.ocm.software/v1
 configurations:
-- type: filesystem.config.ocm.software/v1alpha1
+- type: filesystem.config.ocm.software/v1
   tempFolder: /tmp/test
 - type: http.config.ocm.software/v1alpha1
   timeout: 60s`},
 			expectedOutput: `configurations:
 - tempFolder: /tmp/test
-  type: filesystem.config.ocm.software/v1alpha1
+  type: filesystem.config.ocm.software/v1
 - timeout: 1m0s
   type: http.config.ocm.software/v1alpha1
 type: generic.config.ocm.software/v1
@@ -2836,19 +2836,19 @@ type: generic.config.ocm.software/v1
 			configsYAML: []string{`
 type: generic.config.ocm.software/v1
 configurations:
-- type: filesystem.config.ocm.software/v1alpha1
+- type: filesystem.config.ocm.software/v1
   tempFolder: /tmp/custom
   workingDirectory: /workspace
 - type: http.config.ocm.software/v1alpha1
   timeout: 45s
-- type: resolvers.config.ocm.software/v1alpha1
+- type: resolvers.config.ocm.software/v1
   resolvers:
   - repository:
       type: CommonTransportFormat/v1
       filePath: /some/archive
     componentNamePattern: "ocm.software/*"
     versionConstraint: ">=1.0.0"
-- type: extract.oci.artifact.ocm.software/v1alpha1
+- type: extract.oci.artifact.ocm.software/v1
   rules:
   - filename: output.tar
     layerSelectors:
@@ -2879,7 +2879,7 @@ configurations:
 `},
 			expectedOutput: `configurations:
 - tempFolder: /tmp/custom
-  type: filesystem.config.ocm.software/v1alpha1
+  type: filesystem.config.ocm.software/v1
   workingDirectory: /workspace
 - timeout: 45s
   type: http.config.ocm.software/v1alpha1
@@ -2895,7 +2895,7 @@ configurations:
       filePath: /some/archive
       type: CommonTransportFormat/v1
     versionConstraint: '>=1.0.0'
-  type: resolvers.config.ocm.software/v1alpha1
+  type: resolvers.config.ocm.software/v1
 - recursive: -1
   type: transfer.config.ocm.software/v1alpha1
 - rules:
@@ -2908,7 +2908,7 @@ configurations:
         - "0"
       matchProperties:
         layer.mediaType: application/vnd.oci.image.layer.v1.tar+gzip
-  type: extract.oci.artifact.ocm.software/v1alpha1
+  type: extract.oci.artifact.ocm.software/v1
 - consumers:
   - credentials:
     - properties:

@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	gitinput "ocm.software/open-component-model/bindings/go/git/input"
 	gitrepository "ocm.software/open-component-model/bindings/go/git/repository"
@@ -41,7 +41,7 @@ func TestRegister(t *testing.T) {
 		resources,
 		digestprocessor.NewDigestProcessorRegistry(ctx),
 		credentialTypes,
-		&filesystemv1alpha1.Config{TempFolder: &tempFolder},
+		&filesystemv1.Config{TempFolder: &tempFolder},
 		httpConfig,
 	))
 

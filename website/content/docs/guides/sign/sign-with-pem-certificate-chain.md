@@ -182,7 +182,7 @@ configurations:
             publicKeyPEMFile: $(realpath ~/.ocm/keys/pem-demo/chain.pem)
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
       signatureAlgorithm: RSASSA-PSS
       signatureEncodingPolicy: PEM
 EOF
@@ -398,7 +398,7 @@ configurations:
             publicKeyPEMFile: $(realpath ~/.ocm/keys/pem-demo/chain.pem)
   - type: signing.config.ocm.software/v1alpha1
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
       signatureAlgorithm: RSASSA-PSS
       signatureEncodingPolicy: PEM
 EOF

@@ -1,7 +1,7 @@
 package access
 
 import (
-	v1alpha2 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -12,11 +12,13 @@ func init() {
 }
 
 func MustAddToScheme(scheme *runtime.Scheme) {
-	file := &v1alpha2.File{}
+	file := &filev1.File{}
 	scheme.MustRegisterWithAlias(file,
-		runtime.NewVersionedType(v1alpha2.FileType, v1alpha2.Version),
-		runtime.NewUnversionedType(v1alpha2.FileType),
-		runtime.NewVersionedType(v1alpha2.LegacyFileType, v1alpha2.Version),
-		runtime.NewUnversionedType(v1alpha2.LegacyFileType),
+		runtime.NewVersionedType(filev1.FileType, filev1.Version),
+		runtime.NewUnversionedType(filev1.FileType),
+		runtime.NewVersionedType(filev1.LegacyFileType, filev1.Version),
+		runtime.NewUnversionedType(filev1.LegacyFileType),
+		runtime.NewVersionedType(filev1.FileType, filev1.LegacyVersion),
+		runtime.NewVersionedType(filev1.LegacyFileType, filev1.LegacyVersion),
 	)
 }

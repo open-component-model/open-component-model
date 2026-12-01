@@ -1,7 +1,7 @@
 package v1alpha1
 
 import (
-	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -29,7 +29,7 @@ type OCIGetLocalResource struct {
 // +ocm:jsonschema-gen=true
 type OCIGetLocalResourceOutput struct {
 	// File is the file access specification for the downloaded resource
-	File v1alpha1.File `json:"file"`
+	File filev1.File `json:"file"`
 	// Resource is the resource descriptor from the repository
 	Resource *v2.Resource `json:"resource"`
 }

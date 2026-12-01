@@ -28,7 +28,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/cmd"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/configuration"
 	"ocm.software/open-component-model/bindings/go/cli/integration/internal"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	"ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
 	"ocm.software/open-component-model/bindings/go/ctf"
@@ -152,7 +152,7 @@ configurations:
 
 	// Upload the resource to the source oci registry where the constructor
 	// image reference is pointing to.
-	resourceRepo := ocires.NewResourceRepository(&filesystemv1alpha1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
+	resourceRepo := ocires.NewResourceRepository(&filesystemv1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
 	id, err := resourceRepo.GetResourceCredentialConsumerIdentity(ctx, &resource)
 	r.NoError(err, "should be able to get credential consumer identity for resource")
 	creds, err := credentialResolver.Resolve(ctx, id)
@@ -620,7 +620,7 @@ configurations:
 	targetAccess.(*v1.OCIImage).ImageReference = fmt.Sprintf("http://%s", sourceRegistry.Reference("test-signed:v1.0.0"))
 	resource.Access = targetAccess
 
-	resourceRepo := ocires.NewResourceRepository(&filesystemv1alpha1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
+	resourceRepo := ocires.NewResourceRepository(&filesystemv1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
 	newRes, err := resourceRepo.UploadResource(ctx, &resource, inmemory.New(bytes.NewReader(data)), &ocicredsv1.OCICredentials{
 		Type:     ocicredsv1.OCICredentialsVersionedType,
 		Username: sourceRegistry.User,
@@ -763,7 +763,7 @@ func Test_Integration_Transfer_OCIArtifact_PreservesV1DescriptorDigest(t *testin
 	r.NoError(os.WriteFile(cfgPath, cfg, 0o600))
 
 	sourceRepo := sourceRegistry.Connect(t)
-	resourceRepo := ocires.NewResourceRepository(&filesystemv1alpha1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
+	resourceRepo := ocires.NewResourceRepository(&filesystemv1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
 	originalData := []byte("issue-3674-artifact")
 	data, access := createSingleLayerOCIImage(t, originalData,
 		"http://"+sourceRegistry.Reference("issue-3674-artifact:1.0.0"))

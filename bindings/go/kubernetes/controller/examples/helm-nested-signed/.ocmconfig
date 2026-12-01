@@ -8,11 +8,11 @@ configurations:
   - type: signing.config.ocm.software/v1alpha1
     signature: ocm.software.helm.nested.signed.rsa
     signer:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
       signatureAlgorithm: RSASSA-PSS
       signatureEncodingPolicy: Plain
     verifier:
-      type: RSASigningConfiguration/v1alpha1
+      type: RSASigningConfiguration/v1
 
   - type: credentials.config.ocm.software
     consumers:

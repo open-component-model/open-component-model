@@ -121,5 +121,5 @@ func TestVerificationConfig(t *testing.T) {
 	r.NoError(err)
 	r.Len(verifications, 1, "the controller must verify exactly the signature the benchmark writes")
 	r.Equal(signatureName, verifications[0].Signature)
-	r.Equal("RSASigningConfiguration/v1alpha1", verifications[0].Verifier.GetType().String())
+	r.Equal("RSASigningConfiguration/v1", verifications[0].Verifier.GetType().String())
 }

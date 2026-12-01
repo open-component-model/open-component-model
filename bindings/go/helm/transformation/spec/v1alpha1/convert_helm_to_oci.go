@@ -1,7 +1,7 @@
 package v1alpha1
 
 import (
-	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -31,7 +31,7 @@ type ConvertHelmToOCI struct {
 // +ocm:jsonschema-gen=true
 type ConvertHelmToOCIOutput struct {
 	// File is the file access specification for the converted OCI artifact
-	File v1alpha1.File `json:"file"`
+	File filev1.File `json:"file"`
 	// Resource is the resource descriptor from the component
 	Resource *v2.Resource `json:"resource"`
 }
@@ -46,9 +46,9 @@ type ConvertHelmToOCIOutput struct {
 // +ocm:jsonschema-gen=true
 type ConvertHelmToOCISpec struct {
 	// ChartFile is the file access specification for the downloaded helm chart
-	ChartFile v1alpha1.File `json:"chartFile"`
+	ChartFile filev1.File `json:"chartFile"`
 	// ProvFile is the file access specification for the downloaded prov file, if it exists
-	ProvFile *v1alpha1.File `json:"provFile,omitzero"`
+	ProvFile *filev1.File `json:"provFile,omitzero"`
 	// Resource is the resource descriptor from the component
 	Resource *v2.Resource `json:"resource"`
 	// OutputPath is the optional output the OCI artifact should be stored at.

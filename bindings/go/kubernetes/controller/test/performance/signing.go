@@ -12,7 +12,7 @@ import (
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	rsahandler "ocm.software/open-component-model/bindings/go/rsa/signing/handler"
-	rsav1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	rsacredentialsv1 "ocm.software/open-component-model/bindings/go/rsa/spec/credentials/v1"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -29,7 +29,7 @@ var signingHash = crypto.SHA256.String()
 // signer signs component versions with a key generated for one run.
 type signer struct {
 	handler      *rsahandler.Handler
-	config       *rsav1alpha1.Config
+	config       *rsasigningv1.Config
 	credentials  *rsacredentialsv1.RSACredentials
 	publicKeyPEM string
 }
@@ -45,9 +45,9 @@ func newSigner() (*signer, error) {
 	}
 	return &signer{
 		handler: handler,
-		config: &rsav1alpha1.Config{
-			Type:               ocmruntime.NewVersionedType(rsav1alpha1.ConfigType, rsav1alpha1.Version),
-			SignatureAlgorithm: rsav1alpha1.AlgorithmRSASSAPSS,
+		config: &rsasigningv1.Config{
+			Type:               ocmruntime.NewVersionedType(rsasigningv1.ConfigType, rsasigningv1.Version),
+			SignatureAlgorithm: rsasigningv1.AlgorithmRSASSAPSS,
 		},
 		credentials: &rsacredentialsv1.RSACredentials{
 			Type: rsacredentialsv1.VersionedType,
@@ -80,14 +80,14 @@ func verificationConfig(publicKeyPEM string) (string, error) {
 			map[string]any{
 				"type":      "signing.config.ocm.software/v1alpha1",
 				"signature": signatureName,
-				"verifier":  map[string]any{"type": rsav1alpha1.ConfigType + "/" + rsav1alpha1.Version},
+				"verifier":  map[string]any{"type": rsasigningv1.ConfigType + "/" + rsasigningv1.Version},
 			},
 			map[string]any{
 				"type": "credentials.config.ocm.software",
 				"consumers": []any{map[string]any{
 					"identity": map[string]any{
 						"type":      "RSA/v1alpha1",
-						"algorithm": string(rsav1alpha1.AlgorithmRSASSAPSS),
+						"algorithm": string(rsasigningv1.AlgorithmRSASSAPSS),
 						"signature": signatureName,
 					},
 					"credentials": []any{map[string]any{

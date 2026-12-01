@@ -1,7 +1,7 @@
 package v1alpha1
 
 import (
-	"ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -32,9 +32,9 @@ type GetHelmChart struct {
 // +ocm:jsonschema-gen=true
 type GetHelmChartOutput struct {
 	// ChartFile is the file access specification for the downloaded helm chart
-	ChartFile v1alpha1.File `json:"chartFile"`
+	ChartFile filev1.File `json:"chartFile"`
 	// ProvFile is the file access specification for the downloaded prov file, if it exists
-	ProvFile *v1alpha1.File `json:"provFile,omitzero"`
+	ProvFile *filev1.File `json:"provFile,omitzero"`
 	// Resource is the resource descriptor from the component
 	Resource *v2.Resource `json:"resource"`
 }

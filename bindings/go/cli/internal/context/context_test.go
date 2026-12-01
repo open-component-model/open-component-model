@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
@@ -16,22 +16,22 @@ import (
 func TestWithFilesystemConfig(t *testing.T) {
 	tests := []struct {
 		name     string
-		config   *filesystemv1alpha1.Config
-		expected *filesystemv1alpha1.Config
+		config   *filesystemv1.Config
+		expected *filesystemv1.Config
 	}{
 		{
 			name: "basic filesystem config",
-			config: &filesystemv1alpha1.Config{
+			config: &filesystemv1.Config{
 				TempFolder: new("/tmp/test"),
 			},
-			expected: &filesystemv1alpha1.Config{
+			expected: &filesystemv1.Config{
 				TempFolder: new("/tmp/test"),
 			},
 		},
 		{
 			name:     "empty filesystem config",
-			config:   &filesystemv1alpha1.Config{},
-			expected: &filesystemv1alpha1.Config{},
+			config:   &filesystemv1.Config{},
+			expected: &filesystemv1.Config{},
 		},
 		{
 			name:     "nil filesystem config",
@@ -73,7 +73,7 @@ func TestFilesystemConfigFromNilContext(t *testing.T) {
 
 func TestFilesystemConfigConcurrentAccess(t *testing.T) {
 	// Create context with filesystem config
-	initialConfig := &filesystemv1alpha1.Config{
+	initialConfig := &filesystemv1.Config{
 		TempFolder: new("/tmp/initial"),
 	}
 	ctx := WithFilesystemConfig(context.Background(), initialConfig)
@@ -116,7 +116,7 @@ func TestContextWithMultipleConfigurations(t *testing.T) {
 	r.NoError(err, "WithPluginManager should not return error")
 
 	// Add filesystem config
-	fsConfig := &filesystemv1alpha1.Config{
+	fsConfig := &filesystemv1.Config{
 		TempFolder: new("/tmp/multi"),
 	}
 	ctx = WithFilesystemConfig(ctx, fsConfig)
@@ -139,7 +139,7 @@ func TestContextOverwriteFilesystemConfig(t *testing.T) {
 	r := require.New(t)
 
 	// Create initial context with filesystem config
-	initialConfig := &filesystemv1alpha1.Config{
+	initialConfig := &filesystemv1.Config{
 		TempFolder: new("/tmp/initial"),
 	}
 	ctx := WithFilesystemConfig(context.Background(), initialConfig)
@@ -150,7 +150,7 @@ func TestContextOverwriteFilesystemConfig(t *testing.T) {
 	r.Equal(new("/tmp/initial"), fsCfg.TempFolder, "initial config should be set")
 
 	// Overwrite with new config
-	newConfig := &filesystemv1alpha1.Config{
+	newConfig := &filesystemv1.Config{
 		TempFolder: new("/tmp/overwrite"),
 	}
 	ctx = WithFilesystemConfig(ctx, newConfig)
@@ -189,8 +189,8 @@ func TestFilesystemConfigIsolation(t *testing.T) {
 	r := require.New(t)
 
 	// Create two separate contexts with different filesystem configs
-	config1 := &filesystemv1alpha1.Config{TempFolder: new("/tmp/ctx1")}
-	config2 := &filesystemv1alpha1.Config{TempFolder: new("/tmp/ctx2")}
+	config1 := &filesystemv1.Config{TempFolder: new("/tmp/ctx1")}
+	config2 := &filesystemv1.Config{TempFolder: new("/tmp/ctx2")}
 
 	ctx1 := WithFilesystemConfig(context.Background(), config1)
 	ctx2 := WithFilesystemConfig(context.Background(), config2)

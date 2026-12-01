@@ -25,7 +25,7 @@ import (
 	"helm.sh/helm/v4/pkg/registry"
 
 	"ocm.software/open-component-model/bindings/go/blob"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helmdigest "ocm.software/open-component-model/bindings/go/helm/digest"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
@@ -151,7 +151,7 @@ func TestDownloadResource(t *testing.T) {
 	t.Run("downloads chart using configured temp folder", func(t *testing.T) {
 		t.Parallel()
 		tempDir := t.TempDir()
-		repoWithConfig := NewResourceRepository(&filesystemv1alpha1.Config{
+		repoWithConfig := NewResourceRepository(&filesystemv1.Config{
 			TempFolder: &tempDir,
 		}, WithHTTPConfig(plainHTTPConfig()))
 

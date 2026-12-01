@@ -3,7 +3,7 @@ package internal
 import (
 	"time"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	gitaccess "ocm.software/open-component-model/bindings/go/git/spec/access"
 	gittransformer "ocm.software/open-component-model/bindings/go/git/transformation"
@@ -129,7 +129,7 @@ func NewDefaultBuilder(
 		//
 		// Filesystem config can be empty here because a streaming transfer does not need working dir or temp dir.
 		Repository: resource.NewResourceRepository(
-			&filesystemv1alpha1.Config{},
+			&filesystemv1.Config{},
 			resource.WithHTTPConfig(httpConfig),
 		),
 		CredentialProvider: credentialProvider,

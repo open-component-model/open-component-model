@@ -29,7 +29,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/cmd"
 	resourceCMD "ocm.software/open-component-model/bindings/go/cli/cmd/download/resource"
 	"ocm.software/open-component-model/bindings/go/cli/integration/internal"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	gitrepository "ocm.software/open-component-model/bindings/go/git/repository"
@@ -109,7 +109,7 @@ func Test_Integration_DownloadUploadedGitResource(t *testing.T) {
 	// A Git/v1 access rejects local paths, so the access reads the same fixture over HTTP.
 	remoteURL := testgit.Serve(t, gitPath)
 	tempFolder := t.TempDir()
-	gitRepo := gitrepository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempFolder})
+	gitRepo := gitrepository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempFolder})
 	source, err := gitRepo.ProcessResourceDigest(t.Context(), &descriptor.Resource{Access: &gitaccessv1.Git{
 		Type:       runtime.NewVersionedType(gitaccessv1.Type, gitaccessv1.Version),
 		Repository: remoteURL,

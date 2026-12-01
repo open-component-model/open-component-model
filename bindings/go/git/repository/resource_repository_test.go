@@ -17,7 +17,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/require"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/git/repository"
 	"ocm.software/open-component-model/bindings/go/git/spec/access"
@@ -33,7 +33,7 @@ func TestResourceDigestPinning(t *testing.T) {
 	r.NoError(fixture.Git.Storer.SetReference(plumbing.NewHashReference("refs/heads/main", fixture.First)))
 
 	dir := t.TempDir()
-	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &dir})
+	repo := repository.NewResourceRepository(&filesystemv1.Config{TempFolder: &dir})
 	original := &descriptor.Resource{Access: &v1.Git{Type: runtime.NewUnversionedType("git"), Repository: fixture.URL, Ref: "refs/heads/main"}}
 	before := original.DeepCopy()
 	pinned, err := repo.ProcessResourceDigest(t.Context(), original, nil)
@@ -71,7 +71,7 @@ func TestResourceDigestPinning(t *testing.T) {
 func TestDownloadResourcePinsRefOnDownload(t *testing.T) {
 	r := require.New(t)
 	fixture := newRepository(t)
-	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{})
+	repo := repository.NewResourceRepository(&filesystemv1.Config{})
 
 	atSecond, err := readResource(t.Context(), repo, &descriptor.Resource{Access: &v1.Git{
 		Type: runtime.NewVersionedType(v1.Type, v1.Version), Repository: fixture.URL, Commit: fixture.Second.String(),
@@ -97,7 +97,7 @@ func TestDownloadResourceVerifiesWhileStreaming(t *testing.T) {
 
 	fixture := newRepository(t)
 	dir := t.TempDir()
-	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &dir})
+	repo := repository.NewResourceRepository(&filesystemv1.Config{TempFolder: &dir})
 	res := &descriptor.Resource{
 		Access: &v1.Git{Type: runtime.NewUnversionedType("git"), Repository: fixture.URL, Commit: fixture.First.String()},
 		Digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: digest.FromString("other").Encoded()},
@@ -131,7 +131,7 @@ func readResource(ctx context.Context, repo *repository.ResourceRepository, res 
 func TestResourceDigestLeavesRefUnchanged(t *testing.T) {
 	fixture := newRepository(t)
 	dir := t.TempDir()
-	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &dir})
+	repo := repository.NewResourceRepository(&filesystemv1.Config{TempFolder: &dir})
 
 	for _, tc := range []struct {
 		name       string
@@ -166,7 +166,7 @@ func TestResourceDigestVerification(t *testing.T) {
 	r := require.New(t)
 	fixture := newRepository(t)
 	dir := t.TempDir()
-	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &dir})
+	repo := repository.NewResourceRepository(&filesystemv1.Config{TempFolder: &dir})
 	res := &descriptor.Resource{Access: &v1.Git{
 		Type: runtime.NewVersionedType("Git", "v1"), Repository: fixture.URL, Commit: fixture.First.String(),
 	}}
@@ -258,7 +258,7 @@ func TestResourceDigestKeepsPinnedCommit(t *testing.T) {
 	// The annotated tag object peels to fixture.First, but the pinned value is kept.
 	res := &descriptor.Resource{Access: &v1.Git{Type: runtime.NewUnversionedType("git"), Repository: fixture.URL, Commit: tag.Hash().String()}}
 	tempDir := t.TempDir()
-	pinned, err := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempDir}).ProcessResourceDigest(t.Context(), res, nil)
+	pinned, err := repository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempDir}).ProcessResourceDigest(t.Context(), res, nil)
 	r.NoError(err)
 
 	var spec v1.Git

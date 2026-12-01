@@ -62,7 +62,7 @@ type fallbackSpecEntry struct {
 func pathMatcherOCMConfig(t *testing.T, entries ...resolverSpecEntry) string {
 	t.Helper()
 	inner := map[string]any{
-		"type":      "resolvers.config.ocm.software/v1alpha1",
+		"type":      "resolvers.config.ocm.software/v1",
 		"resolvers": entries,
 	}
 	return marshalOCMConfig(t, inner)
@@ -83,7 +83,7 @@ func fallbackOCMConfig(t *testing.T, entries ...fallbackSpecEntry) string {
 func mixedOCMConfig(t *testing.T, pm []resolverSpecEntry, fb []fallbackSpecEntry) string {
 	t.Helper()
 	return marshalOCMConfig(t,
-		map[string]any{"type": "resolvers.config.ocm.software/v1alpha1", "resolvers": pm},
+		map[string]any{"type": "resolvers.config.ocm.software/v1", "resolvers": pm},
 		map[string]any{"type": "ocm.config.ocm.software/v1", "resolvers": fb},
 	)
 }

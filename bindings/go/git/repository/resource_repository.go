@@ -12,7 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"ocm.software/open-component-model/bindings/go/blob"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/git/internal/download"
 	"ocm.software/open-component-model/bindings/go/git/spec/access"
@@ -35,7 +35,7 @@ type ResourceRepository struct {
 
 	hostKeyCallback  ssh.HostKeyCallback
 	httpClient       *http.Client
-	filesystemConfig *filesystemv1alpha1.Config
+	filesystemConfig *filesystemv1.Config
 }
 
 var (
@@ -46,9 +46,9 @@ var (
 // NewResourceRepository creates a new Git resource repository. If filesystemConfig
 // is non-nil, its TempFolder holds the Git objects and archives a download creates;
 // otherwise the default directory of os.MkdirTemp is used.
-func NewResourceRepository(filesystemConfig *filesystemv1alpha1.Config, opts ...Option) *ResourceRepository {
+func NewResourceRepository(filesystemConfig *filesystemv1.Config, opts ...Option) *ResourceRepository {
 	if filesystemConfig == nil {
-		filesystemConfig = &filesystemv1alpha1.Config{}
+		filesystemConfig = &filesystemv1.Config{}
 	}
 	options := &Options{}
 	for _, opt := range opts {

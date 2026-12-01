@@ -27,7 +27,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
-	"ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
 	"ocm.software/open-component-model/bindings/go/signing/tsa"
@@ -158,7 +158,7 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
 # (see the per-signature example below); without it the entry applies to all.
 #
 # Supported signer fields:
-#   type:                    RSASigningConfiguration/v1alpha1
+#   type:                    RSASigningConfiguration/v1
 #   signatureAlgorithm:      RSASSA-PSS (default) | RSASSA-PKCS1-V1_5
 #   signatureEncodingPolicy: Plain (default) | PEM
 #
@@ -171,7 +171,7 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
     configurations:
     - type: signing.config.ocm.software/v1alpha1
       signer:
-        type: RSASigningConfiguration/v1alpha1
+        type: RSASigningConfiguration/v1
         signatureAlgorithm: RSASSA-PSS
         signatureEncodingPolicy: Plain
 
@@ -181,7 +181,7 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
     configurations:
     - type: signing.config.ocm.software/v1alpha1
       signer:
-        type: RSASigningConfiguration/v1alpha1
+        type: RSASigningConfiguration/v1
         signatureAlgorithm: RSASSA-PSS
         signatureEncodingPolicy: PEM
 
@@ -199,7 +199,7 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
         type: SigstoreSigningConfiguration/v1alpha1
     - type: signing.config.ocm.software/v1alpha1
       signer:
-        type: RSASigningConfiguration/v1alpha1
+        type: RSASigningConfiguration/v1
 
 ## Example Signer Config - Sigstore keyless (SigstoreSigningConfiguration/v1alpha1)
 #
@@ -489,12 +489,12 @@ func loadSignerConfig(config *genericv1.Config, signatureName string, logger *sl
 		return signingConfig.Signer, nil
 	}
 
-	spec := &v1alpha1.Config{
-		SignatureAlgorithm:      v1alpha1.AlgorithmRSASSAPSS,
-		SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain,
+	spec := &rsasigningv1.Config{
+		SignatureAlgorithm:      rsasigningv1.AlgorithmRSASSAPSS,
+		SignatureEncodingPolicy: rsasigningv1.SignatureEncodingPolicyPlain,
 	}
 	logger.Info("no signer configured, using default", "algorithm", spec.SignatureAlgorithm, "encodingPolicy", spec.SignatureEncodingPolicy)
-	_, _ = v1alpha1.Scheme.DefaultType(spec)
+	_, _ = rsasigningv1.Scheme.DefaultType(spec)
 	return spec, nil
 }
 

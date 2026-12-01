@@ -3,7 +3,7 @@ package helm
 import (
 	"fmt"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	helminput "ocm.software/open-component-model/bindings/go/helm/input"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/credentialtyperepository"
@@ -12,7 +12,7 @@ import (
 
 func Register(inputRegistry *input.RepositoryRegistry,
 	credentialTypeRegistry *credentialtyperepository.CredentialTypeRegistry,
-	filesystemConfig *filesystemv1alpha1.Config,
+	filesystemConfig *filesystemv1.Config,
 	httpConfig *httpv1alpha1.Config,
 ) error {
 	var tempFolder string

@@ -29,7 +29,7 @@ import (
 	ocirepository "ocm.software/open-component-model/bindings/go/oci/repository"
 	ocispec "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
-	signingv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
 )
@@ -1499,7 +1499,7 @@ var _ = Describe("Resource Controller", func() {
 			signatureName := "test-signature"
 			normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signature, pubKey := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			signature, pubKey := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 
 			desc.Signatures = append(desc.Signatures, signature)
 			Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
@@ -1511,7 +1511,7 @@ var _ = Describe("Resource Controller", func() {
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification",
 				test.SignatureVerification{
 					Signature: signatureName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: pubKey,
 				})
 

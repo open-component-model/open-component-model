@@ -13,7 +13,7 @@ import (
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	resolverruntime "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/runtime"
 	ocmv1spec "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/spec"
-	resolverspec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1alpha1/spec"
+	resolverspec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/repository"
@@ -289,7 +289,7 @@ func TestNewFromConfig_ExtractionError(t *testing.T) {
 	// A resolvers.config entry with malformed JSON surfaces an extraction error.
 	bad := &runtime.Raw{
 		Type: runtime.NewVersionedType(resolverspec.ConfigType, resolverspec.Version),
-		Data: []byte(`{"type":"resolvers.config.ocm.software/v1alpha1","resolvers":"not-a-list"}`),
+		Data: []byte(`{"type":"resolvers.config.ocm.software/v1","resolvers":"not-a-list"}`),
 	}
 	cfg := &genericv1.Config{
 		Type:           runtime.NewVersionedType(genericv1.ConfigType, genericv1.ConfigTypeV1),

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
+	filesystemv1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	gitrepository "ocm.software/open-component-model/bindings/go/git/repository"
 	accessv1 "ocm.software/open-component-model/bindings/go/git/spec/access/v1"
@@ -46,7 +46,7 @@ func Test_Integration_GitUploadOverHTTPS(t *testing.T) {
 	}
 
 	tempFolder := t.TempDir()
-	resourceRepository := gitrepository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempFolder})
+	resourceRepository := gitrepository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempFolder})
 	upload := func(commit plumbing.Hash) *descriptor.Resource {
 		source, err := resourceRepository.ProcessResourceDigest(t.Context(), &descriptor.Resource{Access: &accessv1.Git{
 			Type:       runtime.NewVersionedType(accessv1.Type, accessv1.Version),
@@ -134,7 +134,7 @@ func Test_Integration_GitArchiveIgnoresSourcePacking(t *testing.T) {
 	trustServerCertificate(t, ca)
 
 	tempFolder := t.TempDir()
-	resourceRepository := gitrepository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &tempFolder})
+	resourceRepository := gitrepository.NewResourceRepository(&filesystemv1.Config{TempFolder: &tempFolder})
 	var digests []*descriptor.Digest
 	for _, name := range []string{"undeltified.git", "deltified.git"} {
 		resource, err := resourceRepository.ProcessResourceDigest(t.Context(), &descriptor.Resource{Access: &accessv1.Git{

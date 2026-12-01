@@ -11,7 +11,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	filev1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	ctfspec "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
@@ -118,10 +118,10 @@ func TestAddLocalResource_Transform_OCI(t *testing.T) {
 				Type:     "helmChart",
 				Relation: v2.LocalRelation,
 			},
-			File: blobv1alpha1.File{
+			File: filev1.File{
 				Type: runtime.Type{
-					Name:    blobv1alpha1.FileType,
-					Version: blobv1alpha1.Version,
+					Name:    filev1.FileType,
+					Version: filev1.Version,
 				},
 				URI:       fileURI(t, testFile),
 				MediaType: "application/test",
@@ -198,10 +198,10 @@ func TestAddLocalResource_Transform_CTF(t *testing.T) {
 				Type:     "blob",
 				Relation: v2.LocalRelation,
 			},
-			File: blobv1alpha1.File{
+			File: filev1.File{
 				Type: runtime.Type{
-					Name:    blobv1alpha1.FileType,
-					Version: blobv1alpha1.Version,
+					Name:    filev1.FileType,
+					Version: filev1.Version,
 				},
 				URI:       fileURI(t, testFile),
 				MediaType: "application/octet-stream",
@@ -266,7 +266,7 @@ func TestAddLocalResource_Transform_ValidationErrors(t *testing.T) {
 				Component: "test",
 				Version:   "1.0.0",
 				Resource:  &v2.Resource{},
-				File: blobv1alpha1.File{
+				File: filev1.File{
 					URI: "",
 				},
 			},

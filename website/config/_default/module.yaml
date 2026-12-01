@@ -346,8 +346,8 @@ mounts:
       matrix:
         versions:
           - main
-  - source: ../bindings/go/blob/filesystem/spec/access/v1alpha1/schemas
-    target: assets/main/schemas/bindings/go/access/file/v1alpha1
+  - source: ../bindings/go/blob/filesystem/spec/access/v1/schemas
+    target: assets/main/schemas/bindings/go/access/file/v1
     sites:
       matrix:
         versions:
@@ -364,8 +364,8 @@ mounts:
       matrix:
         versions:
           - main
-  - source: ../bindings/go/configuration/resolvers/v1alpha1/spec/schemas
-    target: assets/main/schemas/bindings/go/configuration/resolvers/v1alpha1
+  - source: ../bindings/go/configuration/resolvers/v1/spec/schemas
+    target: assets/main/schemas/bindings/go/configuration/resolvers/v1
     sites:
       matrix:
         versions:

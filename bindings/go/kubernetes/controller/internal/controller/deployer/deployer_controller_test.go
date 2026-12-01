@@ -42,7 +42,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/oci"
 	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
-	signingv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
+	rsasigningv1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
 )
@@ -874,7 +874,7 @@ data:
 			signatureName := "deployer-test-sig"
 			normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signature, pubKey := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			signature, pubKey := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 			desc.Signatures = append(desc.Signatures, signature)
 
 			Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
@@ -891,7 +891,7 @@ data:
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespaceName, "signature-verification",
 				test.SignatureVerification{
 					Signature: signatureName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: pubKey,
 				})
 
@@ -1085,7 +1085,7 @@ data:
 			signatureName := "ref-chain-sig"
 			normalised, err := normalisation.Normalise(parentDesc, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signature, pubKey := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			signature, pubKey := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 			parentDesc.Signatures = append(parentDesc.Signatures, signature)
 			Expect(repo.AddComponentVersion(ctx, parentDesc)).To(Succeed())
 
@@ -1101,7 +1101,7 @@ data:
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespaceName, "signature-verification",
 				test.SignatureVerification{
 					Signature: signatureName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: pubKey,
 				})
 
@@ -1313,7 +1313,7 @@ data:
 			signatureName := "bad-verify-sig"
 			normalised, err := normalisation.Normalise(parentDesc, v4alpha1.Algorithm)
 			Expect(err).ToNot(HaveOccurred())
-			signature, _ := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			signature, _ := test.SignComponent(ctx, signatureName, rsasigningv1.AlgorithmRSASSAPSS, normalised, pm)
 			parentDesc.Signatures = append(parentDesc.Signatures, signature)
 			Expect(repo.AddComponentVersion(ctx, parentDesc)).To(Succeed())
 
@@ -1347,7 +1347,7 @@ data:
 			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespaceName, "signature-verification",
 				test.SignatureVerification{
 					Signature: signatureName,
-					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					Algorithm: rsasigningv1.AlgorithmRSASSAPSS,
 					PublicKey: wrongPubKey,
 				})
 

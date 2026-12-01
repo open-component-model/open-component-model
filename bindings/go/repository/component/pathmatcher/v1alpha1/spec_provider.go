@@ -9,7 +9,7 @@ import (
 	"github.com/gobwas/glob"
 	slogcontext "github.com/veqryn/slog-context"
 
-	resolverspec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1alpha1/spec"
+	resolverspec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1/spec"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
