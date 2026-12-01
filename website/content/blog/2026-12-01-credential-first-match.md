@@ -162,4 +162,4 @@ OCM logs a shadowing warning for the `my-org/team/*` entry. **Fix:** put the `my
 2. Run a command that needs credentials and look for warnings in the log. A message that an identity "is shadowed by an earlier entry" names the entry that hides it. A message that an identity "is configured more than once" names the entry that OCM ignores.
 3. Reorder the entries from specific to general, and complete partial overrides.
 
-For the complete matching rules, see [Credential Resolution]({{< relref "docs/concepts/credential-resolution.md" >}}) and [Credential Consumer Identities]({{< relref "docs/reference/configuration/credential-consumer-identities.md" >}}). If you migrate from OCM v1, also see [Migrate Legacy Credentials]({{< relref "docs/changelog/migrate-legacy-credentials.md" >}}).
+For the complete matching rules, see [Credential Resolution]({{< docref "docs/concepts/credential-resolution.md" >}}) and [Credential Consumer Identities]({{< docref "docs/reference/configuration/credential-consumer-identities.md" >}}). If you migrate from OCM v1, also see [Migrate Legacy Credentials]({{< docref "docs/changelog/migrate-legacy-credentials.md" >}}).
