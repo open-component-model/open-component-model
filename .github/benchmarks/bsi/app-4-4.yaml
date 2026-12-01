@@ -105,7 +105,7 @@ controls:
     title: Use of Kubernetes service accounts
     level: standard
     status: partial
-    ocm: The chart creates a named `ServiceAccount` bound only to the controller's `ClusterRole`. The controller does not use the default `ServiceAccount`. The token is mounted because the controller needs API access; this is accepted.
+    ocm: The chart creates a named `ServiceAccount` bound to the controller's `ClusterRole` and, while the NamespacedDeployer is enabled (the default), to the impersonation `ClusterRole` described in APP.4.4.A3. The controller does not use the default `ServiceAccount`. The token is mounted because the controller needs API access; this is accepted.
     operator: Operator restricts token projection for pods that do not need API access.
     rules:
       - trivy:KSV-0036

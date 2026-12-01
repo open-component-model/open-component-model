@@ -95,15 +95,25 @@ also grants `create` on `serviceaccounts/token` and `events`. These permissions
 are necessary because the controller resolves OCI registry credentials and
 signing keys referenced by custom resources in any namespace.
 
+The controller's `ServiceAccount` is bound to a second `ClusterRole` when the
+NamespacedDeployer is enabled, which it is by default
+(`manager.namespacedDeployer.enabled`). That role grants `impersonate` on
+`serviceaccounts` cluster-wide, so that the NamespacedDeployer applies and
+prunes resources as the service account named in its spec. It is the chart's
+widest grant; disable the NamespacedDeployer if you do not need it.
+
 Cluster-wide secret read access is a broad permission. SYS.1.6.A8 and
 APP.4.4.A3 require that only authorized entities access credentials. Operators
 should:
 
-- Restrict who can edit the OCM `ClusterRole` and `ClusterRoleBinding`.
+- Restrict who can edit the OCM `ClusterRole`s and `ClusterRoleBinding`s.
 - Enable etcd encryption at rest so that Secrets stored in etcd are encrypted.
 - Audit Secret access through the Kubernetes audit log.
 - Consider namespace-scoped installations if the controller only needs to watch
   a subset of namespaces (not currently supported by the chart).
+- Where the NamespacedDeployer is used, restrict who can create
+  `NamespacedDeployer` resources and scope the permissions of the service
+  accounts it impersonates.
 
 ## BSI C5
 
