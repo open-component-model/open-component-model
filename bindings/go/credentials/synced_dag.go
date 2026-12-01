@@ -13,6 +13,8 @@ const (
 	attributeIdentity = "attributes.ocm.software/identity"
 	//nolint:gosec // gosec thinks this is a hardcoded credential, but it's not.
 	attributeCredentials = "attributes.ocm.software/credentials"
+	// attributeOrder is the position of the consumer entry in the merged credential config.
+	attributeOrder = "attributes.ocm.software/order"
 )
 
 // ErrNoDirectCredentials is returned when a node in the graph does not have any directly
@@ -66,6 +68,22 @@ func (g *syncedDag) setCredentials(id string, credentials runtime.Typed) {
 	v.Attributes[attributeCredentials] = credentials
 }
 
+// setOrder records the position of the consumer entry that configured the vertex. If the
+// same identity is configured more than once, the highest position is kept, in line with
+// the last-wins handling of credentials for a repeated identity.
+func (g *syncedDag) setOrder(id string, order int) {
+	g.dagMu.Lock()
+	defer g.dagMu.Unlock()
+	v, ok := g.dag.Vertices[id]
+	if !ok {
+		return
+	}
+	if existing, ok := v.Attributes[attributeOrder].(int); ok && existing >= order {
+		return
+	}
+	v.Attributes[attributeOrder] = order
+}
+
 func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error {
 	g.dagMu.Lock()
 	defer g.dagMu.Unlock()
@@ -80,12 +98,8 @@ func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error
 //
 // When more than one vertex matches in the wildcard fallback, the vertices are kept in an
 // unordered map, so matchAnyNode must select one explicitly to keep resolution stable
-// across runs. The selection only guarantees determinism; it does not define which of
-// several overlapping consumer entries is the intended one:
-//  1. A vertex that can supply credentials (it has cached credentials or at least one
-//     non-cyclic resolution edge) is preferred over a dependency-only vertex, so a
-//     credential-less vertex cannot hide a matching consumer.
-//  2. Within that group the vertex with the lexicographically smallest ID wins.
+// across runs. The selection is an implementation detail and not a documented contract
+// for overlapping consumer entries; see matchRank.beats for the order.
 func (g *syncedDag) matchAnyNode(identity runtime.Identity) (*dag.Vertex[string], error) {
 	g.dagMu.RLock()
 	defer g.dagMu.RUnlock()
@@ -95,7 +109,7 @@ func (g *syncedDag) matchAnyNode(identity runtime.Identity) (*dag.Vertex[string]
 	}
 
 	var best *dag.Vertex[string]
-	var bestSupplies bool
+	var bestRank matchRank
 	for _, vertex := range g.dag.Vertices {
 		existing, ok := vertex.Attributes[attributeIdentity].(runtime.Identity)
 		if !ok {
@@ -104,9 +118,9 @@ func (g *syncedDag) matchAnyNode(identity runtime.Identity) (*dag.Vertex[string]
 		if !identity.Match(existing) {
 			continue
 		}
-		supplies := g.canSupplyCredentials(vertex)
-		if best == nil || preferMatch(supplies, vertex.ID, bestSupplies, best.ID) {
-			best, bestSupplies = vertex, supplies
+		rank := g.rankMatch(vertex)
+		if best == nil || rank.beats(bestRank) {
+			best, bestRank = vertex, rank
 		}
 	}
 	if best != nil {
@@ -131,14 +145,44 @@ func (g *syncedDag) canSupplyCredentials(v *dag.Vertex[string]) bool {
 	return false
 }
 
-// preferMatch reports whether a candidate (supplies/id) should replace the current best
-// (bestSupplies/bestID). A credential-supplying vertex always beats a non-supplying one;
-// otherwise the lexicographically smaller ID wins.
-func preferMatch(supplies bool, id string, bestSupplies bool, bestID string) bool {
-	if supplies != bestSupplies {
-		return supplies
+// matchRank holds the properties that select one vertex among overlapping matches.
+type matchRank struct {
+	supplies bool
+	order    int
+	hasOrder bool
+	id       string
+}
+
+func (g *syncedDag) rankMatch(v *dag.Vertex[string]) matchRank {
+	order, hasOrder := v.Attributes[attributeOrder].(int)
+	return matchRank{
+		supplies: g.canSupplyCredentials(v),
+		order:    order,
+		hasOrder: hasOrder,
+		id:       v.ID,
 	}
-	return id < bestID
+}
+
+// beats reports whether r should replace the current best match b:
+//  1. A vertex that can supply credentials beats a dependency-only vertex, so a
+//     credential-less vertex cannot hide a matching consumer.
+//  2. A vertex from a consumer entry beats a vertex without a config position (for
+//     example a credential plugin identity).
+//  3. The later consumer entry in the merged config wins, which agrees with the
+//     last-wins handling of repeated identities and of config files that load later.
+//  4. The lexicographically smaller ID wins, for vertices without a config position and
+//     for identities of the same consumer entry.
+func (r matchRank) beats(b matchRank) bool {
+	if r.supplies != b.supplies {
+		return r.supplies
+	}
+	if r.hasOrder != b.hasOrder {
+		return r.hasOrder
+	}
+	if r.hasOrder && r.order != b.order {
+		return r.order > b.order
+	}
+	return r.id < b.id
 }
 
 // addIdentity ensures that a given identity is represented as a vertex in the graph.

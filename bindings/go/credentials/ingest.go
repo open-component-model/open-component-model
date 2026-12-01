@@ -37,17 +37,24 @@ func ingest(ctx context.Context, g *Graph, config *cfgRuntime.Config, repoTypeSc
 	return nil
 }
 
+// indexedConsumer is a consumer that still needs plugin-based processing, together with
+// its position in the merged config. The position orders overlapping matches.
+type indexedConsumer struct {
+	index int
+	cfgRuntime.Consumer
+}
+
 // processDirectCredentials handles the first phase of credential processing:
 // 1. Extracts credentials resolvable without plugins (DirectCredentials or typed credentials known to the scheme)
 // 2. Separates them from credentials requiring plugin-based resolution
 // 3. Stores resolved credentials as runtime.Typed on their identity nodes
 // 4. Returns remaining consumers with plugin-based credentials
-func processDirectCredentials(ctx context.Context, g *Graph, config *cfgRuntime.Config) ([]cfgRuntime.Consumer, error) {
+func processDirectCredentials(ctx context.Context, g *Graph, config *cfgRuntime.Config) ([]indexedConsumer, error) {
 	typedPerIdentity := make(map[string]runtime.Typed)
 	directPerIdentity := make(map[string]*v1.DirectCredentials)
-	consumers := make([]cfgRuntime.Consumer, 0, len(config.Consumers))
+	consumers := make([]indexedConsumer, 0, len(config.Consumers))
 
-	for _, consumer := range config.Consumers {
+	for index, consumer := range config.Consumers {
 		resolved, remaining, err := extractResolvable(ctx, g, consumer.Credentials)
 		if err != nil {
 			return nil, fmt.Errorf("extracting credentials for consumer identities %v failed: %w", consumer.Identities, err)
@@ -77,11 +84,12 @@ func processDirectCredentials(ctx context.Context, g *Graph, config *cfgRuntime.
 				if err := g.addIdentity(identity); err != nil {
 					return nil, err
 				}
+				g.setOrder(node, index)
 			}
 		}
 
 		if len(consumer.Credentials) > 0 {
-			consumers = append(consumers, consumer)
+			consumers = append(consumers, indexedConsumer{index: index, Consumer: consumer})
 		}
 	}
 
@@ -102,7 +110,7 @@ func processDirectCredentials(ctx context.Context, g *Graph, config *cfgRuntime.
 
 // processPluginBasedEdges handles the second phase of credential processing:
 // For each consumer identity that has plugin-based credentials, call processConsumerCredential
-func processPluginBasedEdges(ctx context.Context, g *Graph, consumers []cfgRuntime.Consumer) error {
+func processPluginBasedEdges(ctx context.Context, g *Graph, consumers []indexedConsumer) error {
 	for _, consumer := range consumers {
 		for _, identity := range consumer.Identities {
 			identity = pathPrefixToPath(ctx, g.canonicalizeConsumerIdentity(identity))
@@ -110,6 +118,7 @@ func processPluginBasedEdges(ctx context.Context, g *Graph, consumers []cfgRunti
 			if err := g.addIdentity(identity); err != nil {
 				return err
 			}
+			g.setOrder(node, consumer.index)
 			for _, credential := range consumer.Credentials {
 				if err := processConsumerCredential(ctx, g, credential, node, identity); err != nil {
 					return fmt.Errorf("failed to process consumer credential: %w", err)

@@ -507,15 +507,14 @@ func TestResolveCredentials(t *testing.T) {
 	}
 }
 
-// TestResolveOverlappingEntriesIsDeterministic verifies that when a path-bearing
-// lookup matches both a hostname-only entry and a path-scoped entry, resolution
-// returns the same credentials on every run. Previously the first match in Go map
-// order won, so the result changed between runs. The test does not pin which entry
-// wins: the order between overlapping entries is not part of the contract.
-func TestResolveOverlappingEntriesIsDeterministic(t *testing.T) {
-	const yaml = `
-type: credentials.config.ocm.software
-consumers:
+// TestResolveOverlappingEntriesPrefersLaterConfigEntry verifies that when a
+// path-bearing lookup matches both a hostname-only entry and a path-scoped entry,
+// resolution returns the credentials of the later entry in the config, in both
+// declaration orders and on every run. Previously the first match in Go map order won,
+// so the result changed between runs. The docs do not promise this order for the
+// existing credential config type; the test pins the implementation.
+func TestResolveOverlappingEntriesPrefersLaterConfigEntry(t *testing.T) {
+	const catchAll = `
   - identities:
       - type: OCIRegistry
         hostname: ghcr.io
@@ -523,7 +522,8 @@ consumers:
       - type: Credentials/v1
         properties:
           username: catchall-user
-          password: abc
+`
+	const orgScoped = `
   - identities:
       - type: OCIRegistry
         hostname: ghcr.io
@@ -532,28 +532,38 @@ consumers:
       - type: Credentials/v1
         properties:
           username: org-user
-          password: abc
 `
+	const header = `
+type: credentials.config.ocm.software
+consumers:`
 	lookup := runtime.Identity{
 		"type":     "OCIRegistry",
 		"hostname": "ghcr.io",
 		"path":     "my-org/repo",
 	}
 
-	// A fresh graph per run gives a fresh map iteration order.
-	var first map[string]string
-	for range 50 {
-		graph, err := GetGraph(t, yaml)
-		require.NoError(t, err)
-		typed, err := graph.Resolve(t.Context(), lookup)
-		require.NoError(t, err)
-		dc, ok := typed.(*v1.DirectCredentials)
-		require.True(t, ok, "expected *v1.DirectCredentials, got %T", typed)
-		if first == nil {
-			first = dc.Properties
-			continue
-		}
-		require.Equal(t, first, dc.Properties)
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"path-scoped entry last", header + catchAll + orgScoped, "org-user"},
+		{"hostname-only entry last", header + orgScoped + catchAll, "catchall-user"},
+		// The repeated hostname-only identity keeps its last position, so it wins.
+		{"repeated identity keeps its last position", header + catchAll + orgScoped + catchAll, "catchall-user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A fresh graph per run gives a fresh map iteration order.
+			for range 50 {
+				graph, err := GetGraph(t, tc.yaml)
+				require.NoError(t, err)
+				typed, err := graph.Resolve(t.Context(), lookup)
+				require.NoError(t, err)
+				dc, ok := typed.(*v1.DirectCredentials)
+				require.True(t, ok, "expected *v1.DirectCredentials, got %T", typed)
+				require.Equal(t, tc.want, dc.Properties["username"])
+			}
+		})
 	}
 }
 
@@ -949,6 +959,70 @@ func TestResolvePluginConsumerOverlappingDirectConsumer(t *testing.T) {
 			})
 			r.NoError(err)
 			r.Equal("from-plugin", resolved.(*v1.DirectCredentials).Properties["username"])
+		})
+	}
+}
+
+// TestResolveOverlappingPluginAndDirectConsumersUseConfigOrder checks that the config
+// position, not the ingest phase, orders overlapping matches. Direct-credential
+// consumers enter the graph before plugin-based consumers, so insertion order alone
+// would always favour the direct consumer.
+func TestResolveOverlappingPluginAndDirectConsumersUseConfigOrder(t *testing.T) {
+	credsType := runtime.NewVersionedType(v1.CredentialsType, v1.Version)
+	refType := runtime.NewVersionedType("VaultRef", "v1")
+
+	plugin := CredentialPlugin{
+		ConsumerIdentityTypeAttributes: map[runtime.Type]map[string]func(v any) (string, string){
+			refType: {"vault": func(v any) (string, string) { return runtime.IdentityAttributeHostname, v.(string) }},
+		},
+		CredentialFunc: func(context.Context, runtime.Identity, runtime.Typed) (runtime.Typed, error) {
+			return &v1.DirectCredentials{Type: credsType, Properties: map[string]string{"username": "from-plugin"}}, nil
+		},
+	}
+	vault := credentialruntime.Consumer{
+		Identities:  []runtime.Identity{{runtime.IdentityAttributeType: "Vault", runtime.IdentityAttributeHostname: "vault.example.com"}},
+		Credentials: []runtime.Typed{&v1.DirectCredentials{Type: credsType, Properties: map[string]string{"token": "vault-token"}}},
+	}
+	pluginBased := credentialruntime.Consumer{
+		Identities:  []runtime.Identity{{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io", runtime.IdentityAttributePath: "org/*"}},
+		Credentials: []runtime.Typed{&runtime.Raw{Type: refType, Data: []byte(`{"type":"VaultRef/v1","vault":"vault.example.com"}`)}},
+	}
+	direct := credentialruntime.Consumer{
+		Identities:  []runtime.Identity{{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io", runtime.IdentityAttributePath: "org/r*"}},
+		Credentials: []runtime.Typed{&v1.DirectCredentials{Type: credsType, Properties: map[string]string{"username": "direct"}}},
+	}
+
+	for _, tc := range []struct {
+		name      string
+		consumers []credentialruntime.Consumer
+		want      string
+	}{
+		{"plugin-based consumer last", []credentialruntime.Consumer{vault, direct, pluginBased}, "from-plugin"},
+		{"direct consumer last", []credentialruntime.Consumer{vault, pluginBased, direct}, "direct"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			for range 50 {
+				graph, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{Consumers: tc.consumers}, credentials.Options{
+					CredentialPluginProvider: credentials.GetCredentialPluginFn(func(_ context.Context, typed runtime.Typed) (credentials.CredentialPlugin, error) {
+						switch typed.GetType().Name {
+						case "VaultRef", "Vault":
+							return plugin, nil
+						default:
+							return nil, fmt.Errorf("no credential plugin for %s", typed.GetType())
+						}
+					}),
+				})
+				r.NoError(err)
+
+				resolved, err := graph.Resolve(t.Context(), runtime.Identity{
+					runtime.IdentityAttributeType:     "OCIRegistry",
+					runtime.IdentityAttributeHostname: "ghcr.io",
+					runtime.IdentityAttributePath:     "org/repo",
+				})
+				r.NoError(err)
+				r.Equal(tc.want, resolved.(*v1.DirectCredentials).Properties["username"])
+			}
 		})
 	}
 }

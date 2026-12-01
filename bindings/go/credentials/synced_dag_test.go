@@ -90,6 +90,79 @@ func Test_matchAnyNode_PrefersVertexThatCanSupplyCredentials(t *testing.T) {
 	}
 }
 
+func Test_matchAnyNode_PrefersLaterConfigEntry(t *testing.T) {
+	// Two overlapping entries with a config position: the later entry wins, whatever
+	// the lexical order of the IDs.
+	glob := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/*"}
+	literal := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/r*"}
+	lookup := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/repo"}
+	require.True(t, lookup.Match(glob))
+	require.True(t, lookup.Match(literal))
+
+	for _, tc := range []struct {
+		name  string
+		first runtime.Identity
+		last  runtime.Identity
+	}{
+		{"lexically smaller entry last", literal, glob},
+		{"lexically larger entry last", glob, literal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 50 {
+				dag := newSyncedDag()
+				require.NoError(t, dag.addIdentity(tc.first))
+				require.NoError(t, dag.addIdentity(tc.last))
+				dag.setOrder(tc.first.String(), 0)
+				dag.setOrder(tc.last.String(), 1)
+
+				vertex, err := dag.matchAnyNode(lookup)
+				require.NoError(t, err)
+				assert.Equal(t, tc.last.String(), vertex.ID)
+			}
+		})
+	}
+}
+
+func Test_matchAnyNode_PrefersVertexWithConfigPosition(t *testing.T) {
+	// A vertex without a config position (for example a credential plugin identity)
+	// loses against a configured consumer entry, even if its ID sorts first.
+	unordered := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "*/*"}
+	ordered := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/*"}
+	lookup := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/repo"}
+	require.Less(t, unordered.String(), ordered.String(), "test premise: unordered ID sorts first")
+
+	for range 50 {
+		dag := newSyncedDag()
+		require.NoError(t, dag.addIdentity(unordered))
+		require.NoError(t, dag.addIdentity(ordered))
+		dag.setOrder(ordered.String(), 0)
+
+		vertex, err := dag.matchAnyNode(lookup)
+		require.NoError(t, err)
+		assert.Equal(t, ordered.String(), vertex.ID)
+	}
+}
+
+func Test_setOrder_KeepsHighestPosition(t *testing.T) {
+	dag := newSyncedDag()
+	id := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io"}
+	require.NoError(t, dag.addIdentity(id))
+
+	dag.setOrder(id.String(), 2)
+	dag.setOrder(id.String(), 1)
+	v, ok := dag.getVertex(id.String())
+	require.True(t, ok)
+	assert.Equal(t, 2, v.Attributes[attributeOrder])
+
+	dag.setOrder(id.String(), 5)
+	assert.Equal(t, 5, v.Attributes[attributeOrder])
+
+	// An unknown ID is ignored.
+	dag.setOrder("unknown", 1)
+	_, ok = dag.getVertex("unknown")
+	assert.False(t, ok)
+}
+
 func Test_addIdentity_StoresAndRetrieves(t *testing.T) {
 	dag := newSyncedDag()
 	id := runtime.Identity{"type": "OCIRegistry", "hostname": "docker.io"}
