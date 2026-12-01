@@ -1,6 +1,7 @@
 package componentversion
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -120,6 +121,42 @@ func TestRenderVersions(t *testing.T) {
 	}
 }
 
+// Zero matches (for example a constraint that excludes every version) must
+// encode as an empty list, not as null, so `-o json | jq '.[]'` works.
+func TestRenderVersions_NoEntriesIsEmptyList(t *testing.T) {
+	for format, want := range map[string]string{"json": "[]", "yaml": "[]"} {
+		t.Run(format, func(t *testing.T) {
+			var buf strings.Builder
+			require.NoError(t, renderVersions(&buf, format, nil))
+			assert.Equal(t, want, strings.TrimSpace(buf.String()))
+		})
+	}
+}
+
+// A cancelled context must fail the listing instead of returning the
+// components that finished before the cancellation as a complete result.
+func TestListingRepository_CancelledContextFails(t *testing.T) {
+	captureLogs(t)
+	resolver := &fakeResolver{
+		repos: map[string]repository.ComponentVersionRepository{
+			"comp/a": &fakeCVRepo{versions: []string{"1.0.0"}},
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	t.Run("versions", func(t *testing.T) {
+		entries, err := collectComponentVersions(ctx, nil, resolver, []string{"comp/a"}, Params{}, versioning.Default())
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, entries)
+	})
+	t.Run("full", func(t *testing.T) {
+		roots, err := getIDsForComponentsFromRepository(ctx, nil, resolver, []string{"comp/a"}, Params{}, versioning.Default())
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, roots)
+	})
+}
+
 func TestCollectComponentVersions_SkipsUnreadableAndOrders(t *testing.T) {
 	captureLogs(t)
 
@@ -145,8 +182,8 @@ func TestCollectComponentVersions_SkipsUnreadableAndOrders(t *testing.T) {
 	}, entries)
 
 	// The versions level must not fetch descriptors.
-	assert.False(t, repoA.getCalled, "versions level must not call GetComponentVersion")
-	assert.False(t, repoB.getCalled, "versions level must not call GetComponentVersion")
+	assert.False(t, repoA.getCalled.Load(), "versions level must not call GetComponentVersion")
+	assert.False(t, repoB.getCalled.Load(), "versions level must not call GetComponentVersion")
 }
 
 func TestCollectComponentVersions_AllFail(t *testing.T) {

@@ -135,8 +135,16 @@ func (ref *Ref) RepositoryString() string {
 // the human-readable location shown in listings, for example
 // "ghcr.io/open-component-model".
 func (ref *Ref) Location() string {
+	return RepositoryLocation(ref.Repository)
+}
+
+// RepositoryLocation returns the location of a parsed repository specification
+// the same way as Ref.Location, so a repository reference and a component
+// reference show the same location for the same repository. It returns "" for
+// other repository types.
+func RepositoryLocation(repository runtime.Typed) string {
 	var sb strings.Builder
-	switch repo := ref.Repository.(type) {
+	switch repo := repository.(type) {
 	case *ociv1.Repository:
 		sb.WriteString(repo.BaseUrl)
 		if repo.SubPath != "" {

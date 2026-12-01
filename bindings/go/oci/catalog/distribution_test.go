@@ -37,19 +37,23 @@ func sortedCatalogServer(t *testing.T, repos []string, pageSize int) *httptest.S
 			next := fmt.Sprintf("/v2/_catalog?n=%d&last=%s", pageSize, url.QueryEscape(page[len(page)-1]))
 			w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", next))
 		}
-		writeCatalogPage(t, w, page)
+		writeCatalogPage(w, page)
 	})
 	return httptest.NewServer(mux)
 }
 
-func writeCatalogPage(t *testing.T, w http.ResponseWriter, repos []string) {
-	t.Helper()
+// writeCatalogPage runs in the HTTP handler goroutine, where FailNow is unsafe.
+// It reports a marshaling failure as HTTP 500, which fails the client call in
+// the test goroutine.
+func writeCatalogPage(w http.ResponseWriter, repos []string) {
 	body, err := json.Marshal(struct {
 		Repositories []string `json:"repositories"`
 	}{Repositories: repos})
-	require.NoError(t, err)
-	_, err = w.Write(body)
-	require.NoError(t, err)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
 }
 
 func TestDistributionCataloger_ListComponentsAcrossPages(t *testing.T) {

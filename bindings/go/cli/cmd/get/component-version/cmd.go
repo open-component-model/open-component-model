@@ -714,8 +714,14 @@ func processRepositoryReference(cmd *cobra.Command,
 	tracker.Stop() // restore slog and clear the bar before rendering
 	slog.DebugContext(ctx, "components versions", "roots", roots)
 
-	// Show the source repository as the top row of the tree output.
-	rootLabel := []string{fmt.Sprintf("%s (%s)", reference, repository.GetType().Name)}
+	// Show the source repository as the top row of the tree output, with the
+	// same location as a component reference (no "<type>::" prefix). Fall back
+	// to the raw reference for a repository type without a known location.
+	location := compref.RepositoryLocation(repository)
+	if location == "" {
+		location = reference
+	}
+	rootLabel := []string{fmt.Sprintf("%s (%s)", location, repository.GetType().Name)}
 	if err := renderComponents(cmd, repoProvider, roots, nil, params.output, params.displayMode, params.recursive, rootLabel); err != nil {
 		return fmt.Errorf("failed to render components recursively: %w", err)
 	}
@@ -783,21 +789,17 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 				SemverConstraint: params.constraint,
 				LatestOnly:       params.latestOnly,
 				Registry:         registry,
+				RequireVersions:  true,
 			})
 			if err != nil {
 				skip(name, err)
 				listPhase.emit(name, progress.Failed, err)
 				return nil
 			}
+			// The constraint excluded every version: a valid no match, not a
+			// read failure, so the component has nothing to fetch.
 			if len(versions) == 0 {
-				// With a constraint, no match is a valid result, not a read failure.
-				if params.constraint != "" {
-					listPhase.emit(name, progress.Completed, nil)
-					return nil
-				}
-				err := errors.New("no readable component versions")
-				skip(name, err)
-				listPhase.emit(name, progress.Failed, err)
+				listPhase.emit(name, progress.Completed, nil)
 				return nil
 			}
 			mu.Lock()
@@ -807,9 +809,14 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 			return nil
 		})
 	}
+	// The workers never return an error (failures are skipped), so check for a
+	// cancelled context explicitly instead of continuing with a partial list.
 	err := eg.Wait()
 	listPhase.finish()
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -862,6 +869,9 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 	err = eg2.Wait()
 	fetchPhase.finish()
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 

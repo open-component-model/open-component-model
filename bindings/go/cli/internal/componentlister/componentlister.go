@@ -68,6 +68,10 @@ func ResolveCredentials(ctx context.Context, pm *manager.PluginManager, credGrap
 	return creds, nil
 }
 
+// typeSeparator separates an optional repository type from the location, as in
+// "oci::ghcr.io/org".
+const typeSeparator = "::"
+
 // ComponentHint suggests a component reference when a repository reference very
 // likely meant one. A repository reference whose path has a segment that looks
 // like a component name (it contains a ".", for example "ocm.software/cli")
@@ -76,8 +80,10 @@ func ResolveCredentials(ctx context.Context, pm *manager.PluginManager, credGrap
 // suggestion applies. A reference that already has "//" yields "".
 func ComponentHint(reference string) string {
 	ref := reference
-	if i := strings.Index(ref, "::"); i >= 0 {
-		ref = ref[i+2:]
+	// Strip only a leading "<type>::". A "::" after a "/" or "[" belongs to the
+	// host or path, for example the IPv6 host "[::1]:5000".
+	if before, after, found := strings.Cut(ref, typeSeparator); found && !strings.ContainsAny(before, "/[") {
+		ref = after
 	}
 	for _, scheme := range []string{"https://", "http://", "oci://"} {
 		ref = strings.TrimPrefix(ref, scheme)

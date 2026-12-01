@@ -103,6 +103,8 @@ func TestComponentHint(t *testing.T) {
 		{"scheme stripped", "https://ghcr.io/org/ocm.software/cli", "ghcr.io/org//ocm.software/cli"},
 		{"host only", "ghcr.io", ""},
 		{"host and base only", "ghcr.io/org", ""},
+		{"IPv6 host kept", "[::1]:5000/org/ocm.software/cli", "[::1]:5000/org//ocm.software/cli"},
+		{"type prefix with IPv6 host", "oci::[::1]:5000/org/ocm.software/cli", "[::1]:5000/org//ocm.software/cli"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

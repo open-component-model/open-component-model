@@ -107,6 +107,29 @@ func TestCollectComponentIDs_RepositorySourceFailsOnComponentWithoutVersions(t *
 	assert.Contains(t, err.Error(), "no transfer was started")
 }
 
+// With --constraint, a component that lists no version at all must still fail
+// the transfer: otherwise it would drop out as "no match" and the mirror would be
+// incomplete with a zero exit code.
+func TestCollectComponentIDs_RepositorySourceWithConstraintFailsOnComponentWithoutVersions(t *testing.T) {
+	resolver := &fakeResolver{
+		repos: map[string]repository.ComponentVersionRepository{
+			"ok/component":    &fakeCVRepo{versions: []string{"v2.0.0"}},
+			"empty/component": &fakeCVRepo{versions: nil},
+		},
+	}
+	flags := newTransferFlags()
+	require.NoError(t, flags.Flags().Set(FlagConstraint, ">=1.0.0"))
+
+	ids, err := collectComponentIDs(t.Context(), flags, nil, resolver,
+		&compref.Ref{}, []string{"ok/component", "empty/component"})
+
+	require.Error(t, err)
+	assert.Nil(t, ids)
+	assert.Contains(t, err.Error(), "empty/component")
+	assert.Contains(t, err.Error(), "no readable component versions")
+	assert.Contains(t, err.Error(), "no transfer was started")
+}
+
 func TestCollectComponentIDs_RepositorySourceConstraintWithoutMatchIsNotAFailure(t *testing.T) {
 	resolver := &fakeResolver{
 		repos: map[string]repository.ComponentVersionRepository{

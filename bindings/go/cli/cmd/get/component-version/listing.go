@@ -215,6 +215,10 @@ func renderVersions(w io.Writer, format string, entries []componentVersionEntry)
 		t.Render()
 		return nil
 	default:
+		// A nil slice encodes as null; zero matches must be an empty list.
+		if entries == nil {
+			entries = []componentVersionEntry{}
+		}
 		return writeStructured(w, format, entries)
 	}
 }
@@ -319,19 +323,9 @@ func collectComponentVersions(ctx context.Context,
 				SemverConstraint: params.constraint,
 				LatestOnly:       params.latestOnly,
 				Registry:         reg,
+				RequireVersions:  true,
 			})
 			if err != nil {
-				skip(name, err)
-				p.emit(name, progress.Failed, err)
-				return nil
-			}
-			if len(versions) == 0 {
-				// With a constraint, no match is a valid result, not a read failure.
-				if params.constraint != "" {
-					p.emit(name, progress.Completed, nil)
-					return nil
-				}
-				err := errors.New("no readable component versions")
 				skip(name, err)
 				p.emit(name, progress.Failed, err)
 				return nil
@@ -346,10 +340,14 @@ func collectComponentVersions(ctx context.Context,
 		})
 	}
 	// The per-component goroutines never return an error (failures are skipped),
-	// so Wait only surfaces context cancellation.
+	// so a cancelled context shows only as skipped components. Check it
+	// explicitly so a cancelled run fails instead of printing a partial result.
 	err := eg.Wait()
 	p.finish()
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 

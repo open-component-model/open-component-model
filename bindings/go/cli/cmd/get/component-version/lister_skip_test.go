@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"regexp"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,7 +27,8 @@ type fakeCVRepo struct {
 	descriptor *descriptor.Descriptor
 	listErr    error
 	getErr     error
-	getCalled  bool
+	// getCalled is set by concurrent fetch workers, so it must be atomic.
+	getCalled atomic.Bool
 }
 
 func (f *fakeCVRepo) ListComponentVersions(_ context.Context, _ string) ([]string, error) {
@@ -37,7 +39,7 @@ func (f *fakeCVRepo) ListComponentVersions(_ context.Context, _ string) ([]strin
 }
 
 func (f *fakeCVRepo) GetComponentVersion(_ context.Context, name, version string) (*descriptor.Descriptor, error) {
-	f.getCalled = true
+	f.getCalled.Store(true)
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
@@ -237,22 +239,23 @@ func TestGetIDsForComponentsFromRepository_OrdersByNameThenCustomScheme(t *testi
 }
 
 // A catalog entry whose tags are not OCM descriptors lists as an empty version
-// list without an error. Without a constraint it is skipped as unreadable; with a
-// constraint, no match is a valid result and must not be reported as skipped.
+// list without an error. It is skipped as unreadable with or without a
+// constraint, also with the CLI default constraint. Only a component whose
+// existing versions a constraint excludes is a valid, silent no match.
 func TestListingRepository_ComponentWithoutVersions(t *testing.T) {
 	// Each listing level returns the component names it produced.
 	levels := map[string]func(t *testing.T, resolver *fakeResolver, params Params) []string{
 		"full": func(t *testing.T, resolver *fakeResolver, params Params) []string {
 			t.Helper()
 			roots, err := getIDsForComponentsFromRepository(t.Context(), nil, resolver,
-				[]string{"ok/component", "empty/component"}, params, versioning.Default())
+				[]string{"ok/component", "other/component"}, params, versioning.Default())
 			require.NoError(t, err)
 			return roots
 		},
 		"versions": func(t *testing.T, resolver *fakeResolver, params Params) []string {
 			t.Helper()
 			entries, err := collectComponentVersions(t.Context(), nil, resolver,
-				[]string{"ok/component", "empty/component"}, params, versioning.Default())
+				[]string{"ok/component", "other/component"}, params, versioning.Default())
 			require.NoError(t, err)
 			names := make([]string, 0, len(entries))
 			for _, e := range entries {
@@ -263,12 +266,15 @@ func TestListingRepository_ComponentWithoutVersions(t *testing.T) {
 	}
 
 	tests := []struct {
-		name        string
-		params      Params
-		wantSkipped bool
+		name          string
+		params        Params
+		otherVersions []string
+		wantSkipped   bool
 	}{
 		{name: "without constraint skips as unreadable", params: Params{latestOnly: true}, wantSkipped: true},
-		{name: "with constraint omits without skip", params: Params{constraint: ">=1.0.0"}, wantSkipped: false},
+		{name: "with CLI default constraint skips as unreadable", params: Params{constraint: "> 0.0.0-0"}, wantSkipped: true},
+		{name: "with explicit constraint skips as unreadable", params: Params{constraint: ">=1.0.0", constraintSet: true}, wantSkipped: true},
+		{name: "constraint excluding existing versions omits without skip", params: Params{constraint: ">=1.0.0", constraintSet: true}, otherVersions: []string{"v0.1.0"}, wantSkipped: false},
 	}
 
 	for level, list := range levels {
@@ -278,7 +284,7 @@ func TestListingRepository_ComponentWithoutVersions(t *testing.T) {
 				resolver := &fakeResolver{
 					repos: map[string]repository.ComponentVersionRepository{
 						"ok/component":    &fakeCVRepo{versions: []string{"v1.0.0"}},
-						"empty/component": &fakeCVRepo{versions: nil},
+						"other/component": &fakeCVRepo{versions: tc.otherVersions},
 					},
 				}
 
@@ -291,7 +297,7 @@ func TestListingRepository_ComponentWithoutVersions(t *testing.T) {
 					assert.Contains(t, out, "no readable component versions")
 					assert.Contains(t, out, "skipped 1 of 2 components")
 				} else {
-					assert.NotContains(t, out, "empty/component")
+					assert.NotContains(t, out, "other/component")
 					assert.NotContains(t, out, "skipped")
 				}
 			})

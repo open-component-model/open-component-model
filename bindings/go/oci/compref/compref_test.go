@@ -896,6 +896,32 @@ func Test_Ref_RepositoryString_And_Location(t *testing.T) {
 	}
 }
 
+// A repository reference must show the same location as a component reference
+// to the same repository: no "<type>::" prefix and no trailing slash.
+func Test_RepositoryLocation_MatchesRefLocation(t *testing.T) {
+	tests := []struct {
+		name             string
+		repository       string
+		component        string
+		expectedLocation string
+	}{
+		{"OCI with type prefix", "oci::ghcr.io/open-component-model", "oci::ghcr.io/open-component-model//ocm.software/cli", "ghcr.io/open-component-model"},
+		{"OCI with trailing slash", "ghcr.io/open-component-model/", "ghcr.io/open-component-model//ocm.software/cli", "ghcr.io/open-component-model"},
+		{"CTF with type prefix", "ctf::./transport-archive", "ctf::./transport-archive//ocm.software/cli", "./transport-archive"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			repo, err := ParseRepository(tt.repository)
+			r.NoError(err)
+			ref, err := Parse(tt.component)
+			r.NoError(err)
+			r.Equal(tt.expectedLocation, RepositoryLocation(repo))
+			r.Equal(ref.Location(), RepositoryLocation(repo))
+		})
+	}
+}
+
 func Test_Ref_String(t *testing.T) {
 	tests := []struct {
 		name     string

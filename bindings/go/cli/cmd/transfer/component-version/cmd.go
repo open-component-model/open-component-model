@@ -612,24 +612,20 @@ func collectComponentIDs(
 			unreadable = append(unreadable, fmt.Errorf("%s: %w", component, err))
 			continue
 		}
+		// For a repository source, a component that lists no version at all
+		// (for example only tags that are not OCM descriptors) is unreadable,
+		// with or without a constraint. An empty result after filtering means
+		// that the constraint excluded every version, which is not a failure.
 		versions, err := ocm.VersionsWithFiltering(ctx, component, repo, ocm.VersionOptions{
 			SemverConstraint: constraint,
 			LatestOnly:       latestOnly,
 			Registry:         registry,
+			RequireVersions:  repositorySource,
 		})
 		if err != nil {
 			if !repositorySource {
 				return nil, fmt.Errorf("listing and filtering component versions failed: %w", err)
 			}
-			slog.ErrorContext(ctx, "component in source repository could not be read", "component", component, "error", err)
-			unreadable = append(unreadable, fmt.Errorf("%s: %w", component, err))
-			continue
-		}
-		// Version listing drops tags that are not OCM descriptors, so a catalog
-		// entry with no readable version returns an empty list, not an error.
-		// Without a constraint that empty list means the component is unreadable.
-		if repositorySource && len(versions) == 0 && constraint == "" {
-			err := errors.New("no readable component versions")
 			slog.ErrorContext(ctx, "component in source repository could not be read", "component", component, "error", err)
 			unreadable = append(unreadable, fmt.Errorf("%s: %w", component, err))
 			continue
