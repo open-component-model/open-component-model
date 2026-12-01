@@ -1239,3 +1239,101 @@ consumers:`
 		})
 	}
 }
+
+// vaultTokenPlugin returns a credential plugin for VaultRef/v1 credentials. The plugin
+// identity takes its hostname and port from the "vault" and "port" fields, and the
+// resolved credentials report the token the plugin received in "seen".
+func vaultTokenPlugin() (CredentialPlugin, runtime.Type, runtime.Type) {
+	credsType := runtime.NewVersionedType(v1.CredentialsType, v1.Version)
+	refType := runtime.NewVersionedType("VaultRef", "v1")
+	return CredentialPlugin{
+		ConsumerIdentityTypeAttributes: map[runtime.Type]map[string]func(v any) (string, string){
+			refType: {
+				"vault": func(v any) (string, string) { return runtime.IdentityAttributeHostname, v.(string) },
+				"port":  func(v any) (string, string) { return runtime.IdentityAttributePort, v.(string) },
+			},
+		},
+		CredentialFunc: func(_ context.Context, _ runtime.Identity, creds runtime.Typed) (runtime.Typed, error) {
+			seen := ""
+			if dc, ok := creds.(*v1.DirectCredentials); ok {
+				seen = dc.Properties["token"]
+			}
+			return &v1.DirectCredentials{Type: credsType, Properties: map[string]string{"username": "from-plugin", "seen": seen}}, nil
+		},
+	}, credsType, refType
+}
+
+func vaultPluginOptions(plugin CredentialPlugin) credentials.Options {
+	return credentials.Options{
+		CredentialPluginProvider: credentials.GetCredentialPluginFn(func(context.Context, runtime.Typed) (credentials.CredentialPlugin, error) {
+			return plugin, nil
+		}),
+	}
+}
+
+// TestResolvePluginEdgeTargetWithoutEntryUsesFirstMatch checks that a plugin edge whose
+// target has no consumer entry of its own receives the same credentials as a direct
+// lookup of the target: here the hostname-only Vault entry, which matches the
+// port-scoped target through well-known-port inference.
+func TestResolvePluginEdgeTargetWithoutEntryUsesFirstMatch(t *testing.T) {
+	r := require.New(t)
+	plugin, credsType, refType := vaultTokenPlugin()
+	target := runtime.Identity{runtime.IdentityAttributeType: refType.String(), runtime.IdentityAttributeHostname: "vault.example.com", runtime.IdentityAttributePort: "443"}
+
+	graph, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{Consumers: []credentialruntime.Consumer{
+		{
+			Identities:  []runtime.Identity{{runtime.IdentityAttributeType: refType.String(), runtime.IdentityAttributeHostname: "vault.example.com"}},
+			Credentials: []runtime.Typed{&v1.DirectCredentials{Type: credsType, Properties: map[string]string{"token": "hostname-token"}}},
+		},
+		{
+			Identities:  []runtime.Identity{{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"}},
+			Credentials: []runtime.Typed{&runtime.Raw{Type: refType, Data: []byte(`{"type":"VaultRef/v1","vault":"vault.example.com","port":"443"}`)}},
+		},
+	}}, vaultPluginOptions(plugin))
+	r.NoError(err)
+
+	direct, err := graph.Resolve(t.Context(), target)
+	r.NoError(err)
+	r.Equal("hostname-token", direct.(*v1.DirectCredentials).Properties["token"])
+
+	resolved, err := graph.Resolve(t.Context(), runtime.Identity{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"})
+	r.NoError(err)
+	r.Equal("hostname-token", resolved.(*v1.DirectCredentials).Properties["seen"])
+}
+
+// TestResolveDoesNotOverwriteConfiguredCredentials checks that resolving an identity
+// through an earlier plugin-backed entry does not replace the configured credentials
+// of the consumer entry whose identity equals the request. A plugin edge that targets
+// that consumer must still receive its configured token.
+func TestResolveDoesNotOverwriteConfiguredCredentials(t *testing.T) {
+	r := require.New(t)
+	plugin, credsType, refType := vaultTokenPlugin()
+	configured := runtime.Identity{runtime.IdentityAttributeType: refType.String(), runtime.IdentityAttributeHostname: "vault.example.com", runtime.IdentityAttributePort: "443"}
+
+	graph, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{Consumers: []credentialruntime.Consumer{
+		// Hostname-only and plugin-backed: matches the configured identity and comes first.
+		{
+			Identities:  []runtime.Identity{{runtime.IdentityAttributeType: refType.String(), runtime.IdentityAttributeHostname: "vault.example.com"}},
+			Credentials: []runtime.Typed{&runtime.Raw{Type: refType, Data: []byte(`{"type":"VaultRef/v1","vault":"other.example.com"}`)}},
+		},
+		{
+			Identities:  []runtime.Identity{configured},
+			Credentials: []runtime.Typed{&v1.DirectCredentials{Type: credsType, Properties: map[string]string{"token": "configured-token"}}},
+		},
+		{
+			Identities:  []runtime.Identity{{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"}},
+			Credentials: []runtime.Typed{&runtime.Raw{Type: refType, Data: []byte(`{"type":"VaultRef/v1","vault":"vault.example.com","port":"443"}`)}},
+		},
+	}}, vaultPluginOptions(plugin))
+	r.NoError(err)
+
+	// The first entry wins for a direct lookup of the configured identity.
+	direct, err := graph.Resolve(t.Context(), configured)
+	r.NoError(err)
+	r.Equal("from-plugin", direct.(*v1.DirectCredentials).Properties["username"])
+
+	// The plugin edge targets the configured entry by vertex ID and must see its token.
+	resolved, err := graph.Resolve(t.Context(), runtime.Identity{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"})
+	r.NoError(err)
+	r.Equal("configured-token", resolved.(*v1.DirectCredentials).Properties["seen"])
+}

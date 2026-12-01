@@ -23,7 +23,9 @@ func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity)
 
 // resolveVertex resolves credentials for identity from the given vertex. Plugin edges
 // are followed by vertex ID: the edge already names its target, and matching the child
-// identity again could select a different, earlier consumer entry.
+// identity again could select a different, earlier consumer entry. Only if the target
+// cannot supply credentials itself (no consumer entry configures it), its identity is
+// resolved like a direct lookup, so both paths return the same credentials.
 func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], identity runtime.Identity) (runtime.Typed, error) {
 	// Check for cancellation to exit early
 	select {
@@ -54,7 +56,15 @@ func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], i
 		if !ok {
 			return nil, fmt.Errorf("no credentials for node %q available: child node %q has no identity", vertex.ID, edgeID)
 		}
-		childCredentials, err := g.resolveVertex(ctx, childVertex, childID)
+		var (
+			childCredentials runtime.Typed
+			err              error
+		)
+		if g.vertexCanSupplyCredentials(childVertex) {
+			childCredentials, err = g.resolveVertex(ctx, childVertex, childID)
+		} else {
+			childCredentials, err = g.resolveFromGraph(ctx, childID)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -79,7 +89,12 @@ func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], i
 		return nil, fmt.Errorf("merging credentials for node %q: %w", node, err)
 	}
 
-	g.setCredentials(node, merged)
+	// Cache the result only on the vertex that was resolved. If the identity names a
+	// different vertex, that vertex has its own configured credentials, which must not
+	// be replaced by the result of this entry.
+	if node == vertex.ID {
+		g.setCredentials(node, merged)
+	}
 
 	return merged, nil
 }

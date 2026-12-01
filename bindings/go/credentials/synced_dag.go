@@ -118,6 +118,14 @@ func (g *syncedDag) matchAnyNode(identity runtime.Identity) (*dag.Vertex[string]
 	return nil, fmt.Errorf("failed to match any node: %w", ErrNoDirectCredentials)
 }
 
+// vertexCanSupplyCredentials is canSupplyCredentials for callers that do not hold the
+// DAG lock.
+func (g *syncedDag) vertexCanSupplyCredentials(v *dag.Vertex[string]) bool {
+	g.dagMu.RLock()
+	defer g.dagMu.RUnlock()
+	return g.canSupplyCredentials(v)
+}
+
 // canSupplyCredentials reports whether a vertex can produce credentials on its own:
 // either it has credentials attached directly, or it has at least one non-cyclic edge
 // to a child that resolution can follow. A dependency-only vertex (added solely because
