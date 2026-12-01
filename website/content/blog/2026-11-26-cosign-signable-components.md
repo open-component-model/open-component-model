@@ -12,7 +12,7 @@ component version is stored in an OCI registry, just like an image. So it is fai
 plain cosign, move it to another registry or into an air-gapped environment, and verify it there with plain cosign?
 
 For some components the answer is already yes. In this post we show when it works, why it stops working for most
-real-world components, and the idea that makes it work for all of them.
+real-world components, and the idea that could make it work for all of them.
 
 Our example is the component `acme.org/demo` in version `1.0.0`. We move it from the registry `source.example.com`
 to the registry `target.example.com`.
@@ -81,7 +81,7 @@ cosign verify --key cosign.pub \
 
 ## It Breaks When a Resource Lives Somewhere Else
 
-Most components do not carry everything inside. They point to images where those images already are. Our component
+Most components do not carry everything inside. They point to images that are not stored in other repositories or even registries. Our component
 now also has a resource `podinfo`, an image in the source registry:
 
 ```yaml
@@ -91,7 +91,7 @@ access:
   imageReference: source.example.com/stefanprodan/podinfo:6.7.1
 ```
 
-An air-gapped environment cannot reach `source.example.com`. A byte-for-byte copy with `oras cp` does not help here:
+An air-gapped environment cannot reach `source.example.com`. A byte-for-byte copy of the component's oci artifact with `oras cp` does not help here:
 the copied descriptor would still point to the source registry. This is the job of `ocm transfer`. It copies the image
 to the target registry as well and rewrites the access to point to the copy:
 
@@ -121,27 +121,28 @@ The cosign signature was made for a digest that does not exist in the target. It
 OCM's own signatures (`ocm sign`) never had this problem, because they ignore locations. But they live inside the
 descriptor, where cosign, policy engines and admission controllers cannot see them.
 
-## The Idea: Separate *What* from *Where*
+## The Idea: Store the Normalized Descriptor As A Separate Artifact
 
-The image did not change when it was moved. Only its location did. So we split the descriptor into two documents:
+The image (so, the content) did not change when it was moved. Only its location (so, the image reference) did. So we split the descriptor into two documents:
 
-* The **normalized descriptor** says *what* the component is: its name, its version, its resources and the digest of
-  each resource. It contains no locations, so it is identical in every registry. The version tag points to it, and
-  this is what cosign signs.
-* The **access descriptor** says *where* each resource is in this particular registry. It is written anew on every
-  transfer. It is not signed. It is stored as a referrer of the normalized descriptor's manifest.
+* The **normalized descriptor**: the normalized descriptor is the concept that OCM's own signature use to ignore locations to keep the signatures valid across transfers. The normalized descriptor strips the descriptor of all its resource's accesses. It only keeps their digests which is used to ensure the actual content of the resource does not change during transfer.  
+*The idea is to point the version tag to the normalized descriptor's oci artifact, and sign that with cosign. It is identical in every registry, and the signature survives transfer.*
+
+* The **access descriptor**: the original descriptor that contains the locations of its resources. Those are required to access the content. As the locations change on every transfer, its digest changes on every transfer.  
+*The idea is to store it as a referrer of the normalized descriptor's oci artifact.*
+
 
 ```mermaid
 flowchart LR
     subgraph src["source.example.com"]
         direction TB
-        S1["Cosign signature"] -->|signs| N1["Normalized descriptor<br/>what"]
-        A1["Access descriptor<br/>where: source.example.com"] -.->|must match| N1
+        S1["Cosign signature"] -->|signs| N1["Normalized descriptor"]
+        A1["Access descriptor<br/><br/>resource location: source.example.com"] -.->|must match| N1
     end
     subgraph dst["target.example.com"]
         direction TB
-        S2["Cosign signature"] -->|signs| N2["Normalized descriptor<br/>what"]
-        A2["Access descriptor<br/>where: target.example.com"] -.->|must match| N2
+        S2["Cosign signature"] -->|signs| N2["Normalized descriptor"]
+        A2["Access descriptor<br/><br/>resource location: target.example.com"] -.->|must match| N2
     end
     src ==>|ocm transfer| dst
 ```
@@ -152,7 +153,7 @@ against the digest in the signed document. A location may change. What it leads 
 
 ## Sign, Transfer, Verify
 
-The new layout is experimental and not merged to `main` yet. On the branch of the
+The new layout is experimental and not merged to `main`. On the branch of the
 [pull request](https://github.com/open-component-model/open-component-model/pull/3888), we enable it in the OCM
 configuration file `ocmconfig.yaml`:
 
