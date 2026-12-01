@@ -240,6 +240,12 @@ func TestGetHelmChartOCIArtifact_Transform(t *testing.T) {
 			wantErr: "invalid ociArtifactDigest/v1 digest",
 		},
 		{
+			// A public chart copied while a credential graph is configured: the graph has no
+			// entry for the registry, so the copy goes out without credentials.
+			name:     "a credential lookup that finds nothing copies anonymously",
+			resolver: &recordingResolver{},
+		},
+		{
 			name:     "a failed credential lookup fails",
 			resolver: &recordingResolver{err: errors.New("boom")},
 			wantErr:  "boom",
@@ -284,6 +290,9 @@ func TestGetHelmChartOCIArtifact_Transform(t *testing.T) {
 				return
 			}
 			r.NoError(err)
+			if resolver, ok := tt.resolver.(*recordingResolver); ok {
+				r.Len(resolver.asked, 1, "the credentials of the helm repository are looked up once")
+			}
 			out := result.(*v1alpha1.GetHelmChartOCIArtifact).Output
 			r.NotNil(out)
 

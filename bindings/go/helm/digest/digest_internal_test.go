@@ -268,6 +268,11 @@ func TestProcessResourceDigest_HTTP_OCIDigest(t *testing.T) {
 			wantDigest: ociDigest(nowDigest),
 			wantLabel:  `"2026-11-30T22:15:04Z"`,
 		},
+		{
+			name:    "unversioned access to a chart missing from the index",
+			chart:   "missing",
+			wantErr: `chart "missing" not found in repository index`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
@@ -293,6 +298,7 @@ func TestProcessResourceDigest_HTTP_OCIDigest(t *testing.T) {
 			result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
+				r.Nil(result)
 				if tc.notErr != "" {
 					r.NotContains(err.Error(), tc.notErr)
 				}

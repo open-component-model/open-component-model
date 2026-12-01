@@ -5,6 +5,7 @@ import (
 	"net/url"
 
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	transformv1alpha1 "ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1/meta"
@@ -20,6 +21,11 @@ import (
 func processRepositoryUploader(resource descriptorv2.Resource, access runtime.Typed, typ runtime.Type, rawURL, repository, path, baseID, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, resourceTransformIDs map[int]string, i int) error {
 	if resource.Access == nil {
 		return fmt.Errorf("resource access is required")
+	}
+	if helm, ok := access.(*helmv1.Helm); ok {
+		if err := checkHelmOCICreated(resource, helm, val); err != nil {
+			return err
+		}
 	}
 	base, err := url.Parse(rawURL)
 	if err != nil {

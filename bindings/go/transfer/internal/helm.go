@@ -148,16 +148,29 @@ func checkHelmDigestKept(resource v2.Resource, access *helmv1.Helm, val *discove
 			"transfer without --copy-resources, or create the component version again with a current ocm",
 			resource.Name, component.Name, component.Version, d.NormalisationAlgorithm, descriptor.OCIArtifactDigestV1)
 	case hasDigest:
-		if err := checkOCICreatedLabel(resource.Labels); err != nil {
-			return fmt.Errorf("helm chart resource %q of %s:%s carries a %s digest, but the copy cannot rebuild its manifest: %w: "+
-				"transfer without --copy-resources, or set the label back to the value it was created with",
-				resource.Name, component.Name, component.Version, descriptor.OCIArtifactDigestV1, err)
-		}
+		return checkHelmOCICreated(resource, access, val)
 	case (d == nil || d.Value == "") &&
 		(len(val.Descriptor.Signatures) > 0 || val.ReferencedWithDigest):
 		return fmt.Errorf("helm chart resource %q of %s:%s carries no digest and is covered by a signature: "+
 			"transfer without --copy-resources, or create the component version again with a current ocm",
 			resource.Name, component.Name, component.Version)
+	}
+	return nil
+}
+
+// checkHelmOCICreated fails for a chart from an HTTP(S) repository with an
+// ociArtifactDigest/v1 digest whose helmv1.LabelOCICreated label is missing or does not
+// parse. Its download rebuilds the manifest with that date to verify the digest, so without
+// it any copy of the chart fails, and it is checked before anything is copied.
+func checkHelmOCICreated(resource v2.Resource, access *helmv1.Helm, val *discoveryValue) error {
+	if isOCIHelmRepository(access) || resource.Digest == nil || resource.Digest.NormalisationAlgorithm != descriptor.OCIArtifactDigestV1 {
+		return nil
+	}
+	if err := checkOCICreatedLabel(resource.Labels); err != nil {
+		component := val.Descriptor.Component
+		return fmt.Errorf("helm chart resource %q of %s:%s carries a %s digest, but the copy cannot rebuild its manifest: %w: "+
+			"transfer without --copy-resources, or set the label back to the value it was created with",
+			resource.Name, component.Name, component.Version, descriptor.OCIArtifactDigestV1, err)
 	}
 	return nil
 }

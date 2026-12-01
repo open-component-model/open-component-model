@@ -78,14 +78,19 @@ descriptor. Where it can, it checks against what the content is addressed by, wi
 | --- | --- | --- |
 | `localBlob`, `relativeOciReference` | the digest the OCI repository or CTF archive stores it under | only for an OCI layout stored as one blob |
 | `OCIImage`, `OCIImageLayer` | the resolved manifest or layer descriptor | no |
-| `Helm` | the OCI manifest, or the digest in the Helm repository index | only if the index lists no digest |
+| `Helm` from an `oci://` repository | the chart manifest in the registry | no |
+| `Helm` from an HTTP(S) repository, digest `ociArtifactDigest/v1` | the OCI manifest rebuilt from the chart | on every reconcile |
+| `Helm` from an HTTP(S) repository, digest `genericBlobDigest/v1` | the digest in the Helm repository index | only if the index lists no digest |
 | `wget` | a checksum the server advertises | if the server advertises none |
 | `Git`, `GitHub`, `s3` | the content | on every reconcile |
 
-The accesses in the last row are not optimized yet: their content is downloaded and hashed on every reconciliation,
-which costs time and bandwidth for large repositories or objects. If a downstream step verifies the content anyway, for
-example Flux fetching a pinned commit, set `verificationPolicy: Never` for such resources. A resource whose access type
-the controller cannot verify at all fails unless verification is set to `Never`.
+The `Git`, `GitHub`, and `s3` accesses are not optimized yet: the controller downloads and hashes their content on
+every reconciliation, which costs time and bandwidth for large repositories or objects. A Helm chart from an HTTP(S)
+repository with an `ociArtifactDigest/v1` digest has the same cost. Current OCM records this digest for such charts,
+and to check it the controller downloads the chart and its provenance file and rebuilds the OCI manifest. If a
+downstream step verifies the content anyway, for example Flux fetching a pinned commit, set `verificationPolicy: Never`
+for such resources. A resource whose access type the controller cannot verify at all fails unless verification is set
+to `Never`.
 
 [API reference]({{< relref "/docs/reference/kubernetes-api/resource.md" >}})
 
