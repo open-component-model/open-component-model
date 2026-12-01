@@ -424,23 +424,24 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 		return ctrl.Result{}, fmt.Errorf("failed to download resource from OCM or retrieve it from the cache: %w", err)
 	}
 
-	if err = r.applyWithApplySet(ctx, resource, deployer, objs); err != nil {
-		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ApplyFailed, err.Error())
-
-		return ctrl.Result{}, fmt.Errorf("failed to apply resources: %w", err)
-	}
-
 	watched, err := r.watchedObjects(ctx, deployer, objs)
 	if err != nil {
-		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ResourceNotSynced, err.Error())
+		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ApplyFailed, err.Error())
 
 		return ctrl.Result{}, fmt.Errorf("failed to determine watched resources: %w", err)
 	}
 
+	// Authorized before the apply, so that a deployer whose objects cannot be watched for drift deploys nothing.
 	if err = r.authorizeWatches(ctx, deployer, watched); err != nil {
-		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ResourceNotSynced, err.Error())
+		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ApplyFailed, err.Error())
 
 		return ctrl.Result{}, fmt.Errorf("failed to authorize resource watches: %w", err)
+	}
+
+	if err = r.applyWithApplySet(ctx, resource, deployer, objs); err != nil {
+		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ApplyFailed, err.Error())
+
+		return ctrl.Result{}, fmt.Errorf("failed to apply resources: %w", err)
 	}
 
 	// Track the applied objects for the dynamic informer manager

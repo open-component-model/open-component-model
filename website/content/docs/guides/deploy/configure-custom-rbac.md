@@ -117,9 +117,9 @@ kubectl auth can-i create deployments.apps -n my-team \
   --as=system:serviceaccount:my-team:my-deployer
 ```
 
-Keep `list` and `watch` in the service account's rules. Before it starts the drift watches, the controller checks
+Keep `list` and `watch` in the service account's rules. Before it applies anything, the controller checks
 with a `SubjectAccessReview` that the service account may `list` and `watch` every deployed kind in its target
-namespace, and reports `ResourceNotSynced` otherwise. If the `NamespacedDeployer` references OCM configuration in
+namespace. Otherwise it applies nothing and reports `ApplyFailed`. If the `NamespacedDeployer` references OCM configuration in
 another namespace, the service account also needs `get` on it, see
 [Configuration Access]({{< relref "/docs/concepts/ocm-controllers.md#configuration-access" >}}).
 

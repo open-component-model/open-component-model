@@ -53,7 +53,7 @@ that RBAC: it stays in its namespace only if its service account does. Its `Reso
 The controller reads OCM configuration from another namespace only after the service account passes an access review
 for every referenced object, so teams cannot read other namespaces' credentials through it, see
 [Configuration Access]({{< relref "ocm-controllers.md#configuration-access" >}}). A review also asks for `list` and
-`watch` on every deployed kind before the drift watches start.
+`watch` on every deployed kind before anything is applied.
 Objects without a namespace default to the deployer's namespace.
 
 `spec.serviceAccountName` is optional. Without it, the `NamespacedDeployer` impersonates the `default` service account

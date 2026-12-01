@@ -498,12 +498,15 @@ metadata:
 `)
 
 		deployer := createNamespacedDeployer(ctx, namespace.GetName(), resourceObj.GetName(), nil)
-		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ResourceNotSynced, "may not watch it")
+		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ApplyFailed, "may not watch it")
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "nd-unwatched-cm", Namespace: namespace.GetName()}}
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm))).To(BeTrue())
 
-		By("watching once the service account may")
+		By("applying and watching once the service account may")
 		role.Rules[0].Verbs = append(role.Rules[0].Verbs, "watch")
 		Expect(k8sClient.Update(ctx, role)).To(Succeed())
 		test.WaitForReadyObject(ctx, k8sClient, deployer, map[string]any{})
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm)).To(Succeed())
 	})
 
 	It("falls back to the default service account", func(ctx SpecContext) {
@@ -529,7 +532,7 @@ metadata:
 		})
 
 		By("not applying with the controller's permissions")
-		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ApplyFailed, "system:serviceaccount:"+namespace.GetName()+":"+serviceaccount.DefaultName)
+		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ApplyFailed, "service account "+namespace.GetName()+"/"+serviceaccount.DefaultName)
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "nd-no-sa-cm", Namespace: namespace.GetName()}}
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm))).To(BeTrue())
 
