@@ -27,6 +27,12 @@ assert.strictEqual(parseBranch("releases/v0.100"), "0.100");
 assert.throws(() => parseBranch("release/v0.1"), /Invalid branch/);
 assert.throws(() => parseBranch("v0.1"), /Invalid branch/);
 assert.throws(() => parseBranch("releases/1.0"), /Invalid branch/);
+assert.strictEqual(parseBranch("releases/v1.0"), "1.0");
+assert.strictEqual(parseBranch("releases/v1.12"), "1.12");
+// From v2 on Go requires a /v2 module path suffix, which bindings/go does not have.
+assert.throws(() => parseBranch("releases/v2.0"), /Invalid branch/);
+assert.throws(() => parseBranch("releases/v10.0"), /Invalid branch/);
+assert.throws(() => parseBranch("releases/v01.0"), /Invalid branch/);
 
 // ----------------------------------------------------------
 // computeNextVersions tests
@@ -293,6 +299,49 @@ assert.strictEqual(
     ),
     "v0.1.0",
     "Should not return v0.3.0 because it is newer than the new tag"
+);
+
+// ----------------------------------------------------------
+// 1.x release line
+// ----------------------------------------------------------
+assert.deepStrictEqual(
+    computeNextVersions(parseBranch("releases/v1.0"), "", "", false),
+    { baseVersion: "1.0.0", rcVersion: "1.0.0-rc.1" },
+    "First run on releases/v1.0 starts at 1.0.0-rc.1"
+);
+assert.deepStrictEqual(
+    computeNextVersions("1.0", "", "v1.0.0-rc.1", false),
+    { baseVersion: "1.0.0", rcVersion: "1.0.0-rc.2" },
+    "A rerun before promotion continues the RC sequence"
+);
+assert.deepStrictEqual(
+    computeNextVersions("1.0", "v1.0.0", "v1.0.0-rc.1", false),
+    { baseVersion: "1.0.1", rcVersion: "1.0.1-rc.1" },
+    "A patch after v1.0.0 starts at 1.0.1-rc.1"
+);
+assert.strictEqual(
+    findPreviousTag(
+        ["v1.0.0-rc.1", "v0.25.1", "v0.25.0", "v0.24.3"],
+        "v1.0.0-rc.1"
+    ),
+    "v0.25.1",
+    "The changelog of the first 1.x release starts at the latest 0.x release"
+);
+assert.strictEqual(
+    findPreviousTag(
+        ["v1.0.0", "v0.25.2-rc.1", "v0.25.1", "v0.25.0"],
+        "v0.25.2-rc.1"
+    ),
+    "v0.25.1",
+    "A 0.x backport after v1.0.0 keeps its changelog on the 0.x line"
+);
+assert.ok(
+    shouldSetLatest("1.0.0", "0.25.1"),
+    "v1.0.0 becomes latest"
+);
+assert.ok(
+    !shouldSetLatest("0.25.2", "1.0.0"),
+    "A 0.x backport after v1.0.0 does not become latest"
 );
 
 console.log("✅ All tests passed.");
