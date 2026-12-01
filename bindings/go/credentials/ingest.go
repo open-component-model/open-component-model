@@ -33,6 +33,8 @@ func ingest(ctx context.Context, g *Graph, config *cfgRuntime.Config, repoTypeSc
 		return fmt.Errorf("failed to process edges based on plugins: %w", err)
 	}
 
+	warnShadowedConsumers(ctx, g)
+
 	if err := processRepositoryConfigurations(g, config, repoTypeScheme); err != nil {
 		return fmt.Errorf("failed to process repository configurations: %w", err)
 	}
@@ -73,6 +75,26 @@ func orderConsumers(ctx context.Context, g *Graph, config *cfgRuntime.Config) []
 		consumers = append(consumers, ordered)
 	}
 	return consumers
+}
+
+// warnShadowedConsumers logs a warning for each consumer identity that an earlier
+// consumer entry also matches. A lookup for exactly that identity selects the earlier
+// entry, because the first matching entry wins, so the later entry is never used for
+// its own identity. This usually means a general entry comes before a specific one.
+// Only the first shadowing entry is reported for each identity.
+func warnShadowedConsumers(ctx context.Context, g *Graph) {
+	ordered := g.orderedIdentities()
+	for j, later := range ordered {
+		for _, earlier := range ordered[:j] {
+			if earlier.order == later.order || !later.identity.Match(earlier.identity) {
+				continue
+			}
+			slog.WarnContext(ctx, "credential consumer identity is shadowed by an earlier entry and is never selected for its own identity; put more specific entries first",
+				slog.String("identity", later.identity.String()), slog.Int("position", later.order),
+				slog.String("shadowedBy", earlier.identity.String()), slog.Int("shadowedByPosition", earlier.order))
+			break
+		}
+	}
 }
 
 // processDirectCredentials handles the first phase of credential processing:

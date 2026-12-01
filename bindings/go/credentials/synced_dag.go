@@ -1,8 +1,11 @@
 package credentials
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
 	"ocm.software/open-component-model/bindings/go/dag"
@@ -81,6 +84,40 @@ func (g *syncedDag) setOrder(id string, order int) {
 		return
 	}
 	v.Attributes[attributeOrder] = order
+}
+
+// orderedIdentity is the identity of a configured consumer vertex with its position in
+// the merged credential config.
+type orderedIdentity struct {
+	order    int
+	identity runtime.Identity
+}
+
+// orderedIdentities returns the identities of all vertices that have a config position,
+// sorted by position and then by ID.
+func (g *syncedDag) orderedIdentities() []orderedIdentity {
+	g.dagMu.RLock()
+	defer g.dagMu.RUnlock()
+
+	var result []orderedIdentity
+	for _, v := range g.dag.Vertices {
+		order, ok := v.Attributes[attributeOrder].(int)
+		if !ok {
+			continue
+		}
+		identity, ok := v.Attributes[attributeIdentity].(runtime.Identity)
+		if !ok {
+			continue
+		}
+		result = append(result, orderedIdentity{order: order, identity: identity})
+	}
+	slices.SortFunc(result, func(a, b orderedIdentity) int {
+		if c := cmp.Compare(a.order, b.order); c != 0 {
+			return c
+		}
+		return strings.Compare(a.identity.String(), b.identity.String())
+	})
+	return result
 }
 
 func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error {
