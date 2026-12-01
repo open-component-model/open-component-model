@@ -1,0 +1,313 @@
+# Configuration of deps (https://github.com/open-component-model/deps), the bot
+# that opens the dependency-update pull requests, see .github/workflows/deps.yml.
+# Translated from the former .github/renovate.json5 with `deps migrate` and then
+# reduced to the settings that change what this repository actually gets: every
+# rule here matched a dependency in a real run.
+#
+# Check a change locally with `deps plan` (add --show-skipped to see why a
+# dependency is left alone); the deps workflow dry-runs it on every pull request
+# that touches this file. `deps config describe <key>` documents a key.
+version: 1
+
+# Kept from the Renovate era: update branches and their open PRs live under
+# renovate/. deps closes PRs under its own prefix that it does not manage, so
+# changing this would strand every open update PR.
+branchPrefix: renovate/
+
+# config:best-practices parity: rebase a PR as soon as main moves on, and split
+# a dependency's candidates into separate major, minor and patch PRs.
+rebaseWhen: behind-base-branch
+separate: majors-minor-patch
+
+# Let a release settle before it is proposed. timestamp-required (Renovate's
+# default, not deps') also holds back releases whose publication time is unknown.
+minimumReleaseAge: 5 days
+minimumReleaseAgeBehaviour: timestamp-required
+
+dashboard:
+  enabled: true
+
+rules:
+  # --- Renovate preset parity (config:recommended, config:best-practices) -----
+  # Only the presets' rules that match dependencies of this repository.
+
+  # @types/node follows the Node.js release lines, not semver majors.
+  - managers: [npm]
+    names: ['@types/node']
+    versioning: node
+
+  # docker:pinDigests and helpers:pinGitHubActionDigests: every image and every
+  # action reference is pinned to a digest, with the version in a comment.
+  - datasources: [docker]
+    pin: digest
+  - depTypes: [action, workflow]
+    pin: digest
+
+  # :pinDevDependencies - dev dependencies are pinned exactly, not ranged.
+  - depTypes: [devDependencies, dev-dependencies, dev]
+    rangeStrategy: pin
+
+  # abandonments:recommended - flag dependencies without a release for a year.
+  # @types/* packages are released only when the typed package changes.
+  - names: ['**']
+    abandonmentThreshold: 1 year
+  - names: ['@types/*']
+    datasources: [npm]
+    abandonmentThreshold: '0'
+
+  # --- Repository rules ------------------------------------------------------
+  # General before specific: the last matching rule wins per setting.
+
+  - paths: [bindings/go/kubernetes/controller/chart/**]
+    group: Kubernetes Controller chart
+    schedule: ['* * * * 0'] # branches may be created on Sundays
+
+  # Garden Linux FIPS base image (CLI + controller). Only follow the multi-arch
+  # `<major>.<patch>` tags, not the per-arch `amd64-*`/`arm64-*` ones.
+  - datasources: [docker]
+    names: [ghcr.io/gardenlinux/gardenlinux/fips]
+    allow: /^\d+\.\d+$/
+    versioning: loose
+
+  - updateTypes: [minor, patch]
+    automerge: true
+
+  # GitHub Actions version bumps (patch/minor/major) follow the same weekly
+  # cadence as the digest pins below; without this only digest-only re-pins were
+  # scheduled and version bumps landed any day of the week. Kept above the group
+  # rule (general before specific): `separate` is applied before the update type
+  # is known, so it cannot live on a rule that selects update types. Majors are
+  # unaffected, they stay separate per PR.
+  - managers: [github-actions]
+    separate: majors
+    schedule: ['* * * * 0']
+
+  # Batch non-breaking Action bumps into one weekly PR. Majors are left out on
+  # purpose: they get their own PR so a breaking change can be reviewed and
+  # reverted on its own. Digest-only updates are disjoint from these types and
+  # stay in 'Digest pins' below.
+  - managers: [github-actions]
+    updateTypes: [minor, patch]
+    group: GitHub Actions
+
+  # npm bumps (website/ and .github/scripts/) used to open a PR per package on
+  # any day of the week. Same split as for the Actions above.
+  - managers: [npm]
+    separate: majors
+    schedule: ['* * * * 0']
+  - managers: [npm]
+    updateTypes: [minor, patch]
+    group: npm dependencies
+
+  # Collapse digest-only re-pins (same tag, new SHA) for Actions and container
+  # images into one weekly PR, regardless of image name or file location. gomod
+  # is excluded so Go module updates keep their own per-module PRs.
+  - managers: [github-actions]
+    updateTypes: [digest, pin]
+    group: Digest pins
+    schedule: ['* * * * 0']
+  - managers: [docker]
+    depTypes: [workflow, action, dockerfile, install, compose]
+    updateTypes: [digest, pin]
+    group: Digest pins
+    schedule: ['* * * * 0']
+  # Same for the .env image pins picked up by the custom managers below
+  # (OPENSCAP_IMAGE, DOCKLE_IMAGE, ...). Scoped to the docker datasource so
+  # envtest and the other custom entries are unaffected.
+  - managers: [custom]
+    datasources: [docker]
+    updateTypes: [digest, pin]
+    group: Digest pins
+    schedule: ['* * * * 0']
+
+  # Actual Go toolchain version bumps (go.mod `toolchain go1.X.Y`, setup-go,
+  # golang image tags). The go.mod `go 1.X` directive is deliberately NOT bumped,
+  # see the gomod `go` rule at the end. Go toolchain releases are gated upstream,
+  # so they need no stability delay.
+  - datasources: [golang-version]
+    rangeStrategy: bump
+    group: Golang versions
+    minimumReleaseAge: 0 days
+    schedule: ['* * * * 0']
+
+  - managers: [gomod, custom]
+    names: [sigs.k8s.io/controller-runtime, sigs.k8s.io/controller-tools, k8s.io/*, envtest]
+    group: Kubernetes dependencies
+    schedule: ['* * * * 0']
+
+  - names: ['github.com/docker/{/,}**']
+    group: Docker dependencies
+    schedule: ['* * * * 0']
+
+  # Garden Linux images (the CA bundle source of the CLI and controller images)
+  # are updated together in one PR.
+  - names: ['ghcr.io/gardenlinux/gardenlinux/{/,}**']
+    group: Garden Linux images
+
+  # OCM's FIPS cosign build is pinned twice: the release (and the digest of its
+  # cosign_checksums.txt) in the sigstore handler's .env (auto-download,
+  # integration tests) and the image in the CLI Containerfile and controller
+  # Dockerfile. Bump all in one PR; pin_sync_test.go fails if they diverge.
+  # The release is tagged vX.Y.Z+ocm.N, the image vX.Y.Z-ocm.N (OCI tags allow
+  # no "+"). Regex versioning reads ocm.N as a build number in both, not a
+  # prerelease. Our own fork, gated by its CI: the global 5-day age would hold
+  # every release back, so the run its release workflow dispatches would find
+  # nothing.
+  - names: [open-component-model/cosign, ghcr.io/open-component-model/cosign]
+    versioning: regex:^v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)[-+]ocm\.(?<build>\d+)$
+    group: OCM cosign
+    minimumReleaseAge: 0 days
+
+  # Keep the helm CLI pin (azure/setup-helm `version:` in the workflows, tracked
+  # as github-releases helm/helm through the custom manager below) and the
+  # helm.sh/helm/v4 Go module moving together so CI's helm binary never drifts
+  # from the library. `separate: majors` so both land in one PR per bump.
+  - names: [helm.sh/helm/v4, helm/helm]
+    separate: majors
+    group: Helm
+    schedule: ['* * * * 0']
+
+  - names: ['golang.org/x/{/,}**']
+    group: Golang X Repositories
+    schedule: ['* * * * 0']
+  - names: ['google.golang.org/{/,}**']
+    group: Google Golang Repositories
+    schedule: ['* * * * 0']
+  - names: ['github.com/spf13/{/,}**']
+    group: spf13 repositories
+    schedule: ['* * * * 0']
+
+  # Go modules (go.mod and the component build descriptors): indirect
+  # dependencies are skipped by default, this repository updates them, on the
+  # weekly cadence of everything else.
+  - managers: [gomod, ocb]
+    ignore: false
+    schedule: ['* * * * 0']
+
+  # Indirect majors are left to MVS and `go mod tidy`.
+  - managers: [gomod]
+    depTypes: [indirect]
+    updateTypes: [major]
+    ignore: true
+
+  # k8s.io/kube-openapi is an untagged, indirect pseudo-version module. A digest
+  # update would advance it to the latest branch commit, ahead of the k8s release
+  # train it belongs to. That caused a structured-merge-diff v6/v7 mismatch with
+  # apimachinery (#3770). Let `go mod tidy` float it to whatever the Kubernetes
+  # minor group pins (#4373).
+  - managers: [gomod]
+    names: [k8s.io/kube-openapi]
+    ignore: true
+
+  # sigs.k8s.io/kustomize/{api,kyaml} are indirect (helm -> k8s.io/cli-runtime)
+  # and follow the Kubernetes release train: cli-runtime v0.37.x pins v0.21.1,
+  # v0.38.x pins v0.21.3. v0.21.3 needs a kube-openapi built on
+  # structured-merge-diff/v7, which apimachinery v0.37.x (smd/v6) cannot compile
+  # against (#4184, #4185). Not re-enabled on purpose: the 'Kubernetes
+  # dependencies' group PR raises them via MVS + go mod tidy when it bumps
+  # k8s.io/cli-runtime.
+  - managers: [gomod]
+    names: [sigs.k8s.io/kustomize/api, sigs.k8s.io/kustomize/kyaml]
+    ignore: true
+
+  # The internal org workflows repo is tracked on @main intentionally (see
+  # .github/workflows/stale.yaml); do not re-pin the ref to a SHA and then bump
+  # it on every upstream commit.
+  - managers: [github-actions]
+    names: [open-component-model/.github, open-component-model/.github/**]
+    ignore: true
+
+  # The go.mod `go` directive stays where it is; the toolchain directive moves.
+  - managers: [gomod]
+    depTypes: [go]
+    ignore: true
+
+  # These update types re-point an existing version (a new digest for the same
+  # tag, an exact pin of the current range, a module rename), so the release-age
+  # gate does not apply - and for most of them no release timestamp exists.
+  - updateTypes: [replacement, pin, digest]
+    minimumReleaseAge: '0'
+
+  # Version-only .env fields have no digest capture, so the custom manager cannot
+  # pin them; one failure would abort the shared 'Digest pins' branch. Existing
+  # digest captures still receive digest updates.
+  - managers: [custom]
+    datasources: [docker]
+    pin: keep
+
+customDatasources:
+  envtest:
+    url: https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/master/envtest-releases.yaml
+    format: yaml
+    versions: .releases | keys
+    versionRegex: ^v?(?P<version>.+)$
+
+# `# renovate: datasource=<ds> depName=<name>` markers in files no manager parses
+# natively. The marker and the value must sit on consecutive lines.
+custom:
+  # Tool and binary versions in .env files, e.g. GOLANGCI_LINT_VERSION. Also
+  # covers ENVTEST_K8S_VERSION through the custom.envtest datasource above.
+  - files: ['/(^|/)\.env(\.local)?$/']
+    match: '# renovate: datasource=(?<datasource>\S+) depName=(?<depName>\S+)\s+.*?_VERSION=v?(?<currentValue>\d+\.\d+\.\d+)(?:\s|$)'
+    versioning: semver
+
+  # Keeps the envtest fallback version in the Go test helper
+  # (internal/test/envtest.go) in sync with the controller's .env.
+  - files: [/(^|/)envtest\.go$/]
+    match: '// renovate: datasource=custom\.envtest depName=envtest\s+const DefaultEnvTestVersion = "(?<currentValue>\d+\.\d+\.\d+)"'
+    datasource: custom.envtest
+    name: envtest
+    versioning: semver
+
+  # OCM cosign release pin (vX.Y.Z+ocm.N) plus the SHA256 of that release's
+  # cosign_checksums.txt. The generic .env entry above skips it (plain semver
+  # only), so the full tag is captured here for the 'OCM cosign' group's regex
+  # versioning; github-release-attachments recomputes the digest from the new
+  # release's cosign_checksums.txt.
+  - files: ['/(^|/)\.env(\.local)?$/']
+    match: '# renovate: datasource=(?<datasource>\S+) depName=(?<depName>open-component-model/cosign)\s+COSIGN_VERSION=(?<currentValue>v\d+\.\d+\.\d+\+ocm\.\d+)\s+COSIGN_CHECKSUMS_SHA256=(?<currentDigest>[0-9a-f]{64})'
+
+  # Digest-pinned images in .env files, e.g. OPENSCAP_IMAGE (tag@sha256:...).
+  - files: ['/(^|/)\.env(\.local)?$/']
+    match: '# renovate: datasource=docker depName=(?<depName>\S+)\s+\w+_IMAGE=\S+?:(?<currentValue>[^@\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})'
+    datasource: docker
+
+  # GO_VERSION, NPM_VERSION and NODE_VERSION in the Netlify build config.
+  - files: [/(^|/)netlify\.toml$/]
+    match: '# renovate: datasource=(?<datasource>\S+) depName=(?<depName>\S+)\s+.*?_VERSION = "v?(?<currentValue>\d+\.\d+\.\d+)"'
+    versioning: semver
+
+  # Free-form YAML fields: the azure/setup-helm `version:` inputs in the
+  # workflows and `semver:` values in test fixtures. Tool and binary versions
+  # belong in `.env`, not here.
+  - files: ['/\.ya?ml$/']
+    match: '# renovate: datasource=(?<datasource>\S+) depName=(?<depName>\S+)\s+[^\n]*?[:= ]v?(?<currentValue>\d+\.\d+\.\d+)'
+    versioning: semver
+
+groups:
+  Kubernetes Controller chart:
+    slug: kubernetes-controller-chart
+  GitHub Actions:
+    slug: github-actions
+  npm dependencies:
+    slug: npm-deps
+  Digest pins:
+    slug: digest-pins
+  Golang versions:
+    slug: golang-versions
+  Kubernetes dependencies:
+    slug: kubernetes-deps
+  Docker dependencies:
+    slug: docker-deps
+  Garden Linux images:
+    slug: gardenlinux-images
+  OCM cosign:
+    slug: ocm-cosign
+  Helm:
+    slug: helm
+  Golang X Repositories:
+    slug: golang-x-repos
+  Google Golang Repositories:
+    slug: google-golang-repos
+  spf13 repositories:
+    slug: spf13
