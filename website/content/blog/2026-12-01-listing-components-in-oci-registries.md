@@ -1,6 +1,6 @@
 ---
 title: "What's in This Registry? Listing Components with OCM"
-description: "ocm get cv and ocm transfer cv now list the components of an OCI registry through the catalog API."
+description: "ocm get cv and ocm transfer cv now list the components of an OCI registry through the catalog API, with a choice of how much detail to fetch."
 date: 2026-12-01T10:00:00+01:00
 contributors: []
 tags: ["ocm", "cli", "oci", "registry", "neonephos"]
