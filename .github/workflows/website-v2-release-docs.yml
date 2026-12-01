@@ -68,8 +68,11 @@ jobs:
         with:
           node-version-file: website/package.json
 
+      # register-docs-version does not run Hugo, so skip the hugo-extended binary download.
       - name: Install dependencies
         working-directory: website
+        env:
+          HUGO_SKIP_DOWNLOAD: '1'
         run: npm ci
 
       - name: Register docs version

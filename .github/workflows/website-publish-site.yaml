@@ -8,6 +8,7 @@ on:
     paths:
       - 'website/**'
       - '.github/workflows/website-publish-site.yaml'
+      - '.github/actions/website-npm-ci/**'
       # Paths that are relevant for tracking changes on `main` version.
       # CRDs are generated from api/v1alpha1 at build time via controller-gen.
       - 'bindings/go/cli/docs/reference/**'
@@ -58,11 +59,12 @@ jobs:
           hugo-version: '0.169.0'
           extended: true
 
-      - name: Install deps and Build
+      - name: Install dependencies
+        uses: ./.github/actions/website-npm-ci
+
+      - name: Build
         working-directory: website
-        run: |
-          npm ci
-          npm run build
+        run: npm run build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

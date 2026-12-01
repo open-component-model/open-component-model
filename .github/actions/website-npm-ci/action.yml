@@ -1,0 +1,48 @@
+name: Install website dependencies
+description: >-
+  Runs npm ci in website/ and keeps the hugo-extended binary in the Actions cache.
+  The hugo-extended postinstall downloads Hugo and its checksums.txt from GitHub
+  releases without retries, and transient errors there fail npm ci. With the cache,
+  that download only happens once per Hugo version, OS and architecture.
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve Hugo version
+      id: hugo
+      shell: bash
+      run: |
+        version=$(node -p "require('./website/package-lock.json').packages['node_modules/hugo-extended'].version")
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Hugo binary
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/hugo-extended
+        key: hugo-extended-${{ steps.hugo.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Install dependencies
+      shell: bash
+      working-directory: website
+      env:
+        HUGO_SKIP_DOWNLOAD: ${{ steps.cache.outputs.cache-hit == 'true' && '1' || '' }}
+      run: npm ci
+
+    - name: Place Hugo binary
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        bin=website/node_modules/hugo-extended/bin/hugo
+        cached="${HOME}/.cache/hugo-extended/hugo"
+        if [ "${CACHE_HIT}" = "true" ]; then
+          mkdir -p "$(dirname "${bin}")"
+          cp "${cached}" "${bin}"
+        else
+          # Fresh download, already checksum-verified by the postinstall; saved in the post step.
+          mkdir -p "$(dirname "${cached}")"
+          cp "${bin}" "${cached}"
+        fi
+        chmod +x "${bin}"
+        "${bin}" version
