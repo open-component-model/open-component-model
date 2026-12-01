@@ -3,6 +3,8 @@
 # `deps config describe <key>` documents a key.
 version: 1
 branchPrefix: renovate/ # kept from Renovate: open update PRs live under renovate/
+abandonmentThreshold: 1 year # abandonments:recommended
+pin: digest # docker:pinDigests, helpers:pinGitHubActionDigests
 rebaseWhen: behind-base-branch
 separate: majors-minor-patch
 minimumReleaseAge: 5 days
@@ -14,14 +16,8 @@ rules:
   - managers: [npm] # @types/node follows the Node.js release lines
     names: ['@types/node']
     versioning: node
-  - datasources: [docker] # docker:pinDigests
-    pin: digest
-  - depTypes: [action, workflow] # helpers:pinGitHubActionDigests
-    pin: digest
   - depTypes: [devDependencies, dev-dependencies, dev] # :pinDevDependencies
     rangeStrategy: pin
-  - names: ['**'] # abandonments:recommended
-    abandonmentThreshold: 1 year
   - names: ['@types/*'] # released only when the typed package is
     datasources: [npm]
     abandonmentThreshold: '0'
@@ -47,14 +43,9 @@ rules:
   - managers: [npm]
     updateTypes: [minor, patch]
     group: npm dependencies
-  - managers: [github-actions] # digest-only re-pins (same tag, new SHA) of Actions
-    updateTypes: [digest, pin] # and images collapse into one weekly PR; gomod is
-    group: Digest pins # left out so modules keep their per-module PRs
-    schedule: ['* * * * 0']
-  - managers: [docker]
-    depTypes: [workflow, action, dockerfile, install, compose]
-    updateTypes: [digest, pin]
-    group: Digest pins
+  - managers: [github-actions, docker] # digest-only re-pins (same tag, new SHA) of
+    updateTypes: [digest, pin] # Actions and images collapse into one weekly PR;
+    group: Digest pins # gomod is left out so modules keep their per-module PRs
     schedule: ['* * * * 0']
   - managers: [custom] # the .env image pins (OPENSCAP_IMAGE, ...); docker
     datasources: [docker] # datasource only, so envtest stays unaffected
@@ -151,20 +142,3 @@ custom:
   - files: ['/\.ya?ml$/'] # setup-helm `version:` inputs and fixture `semver:` values;
     match: '# renovate: datasource=(?<datasource>\S+) depName=(?<depName>\S+)\s+[^\n]*?[:= ]v?(?<currentValue>\d+\.\d+\.\d+)'
     versioning: semver # tool versions belong in .env, not here
-groups: # only where the branch topic differs from the slugified group name
-  npm dependencies:
-    slug: npm-deps
-  Kubernetes dependencies:
-    slug: kubernetes-deps
-  Docker dependencies:
-    slug: docker-deps
-  Garden Linux images:
-    slug: gardenlinux-images
-  OCM cosign:
-    slug: ocm-cosign
-  Golang X Repositories:
-    slug: golang-x-repos
-  Google Golang Repositories:
-    slug: google-golang-repos
-  spf13 repositories:
-    slug: spf13
