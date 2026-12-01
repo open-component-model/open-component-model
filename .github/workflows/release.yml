@@ -153,7 +153,7 @@ jobs:
     steps:
       - name: Generate App Token
         id: get_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
@@ -398,11 +398,15 @@ jobs:
   # PHASE 2: FINAL RELEASE (after environment gate)
   # ===========================================================================
 
-  # Attestation verifications:
-  #   CLI binaries (cli-release.yml)
-  #   CLI OCI image (cli-release.yml)
-  #   Controller image (controller-release.yml)
-  #   Controller chart (controller-release.yml)
+  # Attestation verifications, each pinned to the reusable workflow that signs it:
+  #   CLI binaries (cli.yml)
+  #   CLI OCI images (pipeline.yml)
+  #   Controller image (pipeline.yml)
+  #   Controller chart (pipeline.yml)
+  # Any workflow in the repository can create an attestation, so --repo alone would
+  # also accept one signed from another branch. The certificate identity of a reusable
+  # workflow carries the ref of the calling run, i.e. the release branch of this run.
+  # --source-digest also pins the commit this run was dispatched on.
   verify_attestations:
     name: Verify RC Attestations
     needs: [prepare, build_and_test, release_rc]
@@ -412,6 +416,10 @@ jobs:
     permissions:
       contents: read
       packages: read
+    env:
+      CLI_SIGNER: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/cli.yml@${{ github.ref }}
+      PIPELINE_SIGNER: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/pipeline.yml@${{ github.ref }}
+      SOURCE_SHA: ${{ github.sha }}
     steps:
       - name: Compute image refs (lowercase owner)
         env:
@@ -440,7 +448,7 @@ jobs:
         run: |
           for file in ${{ runner.temp }}/binaries/ocm-*; do
             echo "Verifying $(basename "$file")..."
-            gh attestation verify "$file" --repo "$GH_REPO"
+            gh attestation verify "$file" --repo "$GH_REPO" --cert-identity "$CLI_SIGNER" --source-digest "$SOURCE_SHA"
           done
 
       - name: Verify CLI OCI attestations
@@ -449,22 +457,22 @@ jobs:
           IMAGE_DIGEST: ${{ needs.build_and_test.outputs.cli_image_digest }}
           SLIM_IMAGE_DIGEST: ${{ needs.build_and_test.outputs.cli_slim_image_digest }}
         run: |
-          gh attestation verify "oci://$CLI_IMAGE@${IMAGE_DIGEST}" --repo "$GH_REPO"
-          gh attestation verify "oci://$CLI_IMAGE@${SLIM_IMAGE_DIGEST}" --repo "$GH_REPO"
+          gh attestation verify "oci://$CLI_IMAGE@${IMAGE_DIGEST}" --repo "$GH_REPO" --cert-identity "$PIPELINE_SIGNER" --source-digest "$SOURCE_SHA"
+          gh attestation verify "oci://$CLI_IMAGE@${SLIM_IMAGE_DIGEST}" --repo "$GH_REPO" --cert-identity "$PIPELINE_SIGNER" --source-digest "$SOURCE_SHA"
 
       - name: Verify controller image attestation
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_DIGEST: ${{ needs.build_and_test.outputs.controller_image_digest }}
         run: |
-          gh attestation verify "oci://$CONTROLLER_IMAGE@${IMAGE_DIGEST}" --repo "$GH_REPO"
+          gh attestation verify "oci://$CONTROLLER_IMAGE@${IMAGE_DIGEST}" --repo "$GH_REPO" --cert-identity "$PIPELINE_SIGNER" --source-digest "$SOURCE_SHA"
 
       - name: Verify chart attestation
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHART_DIGEST: ${{ needs.build_and_test.outputs.controller_chart_digest }}
         run: |
-          gh attestation verify "oci://$CONTROLLER_CHART@${CHART_DIGEST}" --repo "$GH_REPO"
+          gh attestation verify "oci://$CONTROLLER_CHART@${CHART_DIGEST}" --repo "$GH_REPO" --cert-identity "$PIPELINE_SIGNER" --source-digest "$SOURCE_SHA"
 
   promote_and_release_final:
     name: Promote and Release Final
@@ -497,7 +505,7 @@ jobs:
 
       - name: Generate App Token
         id: get_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
@@ -544,7 +552,7 @@ jobs:
             await script.createNewReleaseTags({ core });
 
       - name: Setup ORAS
-        uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

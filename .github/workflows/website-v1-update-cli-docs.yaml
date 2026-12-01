@@ -34,21 +34,32 @@ jobs:
           persist-credentials: false
           ref: ${{ env.REF }}
 
+      # The generator is built inside the ocm v1 source tree at the release tag, so it
+      # compiles against exactly the dependencies (and Go version) of that release.
+      - name: Checkout ocm v1 at the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: open-component-model/ocm
+          ref: ${{ env.TAG }}
+          path: ocm-v1
+
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: '${{ github.workspace }}/website/hack/generate-cli-docs/go.mod'
+          go-version-file: '${{ github.workspace }}/ocm-v1/go.mod'
+          cache-dependency-path: '${{ github.workspace }}/ocm-v1/go.sum'
 
       - name: Regenerate CLI docs
-        working-directory: website/hack/generate-cli-docs
         run: |
-          go get ocm.software/ocm@$TAG
-          go mod tidy
-          go run ./... --output-dir=${{ github.workspace }}/website/content_versioned/version-legacy/docs/reference/ocm-cli
+          mkdir ocm-v1/hack/website-cli-docs
+          cp website/hack/generate-cli-docs/*.go ocm-v1/hack/website-cli-docs/
+          cd ocm-v1
+          go run ./hack/website-cli-docs --output-dir="$GITHUB_WORKSPACE/website/content_versioned/version-legacy/docs/reference/ocm-cli"
 
       - name: Get PR bot installation token
         id: generate_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.PR_BOT_CLIENT_ID }}
           private-key: ${{ secrets.PR_BOT_PRIVATE_KEY }}
@@ -68,8 +79,6 @@ jobs:
           add-paths: |
             website/config/
             website/content_versioned/version-legacy/
-            website/hack/generate-cli-docs/go.mod
-            website/hack/generate-cli-docs/go.sum
           branch: automation/update-cli-docs-ocm-v1
           delete-branch: true
           sign-commits: true
