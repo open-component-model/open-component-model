@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -3334,8 +3333,7 @@ func testRepositoryResourceDigest(t *testing.T, operation string) {
 // TestRepository_UploadDigestControls covers the target access digest pin and the
 // root hash algorithm on every upload path; rejection must precede all writes.
 func TestRepository_UploadDigestControls(t *testing.T) {
-	// SHA-384 is opt-in in go-digest and deliberately absent from OCM's mapping.
-	digest.RegisterAlgorithm(digest.SHA384, crypto.SHA384)
+	// go-digest v1.0.0 registers SHA-384, but it is deliberately absent from OCM's mapping.
 	type testCase struct {
 		method, state, pin string
 		algorithm          digest.Algorithm
