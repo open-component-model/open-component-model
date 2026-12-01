@@ -81,7 +81,8 @@ The new OCM still reads `pathprefix`, converts it into the equivalent `path` pat
 (`pathprefix: open-component-model` becomes `path: "{open-component-model,open-component-model/**}"`), and logs a
 warning that points to this guide. If an entry sets both, `path` wins. Legacy OCM picked the entry with the longest
 matching `pathprefix`; the new OCM uses the first matching entry in config order, so put entries with a longer
-prefix before entries with a shorter one.
+prefix before entries with a shorter one. See
+[Migrate to First-Match Credential Lookup]({{< docref "docs/changelog/migrate-credential-first-match.md" >}}).
 {{< /callout >}}
 
 {{< /step >}}
