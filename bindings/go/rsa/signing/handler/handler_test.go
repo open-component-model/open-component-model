@@ -1339,6 +1339,8 @@ func Test_RSA_Sign_PEM_Records_Issuer(t *testing.T) {
 		{name: "trailing space CN", subject: pkix.Name{CommonName: "signer "}, wantIssuer: `CN=signer\ `},
 		{name: "two trailing spaces CN", subject: pkix.Name{CommonName: "signer  "}, wantIssuer: `CN=signer \ `},
 		{name: "trailing space last RDN", subject: pkix.Name{CommonName: "signer", Country: []string{"DE "}}, wantIssuer: `CN=signer,C=DE\ `},
+		{name: "trailing non-breaking space CN", subject: pkix.Name{CommonName: "signer\u00a0"}, wantIssuer: "CN=signer\u00a0"},
+		{name: "trailing tab CN", subject: pkix.Name{CommonName: "signer\t"}, wantIssuer: "CN=signer\t"},
 		{name: "non-string attribute is omitted", subject: pkix.Name{CommonName: "x", ExtraNames: []pkix.AttributeTypeAndValue{{Type: []int{1, 2, 3, 4}, Value: 42}}}},
 	}
 	for _, tc := range tests {

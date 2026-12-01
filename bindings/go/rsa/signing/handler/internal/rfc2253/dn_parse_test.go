@@ -103,9 +103,11 @@ func TestParse_SurroundingWhitespace(t *testing.T) {
 		input  string
 		wantCN string
 	}{
-		{name: "unescaped surrounding whitespace is trimmed", input: " \tCN=signer \n", wantCN: "signer"},
+		{name: "leading whitespace and unescaped trailing spaces are trimmed", input: " \tCN=signer  ", wantCN: "signer"},
 		{name: "escaped trailing space is kept", input: `CN=signer\ `, wantCN: "signer "},
-		{name: "escaped trailing space is kept before unescaped whitespace", input: "CN=signer\\ \n", wantCN: "signer "},
+		{name: "escaped trailing space is kept before unescaped spaces", input: `CN=signer\  `, wantCN: "signer "},
+		{name: "trailing tab is part of the value", input: "CN=signer\t", wantCN: "signer\t"},
+		{name: "trailing non-breaking space is part of the value", input: "CN=signer\u00a0", wantCN: "signer\u00a0"},
 		{name: "space after an escaped backslash is trimmed", input: `CN=signer\\ `, wantCN: `signer\`},
 		{name: "multiple trailing spaces as rendered by Go", input: `CN=signer \ `, wantCN: "signer  "},
 	}

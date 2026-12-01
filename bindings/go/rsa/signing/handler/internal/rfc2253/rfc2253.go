@@ -8,20 +8,16 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
-	"unicode/utf8"
 )
 
-// trimUnescapedSpace trims surrounding whitespace from a DN string but keeps a
-// trailing space escaped with a backslash, which strings.TrimSpace would cut
-// in half, leaving a dangling backslash.
+// trimUnescapedSpace trims leading whitespace and unescaped trailing spaces
+// from a DN string. Only a trailing ASCII space is insignificant (RFC 4514):
+// pkix.Name.String escapes it and writes any other trailing whitespace, such as
+// a tab or a non-breaking space, as part of the value.
 func trimUnescapedSpace(s string) string {
 	s = strings.TrimLeftFunc(s, unicode.IsSpace)
-	for s != "" {
-		r, size := utf8.DecodeLastRuneInString(s)
-		if !unicode.IsSpace(r) {
-			break
-		}
-		rest := s[:len(s)-size]
+	for strings.HasSuffix(s, " ") {
+		rest := s[:len(s)-1]
 		if backslashes := len(rest) - len(strings.TrimRight(rest, `\`)); backslashes%2 == 1 {
 			break
 		}
