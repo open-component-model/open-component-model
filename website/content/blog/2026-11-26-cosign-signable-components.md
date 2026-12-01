@@ -148,7 +148,7 @@ flowchart LR
 
 Is the unsigned part safe? Yes. Every time OCM reads a component, it removes the locations from the access descriptor
 and checks that the result is byte for byte the signed, normalized descriptor. Every downloaded resource is checked
-against the digest in the signed document. A location may change. What it leads to may not.
+against the digest in the signed document. A location may change. The content it points to may not.
 
 ## Sign, Transfer, Verify
 
@@ -215,7 +215,7 @@ The following checks were performed on each of these signatures:
   - The signatures were verified against the specified public key
 ```
 
-No second signature, no signing key in the target environment, no OCM-specific verification tooling. The same works
+No second signature, no signing key in the target environment, no OCM-specific signing or verification tooling. The same works
 across a real air gap, with the component carried as a CTF archive in between.
 
 ## The Two Storage Formats Compared
@@ -264,10 +264,12 @@ flowchart LR
 
 ## Where We Are
 
-The normalized layout is proposed in
-[ADR 0034](https://github.com/open-component-model/open-component-model/pull/3888) and implemented in the same pull
-request. The current layout stays the default and is unchanged. Next on our list is verifying cosign signatures
-directly inside OCM, so that the CLI and the controllers can enforce them as well.
+During the implementation, we discovered several issues with this experimental concept - to mention a few:
 
-We are happy about feedback on the pull request or in our
-[community channels]({{< relref "community/_index.md" >}}).
+- Duplication of the access descriptors everytime the digest changes (e.g. adding or transferring the same component with different accesses, signing with OCM's own signature, adding a label, ...).
+- Determining the correct access descriptor (the current experimental implementation uses a client side created timestamp on the access descriptor).
+- Significant increase in the number of required HTTP HEAD and GET requests to resolve a component version.
+
+Besides, we also have other ideas in mind that require OCM to own the signing of component versions. This would diminish the value of the normalized layout, as OCM would have to provide its own signing and verification tooling, which is not the goal of this concept.
+
+Therefore, we are currently not planning to merge the normalized layout into `main`. We are still happy to receive feedback and further discuss the concept and implementation.
