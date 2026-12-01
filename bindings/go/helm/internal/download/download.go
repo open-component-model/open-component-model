@@ -18,14 +18,10 @@ import (
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/downloader"
 	"helm.sh/helm/v4/pkg/getter"
-	"helm.sh/helm/v4/pkg/helmpath"
 	"helm.sh/helm/v4/pkg/registry"
 	helmrepo "helm.sh/helm/v4/pkg/repo/v1"
-	"oras.land/oras-go/v2/registry/remote/auth"
-	orascredentials "oras.land/oras-go/v2/registry/remote/credentials"
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
-	"ocm.software/open-component-model/bindings/go/credentials"
 	"ocm.software/open-component-model/bindings/go/helm/internal"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
@@ -187,11 +183,10 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	}
 
 	// Credentials belong to the host of helmRepo. The providers built above scope them to it, and
-	// so does the registry client's authorizer, so a chart URL resolved to another host (e.g. the
-	// upstream URL in the index.yaml of an Artifactory remote repository, which may name an
-	// oci:// registry) is fetched with whatever the configuration holds for that host instead.
-	// For the standard getter.HTTPGetter path (no custom client), credentials are forwarded via
-	// dl.Options only for the same host.
+	// so does the registry client, so a chart URL resolved to another host (e.g. the upstream URL
+	// in the index.yaml of an Artifactory remote repository, which may name an oci:// registry)
+	// is fetched without them. For the standard getter.HTTPGetter path (no custom client),
+	// credentials are forwarded via dl.Options only for the same host.
 	if httpClient == nil && username != "" && password != "" && sameHost(helmRepo, resolvedRepo) {
 		dl.Options = append(dl.Options, getter.WithBasicAuth(username, password))
 	}
@@ -354,18 +349,20 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 }
 
 // chartRegistryClient builds the registry client that pulls an oci:// chart once the index has
-// resolved the chart URL: that URL decides which registry the client reaches, and so which
-// credentials it holds and whether it speaks plain HTTP. Helm's registry client discards the
-// caller's context (it calls context.Background() internally), so the lookup for that registry
-// happens here rather than from a credential callback.
+// resolved the chart URL. That URL decides whether the client may carry username and password:
+// they were resolved for the registry of helmRepo, so a chart the index places on another
+// registry is pulled without them. That registry still gets what `helm registry login` or
+// `docker login` saved for it, as helm's own client does without explicit credentials.
 //
-// Helm's OCI getter must be handed this client even without an HTTP configuration, or it pulls
-// with a client of its own that holds none of these credentials. The client then carries the
-// TLS material the getter would have used.
+// Helm's OCI getter is handed this client even without an HTTP configuration, or it pulls with
+// a client of its own. The client then carries the TLS material the getter would have used.
 func chartRegistryClient(ctx context.Context, opt *option, helmRepo, resolvedRepo string, httpClient *http.Client, caFile, username, password string) (*registry.Client, bool, error) {
-	registryCredentials, err := registryCredentialsFor(ctx, opt.CredentialResolver, helmRepo, resolvedRepo, username, password)
+	same, err := sameRegistry(helmRepo, resolvedRepo)
 	if err != nil {
 		return nil, false, err
+	}
+	if !same {
+		username, password = "", ""
 	}
 	plainHTTP, err := registryPlainHTTP(ctx, resolvedRepo, opt.HTTPConfig)
 	if err != nil {
@@ -376,7 +373,7 @@ func chartRegistryClient(ctx context.Context, opt *option, helmRepo, resolvedRep
 			return nil, false, err
 		}
 	}
-	regClient, err := newRegistryClient(ctx, httpClient, registryCredentials, plainHTTP)
+	regClient, err := newRegistryClient(httpClient, username, password, plainHTTP)
 	if err != nil {
 		return nil, false, err
 	}
@@ -414,47 +411,20 @@ func newHTTPClients(opt *option, caFile string) (httpClient, indexClient *http.C
 	return httpClient, indexClient, nil
 }
 
-// newRegistryClient builds the OCI registry client, serving each registry in credentials the
-// credentials recorded for it and every other registry the login `helm registry login` or
-// `docker login` saved for it, if any.
-//
-// registry.ClientOptBasicAuth installs a credential function that ignores the registry it is
-// asked about, so it hands one set of credentials to whatever registry the client ends up
-// talking to. client may be nil, in which case the OCM http defaults (retries, transport
-// timeouts) apply instead of the http.DefaultClient oras would otherwise fall back to.
-func newRegistryClient(ctx context.Context, client *http.Client, credentials map[string]auth.Credential, plainHTTP bool) (*registry.Client, error) {
+// newRegistryClient builds the OCI registry client. registry.ClientOptBasicAuth answers every
+// registry the client is challenged by with the same username and password, so callers pass
+// them only for the registry they were resolved for. Without them, helm's default authorizer
+// serves the logins `helm registry login` and `docker login` saved, per registry. client may
+// be nil, in which case the OCM http defaults (retries, transport timeouts) apply instead of
+// the http.DefaultClient oras would otherwise fall back to.
+func newRegistryClient(client *http.Client, username, password string, plainHTTP bool) (*registry.Client, error) {
 	if client == nil {
 		client = ocmhttp.New()
 	}
-	logins, err := savedLogins(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// auth.StaticCredential matches the host oras sends the request to, which for docker.io
-	// is registry-1.docker.io. The saved logins come last: they are keyed by registry too, and
-	// a credential from the OCM configuration takes precedence over them.
-	perRegistry := make([]auth.CredentialFunc, 0, len(credentials)+1)
-	for host, cred := range credentials {
-		perRegistry = append(perRegistry, auth.StaticCredential(host, cred))
-	}
-	perRegistry = append(perRegistry, orascredentials.Credential(logins))
+	// Helm uses basic auth only when both are set, and the saved logins otherwise.
 	opts := []registry.ClientOption{
 		registry.ClientOptHTTPClient(client),
-		registry.ClientOptAuthorizer(auth.Client{
-			Client: client,
-			Credential: func(ctx context.Context, hostport string) (auth.Credential, error) {
-				for _, credentialFor := range perRegistry {
-					cred, err := credentialFor(ctx, hostport)
-					if err != nil {
-						return auth.EmptyCredential, err
-					}
-					if cred != auth.EmptyCredential {
-						return cred, nil
-					}
-				}
-				return auth.EmptyCredential, nil
-			},
-		}),
+		registry.ClientOptBasicAuth(username, password),
 	}
 	if plainHTTP {
 		opts = append(opts, registry.ClientOptPlainHTTP())
@@ -466,99 +436,18 @@ func newRegistryClient(ctx context.Context, client *http.Client, credentials map
 	return regClient, nil
 }
 
-// savedLogins opens the logins helm's own registry client falls back to without explicit
-// credentials: the helm registry configuration, then the docker configuration, with the same
-// store options.
-func savedLogins(ctx context.Context) (orascredentials.Store, error) {
-	opts := orascredentials.StoreOptions{AllowPlaintextPut: true, DetectDefaultNativeStore: true}
-	helmLogins, err := orascredentials.NewStore(helmpath.ConfigPath(registry.CredentialsFileBasename), opts)
-	if err != nil {
-		return nil, fmt.Errorf("error reading the helm registry logins: %w", err)
-	}
-	dockerLogins, err := orascredentials.NewStoreFromDocker(opts)
-	if err != nil {
-		// Helm continues with its own logins here too; this only fails when the home
-		// directory cannot be determined.
-		slog.DebugContext(ctx, "docker logins are not available", slog.String("error", err.Error()))
-		return helmLogins, nil
-	}
-	return orascredentials.NewStoreWithFallbacks(helmLogins, dockerLogins), nil
-}
-
-// registryCredentialsFor records which credentials each registry the chart pull may reach is
-// served. helmRepo is the repository username and password were resolved for; resolvedRepo is
-// the chart URL its index.yaml produced, which for a remote or virtual repository names the
-// upstream registry instead.
-//
-// A resolvedRepo on another host is served whatever the configuration holds for that host
-// under the OCIRegistry consumer type — the same lookup the GitHub binding performs per host,
-// done eagerly here because helm's registry client discards the context it is called with and
-// so cannot ask a credential callback at request time. Without a resolver, or with nothing
-// configured for that host, it is served nothing rather than credentials resolved for the
-// repository.
-func registryCredentialsFor(ctx context.Context, resolver credentials.Resolver, helmRepo, resolvedRepo, username, password string) (map[string]auth.Credential, error) {
+// sameRegistry reports whether the chart URL resolvedRepo points at the registry host of the
+// Helm repository helmRepo, whatever scheme each uses.
+func sameRegistry(helmRepo, resolvedRepo string) (bool, error) {
 	repoHost, err := registryHost(helmRepo)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	registryCredentials := map[string]auth.Credential{}
-	if username != "" || password != "" {
-		registryCredentials[repoHost] = auth.Credential{Username: username, Password: password}
-	}
-
 	resolvedHost, err := registryHost(resolvedRepo)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	// An HTTP/S chart URL is fetched by the HTTP getter, which never uses these credentials,
-	// so a failing OCI lookup for its host must not fail the download.
-	if resolvedHost == "" || resolvedHost == repoHost || !registry.IsOCI(resolvedRepo) {
-		return registryCredentials, nil
-	}
-
-	resolved, err := resolveRegistryCredential(ctx, resolver, resolvedHost)
-	if err != nil {
-		return nil, err
-	}
-	if resolved != auth.EmptyCredential {
-		registryCredentials[resolvedHost] = resolved
-	}
-	return registryCredentials, nil
-}
-
-// resolveRegistryCredential resolves the credentials configured for registry under the
-// OCIRegistry consumer type, returning auth.EmptyCredential when there is no resolver or
-// nothing configured for that registry.
-func resolveRegistryCredential(ctx context.Context, resolver credentials.Resolver, registry string) (auth.Credential, error) {
-	if resolver == nil {
-		return auth.EmptyCredential, nil
-	}
-	identity, err := internal.CredentialConsumerIdentity("oci://" + registry)
-	if err != nil {
-		return auth.EmptyCredential, fmt.Errorf("error building an OCI consumer identity for %q: %w", registry, err)
-	}
-	resolved, err := resolver.Resolve(ctx, identity)
-	if err != nil {
-		if errors.Is(err, credentials.ErrNotFound) {
-			return auth.EmptyCredential, nil
-		}
-		return auth.EmptyCredential, fmt.Errorf("error resolving OCI credentials for %q: %w", registry, err)
-	}
-	ociCreds, err := helmcredsv1.ConvertToOCICredentials(resolved)
-	if err != nil {
-		return auth.EmptyCredential, fmt.Errorf("error converting the OCI credentials of %q: %w", registry, err)
-	}
-	if ociCreds == nil {
-		return auth.EmptyCredential, nil
-	}
-	password := ociCreds.Password
-	if password == "" {
-		password = ociCreds.AccessToken
-	}
-	if ociCreds.Username == "" && password == "" {
-		return auth.EmptyCredential, nil
-	}
-	return auth.Credential{Username: ociCreds.Username, Password: password}, nil
+	return repoHost == resolvedHost, nil
 }
 
 // registryHost returns the host (including a port) of a Helm repository reference, which may
@@ -594,17 +483,11 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creden
 	if httpConfig != nil {
 		client = ocmhttp.New(ocmhttp.WithConfig(httpConfig))
 	}
-	// The reference is the repository the credentials were resolved for, so no other
-	// registry is reached here and none is recorded.
-	registryCredentials, err := registryCredentialsFor(ctx, nil, chartReference, chartReference, username, password)
-	if err != nil {
-		return "", err
-	}
 	plainHTTP, err := chartPlainHTTP(ctx, chartReference, httpConfig)
 	if err != nil {
 		return "", err
 	}
-	regClient, err := newRegistryClient(ctx, client, registryCredentials, plainHTTP)
+	regClient, err := newRegistryClient(client, username, password, plainHTTP)
 	if err != nil {
 		return "", err
 	}

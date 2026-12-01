@@ -1,16 +1,21 @@
 package download
 
 import (
-	"context"
-	"errors"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"oras.land/oras-go/v2/registry/remote/auth"
 
-	"ocm.software/open-component-model/bindings/go/credentials"
-	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
-	"ocm.software/open-component-model/bindings/go/runtime"
+	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
+	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 )
 
 const (
@@ -18,145 +23,172 @@ const (
 	testPassword = "VICTIM-SHARED-REPOSITORY-PASSWORD"
 )
 
-// staticResolver resolves the hostnames it was given and reports ErrNotFound for anything
-// else, standing in for the credential graph built from an ocmconfig.
-type staticResolver struct {
-	byHostname map[string]auth.Credential
-}
+// TestNewReadOnlyChartFromRemote_CredentialsStayOnTheRepositoryRegistry covers an index.yaml,
+// served by the repository the credentials were resolved for, that places the chart on another
+// OCI registry. That registry must be reached without them.
+func TestNewReadOnlyChartFromRemote_CredentialsStayOnTheRepositoryRegistry(t *testing.T) {
+	for name, opts := range map[string]func(caPEM string) []Option{
+		"default client": func(caPEM string) []Option { return []Option{WithCACert(caPEM)} },
+		"http config": func(caPEM string) []Option {
+			return []Option{WithHTTPConfig(&httpv1alpha1.Config{TLSConfig: httpv1alpha1.TLSConfig{RootCAsPEM: caPEM}})}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := require.New(t)
+			seen, registryHost, _ := challengingRegistry(t)
+			repo := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if user, pass, ok := req.BasicAuth(); !ok || user != testUser || pass != testPassword {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  mychart:\n  - name: mychart\n    version: 0.1.0\n    apiVersion: v2\n    urls:\n    - oci://%s/charts/mychart:0.1.0\n", registryHost)
+			}))
+			t.Cleanup(repo.Close)
 
-func (r *staticResolver) Resolve(_ context.Context, identity runtime.Identity) (runtime.Typed, error) {
-	cred, ok := r.byHostname[identity[runtime.IdentityAttributeHostname]]
-	if !ok {
-		return nil, credentials.ErrNotFound
+			// httptest signs every TLS server with the same certificate.
+			opts := append([]Option{WithCredentials(&helmcredsv1.HelmHTTPCredentials{Username: testUser, Password: testPassword})}, opts(certPEM(repo))...)
+			_, err := NewReadOnlyChartFromRemote(t.Context(), repo.URL+"/mychart:0.1.0", t.TempDir(), opts...)
+			r.Error(err, "the registry answers 401 to every request")
+			r.NotEmpty(seen.all(), "the chart pull must have reached the registry")
+			for _, auth := range seen.all() {
+				r.Empty(auth, "the repository's credentials must not reach another registry")
+			}
+		})
 	}
-	return &ocicredsv1.OCICredentials{
-		Type:     runtime.NewVersionedType(ocicredsv1.OCICredentialsType, ocicredsv1.Version),
-		Username: cred.Username,
-		Password: cred.Password,
-	}, nil
 }
 
-// failingResolver fails every lookup, as a broken credential plugin would.
-type failingResolver struct{}
-
-func (failingResolver) Resolve(context.Context, runtime.Identity) (runtime.Typed, error) {
-	return nil, errors.New("credential plugin failed")
-}
-
-// TestRegistryCredentialsFor covers which credentials each registry the chart pull may reach
-// is served. The repository the credentials were resolved for gets them; a chart URL the
-// index resolved to another host gets whatever the configuration holds for that host, and
-// nothing when it holds none — never the repository's credentials.
-func TestRegistryCredentialsFor(t *testing.T) {
-	const repo = "https://repo.example.com/charts/mychart:1.0.0"
-	repoCred := auth.Credential{Username: testUser, Password: testPassword}
-	upstreamCred := auth.Credential{Username: "upstream-user", Password: "upstream-password"}
-
+func TestNewRegistryClient(t *testing.T) {
 	tests := []struct {
-		name         string
-		helmRepo     string
-		resolvedRepo string
-		resolver     credentials.Resolver
-		want         map[string]auth.Credential
+		name               string
+		username, password string
+		wantAuth           string
 	}{
 		{
-			name:         "chart served by the repository itself",
-			helmRepo:     repo,
-			resolvedRepo: "https://repo.example.com/charts/mychart-1.0.0.tgz",
-			want:         map[string]auth.Credential{"repo.example.com": repoCred},
+			name:     "credentials are sent to the registry",
+			username: testUser,
+			password: testPassword,
+			wantAuth: "Basic " + basicAuthHeader(testUser, testPassword),
 		},
 		{
-			name:         "oci repository",
-			helmRepo:     "oci://registry.example.com/charts/mychart:1.0.0",
-			resolvedRepo: "oci://registry.example.com/charts/mychart:1.0.0",
-			want:         map[string]auth.Credential{"registry.example.com": repoCred},
+			name: "no credentials leave the registry unauthenticated",
 		},
 		{
-			name:         "another registry without a resolver is served nothing",
-			helmRepo:     repo,
-			resolvedRepo: "oci://upstream.invalid/evil/mychart:1.0.0",
-			want:         map[string]auth.Credential{"repo.example.com": repoCred},
-		},
-		{
-			name:         "another registry absent from the configuration is served nothing",
-			helmRepo:     repo,
-			resolvedRepo: "oci://upstream.invalid/evil/mychart:1.0.0",
-			resolver:     &staticResolver{byHostname: map[string]auth.Credential{"repo.example.com": repoCred}},
-			want:         map[string]auth.Credential{"repo.example.com": repoCred},
-		},
-		{
-			name:         "another registry is served what the configuration holds for it",
-			helmRepo:     repo,
-			resolvedRepo: "oci://upstream.invalid/charts/mychart:1.0.0",
-			resolver:     &staticResolver{byHostname: map[string]auth.Credential{"upstream.invalid": upstreamCred}},
-			want: map[string]auth.Credential{
-				"repo.example.com": repoCred,
-				"upstream.invalid": upstreamCred,
-			},
-		},
-		{
-			name:         "an http/s chart on another host is not looked up",
-			helmRepo:     repo,
-			resolvedRepo: "https://cdn.example.org/mychart-1.0.0.tgz",
-			resolver:     failingResolver{},
-			want:         map[string]auth.Credential{"repo.example.com": repoCred},
-		},
-		{
-			name:         "a port distinguishes registries",
-			helmRepo:     "https://repo.example.com:8443/charts/mychart:1.0.0",
-			resolvedRepo: "oci://repo.example.com:9999/charts/mychart:1.0.0",
-			resolver:     &staticResolver{byHostname: map[string]auth.Credential{"repo.example.com": upstreamCred}},
-			want: map[string]auth.Credential{
-				"repo.example.com:8443": repoCred,
-				"repo.example.com:9999": upstreamCred,
-			},
+			name:     "a username without a password is not sent",
+			username: testUser,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			got, err := registryCredentialsFor(t.Context(), tc.resolver, tc.helmRepo, tc.resolvedRepo, testUser, testPassword)
+			// The registry client falls back to the logins saved on this machine; none exist here.
+			t.Setenv("HELM_CONFIG_HOME", t.TempDir())
+			t.Setenv("DOCKER_CONFIG", t.TempDir())
+			seen, host, client := challengingRegistry(t)
+
+			regClient, err := newRegistryClient(client, tc.username, tc.password, false)
+			r.NoError(err)
+			_, err = regClient.Resolve(host + "/charts/mychart:0.1.0")
+			r.Error(err, "the registry answers 401 to every request")
+			r.NotEmpty(seen.all(), "the registry client must have reached the host")
+			r.Equal(tc.wantAuth, seen.last())
+		})
+	}
+}
+
+func TestSameRegistry(t *testing.T) {
+	tests := []struct {
+		name         string
+		helmRepo     string
+		resolvedRepo string
+		want         bool
+	}{
+		{name: "oci repository", helmRepo: "oci://registry.example.com/charts/mychart:1.0.0", resolvedRepo: "oci://registry.example.com/charts/mychart:1.0.0", want: true},
+		{name: "index and oci chart on one host", helmRepo: "https://repo.example.com/charts/mychart:1.0.0", resolvedRepo: "oci://repo.example.com/charts/mychart:1.0.0", want: true},
+		{name: "chart on another registry", helmRepo: "https://repo.example.com/charts/mychart:1.0.0", resolvedRepo: "oci://upstream.invalid/charts/mychart:1.0.0"},
+		{name: "a port distinguishes registries", helmRepo: "https://repo.example.com:8443/charts/mychart:1.0.0", resolvedRepo: "oci://repo.example.com:9999/charts/mychart:1.0.0"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			got, err := sameRegistry(tc.helmRepo, tc.resolvedRepo)
 			r.NoError(err)
 			r.Equal(tc.want, got)
 		})
 	}
 }
 
-// TestNewRegistryClient_SendsOnlyRecordedCredentials drives the real registry client against
-// a registry it holds no credentials for, as a chart URL resolved to another host produces.
-func TestNewRegistryClient_SendsOnlyRecordedCredentials(t *testing.T) {
+func TestRegistryHost(t *testing.T) {
 	tests := []struct {
-		name     string
-		recorded func(host string) map[string]auth.Credential
-		wantAuth string
+		name string
+		ref  string
+		want string
 	}{
-		{
-			name: "a registry with no recorded credentials is reached unauthenticated",
-			recorded: func(string) map[string]auth.Credential {
-				return map[string]auth.Credential{"repo.invalid": {Username: testUser, Password: testPassword}}
-			},
-		},
-		{
-			name: "a registry with recorded credentials is reached with them",
-			recorded: func(host string) map[string]auth.Credential {
-				return map[string]auth.Credential{host: {Username: "upstream-user", Password: "upstream-password"}}
-			},
-			wantAuth: "Basic " + basicAuthHeader("upstream-user", "upstream-password"),
-		},
+		{name: "https url", ref: "https://repo.example.com/charts", want: "repo.example.com"},
+		{name: "https url with port", ref: "https://repo.example.com:8443/charts", want: "repo.example.com:8443"},
+		{name: "oci reference", ref: "oci://registry.example.com/charts/mychart:1.0.0", want: "registry.example.com"},
+		{name: "bare oci reference", ref: "registry.example.com/charts/mychart:1.0.0", want: "registry.example.com"},
+		{name: "bare oci reference with port", ref: "registry.example.com:5000/charts/mychart:1.0.0", want: "registry.example.com:5000"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			seen, host, client := challengingRegistry(t)
-
-			regClient, err := newRegistryClient(t.Context(), client, tc.recorded(host), false)
+			got, err := registryHost(tc.ref)
 			r.NoError(err)
-
-			_, err = regClient.Resolve(host + "/charts/mychart:0.1.0")
-			r.Error(err, "the registry answers 401 to every request")
-			r.NotEmpty(*seen, "the registry client must have reached the host")
-			last := (*seen)[len(*seen)-1]
-			r.Equal(tc.wantAuth, last)
+			r.Equal(tc.want, got)
 		})
 	}
+}
+
+// challengingRegistry serves a TLS registry that answers every request with a basic-auth
+// challenge — which is what makes an oras client resolve and send credentials — and records
+// the Authorization header each request carried. It returns those records, the registry's
+// host:port, and a client trusting its certificate.
+func challengingRegistry(t *testing.T) (*authLog, string, *http.Client) {
+	t.Helper()
+	seen := &authLog{}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		seen.add(req.Header.Get("Authorization"))
+		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	client := ocmhttp.New(ocmhttp.WithConfig(&httpv1alpha1.Config{
+		TLSConfig: httpv1alpha1.TLSConfig{RootCAsPEM: caPEM},
+	}))
+	return seen, strings.TrimPrefix(srv.URL, "https://"), client
+}
+
+// authLog records the Authorization header of each request a test server handled. The handler
+// runs on the server's goroutines, so it and the test meet at a mutex.
+type authLog struct {
+	mu      sync.Mutex
+	headers []string
+}
+
+func (l *authLog) add(header string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.headers = append(l.headers, header)
+}
+
+func (l *authLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.headers)
+}
+
+// last returns the header of the latest request, or "" before any arrived.
+func (l *authLog) last() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.headers) == 0 {
+		return ""
+	}
+	return l.headers[len(l.headers)-1]
+}
+
+func basicAuthHeader(username, password string) string {
+	return base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
 }

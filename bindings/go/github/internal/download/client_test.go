@@ -17,10 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"ocm.software/open-component-model/bindings/go/credentials"
 	v1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
 	credsv1 "ocm.software/open-component-model/bindings/go/github/spec/credentials/v1"
-	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 func TestOwnerRepo(t *testing.T) {
@@ -87,7 +85,7 @@ func TestResolveCommit(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := ResolveCommit(t.Context(), &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Ref: ref}, nil, server.Client(), nil)
+	got, err := ResolveCommit(t.Context(), &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Ref: ref}, nil, server.Client())
 	require.NoError(t, err)
 	assert.Equal(t, wantSHA, got)
 }
@@ -117,7 +115,7 @@ func TestResolveCommit_APIHostnameOverridesTheRepoHost(t *testing.T) {
 		Ref:         ref,
 	}
 
-	got, err := ResolveCommit(t.Context(), access, nil, api.Client(), nil)
+	got, err := ResolveCommit(t.Context(), access, nil, api.Client())
 	require.NoError(t, err)
 	assert.Equal(t, wantSHA, got)
 	assert.True(t, strings.HasPrefix(pathSeen, "/api/v3/"),
@@ -151,7 +149,7 @@ func TestResolveCommit_CrossOriginRedirectDropsToken(t *testing.T) {
 	defer api.Close()
 
 	access := &v1.GitHub{RepoURL: api.URL + "/octocat/Hello-World", Ref: ref}
-	got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, api.Client(), nil)
+	got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, api.Client())
 	require.NoError(t, err)
 	assert.Equal(t, wantSHA, got)
 	assert.Equal(t, []string{"Bearer ghp_secret"}, apiAuth, "the configured API origin must receive the token")
@@ -164,7 +162,7 @@ func TestResolveCommit_UnresolvableRef(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := ResolveCommit(t.Context(), &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Ref: "gone"}, nil, server.Client(), nil)
+	_, err := ResolveCommit(t.Context(), &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Ref: "gone"}, nil, server.Client())
 	require.Error(t, err)
 	assert.ErrorContains(t, err, `error resolving github ref "gone" for octocat/Hello-World`)
 }
@@ -215,7 +213,7 @@ func TestFetch(t *testing.T) {
 			defer server.Close()
 
 			access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Commit: commit}
-			rc, err := fetch(t.Context(), access, tc.credentials, server.Client(), nil)
+			rc, err := fetch(t.Context(), access, tc.credentials, server.Client())
 			require.NoError(t, err)
 			defer func() { require.NoError(t, rc.Close()) }()
 
@@ -253,11 +251,11 @@ func TestFetch_SharedClientDoesNotLeakToken(t *testing.T) {
 	access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Commit: commit}
 	shared := server.Client()
 
-	rc, err := fetch(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, shared, nil)
+	rc, err := fetch(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, shared)
 	require.NoError(t, err)
 	require.NoError(t, rc.Close())
 
-	rc, err = fetch(t.Context(), access, nil, shared, nil)
+	rc, err = fetch(t.Context(), access, nil, shared)
 	require.NoError(t, err)
 	require.NoError(t, rc.Close())
 
@@ -285,7 +283,7 @@ func TestFetch_ArchiveEndpointStatusError(t *testing.T) {
 	defer server.Close()
 
 	access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Commit: commit}
-	_, err := fetch(t.Context(), access, nil, server.Client(), nil)
+	_, err := fetch(t.Context(), access, nil, server.Client())
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "unexpected status downloading github archive octocat/Hello-World@"+commit+": 410 Gone")
 }
@@ -315,7 +313,7 @@ func TestFetch_DownloadErrorDoesNotLeakTheSignedArchiveLink(t *testing.T) {
 	defer server.Close()
 
 	access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Commit: commit}
-	_, err := fetch(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, server.Client(), nil)
+	_, err := fetch(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, server.Client())
 
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), signedToken, "the signed archive link's token must not reach the error")
@@ -330,88 +328,46 @@ func TestFetch_DownloadErrorDoesNotLeakTheSignedArchiveLink(t *testing.T) {
 	assert.ErrorContains(t, err, dialErr.Err.Error(), "the underlying cause must stay readable")
 }
 
-// staticResolver resolves the identities it was given and reports ErrNotFound for anything
-// else, standing in for the credential graph built from an ocmconfig.
-type staticResolver struct {
-	byHostname map[string]string
-}
-
-func (r *staticResolver) Resolve(_ context.Context, identity runtime.Identity) (runtime.Typed, error) {
-	token, ok := r.byHostname[identity[runtime.IdentityAttributeHostname]]
-	if !ok {
-		return nil, credentials.ErrNotFound
-	}
-	return &credsv1.GitHubCredentials{
-		Type:  runtime.NewVersionedType(credsv1.GitHubCredentialsType, credsv1.Version),
-		Token: token,
-	}, nil
-}
-
-// TestResolveCommit_APIHostnameCredentials covers which token reaches an apiHostname that is
-// not the repository host. The consumer identity the caller resolved comes from repoUrl, so
-// that token belongs to the repository host; the API host gets whatever the configuration
-// holds for it under the same GitHubRepository consumer type, and nothing when it holds none.
-func TestResolveCommit_APIHostnameCredentials(t *testing.T) {
+// TestResolveCommit_APIHostnameGetsNoTokenOffTheRepoHost covers an apiHostname that is not the
+// repository host or one of its subdomains. The consumer identity the token was resolved for
+// comes from repoUrl, so the token belongs to the repository host and the API host is
+// addressed without it.
+func TestResolveCommit_APIHostnameGetsNoTokenOffTheRepoHost(t *testing.T) {
+	r := require.New(t)
 	const ref = "main"
 	const wantSHA = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
 	const repoToken = "VICTIM-TOKEN-FOR-THE-REPO-HOST"
 
-	tests := []struct {
-		name     string
-		resolver credentials.Resolver
-		wantAuth string
-	}{
-		{
-			name:     "no resolver leaves the api host unauthenticated",
-			wantAuth: "",
-		},
-		{
-			name:     "nothing configured for the api host leaves it unauthenticated",
-			resolver: &staticResolver{byHostname: map[string]string{"github.invalid": repoToken}},
-			wantAuth: "",
-		},
-		{
-			name:     "a credential configured for the api host is used",
-			resolver: &staticResolver{byHostname: map[string]string{"api.invalid": "TOKEN-FOR-THE-API-HOST"}},
-			wantAuth: "Bearer TOKEN-FOR-THE-API-HOST",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			r := require.New(t)
-			var authSeen observed[string]
-			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if strings.HasSuffix(req.URL.Path, "/repos/octocat/Hello-World/commits/"+ref) {
-					authSeen.set(req.Header.Get("Authorization"))
-					_, _ = w.Write([]byte(wantSHA))
-					return
-				}
-				http.Error(w, "unexpected path "+req.URL.Path, http.StatusNotFound)
-			}))
-			defer api.Close()
+	var authSeen observed[[]string]
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/repos/octocat/Hello-World/commits/"+ref) {
+			authSeen.update(func(seen []string) []string { return append(seen, req.Header.Get("Authorization")) })
+			_, _ = w.Write([]byte(wantSHA))
+			return
+		}
+		http.Error(w, "unexpected path "+req.URL.Path, http.StatusNotFound)
+	}))
+	defer api.Close()
 
-			client := &http.Client{Transport: &http.Transport{
-				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if addr == "api.invalid:80" {
-						addr = hostOf(t, api)
-					}
-					var dialer net.Dialer
-					return dialer.DialContext(ctx, network, addr)
-				},
-			}}
-
-			access := &v1.GitHub{
-				RepoURL:     "http://github.invalid/octocat/Hello-World",
-				APIHostname: "api.invalid",
-				Ref:         ref,
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == "api.invalid:80" {
+				addr = hostOf(t, api)
 			}
-			got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: repoToken}, client, tc.resolver)
-			r.NoError(err)
-			r.Equal(wantSHA, got)
-			r.Equal(tc.wantAuth, authSeen.get())
-			r.NotEqual("Bearer "+repoToken, authSeen.get(), "the repository host's token must never reach the api host")
-		})
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}}
+
+	access := &v1.GitHub{
+		RepoURL:     "http://github.invalid/octocat/Hello-World",
+		APIHostname: "api.invalid",
+		Ref:         ref,
 	}
+	got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: repoToken}, client)
+	r.NoError(err)
+	r.Equal(wantSHA, got)
+	r.Equal([]string{""}, authSeen.get(), "the repository host's token must not reach the api host")
 }
 
 func TestResolveCommit_SendsTheTokenToTheEnterpriseAPIHost(t *testing.T) {
@@ -432,7 +388,7 @@ func TestResolveCommit_SendsTheTokenToTheEnterpriseAPIHost(t *testing.T) {
 	defer server.Close()
 
 	access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Ref: ref}
-	got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, server.Client(), nil)
+	got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, server.Client())
 	r.NoError(err)
 	r.Equal(wantSHA, got)
 	r.Equal("Bearer "+token, authSeen.get())
@@ -481,7 +437,7 @@ func TestResolveCommit_TokenDoesNotFollowARedirectOffTheAPIHost(t *testing.T) {
 	}}
 
 	access := &v1.GitHub{RepoURL: "http://ghe.invalid/octocat/Hello-World", Ref: ref}
-	_, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, client, nil)
+	_, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, client)
 	r.Error(err, "the redirect target serves no commit")
 	byHost := authByHost.get()
 	r.Equal("Bearer "+token, byHost["ghe.invalid"])
@@ -491,8 +447,7 @@ func TestResolveCommit_TokenDoesNotFollowARedirectOffTheAPIHost(t *testing.T) {
 }
 
 // TestResolveCommit_TokenDoesNotFollowADowngradeRedirect covers an https API host that
-// redirects to http on the same host, with the token also configured for that hostname. A
-// hostname-only entry matches either scheme, so the token must still not go out in cleartext.
+// redirects to http on the same host: the token must not go out in cleartext.
 func TestResolveCommit_TokenDoesNotFollowADowngradeRedirect(t *testing.T) {
 	r := require.New(t)
 	const ref = "main"
@@ -524,8 +479,7 @@ func TestResolveCommit_TokenDoesNotFollowADowngradeRedirect(t *testing.T) {
 	transport.TLSClientConfig.ServerName = "example.com"
 
 	access := &v1.GitHub{RepoURL: "https://ghe.invalid/octocat/Hello-World", Ref: ref}
-	resolver := &staticResolver{byHostname: map[string]string{"ghe.invalid": token}}
-	_, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, &http.Client{Transport: transport}, resolver)
+	_, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, &http.Client{Transport: transport})
 	r.Error(err, "the redirect target serves no commit")
 	seen := plainAuth.get()
 	r.Len(seen, 1, "the client must follow the redirect")

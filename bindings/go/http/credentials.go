@@ -23,11 +23,8 @@ func BearerToken(token string) Credential {
 
 // CredentialSource reports which credential a request addressed to target must
 // carry. target is the request URL; only its scheme and host decide anything.
-// A nil Credential sends the request unauthenticated.
-//
-// The context is the request's own, so a source may read request-scoped state
-// from it — a credential resolver, for instance, whose lifetime is that of the
-// operation rather than of the client.
+// A nil Credential sends the request unauthenticated. The context is the
+// request's own.
 type CredentialSource func(ctx context.Context, target *url.URL) (Credential, error)
 
 // perHostHeaders are the request headers this layer owns. They are the ones
@@ -70,8 +67,10 @@ func WithCredentialSource(client *nethttp.Client, src CredentialSource) *nethttp
 // implied, on the same host or one of its subdomains. Subdomains are allowed
 // because a GitHub token is configured for github.com while the API lives on
 // api.github.com. Scheme and port are compared as go-github compares origins,
-// so a token never reaches a cleartext endpoint or another service on the same
-// host.
+// so a credential resolved for https never reaches a cleartext endpoint or
+// another service on the same host. It is no TLS check: a credential resolved
+// for an http:// URL matches http:// targets on that host and goes out in
+// cleartext, as its configuration asked for.
 func BoundToHost(bound, target *url.URL) bool {
 	if bound == nil || target == nil {
 		return false

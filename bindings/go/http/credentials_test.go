@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,14 +18,30 @@ import (
 )
 
 // seenAuth records the Authorization header of every request, keyed by the host
-// it was addressed to.
-type seenAuth map[string]string
-
-func (s seenAuth) record(req *nethttp.Request) {
-	s[req.Host] = req.Header.Get("Authorization")
+// it was addressed to. Handlers run on the servers' goroutines, so they and the
+// test meet at a mutex.
+type seenAuth struct {
+	mu     sync.Mutex
+	byHost map[string]string
 }
 
-func (s seenAuth) handler() nethttp.HandlerFunc {
+func newSeenAuth() *seenAuth {
+	return &seenAuth{byHost: map[string]string{}}
+}
+
+func (s *seenAuth) record(req *nethttp.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.byHost[req.Host] = req.Header.Get("Authorization")
+}
+
+func (s *seenAuth) get(host string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.byHost[host]
+}
+
+func (s *seenAuth) handler() nethttp.HandlerFunc {
 	return func(w nethttp.ResponseWriter, req *nethttp.Request) {
 		s.record(req)
 		w.WriteHeader(nethttp.StatusOK)
@@ -71,7 +88,7 @@ func clientDialing(hosts map[string]string) *nethttp.Client {
 func TestWithCredentialSource(t *testing.T) {
 	t.Run("sends the credential to a host the source serves", func(t *testing.T) {
 		r := require.New(t)
-		seen := seenAuth{}
+		seen := newSeenAuth()
 		server := httptest.NewServer(seen.handler())
 		defer server.Close()
 
@@ -83,12 +100,12 @@ func TestWithCredentialSource(t *testing.T) {
 		resp, err := get(t, client, server.URL)
 		r.NoError(err)
 		r.NoError(resp.Body.Close())
-		r.Equal("Bearer secret", seen[u.Host])
+		r.Equal("Bearer secret", seen.get(u.Host))
 	})
 
 	t.Run("withholds the credential from a host the source does not serve", func(t *testing.T) {
 		r := require.New(t)
-		seen := seenAuth{}
+		seen := newSeenAuth()
 		server := httptest.NewServer(seen.handler())
 		defer server.Close()
 
@@ -100,12 +117,12 @@ func TestWithCredentialSource(t *testing.T) {
 		resp, err := get(t, client, server.URL)
 		r.NoError(err)
 		r.NoError(resp.Body.Close())
-		r.Empty(seen[u.Host])
+		r.Empty(seen.get(u.Host))
 	})
 
 	t.Run("strips a credential an outer transport injected for another host", func(t *testing.T) {
 		r := require.New(t)
-		seen := seenAuth{}
+		seen := newSeenAuth()
 		server := httptest.NewServer(seen.handler())
 		defer server.Close()
 
@@ -126,12 +143,12 @@ func TestWithCredentialSource(t *testing.T) {
 		resp, err := get(t, client, server.URL)
 		r.NoError(err)
 		r.NoError(resp.Body.Close())
-		r.Empty(seen[u.Host], "the injected header must not reach a host the source does not serve")
+		r.Empty(seen.get(u.Host), "the injected header must not reach a host the source does not serve")
 	})
 
 	t.Run("strips a credential set under a non-canonical key", func(t *testing.T) {
 		r := require.New(t)
-		seen := seenAuth{}
+		seen := newSeenAuth()
 		server := httptest.NewServer(seen.handler())
 		defer server.Close()
 
@@ -146,12 +163,12 @@ func TestWithCredentialSource(t *testing.T) {
 		resp, err := client.Do(req)
 		r.NoError(err)
 		r.NoError(resp.Body.Close())
-		r.Empty(seen[u.Host], "the header must not reach a host the source does not serve")
+		r.Empty(seen.get(u.Host), "the header must not reach a host the source does not serve")
 	})
 
 	t.Run("asks for the redirect target, not the host the call started on", func(t *testing.T) {
 		r := require.New(t)
-		seen := seenAuth{}
+		seen := newSeenAuth()
 		var asked []string
 
 		elsewhere := httptest.NewServer(seen.handler())
@@ -180,14 +197,14 @@ func TestWithCredentialSource(t *testing.T) {
 		r.NoError(err)
 		r.NoError(resp.Body.Close())
 		r.Equal([]string{"start.invalid", "elsewhere.invalid"}, asked)
-		r.Equal("Bearer start-token", seen["start.invalid"])
-		r.Equal("Bearer elsewhere-token", seen["elsewhere.invalid"],
+		r.Equal("Bearer start-token", seen.get("start.invalid"))
+		r.Equal("Bearer elsewhere-token", seen.get("elsewhere.invalid"),
 			"the redirect target must get its own credential")
 	})
 
 	t.Run("drops the credential on a redirect to a host the source does not serve", func(t *testing.T) {
 		r := require.New(t)
-		seen := seenAuth{}
+		seen := newSeenAuth()
 
 		elsewhere := httptest.NewServer(seen.handler())
 		defer elsewhere.Close()
@@ -207,13 +224,13 @@ func TestWithCredentialSource(t *testing.T) {
 		resp, err := get(t, client, "http://start.invalid/archive")
 		r.NoError(err)
 		r.NoError(resp.Body.Close())
-		r.Equal("Bearer secret", seen["start.invalid"])
-		r.Empty(seen["elsewhere.invalid"], "the credential must not follow a redirect off the served host")
+		r.Equal("Bearer secret", seen.get("start.invalid"))
+		r.Empty(seen.get("elsewhere.invalid"), "the credential must not follow a redirect off the served host")
 	})
 
 	t.Run("fails the request and closes its body when the source fails", func(t *testing.T) {
 		r := require.New(t)
-		server := httptest.NewServer(seenAuth{}.handler())
+		server := httptest.NewServer(newSeenAuth().handler())
 		defer server.Close()
 
 		client := ocmhttp.WithCredentialSource(server.Client(), func(_ context.Context, _ *url.URL) (ocmhttp.Credential, error) {
