@@ -334,8 +334,8 @@ func (s *blockingReadOnly) waitBlocked(t *testing.T) {
 
 // TestCache_Fetch_CanceledLeaderFollowerStillReceives verifies that
 // when the leader caller's context is canceled before the shared fetch
-// completes, the fetch continues and a concurrent follower receives
-// the result.
+// completes, the fetch ends with it and a later caller fetches the
+// result itself.
 func TestCache_Fetch_CanceledLeaderFollowerStillReceives(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	c := newTestCache(t, Options{})
@@ -364,18 +364,16 @@ func TestCache_Fetch_CanceledLeaderFollowerStillReceives(t *testing.T) {
 	leaderCancel()
 	<-leaderDone
 	require.ErrorIs(t, leaderErr, context.Canceled, "leader must return its cancellation")
-	t.Log("leader returned context.Canceled — singleflight goroutine still blocked on ready")
+	t.Log("leader returned context.Canceled — its fetch ended with it")
 
-	// The singleflight goroutine is still running (blocked on ready).
-	// Start the follower; it calls DoChan and receives the same
-	// in-flight result channel, or gets a cache hit if the fetch
-	// completes first — either way it must succeed.
+	// Start the follower; it joins the ending flight and starts over, or
+	// starts its own flight right away — either way it must succeed.
 	type fetchResult struct {
 		data []byte
 		err  error
 	}
 	followerCh := make(chan fetchResult, 1)
-	t.Log("follower: starting Fetch while singleflight goroutine is still in-flight")
+	t.Log("follower: starting Fetch after the leader left")
 	go func() {
 		rc, err := c.Fetch(t.Context(), blocking, desc)
 		if err != nil {
@@ -387,7 +385,7 @@ func TestCache_Fetch_CanceledLeaderFollowerStillReceives(t *testing.T) {
 		t.Logf("follower: Fetch succeeded (%d bytes)", len(data))
 		followerCh <- fetchResult{data: data}
 	}()
-	t.Log("unblocking singleflight goroutine by closing ready")
+	t.Log("unblocking the follower's fetch by closing ready")
 	close(blocking.ready)
 
 	res := <-followerCh

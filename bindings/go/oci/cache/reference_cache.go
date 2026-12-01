@@ -235,7 +235,9 @@ func (c *ReferenceCache) Lookup(ref properties.Reference) (ociImageSpecV1.Descri
 // Resolve consults the reference cache before delegating to upstream.
 // On miss it calls upstream.Resolve and, on success, records the
 // (namespace, reference) → descriptor mapping (in-memory + on disk).
-// Errors are returned unchanged and not cached. Under
+// Errors are returned unchanged and not cached. A collapsed resolve runs
+// under the context of the caller that started it; a caller still waiting
+// when that context ends starts over with its own upstream. Under
 // [RemotePolicyAlways] concurrent calls are not collapsed: every caller
 // resolves against its own upstream.
 //
@@ -268,7 +270,7 @@ func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref pro
 	}
 	// Collapse concurrent misses (or calls that must reach upstream) for
 	// the same key into one upstream round-trip.
-	v, err, _ := c.sf.Do(k.namespace+"\x00"+ref.GetReference(), func() (any, error) {
+	v, _, err := shareFlight(ctx, &c.sf, k.namespace+"\x00"+ref.GetReference(), func() (any, error) {
 		if servableFromCache {
 			if v, ok := c.lru.Get(k); ok {
 				return v.Descriptor, nil
