@@ -54,6 +54,9 @@ flowchart LR
 * **Ecosystem tooling works as is.** `cosign sign/verify/attest`, keyless signing, policy controllers and admission
   webhooks treat a component version like an image.
 * **Signatures survive transfer and air gaps** without keys in the target environment.
+* **Attestations travel with the component.** SBOMs, provenance or scan results attached with `cosign attest` (or as
+  any OCI referrer) bind to the stable digest, so transfer copies them along and they stay valid in the target. Today
+  they would be lost with the changed manifest digest.
 * **One identity.** The cosign-signed bytes are the OCM signature input, so one digest identifies a component version
   for both.
 
@@ -92,7 +95,7 @@ handlers ([ADR 0008](./0008_signing_verification.md)). The experiment
 
 Dropping the signing handlers is the main benefit, but it does not materialize: existing signatures, verification in
 the CLI and controllers, and planned OCM-owned signing features keep the signing code and most of its dependencies.
-What remains, cosign compatibility across transfers, does not outweigh a second storage representation with unbounded
+What remains, cosign signatures and attestations that survive transfers, does not outweigh a second storage representation with unbounded
 referrer growth, timestamp-based selection and broken compatibility with existing readers.
 
 ### Consequences
