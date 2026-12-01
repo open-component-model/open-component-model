@@ -61,6 +61,11 @@ func (t *ConvertHelmChartToOCI) Transform(ctx context.Context, step runtime.Type
 	}
 
 	recorded := keptManifestDigest(transformation.Spec.Resource)
+	if recorded == nil {
+		if err := replaceDigest(ctx, transformation.Spec); err != nil {
+			return nil, err
+		}
+	}
 	created, hasLabel, err := manifestCreated(transformation.Spec.Resource.Labels)
 	if err != nil {
 		return nil, err
@@ -235,14 +240,37 @@ func recordedManifestDigest(resource *descv2.Resource) (*descv2.Digest, error) {
 // if the conversion records a new one.
 // Only an ociArtifactDigest/v1 digest names the manifest built here. Any other digest is the
 // hash of the chart .tgz, which the download has verified; it is replaced by the digest of
-// the converted chart. A transfer refuses that for a component version covered by a
-// signature, its own or that of a version that references it, before it gets here.
+// the converted chart (see replaceDigest).
 func keptManifestDigest(resource *descv2.Resource) *descv2.Digest {
 	d := resource.Digest
 	if d == nil || d.NormalisationAlgorithm != ociArtifactDigestV1 {
 		return nil
 	}
 	return d
+}
+
+// replaceDigest decides whether the conversion may record a new digest on a resource whose
+// digest it cannot keep. A signature covers the resource digests, so under one a new digest
+// would go unnoticed here and fail the verification later: the conversion fails instead.
+// Without a signature it goes on, and a warning says that a recorded digest is replaced.
+func replaceDigest(ctx context.Context, spec *v1alpha1.ConvertHelmToOCISpec) error {
+	resource := spec.Resource
+	hasDigest := resource.Digest != nil && (resource.Digest.NormalisationAlgorithm != "" || resource.Digest.Value != "")
+	switch {
+	case spec.DigestCoveredBySignature:
+		recorded := "no digest"
+		if hasDigest {
+			recorded = fmt.Sprintf("a %s digest", resource.Digest.NormalisationAlgorithm)
+		}
+		return fmt.Errorf("helm chart resource %q carries %s and is covered by a signature, its own or that of a component version that references it, "+
+			"and a copy to OCI cannot keep it, only %s: "+
+			"transfer without --copy-resources, or create the component version again with a current ocm",
+			resource.Name, recorded, ociArtifactDigestV1)
+	case hasDigest:
+		slog.WarnContext(ctx, "the copy of the helm chart to OCI cannot keep the recorded digest and replaces it",
+			"resource", resource.Name, "normalisationAlgorithm", resource.Digest.NormalisationAlgorithm)
+	}
+	return nil
 }
 
 // manifestCreated returns the manifest creation date of the v1.LabelOCICreated label, and

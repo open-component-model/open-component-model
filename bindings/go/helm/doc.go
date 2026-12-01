@@ -33,9 +33,9 @@
 //	        signing: true
 //
 // A recorded genericBlobDigest/v1 (the hash of the .tgz) is still verified, but a copy to
-// OCI cannot keep it. A transfer with --copy-resources fails before it copies anything when
-// the component version is signed or a signed component version references it with a
-// digest; otherwise it warns and records the digest of the new OCI artifact.
+// OCI cannot keep it. The conversion to OCI fails when the component version is signed or a
+// signed component version references it with a digest, so a transfer with --copy-resources
+// fails there; otherwise it warns and records the digest of the new OCI artifact.
 // A chart from an oci:// repository keeps its manifest digest: a transfer copies the
 // manifest unchanged and adds no label.
 package helm

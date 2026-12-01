@@ -1,8 +1,10 @@
 package transformation
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -361,4 +363,93 @@ func readManifest(t *testing.T, ociPath string) ociImageSpecV1.Manifest {
 	var manifest ociImageSpecV1.Manifest
 	r.NoError(json.UnmarshalRead(manifestRaw, &manifest))
 	return manifest
+}
+
+// TestConvertHelmChartToOCI_DigestCoveredBySignature checks that the conversion does not
+// replace or fill in a digest that a signature covers, and that it replaces an uncovered
+// one with a warning.
+func TestConvertHelmChartToOCI_DigestCoveredBySignature(t *testing.T) {
+	const warning = "cannot keep the recorded digest and replaces it"
+	now := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	chartPath, err := filepath.Abs(filepath.Join("..", "testdata", "provenance", "mychart-0.1.0.tgz"))
+	require.NoError(t, err)
+	provPath := chartPath + ".prov"
+	generic := &descv2.Digest{
+		HashAlgorithm:          "SHA-256",
+		NormalisationAlgorithm: "genericBlobDigest/v1",
+		Value:                  "0000000000000000000000000000000000000000000000000000000000000000",
+	}
+
+	convert := func(t *testing.T, digest *descv2.Digest, labels []descv2.Label, covered bool) (*v1alpha1.ConvertHelmToOCI, string, error) {
+		t.Helper()
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		defer slog.SetDefault(previous)
+
+		outputDir := t.TempDir()
+		spec := convertSpec(t, chartPath, provPath, outputDir, "mychart:0.1.0", copyDigest(digest), labels)
+		spec.Spec.DigestCoveredBySignature = covered
+		transform := &ConvertHelmChartToOCI{Scheme: convertTestScheme(), now: func() time.Time { return now }}
+		result, err := transform.Transform(t.Context(), spec)
+		if err != nil {
+			leftovers, globErr := filepath.Glob(filepath.Join(outputDir, "*"))
+			require.NoError(t, globErr)
+			require.Empty(t, leftovers, "a refused conversion must not leave a layout behind")
+			return nil, logs.String(), err
+		}
+		return result.(*v1alpha1.ConvertHelmToOCI), logs.String(), nil
+	}
+
+	failing := []struct {
+		name     string
+		digest   *descv2.Digest
+		recorded string
+	}{
+		{name: "another digest", digest: generic, recorded: "a genericBlobDigest/v1 digest"},
+		{name: "no digest", recorded: "carries no digest"},
+		{name: "an empty digest", digest: &descv2.Digest{}, recorded: "carries no digest"},
+	}
+	for _, tt := range failing {
+		t.Run("covered, "+tt.name+" fails", func(t *testing.T) {
+			r := require.New(t)
+			_, logs, err := convert(t, tt.digest, nil, true)
+			r.ErrorContains(err, `"mychart"`)
+			r.ErrorContains(err, tt.recorded)
+			r.ErrorContains(err, "covered by a signature")
+			r.ErrorContains(err, "ociArtifactDigest/v1")
+			r.ErrorContains(err, "--copy-resources")
+			r.NotContains(logs, warning)
+		})
+	}
+
+	t.Run("not covered, another digest is replaced with a warning", func(t *testing.T) {
+		r := require.New(t)
+		out, logs, err := convert(t, generic, nil, false)
+		r.NoError(err)
+		r.Equal("ociArtifactDigest/v1", out.Output.Resource.Digest.NormalisationAlgorithm)
+		r.Contains(logs, warning)
+		r.Contains(logs, "resource=mychart")
+		r.Contains(logs, "normalisationAlgorithm=genericBlobDigest/v1")
+	})
+
+	t.Run("not covered, no digest is filled in without a warning", func(t *testing.T) {
+		r := require.New(t)
+		out, logs, err := convert(t, nil, nil, false)
+		r.NoError(err)
+		r.Equal("ociArtifactDigest/v1", out.Output.Resource.Digest.NormalisationAlgorithm)
+		r.NotContains(logs, warning)
+	})
+
+	t.Run("covered, a digest of the manifest is kept", func(t *testing.T) {
+		r := require.New(t)
+		first, _, err := convert(t, nil, nil, false)
+		r.NoError(err)
+		recorded := first.Output.Resource.Digest
+
+		out, logs, err := convert(t, recorded, first.Output.Resource.Labels, true)
+		r.NoError(err)
+		r.Equal(recorded, out.Output.Resource.Digest)
+		r.NotContains(logs, warning)
+	})
 }

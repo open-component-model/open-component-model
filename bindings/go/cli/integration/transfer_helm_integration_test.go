@@ -663,13 +663,13 @@ func Test_Integration_Transfer_SignedHelmChart_CopyResources(t *testing.T) {
 	}
 }
 
-// Test_Integration_Transfer_HelmChart_GenericDigest_FailsUpFront covers a component version
-// whose chart digest is the hash of the .tgz (genericBlobDigest/v1), as OCM v1 and older OCM
-// versions record it. A copy into an OCI artifact cannot keep that digest. Unsigned, the
-// copy records the digest of the new OCI artifact. Signed, the transfer with
-// --copy-resources fails before it writes anything; without it the component version is
-// transferred by reference and still verifies.
-func Test_Integration_Transfer_HelmChart_GenericDigest_FailsUpFront(t *testing.T) {
+// Test_Integration_Transfer_HelmChart_GenericDigest covers a component version whose chart
+// digest is the hash of the .tgz (genericBlobDigest/v1), as OCM v1 and older OCM versions
+// record it. A copy into an OCI artifact cannot keep that digest. Unsigned, the copy records
+// the digest of the new OCI artifact. Signed, the conversion of the chart refuses to replace
+// the digest, so the transfer with --copy-resources fails and writes no component version;
+// without the flag the component version is transferred by reference and still verifies.
+func Test_Integration_Transfer_HelmChart_GenericDigest(t *testing.T) {
 	t.Parallel()
 	r := require.New(t)
 	chartDir := filepath.Join(getRepoRootBasedOnGit(t), "bindings/go/helm/testdata/provenance")
@@ -707,13 +707,15 @@ func Test_Integration_Transfer_HelmChart_GenericDigest_FailsUpFront(t *testing.T
 
 	r.NoError(runOCM(t, nil, "sign", "cv", sourceRef, "--config", cfgPath))
 
-	t.Run("signed copy fails before anything is written", func(t *testing.T) {
+	t.Run("signed copy fails and writes no component version", func(t *testing.T) {
 		r := require.New(t)
 		target := filepath.Join(t.TempDir(), "target-ctf")
+		targetRef := fmt.Sprintf("ctf::%s//%s:%s", target, componentName, componentVersion)
 		err := runOCM(t, nil, "transfer", "cv", sourceRef, "ctf::"+target, "--copy-resources", "--config", cfgPath)
+		r.ErrorContains(err, "covered by a signature")
 		r.ErrorContains(err, "cannot keep")
 		r.ErrorContains(err, "--copy-resources")
-		r.NoDirExists(target, "the failed transfer writes no component version")
+		r.Error(runOCM(t, nil, "get", "cv", targetRef, "--config", cfgPath), "the failed transfer writes no component version")
 	})
 
 	t.Run("transfer by reference verifies", func(t *testing.T) {

@@ -1,7 +1,6 @@
 package internal
 
 import (
-	"bytes"
 	"crypto"
 	"log/slog"
 	"testing"
@@ -22,11 +21,12 @@ import (
 
 const genericBlobDigestV1 = "genericBlobDigest/v1"
 
-// TestProcessHelm_FailsUpFront checks that a chart whose recorded digest the copy to OCI
-// cannot keep fails before any transformation is planned when a signature covers it, and is
-// converted with a new digest otherwise, both for a local blob target and for the OCI
-// uploader.
-func TestProcessHelm_FailsUpFront(t *testing.T) {
+// TestProcessHelm_PlansCopy checks which steps are planned for a chart, both for a local blob
+// target and for the OCI uploader. A chart whose digest the copy cannot keep is still
+// planned: the conversion decides whether it may replace the digest, and learns from its
+// spec whether a signature covers the component version. Only a chart whose date label is
+// missing or broken fails before any transformation is planned.
+func TestProcessHelm_PlansCopy(t *testing.T) {
 	genericDigest := &descriptorv2.Digest{
 		HashAlgorithm:          "SHA-256",
 		NormalisationAlgorithm: genericBlobDigestV1,
@@ -54,44 +54,33 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 		wantErrParts []string
 		// wantLen is the number of planned transformations; 0 means 3 (get, convert, add).
 		wantLen int
-		// wantWarning says that the copy goes on and warns that the digest is replaced.
-		wantWarning bool
 	}{
 		{
 			name:       "generic blob digest and a signature",
 			repository: "https://charts.example.com",
 			digest:     genericDigest,
 			signatures: signature,
-			wantErrParts: []string{
-				`"my-chart"`, "ocm.software/comp:1.0.0", genericBlobDigestV1, "--copy-resources",
-			},
 		},
 		{
-			name:        "generic blob digest, unsigned",
-			repository:  "https://charts.example.com",
-			digest:      genericDigest,
-			wantWarning: true,
+			name:       "generic blob digest, unsigned",
+			repository: "https://charts.example.com",
+			digest:     genericDigest,
 		},
 		{
 			name:       "unknown digest algorithm and a signature",
 			repository: "https://charts.example.com",
 			digest:     unknownDigest,
 			signatures: signature,
-			wantErrParts: []string{
-				`"my-chart"`, "ocm.software/comp:1.0.0", "unknownDigest/v1", "--copy-resources",
-			},
 		},
 		{
-			name:        "unknown digest algorithm, unsigned",
-			repository:  "https://charts.example.com",
-			digest:      unknownDigest,
-			wantWarning: true,
+			name:       "unknown digest algorithm, unsigned",
+			repository: "https://charts.example.com",
+			digest:     unknownDigest,
 		},
 		{
-			name:         "no digest and a signature",
-			repository:   "https://charts.example.com",
-			signatures:   signature,
-			wantErrParts: []string{`"my-chart"`, "ocm.software/comp:1.0.0", "carries no digest", "--copy-resources"},
+			name:       "no digest and a signature",
+			repository: "https://charts.example.com",
+			signatures: signature,
 		},
 		{
 			name:       "no digest, unsigned",
@@ -126,17 +115,13 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 			repository: "oci://ghcr.io/acme/charts",
 			digest:     genericDigest,
 			signatures: signature,
-			wantErrParts: []string{
-				`"my-chart"`, "ocm.software/comp:1.0.0", genericBlobDigestV1, "--copy-resources",
-			},
 		},
 		{
 			// Downloaded and converted like an HTTP(S) chart: the unchanged copy cannot
 			// verify the hash of the .tgz.
-			name:        "oci repository with a generic blob digest, unsigned",
-			repository:  "oci://ghcr.io/acme/charts",
-			digest:      genericDigest,
-			wantWarning: true,
+			name:       "oci repository with a generic blob digest, unsigned",
+			repository: "oci://ghcr.io/acme/charts",
+			digest:     genericDigest,
 		},
 		{
 			name:       "oci repository with an oci artifact digest",
@@ -197,20 +182,9 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 					CoveredBySignature: len(tt.signatures) > 0,
 				}
 				tgd := &transformv1alpha1.TransformationGraphDefinition{}
-				var logs bytes.Buffer
-				previous := slog.Default()
-				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-				t.Cleanup(func() { slog.SetDefault(previous) })
 
-				err := processHelm(t.Context(), resource, access, "comp1", val, tgd, testOCIRepo("ghcr.io/target"), map[int]string{}, 0, imageReference)
+				err := processHelm(resource, access, "comp1", val, tgd, testOCIRepo("ghcr.io/target"), map[int]string{}, 0, imageReference)
 
-				const warning = "cannot keep the recorded digest and replaces it"
-				if tt.wantWarning {
-					r.Contains(logs.String(), warning)
-					r.Contains(logs.String(), "resource=my-chart")
-				} else {
-					r.NotContains(logs.String(), warning)
-				}
 				if len(tt.wantErrParts) > 0 {
 					r.Error(err)
 					for _, part := range tt.wantErrParts {
@@ -225,47 +199,19 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 					wantLen = 3
 				}
 				r.Len(tgd.Transformations, wantLen)
+				if wantLen == 3 {
+					convert := tgd.Transformations[1]
+					r.Equal(helmv1alpha1.ConvertHelmToOCIV1alpha1, convert.Type)
+					r.Equal(len(tt.signatures) > 0, convert.Spec.Data["digestCoveredBySignature"])
+				}
 			})
 		}
 	}
 }
 
-// TestBuildGraphDefinition_HelmGenericDigestFailsUpFront checks that both call sites of
-// processHelm stop graph building for a chart of a signed component version whose digest
-// the copy cannot keep, and build the graph when the component version is not signed.
-func TestBuildGraphDefinition_HelmGenericDigestFailsUpFront(t *testing.T) {
-	uploaders := map[string][]transferv1alpha1.UploaderConfig{
-		"local blob target": withLocalBlobUploader(),
-		"oci uploader":      withLocalBlobUploader(ociUploaders()...),
-	}
-	for name, config := range uploaders {
-		t.Run(name, func(t *testing.T) {
-			r := require.New(t)
-			chart := helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")
-			chart.Digest = &descriptor.Digest{
-				HashAlgorithm:          "SHA-256",
-				NormalisationAlgorithm: genericBlobDigestV1,
-				Value:                  "0000000000000000000000000000000000000000000000000000000000000000",
-			}
-			desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{chart}, nil)
-			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
-			roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
-
-			tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, config)
-			r.NoError(err, "an unsigned component version is copied with a new digest")
-			r.NotEmpty(tgd.Transformations)
-
-			desc.Signatures = []descriptor.Signature{{Name: "sig"}}
-			_, err = BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, config)
-			r.ErrorContains(err, genericBlobDigestV1)
-			r.ErrorContains(err, "--copy-resources")
-		})
-	}
-}
-
-// TestBuildGraphDefinition_HelmDigestCoveredBySignature checks that a chart whose digest the
-// copy cannot keep fails the transfer exactly when a signature covers its component
-// version, also through references with a digest, and whatever the roots and the order of
+// TestBuildGraphDefinition_HelmDigestCoveredBySignature checks that the conversion of a
+// chart is told that a signature covers its component version exactly when one does, also
+// through references with a digest, and whatever the uploader, the roots and the order of
 // discovery are.
 func TestBuildGraphDefinition_HelmDigestCoveredBySignature(t *testing.T) {
 	const top, middle, child = "ocm.software/top", "ocm.software/middle", "ocm.software/child"
@@ -277,13 +223,13 @@ func TestBuildGraphDefinition_HelmDigestCoveredBySignature(t *testing.T) {
 		noDigest  bool
 		recursive transferv1alpha1.Recursive
 		roots     []string
-		wantErr   bool
+		want      bool
 	}{
-		{name: "signed parent as the only root", signed: middle, recursive: recursive, roots: []string{middle}, wantErr: true},
-		{name: "signed parent, both are roots", signed: middle, recursive: recursive, roots: []string{middle, child}, wantErr: true},
-		{name: "signed parent, both are roots, not recursive", signed: middle, recursive: flat, roots: []string{middle, child}, wantErr: true},
-		{name: "signed grandparent", signed: top, recursive: recursive, roots: []string{top}, wantErr: true},
-		{name: "signed grandparent, all are roots", signed: top, recursive: recursive, roots: []string{child, middle, top}, wantErr: true},
+		{name: "signed parent as the only root", signed: middle, recursive: recursive, roots: []string{middle}, want: true},
+		{name: "signed parent, both are roots", signed: middle, recursive: recursive, roots: []string{middle, child}, want: true},
+		{name: "signed parent, both are roots, not recursive", signed: middle, recursive: flat, roots: []string{middle, child}, want: true},
+		{name: "signed grandparent", signed: top, recursive: recursive, roots: []string{top}, want: true},
+		{name: "signed grandparent, all are roots", signed: top, recursive: recursive, roots: []string{child, middle, top}, want: true},
 		{name: "signed parent references without a digest", signed: middle, noDigest: true, recursive: recursive, roots: []string{middle, child}},
 		{name: "signed parent is not in the transfer", signed: middle, recursive: recursive, roots: []string{child}},
 		{name: "nothing is signed", recursive: recursive, roots: []string{top}},
@@ -340,14 +286,21 @@ func TestBuildGraphDefinition_HelmDigestCoveredBySignature(t *testing.T) {
 			}
 
 			// Roots are resolved in parallel, so repeat to cover both orders.
-			for range 20 {
-				_, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{Recursive: tt.recursive}, withLocalBlobUploader())
-				if !tt.wantErr {
-					r.NoError(err)
-					continue
+			for i := range 20 {
+				uploaders := withLocalBlobUploader()
+				if i%2 == 1 {
+					uploaders = withLocalBlobUploader(ociUploaders()...)
 				}
-				r.ErrorContains(err, child+":1.0.0")
-				r.ErrorContains(err, "covered by a signature")
+				tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{Recursive: tt.recursive}, uploaders)
+				r.NoError(err)
+				var converts int
+				for _, step := range tgd.Transformations {
+					if step.Type == helmv1alpha1.ConvertHelmToOCIV1alpha1 {
+						converts++
+						r.Equal(tt.want, step.Spec.Data["digestCoveredBySignature"])
+					}
+				}
+				r.Equal(1, converts, "the chart of the child is converted once")
 			}
 		})
 	}
@@ -417,7 +370,7 @@ func TestProcessHelm_OCIRepositoryIsCopiedAsArtifact(t *testing.T) {
 				}}}
 				tgd := &transformv1alpha1.TransformationGraphDefinition{}
 
-				err := processHelm(t.Context(), resource, access, "comp1", val, tgd, testOCIRepo("ghcr.io/target"), map[int]string{}, 0, ep.imageReference)
+				err := processHelm(resource, access, "comp1", val, tgd, testOCIRepo("ghcr.io/target"), map[int]string{}, 0, ep.imageReference)
 
 				if len(tt.wantErr) > 0 {
 					for _, part := range tt.wantErr {

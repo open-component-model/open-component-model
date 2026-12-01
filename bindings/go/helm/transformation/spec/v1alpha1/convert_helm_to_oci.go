@@ -54,4 +54,8 @@ type ConvertHelmToOCISpec struct {
 	// OutputPath is the optional output the OCI artifact should be stored at.
 	// If not specified, a temporary directory will be created.
 	OutputPath string `json:"outputPath,omitempty"`
+	// DigestCoveredBySignature says that a signature covers the digest of the resource, so
+	// the conversion must not replace it or fill it in. It then fails for a resource whose
+	// digest it cannot keep, which is any digest other than ociArtifactDigest/v1.
+	DigestCoveredBySignature bool `json:"digestCoveredBySignature,omitempty"`
 }

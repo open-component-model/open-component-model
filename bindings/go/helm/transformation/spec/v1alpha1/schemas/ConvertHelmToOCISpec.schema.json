@@ -10,6 +10,10 @@
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.blob.filesystem.spec.access.v1alpha1.File",
       "description": "ChartFile is the file access specification for the downloaded helm chart"
     },
+    "digestCoveredBySignature": {
+      "type": "boolean",
+      "description": "DigestCoveredBySignature says that a signature covers the digest of the resource, so\nthe conversion must not replace it or fill it in. It then fails for a resource whose\ndigest it cannot keep, which is any digest other than ociArtifactDigest/v1."
+    },
     "outputPath": {
       "type": "string",
       "description": "OutputPath is the optional output the OCI artifact should be stored at.\nIf not specified, a temporary directory will be created."

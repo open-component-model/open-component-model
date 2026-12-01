@@ -480,7 +480,7 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 		}
 		return nil, nil
 	case *helmv1.Helm:
-		if err := processHelm(ctx, resource, acc, id, val, tgd, toSpec, resourceTransformIDs, i, ""); err != nil {
+		if err := processHelm(resource, acc, id, val, tgd, toSpec, resourceTransformIDs, i, ""); err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
 		}
 		return helmFileExpressions(id, resourceID, resource, acc), nil
