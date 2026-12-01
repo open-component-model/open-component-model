@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -72,6 +73,43 @@ func child(gvk schema.GroupVersionKind, namespace string) client.Object {
 	return obj
 }
 
+func TestInformerManagerLookup(t *testing.T) {
+	ctx := t.Context()
+	r := require.New(t)
+	held := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "ns", Name: "child", UID: "uid", Labels: map[string]string{"part-of": "owner"},
+	}}
+	indexer := toolscache.NewIndexer(toolscache.MetaNamespaceKeyFunc, nil)
+	r.NoError(indexer.Add(held))
+	informer := &fakeInformer{unsynced: true, indexer: indexer}
+	fake := &fakeCache{informers: map[schema.GroupVersionKind]*fakeInformer{}}
+	mgr := &InformerManager{cache: fake, tasks: map[schema.GroupVersionKind]*watchTask{}}
+	key := client.ObjectKeyFromObject(held)
+	deployer := parent("ns", "deployer")
+
+	_, ok := mgr.Lookup(ctx, configMapGVK, key)
+	r.False(ok, "no answer without an informer for the kind")
+
+	fake.informers[configMapGVK] = informer
+	r.NoError(mgr.Register(ctx, deployer, child(configMapGVK, "ns")))
+	_, ok = mgr.Lookup(ctx, configMapGVK, key)
+	r.False(ok, "no answer while the informer syncs")
+	r.Zero(informer.reads, "a lookup must not read from an informer that has not synced")
+
+	informer.unsynced = false
+	obj, ok := mgr.Lookup(ctx, configMapGVK, key)
+	r.True(ok)
+	r.Equal(types.UID("uid"), obj.GetUID())
+	r.Equal("owner", obj.GetLabels()["part-of"])
+
+	_, ok = mgr.Lookup(ctx, configMapGVK, client.ObjectKey{Namespace: "ns", Name: "missing"})
+	r.False(ok, "no answer for an object the informer does not hold")
+
+	r.NoError(mgr.Unregister(ctx, deployer, child(configMapGVK, "ns")))
+	_, ok = mgr.Lookup(ctx, configMapGVK, key)
+	r.False(ok, "no answer once the informer is stopped")
+}
+
 type fakeCache struct {
 	cache.Cache
 	informers map[schema.GroupVersionKind]*fakeInformer
@@ -103,6 +141,15 @@ func (c *fakeCache) RemoveInformer(_ context.Context, obj client.Object) error {
 
 type fakeInformer struct {
 	cache.Informer
+	unsynced bool
+	indexer  toolscache.Indexer
+	reads    int
+}
+
+func (i *fakeInformer) GetIndexer() toolscache.Indexer {
+	i.reads++
+
+	return i.indexer
 }
 
 func (*fakeInformer) AddEventHandlerWithOptions(toolscache.ResourceEventHandler, toolscache.HandlerOptions) (toolscache.ResourceEventHandlerRegistration, error) {
@@ -113,7 +160,7 @@ func (*fakeInformer) RemoveEventHandler(toolscache.ResourceEventHandlerRegistrat
 	return nil
 }
 
-func (*fakeInformer) HasSynced() bool { return true }
+func (i *fakeInformer) HasSynced() bool { return !i.unsynced }
 
 type fakeRegistration struct {
 	toolscache.ResourceEventHandlerRegistration

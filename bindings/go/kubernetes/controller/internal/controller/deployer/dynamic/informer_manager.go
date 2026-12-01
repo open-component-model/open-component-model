@@ -245,6 +245,32 @@ func (mgr *InformerManager) IsStopped(parent, obj client.Object) bool {
 	return !ok || !task.parents.Has(client.ObjectKeyFromObject(parent))
 }
 
+// Lookup returns the cached metadata of the object of gvk at key, which the caller must not modify. It reports false
+// while no informer for gvk has synced or the informer does not hold the object, and never starts or waits for an
+// informer. It reads the informer's index, because Register keys informers by the applied object's type, so a read
+// through the cache with a metadata-only object would look for a different informer.
+func (mgr *InformerManager) Lookup(_ context.Context, gvk schema.GroupVersionKind, key client.ObjectKey) (v1.Object, bool) {
+	mgr.tasksMu.RLock()
+	defer mgr.tasksMu.RUnlock()
+
+	task, ok := mgr.tasks[gvk]
+	if !ok || !task.informer.HasSynced() {
+		return nil, false
+	}
+	indexed, ok := task.informer.(interface{ GetIndexer() toolscache.Indexer })
+	if !ok {
+		return nil, false
+	}
+
+	item, exists, err := indexed.GetIndexer().GetByKey(toolscache.NewObjectName(key.Namespace, key.Name).String())
+	if err != nil || !exists {
+		return nil, false
+	}
+	obj, ok := item.(v1.Object)
+
+	return obj, ok
+}
+
 // JoinIfActive adds parent to the watchers of the GVK of obj if its informer already runs and doesn't do another
 // roundtrip if we are already active.
 func (mgr *InformerManager) JoinIfActive(parent, obj client.Object) bool {

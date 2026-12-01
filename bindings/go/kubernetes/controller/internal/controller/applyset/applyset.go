@@ -161,11 +161,18 @@ type Config struct {
 	// cache needs an informer per applied kind, which requires the watch permission and holds every object of that
 	// kind in memory. Required by Apply, and never defaulted to Client, which may be cached.
 	Reader client.Reader
-	// Members optionally spares Reader the applied objects a member cache shows as members of this ApplySet.
-	Members         MemberLister
+	// Members optionally spares Reader the applied objects a cache shows as members of this ApplySet.
+	Members         MemberLookup
 	RESTMapper      meta.RESTMapper
 	Log             logr.Logger
 	ParentNamespace string // fallback namespace for namespaced resources without namespace set
+}
+
+// MemberLookup returns what a cache holds of an object, for Config.Members.
+type MemberLookup interface {
+	// Lookup returns the cached metadata of the object of gvk at key. It reports false while the cache cannot answer
+	// for gvk or does not hold the object, and must neither start nor wait for an informer.
+	Lookup(ctx context.Context, gvk schema.GroupVersionKind, key client.ObjectKey) (metav1.Object, bool)
 }
 
 // applyEntry pairs a Resource with its resolved RESTMapping for apply.
@@ -200,7 +207,7 @@ func New(cfg Config, parent interface {
 type ApplySet struct {
 	client            client.Client
 	reader            client.Reader
-	members           MemberLister
+	members           MemberLookup
 	restMapper        meta.RESTMapper
 	log               logr.Logger
 	applySetID        string
@@ -436,8 +443,8 @@ type conflictKey struct {
 // detectConflicts finds the applied resources that already belong to a different ApplySet, checking each
 // (GVK, namespace) in parallel.
 //
-// It returns the owning ApplySet ID of every conflict, and the UID the member cache saw for each applied resource it
-// vouched for as this ApplySet's own.
+// It returns the owning ApplySet ID of every conflict, and the UID Members saw for each applied resource it vouched
+// for as this ApplySet's own.
 func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (map[conflictKey]string, map[conflictKey]types.UID, error) {
 	type listTask struct {
 		gvk       schema.GroupVersionKind
@@ -460,7 +467,7 @@ func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (m
 	eg, egCtx := errgroup.WithContext(ctx)
 	for task, applied := range tasks {
 		eg.Go(func() error {
-			owners, uids, err := a.ownersOf(egCtx, task.gvk, task.namespace, applied)
+			owners, uids, err := a.ownersOf(egCtx, applied)
 			if err != nil {
 				if task.namespace != "" {
 					return fmt.Errorf("conflict detection list %v in %s: %w", task.gvk, task.namespace, err)
@@ -487,15 +494,14 @@ func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (m
 	return conflicts, cachedUIDs, nil
 }
 
-// ownersOf returns the owning ApplySet of each applied key of a kind in a namespace, and the UID the member cache saw
-// for each key it shows as this ApplySet's own. Every other key is read live by name with Reader: the cache lags and
-// reads as the controller, while Apply forces ownership.
-func (a *ApplySet) ownersOf(ctx context.Context, gvk schema.GroupVersionKind, namespace string, applied []conflictKey) (map[conflictKey]string, map[conflictKey]types.UID, error) {
-	cached := a.cachedMembers(ctx, gvk, namespace)
+// ownersOf returns the owning ApplySet of each applied key, and the UID the cache saw for each key it shows as this
+// ApplySet's own. Every other key is read live by name with Reader: the cache lags and reads as the controller, while
+// Apply forces ownership.
+func (a *ApplySet) ownersOf(ctx context.Context, applied []conflictKey) (map[conflictKey]string, map[conflictKey]types.UID, error) {
 	owners := make(map[conflictKey]string, len(applied))
 	uids := make(map[conflictKey]types.UID)
 	for _, key := range applied {
-		if member, ok := cached[key]; ok && member.ownerID == a.applySetID {
+		if member, ok := a.cachedMember(ctx, key); ok && member.ownerID == a.applySetID {
 			owners[key] = a.applySetID
 			uids[key] = member.uid
 			continue
@@ -531,33 +537,17 @@ func (a *ApplySet) liveOwner(ctx context.Context, key conflictKey) (string, erro
 	return "", nil
 }
 
-// cachedMembers returns the members the member cache holds of a kind in a namespace, or nil while it cannot answer.
-func (a *ApplySet) cachedMembers(ctx context.Context, gvk schema.GroupVersionKind, namespace string) map[conflictKey]membership {
+// cachedMember returns what Members holds of the object at key, if anything.
+func (a *ApplySet) cachedMember(ctx context.Context, key conflictKey) (membership, bool) {
 	if a.members == nil {
-		return nil
+		return membership{}, false
+	}
+	obj, ok := a.members.Lookup(ctx, key.gvk, client.ObjectKey{Namespace: key.namespace, Name: key.name})
+	if !ok {
+		return membership{}, false
 	}
 
-	var opts []client.ListOption
-	if namespace != "" {
-		opts = append(opts, client.InNamespace(namespace))
-	}
-	cached := newMemberList(gvk)
-	synced, err := a.members.ListSynced(ctx, cached, opts...)
-	if err != nil {
-		a.log.V(1).Info("reading the applied objects live after the member cache failed", "gvk", gvk.String(), "error", err)
-		return nil
-	}
-	if !synced {
-		return nil
-	}
-
-	members := make(map[conflictKey]membership, len(cached.Items))
-	for i := range cached.Items {
-		member := membershipOf(&cached.Items[i])
-		members[conflictKey{gvk: gvk, namespace: member.namespace, name: member.name}] = member
-	}
-
-	return members
+	return membershipOf(obj), true
 }
 
 func newMemberList(gvk schema.GroupVersionKind) *metav1.PartialObjectMetadataList {
@@ -567,7 +557,7 @@ func newMemberList(gvk schema.GroupVersionKind) *metav1.PartialObjectMetadataLis
 	return list
 }
 
-// membership is what conflict detection reads from an ApplySet member, and all the member cache keeps of it.
+// membership is what conflict detection reads from an ApplySet member.
 type membership struct {
 	namespace string
 	name      string
@@ -607,9 +597,9 @@ func (a *ApplySet) conflictItem(entry applyEntry, key conflictKey, ownerID strin
 	}
 }
 
-// applyCached applies a resource. If the member cache vouched for it as this ApplySet's own, the apply carries the UID
-// the cache saw, so that it fails instead of taking over an object deleted or recreated since. The object is then
-// read live and handled like one the cache did not know, so a cache that never catches up cannot block it.
+// applyCached applies a resource. If Members vouched for it as this ApplySet's own, the apply carries the UID the cache
+// saw, so that it fails instead of taking over an object deleted or recreated since. The object is then read live and
+// handled like one the cache did not know, so a cache that never catches up cannot block it.
 func (a *ApplySet) applyCached(ctx context.Context, entry applyEntry, key conflictKey, cachedUID types.UID, options metav1.ApplyOptions) ApplyResultItem {
 	if cachedUID == "" {
 		return a.applyResource(ctx, entry.resource, entry.mapping, options)
