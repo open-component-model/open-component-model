@@ -87,7 +87,7 @@ signer, separate from the workflow that called it:
 | Controller OCI image | `ghcr.io/open-component-model/kubernetes/controller` | ✅ `subject-digest`, pushed to registry | Build L3 | Build L2 |
 | Helm chart (RC) | `ghcr.io/open-component-model/kubernetes/controller/chart` | ✅ `subject-digest`, pushed to registry | Build L3 | Build L2 |
 | Helm chart (final) | `ghcr.io/open-component-model/kubernetes/controller/chart` | ✅ `subject-digest`, pushed to registry | Build L3 | — |
-| OCM component versions | `ghcr.io/open-component-model//ocm.software/*` | ❌ No GitHub attestation | — | — |
+| OCM component versions | `ghcr.io/open-component-model//ocm.software/*` | ❌ No GitHub attestation — keyless Sigstore signature in the descriptor instead, see [Component Version Signatures](#component-version-signatures) | — | — |
 
 The release workflow verifies every RC attestation before promoting the release
 to final (job `verify_attestations` in `release.yml`), pinning the expected
@@ -96,6 +96,55 @@ chart). If an attestation is missing, invalid, or signed by another workflow,
 the final release is not created. The final chart is re-packaged and attested
 after that gate, in `controller-chart-final.yml`, so the workflow does not
 verify its attestation; verify it yourself as shown below.
+
+## Component Version Signatures
+
+The three release component versions (`ocm.software/ocm`, `ocm.software/cli`,
+`ocm.software/kubernetes/controller`) are signed right after they are published,
+with `ocm sign component-version`
+(`.github/workflows/publish-components.yml`). The signing is keyless Sigstore:
+the workflow's GitHub Actions OIDC token is exchanged at public-good Fulcio for
+a short-lived certificate, the signature is recorded in Rekor, and the bundle —
+signature bytes, Fulcio certificate and Rekor inclusion proof — is stored in the
+descriptor's `signatures` field. The same identity mechanism as the build
+provenance above, published through the component descriptor instead of GitHub's
+attestation ledger.
+
+What that signature covers:
+
+- The normalized component descriptor, so every resource digest it lists is
+  covered: the images, the chart, the CLI binaries, and the local blobs — the
+  SBOMs and the OpenVEX documents, see
+  [EU Cyber Resilience Act: SBOMs and VEX Documents]({{< relref "docs/reference/standards-and-regulations/cra.md#sboms-and-vex-documents" >}}).
+- It travels with the component version: `ocm transfer` into another registry or
+  an air-gapped environment carries the signature and the local blobs, so it is
+  verifiable where a GitHub attestation is not reachable.
+
+To verify, declare the identity you trust in `.ocmconfig` — the signer is the
+`publish-components.yml` reusable workflow of this repository, authenticated by
+GitHub's OIDC issuer:
+
+```yaml
+- type: signing.config.ocm.software/v1alpha1
+  verifier:
+    type: SigstoreVerificationConfiguration/v1alpha1
+    certificateOIDCIssuer: https://token.actions.githubusercontent.com
+    certificateIdentityRegexp: ^https://github\.com/open-component-model/open-component-model/\.github/workflows/publish-components\.yml@.*$
+```
+
+```shell
+ocm verify component-version --config .ocmconfig \
+  "ghcr.io/open-component-model//ocm.software/cli:${VERSION}"
+```
+
+The ref the certificate records depends on the release that signed, so match it
+with a regex or read it out of the signature first; see
+[Sign with Sigstore]({{< relref "docs/guides/sign/sign-with-sigstore.md" >}})
+for inspecting a bundle and for the exact-match fields.
+
+A Sigstore signature is not SLSA provenance: it attests who signed which
+descriptor, not how the artifacts were built, which is why the component
+versions stay a gap in the Build track below.
 
 ## Verifying Attestations
 
@@ -232,7 +281,7 @@ exist:
 | Push-to-main images and chart are Build L2 | When `pipeline.yml` runs as a top-level workflow (push to `main`), it signs the image and chart attestations itself, which GitHub rates Build L2. Only release builds, where `release.yml` calls `pipeline.yml` as a reusable workflow, reach Build L3. CLI binaries are attested in the reusable `cli.yml` on every non-PR build. |
 | Shared Go build cache | SLSA Build L3 requires that one build cannot inject entries into a cache another build uses. `cli.yml` uses `actions/setup-go` with its default Go build cache, so release builds restore caches written by earlier default-branch builds. Pull requests from forks cannot write those caches, and Go's build cache is keyed by input hashes, but the cache is still shared between builds. Release builds without the cache would close this. |
 | Image provenance is signed in the publish job | The images are built in `cli.yml` and `kubernetes-controller.yml` and passed as workflow artifacts to the `publish_*` jobs of `pipeline.yml`, which push and attest them. The provenance therefore describes the `pipeline.yml` run as a whole, not the individual build job. |
-| OCM component versions have no GitHub attestation | OCM component versions (`ocm.software/ocm`, `ocm.software/cli`, `ocm.software/kubernetes/controller`) are signed with keyless Sigstore through the OCM CLI's signing handler, not attested with `actions/attest-build-provenance`. Sigstore signatures tie the component version to a GitHub Actions OIDC identity but are not SLSA Build provenance. |
+| OCM component versions have no GitHub attestation | OCM component versions (`ocm.software/ocm`, `ocm.software/cli`, `ocm.software/kubernetes/controller`) are signed with keyless Sigstore through the OCM CLI's signing handler, see [Component Version Signatures](#component-version-signatures), not attested with `actions/attest-build-provenance`. The signature ties the component version to a GitHub Actions OIDC identity and covers every resource digest in the descriptor, but it is not SLSA Build provenance: it says who signed what, not how it was built. |
 | SLSA Source track not assessed | SLSA v1.2 adds a [Source track](https://slsa.dev/spec/v1.2/source-requirements) for the integrity of the source revision. OCM has not assessed it, and the repository settings it depends on, such as branch protection, are not visible in the repository content. |
 
 Report a supply-chain vulnerability through the
