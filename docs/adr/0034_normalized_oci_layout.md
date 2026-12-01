@@ -78,7 +78,6 @@ flowchart LR
   manifest and its layer.
 * **Incompatible with existing readers.** Released OCM CLIs, controllers and other OCM implementations cannot read the
   new layout, so producers and consumers have to upgrade together.
-
 * **Signatures bound to OCI.** The OCI signature only travels through OCI registries and CTF archives, while
   in-descriptor signatures travel with the descriptor through any transport.
 * **Verification remains in OCM.** The CLI and the controllers have to verify a component version before they use it,
