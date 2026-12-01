@@ -138,10 +138,11 @@ func copiesHelmUnchanged(resource v2.Resource, access *helmv1.Helm) bool {
 //
 // The copy keeps only an ociArtifactDigest/v1: any other digest, such as a
 // genericBlobDigest/v1 (the hash of the .tgz), does not match the OCI artifact, and the
-// conversion of a chart from an HTTP(S) repository fills in a missing digest. A signature or
-// a parent's reference digest covers the resource digests, so there the transfer fails here,
-// before it copies anything: the copy would succeed and the signature would no longer
-// verify on the target. Without them the copy goes on and records the digest of the new OCI
+// conversion of a chart from an HTTP(S) repository fills in a missing digest. A signature
+// covers the resource digests, also the signature of a component version that references
+// this one with a digest (see markCoveredBySignature). There the transfer fails here, before
+// it copies anything: the copy would succeed and the signature would no longer verify on the
+// target. Without a signature the copy goes on and records the digest of the new OCI
 // artifact, and a warning says that a recorded digest is replaced.
 //
 // An ociArtifactDigest/v1 of a chart from an HTTP(S) repository stays valid only with the
@@ -154,12 +155,12 @@ func checkHelmDigestKept(ctx context.Context, resource v2.Resource, access *helm
 		return checkHelmOCICreated(resource, access, val)
 	case !hasDigest && isOCIHelmRepository(access):
 		return nil
-	case len(val.Descriptor.Signatures) > 0 || val.ReferencedWithDigest:
+	case val.CoveredBySignature:
 		recorded := "no digest"
 		if hasDigest {
 			recorded = fmt.Sprintf("a %s digest", resource.Digest.NormalisationAlgorithm)
 		}
-		return fmt.Errorf("helm chart resource %q of %s:%s carries %s and is covered by a signature or a parent's reference digest, "+
+		return fmt.Errorf("helm chart resource %q of %s:%s carries %s and is covered by a signature, its own or that of a component version that references it, "+
 			"and a copy to OCI cannot keep it, only %s: "+
 			"transfer without --copy-resources, or create the component version again with a current ocm",
 			resource.Name, component.Name, component.Version, recorded, descriptor.OCIArtifactDigestV1)

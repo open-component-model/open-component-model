@@ -151,7 +151,11 @@ func BuildGraphDefinition(
 	// discovery is done makes the outcome independent of discovery order.
 	g := dr.Graph()
 	if err := g.WithReadLock(func(d *dag.DirectedAcyclicGraph[string]) error {
-		return verifyReferenceDigests(ctx, d, disc.discoveredDigests)
+		if err := verifyReferenceDigests(ctx, d, disc.discoveredDigests); err != nil {
+			return err
+		}
+		markCoveredBySignature(d)
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -192,6 +196,36 @@ func verifyReferenceDigests(ctx context.Context, d *dag.DirectedAcyclicGraph[str
 		}
 	}
 	return nil
+}
+
+// markCoveredBySignature marks every signed component version and every component version
+// a marked one references with a digest. A signature covers a reference only through that
+// digest, so a reference without one ends the chain.
+//
+// It runs after discovery because a parent may be discovered after its child is resolved.
+// A reference digest without a signature above it is not marked: every constructed
+// component version carries one, and nothing verifies it against a key.
+func markCoveredBySignature(d *dag.DirectedAcyclicGraph[string]) {
+	var mark func(val *discoveryValue)
+	mark = func(val *discoveryValue) {
+		if val.CoveredBySignature {
+			return
+		}
+		val.CoveredBySignature = true
+		for _, ref := range val.Descriptor.Component.References {
+			if ref.Digest.Value == "" {
+				continue
+			}
+			if v, ok := d.Vertices[ref.Component+":"+ref.Version]; ok {
+				mark(v.Attributes[dagsync.AttributeValue].(*discoveryValue))
+			}
+		}
+	}
+	for _, v := range d.Vertices {
+		if val := v.Attributes[dagsync.AttributeValue].(*discoveryValue); len(val.Descriptor.Signatures) > 0 {
+			mark(val)
+		}
+	}
 }
 
 // fillGraphDefinitionWithPrefetchedComponents iterates over all discovered components in the DAG

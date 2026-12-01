@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto"
 	"log/slog"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,7 +14,6 @@ import (
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	helmv1alpha1 "ocm.software/open-component-model/bindings/go/helm/transformation/spec/v1alpha1"
 	ociv1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/transformation/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
 	transferv1alpha1 "ocm.software/open-component-model/bindings/go/transfer/v1alpha1/spec"
@@ -25,9 +23,9 @@ import (
 const genericBlobDigestV1 = "genericBlobDigest/v1"
 
 // TestProcessHelm_FailsUpFront checks that a chart whose recorded digest the copy to OCI
-// cannot keep fails before any transformation is planned when a signature or a parent's
-// reference digest covers it, and is converted with a new digest otherwise, both for a
-// local blob target and for the OCI uploader.
+// cannot keep fails before any transformation is planned when a signature covers it, and is
+// converted with a new digest otherwise, both for a local blob target and for the OCI
+// uploader.
 func TestProcessHelm_FailsUpFront(t *testing.T) {
 	genericDigest := &descriptorv2.Digest{
 		HashAlgorithm:          "SHA-256",
@@ -53,7 +51,6 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 		digest       *descriptorv2.Digest
 		labels       []descriptorv2.Label
 		signatures   []descriptor.Signature
-		referenced   bool
 		wantErrParts []string
 		// wantLen is the number of planned transformations; 0 means 3 (get, convert, add).
 		wantLen int
@@ -70,16 +67,7 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 			},
 		},
 		{
-			name:       "generic blob digest and a parent reference digest",
-			repository: "https://charts.example.com",
-			digest:     genericDigest,
-			referenced: true,
-			wantErrParts: []string{
-				`"my-chart"`, "ocm.software/comp:1.0.0", genericBlobDigestV1, "--copy-resources",
-			},
-		},
-		{
-			name:        "generic blob digest, unsigned and unreferenced",
+			name:        "generic blob digest, unsigned",
 			repository:  "https://charts.example.com",
 			digest:      genericDigest,
 			wantWarning: true,
@@ -94,7 +82,7 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 			},
 		},
 		{
-			name:        "unknown digest algorithm, unsigned and unreferenced",
+			name:        "unknown digest algorithm, unsigned",
 			repository:  "https://charts.example.com",
 			digest:      unknownDigest,
 			wantWarning: true,
@@ -106,13 +94,7 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 			wantErrParts: []string{`"my-chart"`, "ocm.software/comp:1.0.0", "carries no digest", "--copy-resources"},
 		},
 		{
-			name:         "no digest and a parent reference digest",
-			repository:   "https://charts.example.com",
-			referenced:   true,
-			wantErrParts: []string{`"my-chart"`, "ocm.software/comp:1.0.0", "carries no digest", "--copy-resources"},
-		},
-		{
-			name:       "no digest, unsigned and unreferenced",
+			name:       "no digest, unsigned",
 			repository: "https://charts.example.com",
 		},
 		{
@@ -151,7 +133,7 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 		{
 			// Downloaded and converted like an HTTP(S) chart: the unchanged copy cannot
 			// verify the hash of the .tgz.
-			name:        "oci repository with a generic blob digest, unsigned and unreferenced",
+			name:        "oci repository with a generic blob digest, unsigned",
 			repository:  "oci://ghcr.io/acme/charts",
 			digest:      genericDigest,
 			wantWarning: true,
@@ -212,7 +194,7 @@ func TestProcessHelm_FailsUpFront(t *testing.T) {
 						},
 						Signatures: tt.signatures,
 					},
-					ReferencedWithDigest: tt.referenced,
+					CoveredBySignature: len(tt.signatures) > 0,
 				}
 				tgd := &transformv1alpha1.TransformationGraphDefinition{}
 				var logs bytes.Buffer
@@ -281,36 +263,92 @@ func TestBuildGraphDefinition_HelmGenericDigestFailsUpFront(t *testing.T) {
 	}
 }
 
-// TestResolver_ReferencedWithDigest checks that a descriptor a parent reference pins by
-// digest is marked, so the Helm check can refuse to change its resource digests.
-func TestResolver_ReferencedWithDigest(t *testing.T) {
-	desc := testDescriptor("ocm.software/test", "1.0.0", nil, nil)
-	expected, err := signing.GenerateDigest(t.Context(), desc, slog.Default(), v4alpha1.Algorithm, crypto.SHA256.String())
-	require.NoError(t, err)
+// TestBuildGraphDefinition_HelmDigestCoveredBySignature checks that a chart whose digest the
+// copy cannot keep fails the transfer exactly when a signature covers its component
+// version, also through references with a digest, and whatever the roots and the order of
+// discovery are.
+func TestBuildGraphDefinition_HelmDigestCoveredBySignature(t *testing.T) {
+	const top, middle, child = "ocm.software/top", "ocm.software/middle", "ocm.software/child"
+	recursive, flat := transferv1alpha1.RecursiveInfinite, transferv1alpha1.RecursiveNone
 
 	tests := []struct {
-		name     string
-		expected []descriptor.Digest
-		want     bool
+		name      string
+		signed    string
+		noDigest  bool
+		recursive transferv1alpha1.Recursive
+		roots     []string
+		wantErr   bool
 	}{
-		{name: "pinned by a parent reference", expected: []descriptor.Digest{*expected}, want: true},
-		{name: "not pinned", want: false},
+		{name: "signed parent as the only root", signed: middle, recursive: recursive, roots: []string{middle}, wantErr: true},
+		{name: "signed parent, both are roots", signed: middle, recursive: recursive, roots: []string{middle, child}, wantErr: true},
+		{name: "signed parent, both are roots, not recursive", signed: middle, recursive: flat, roots: []string{middle, child}, wantErr: true},
+		{name: "signed grandparent", signed: top, recursive: recursive, roots: []string{top}, wantErr: true},
+		{name: "signed grandparent, all are roots", signed: top, recursive: recursive, roots: []string{child, middle, top}, wantErr: true},
+		{name: "signed parent references without a digest", signed: middle, noDigest: true, recursive: recursive, roots: []string{middle, child}},
+		{name: "signed parent is not in the transfer", signed: middle, recursive: recursive, roots: []string{child}},
+		{name: "nothing is signed", recursive: recursive, roots: []string{top}},
+		{name: "nothing is signed, all are roots", recursive: recursive, roots: []string{child, middle, top}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := require.New(t)
-			resolver := &multiResolver{
-				mu: &sync.Mutex{},
-				resolverMap: map[string]resolvers.ComponentVersionRepositoryResolver{
-					"ocm.software/test:1.0.0": testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc),
-				},
-				expectedDigests: func(runtime.Identity) []descriptor.Digest { return tt.expected },
-				rootPin:         func(string) *descriptor.Digest { return nil },
+			chart := helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")
+			chart.Digest = &descriptor.Digest{
+				HashAlgorithm:          "SHA-256",
+				NormalisationAlgorithm: genericBlobDigestV1,
+				Value:                  "0000000000000000000000000000000000000000000000000000000000000000",
+			}
+			reference := func(to *descriptor.Descriptor) []descriptor.Reference {
+				ref := descriptor.Reference{
+					ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: "ref", Version: "1.0.0"}},
+					Component:   to.Component.Name,
+				}
+				if !tt.noDigest {
+					digest, err := signing.GenerateDigest(t.Context(), to, slog.Default(), v4alpha1.Algorithm, crypto.SHA256.String())
+					r.NoError(err)
+					ref.Digest = *digest
+				}
+				return []descriptor.Reference{ref}
+			}
+			childDesc := testDescriptor(child, "1.0.0", []descriptor.Resource{chart}, nil)
+			middleDesc := testDescriptor(middle, "1.0.0", nil, reference(childDesc))
+			topDesc := testDescriptor(top, "1.0.0", nil, reference(middleDesc))
+
+			source := testOCIRepo("ghcr.io/source")
+			entries := map[string]struct {
+				spec runtime.Typed
+				desc *descriptor.Descriptor
+			}{}
+			for _, desc := range []*descriptor.Descriptor{childDesc, middleDesc, topDesc} {
+				if desc.Component.Name == tt.signed {
+					desc.Signatures = []descriptor.Signature{{Name: "sig"}}
+				}
+				entries[desc.Component.Name+":1.0.0"] = struct {
+					spec runtime.Typed
+					desc *descriptor.Descriptor
+				}{spec: source, desc: desc}
+			}
+			resolver := testMultiResolver(entries)
+			roots := map[string]TransferRoot{}
+			for _, name := range tt.roots {
+				key := name + ":1.0.0"
+				roots[key] = TransferRoot{
+					RootComponentKey: key,
+					Targets:          []runtime.Typed{testOCIRepo("ghcr.io/target")},
+					SourceResolver:   resolver,
+				}
 			}
 
-			val, err := resolver.Resolve(t.Context(), "ocm.software/test:1.0.0")
-			r.NoError(err)
-			r.Equal(tt.want, val.ReferencedWithDigest)
+			// Roots are resolved in parallel, so repeat to cover both orders.
+			for range 20 {
+				_, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{Recursive: tt.recursive}, withLocalBlobUploader())
+				if !tt.wantErr {
+					r.NoError(err)
+					continue
+				}
+				r.ErrorContains(err, child+":1.0.0")
+				r.ErrorContains(err, "covered by a signature")
+			}
 		})
 	}
 }

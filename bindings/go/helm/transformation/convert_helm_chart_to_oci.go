@@ -236,7 +236,7 @@ func recordedManifestDigest(resource *descv2.Resource) (*descv2.Digest, error) {
 // Only an ociArtifactDigest/v1 digest names the manifest built here. Any other digest is the
 // hash of the chart .tgz, which the download has verified; it is replaced by the digest of
 // the converted chart. A transfer refuses that for a component version covered by a
-// signature or a parent's reference digest before it gets here.
+// signature, its own or that of a version that references it, before it gets here.
 func keptManifestDigest(resource *descv2.Resource) *descv2.Digest {
 	d := resource.Digest
 	if d == nil || d.NormalisationAlgorithm != ociArtifactDigestV1 {

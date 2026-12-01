@@ -30,10 +30,10 @@ type discoveryValue struct {
 	// component version is pinned to it (see [repository.DigestPinnableRepository]), else empty.
 	// Local resources are then read from the same artifact.
 	Pin string
-	// ReferencedWithDigest is true if a parent's component reference pins the descriptor
-	// digest. Like a signature, that digest covers the resource digests, so they must not
-	// change in the copy.
-	ReferencedWithDigest bool
+	// CoveredBySignature is true if the component version is signed, or if a signed
+	// component version in the transfer references it with a digest, directly or through
+	// other references. Set after discovery (see markCoveredBySignature).
+	CoveredBySignature bool
 }
 
 // multiResolver dispatches component version resolution to per-component resolvers.
@@ -133,9 +133,8 @@ func (r *multiResolver) Resolve(ctx context.Context, key string) (*discoveryValu
 		"references", len(desc.Component.References))
 
 	value := &discoveryValue{
-		Descriptor:           desc,
-		SourceRepository:     repoSpec,
-		ReferencedWithDigest: len(expectedDigests) > 0,
+		Descriptor:       desc,
+		SourceRepository: repoSpec,
 	}
 	if pin != nil && pin.NormalisationAlgorithm == "" {
 		value.Pin = repository.FormatDigestPin(pin)

@@ -85,10 +85,11 @@ digest, so `ocm transfer cv --copy-resources` cannot keep any other digest of an
 
 In both cases the result depends on whether something covers the digest:
 
-- The component version is signed, or a parent component version references it
-  with a digest: the transfer fails before it copies anything, because a new
-  digest would break the signature or the reference. Transfer the component
-  version without `--copy-resources`, or create it again with a current OCM.
+- The component version is signed, or a signed component version in the same
+  transfer references it with a digest, directly or through other references:
+  the transfer fails before it copies anything, because a new digest would
+  break the signature. Transfer the component version without
+  `--copy-resources`, or create it again with a current OCM.
 - Otherwise the transfer logs a warning, downloads the chart, converts it to an
   OCI artifact and records the `ociArtifactDigest/v1` digest of that artifact.
 
