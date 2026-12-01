@@ -1196,3 +1196,46 @@ func TestResolvePluginEdgeFollowsTargetVertex(t *testing.T) {
 	require.Equal(t, "from-plugin", resolved.(*v1.DirectCredentials).Properties["username"])
 	require.Equal(t, "target-token", gotToken)
 }
+
+// TestResolveNestedPathEntriesUseConfigOrder covers nested path globs for the same
+// host: both "my-org/*/*" and "my-org/team/*" match "my-org/team/repo". OCM v1 picked
+// the longest prefix; here the first entry in the config wins, in both orders.
+func TestResolveNestedPathEntriesUseConfigOrder(t *testing.T) {
+	const entry = `
+  - identities:
+      - type: OCIRegistry
+        hostname: ghcr.io
+        path: %s
+    credentials:
+      - type: Credentials/v1
+        properties:
+          username: %s
+`
+	const header = `
+type: credentials.config.ocm.software
+consumers:`
+	org := fmt.Sprintf(entry, `"my-org/*/*"`, "org-user")
+	team := fmt.Sprintf(entry, `"my-org/team/*"`, "team-user")
+	lookup := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/team/repo"}
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"team entry first", header + team + org, "team-user"},
+		{"org entry first", header + org + team, "org-user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 50 {
+				graph, err := GetGraph(t, tc.yaml)
+				require.NoError(t, err)
+				typed, err := graph.Resolve(t.Context(), lookup)
+				require.NoError(t, err)
+				dc, ok := typed.(*v1.DirectCredentials)
+				require.True(t, ok, "expected *v1.DirectCredentials, got %T", typed)
+				require.Equal(t, tc.want, dc.Properties["username"])
+			}
+		})
+	}
+}
