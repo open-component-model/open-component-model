@@ -174,6 +174,36 @@ func TestLegacyAccessDigestMismatchNamesType(t *testing.T) {
 	}
 }
 
+// A digest excluded from verification (NO-DIGEST, EXCLUDE-FROM-SIGNATURE, either one alone)
+// is not checked, so the legacy types download like Git/v1.
+func TestDownloadResourceExcludedDigest(t *testing.T) {
+	fixture := newRepository(t)
+	dir := t.TempDir()
+	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &dir})
+
+	for _, typ := range []runtime.Type{
+		runtime.NewUnversionedType("git"),
+		runtime.NewVersionedType("Git", "v1alpha1"),
+		runtime.NewVersionedType("Git", "v1"),
+	} {
+		for name, d := range map[string]*descriptor.Digest{
+			"NO-DIGEST and EXCLUDE-FROM-SIGNATURE": descriptor.NewExcludeFromSignatureDigest(),
+			"NO-DIGEST":                            {HashAlgorithm: descriptor.NoDigest, Value: descriptor.NoDigest},
+			"EXCLUDE-FROM-SIGNATURE":               {HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.ExcludeFromSignature, Value: descriptor.NoDigest},
+			"empty":                                {},
+		} {
+			t.Run(typ.String()+" "+name, func(t *testing.T) {
+				r := require.New(t)
+				res := &descriptor.Resource{Access: &v1.Git{Type: typ, Repository: fixture.URL, Commit: fixture.First.String()}, Digest: d}
+
+				data, err := readResource(t.Context(), repo, res)
+				r.NoError(err)
+				r.NotEmpty(data)
+			})
+		}
+	}
+}
+
 // readResource downloads res and reads it to its end, which is when a download fails.
 func readResource(ctx context.Context, repo *repository.ResourceRepository, res *descriptor.Resource) ([]byte, error) {
 	b, err := repo.DownloadResource(ctx, res, nil)

@@ -123,7 +123,7 @@ func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(_ context.Con
 // the same snapshot; a ref that cannot be resolved fails here. Reads are verified against
 // res.Digest and bound to ctx (see package repository). Errors of the fetch surface on read.
 //
-// A legacy access type with a digest is hashed here before the blob is returned (see
+// A legacy access type with a digest to verify is hashed here before the blob is returned (see
 // [isLegacyType]), so a digest recorded by OCM v1 fails up front with an error that names
 // the type, before a caller writes any of the content.
 func (r *ResourceRepository) DownloadResource(ctx context.Context, res *descriptor.Resource, creds runtime.Typed) (blob.ReadOnlyBlob, error) {
@@ -141,13 +141,20 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, res *descript
 	if err != nil {
 		return nil, fmt.Errorf("resource %q: %w", res.Name, err)
 	}
-	if isLegacyType(res.Access.GetType()) && res.Digest != nil {
-		downloaded, err := download.Stream(ctx, pinned, typed, io.Discard, opts)
+	if isLegacyType(res.Access.GetType()) {
+		// Empty for a digest that is excluded from verification (NO-DIGEST, EXCLUDE-FROM-SIGNATURE).
+		expected, err := integrity.ParseDigest(res.Digest)
 		if err != nil {
 			return nil, fmt.Errorf("resource %q: %w", res.Name, err)
 		}
-		if err := verifyDigest(res.Digest, downloaded.Digest); err != nil {
-			return nil, fmt.Errorf("resource %q: %w", res.Name, legacyHint(res.Access.GetType(), err))
+		if expected != "" {
+			downloaded, err := download.Stream(ctx, pinned, typed, io.Discard, opts)
+			if err != nil {
+				return nil, fmt.Errorf("resource %q: %w", res.Name, err)
+			}
+			if err := verifyDigest(res.Digest, downloaded.Digest); err != nil {
+				return nil, fmt.Errorf("resource %q: %w", res.Name, legacyHint(res.Access.GetType(), err))
+			}
 		}
 	}
 	// Every read fetches the archive again, so it is verified on read even after the check above.
