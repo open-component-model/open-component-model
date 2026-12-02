@@ -67,8 +67,9 @@ func uploaderTemplate(ctx context.Context, field, template string, aliases map[s
 
 // processOCIUploader emits the transformations that upload resource, selected by u, as a
 // separate OCI artifact. A resource the uploader cannot upload is an error: the uploader's
-// match selected it, so the config must be adjusted. It returns the CEL spec-field
-// expressions of the file buffers produced, for cleanup.
+// match selected it, so the config must be adjusted. This includes a Helm chart from an
+// HTTP(S) repository: it is not an OCI artifact, and converting it would change its digest.
+// It returns the CEL spec-field expressions of the file buffers produced, for cleanup.
 func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, access runtime.Typed, u *transferv1alpha1.OCIUploaderConfig, aliases map[string]string, env *uploaderEnv, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int) ([]string, error) {
 	var defaultImageReference string
 	switch acc := access.(type) {
@@ -77,6 +78,9 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 	case *ociv1.RelativeOCIReference:
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceRelative
 	case *helmv1.Helm:
+		if isHTTPHelmChart(acc) {
+			return nil, fmt.Errorf("oci uploader cannot upload helm chart from HTTP repository %q: only oci:// charts are uploaded (adjust match)", acc.HelmRepository)
+		}
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceHelm
 	case *descriptorv2.LocalBlob:
 		if !isOCICompliantManifest(acc.MediaType) && !ctf.IsArtifactSetMediaType(acc.MediaType) {

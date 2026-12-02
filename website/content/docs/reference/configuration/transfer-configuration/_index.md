@@ -174,9 +174,9 @@ configurations:
     match: resource.access.isType("Wget/v1")
     targetURL: '${"https://artifacts.example.com/ocm" + url(resource.access.url).path}'
     method: PUT
-  # 3. OCI images, Helm charts and OCI-manifest/artifact-set local blobs become
-  #    separate OCI artifacts next to the component version (former --upload-as
-  #    ociArtifact).
+  # 3. OCI images, oci:// Helm charts and OCI-manifest/artifact-set local blobs
+  #    become separate OCI artifacts next to the component version (former
+  #    --upload-as ociArtifact).
   #    Default match and imageReference.
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
   # 4. Everything the rules above did not select is embedded as a local blob
@@ -196,7 +196,7 @@ Outcome for `ocm.software/demo:1.0.0` transferred to `ghcr.io/target-org/ocm`:
 | `base-os-image` | `OCIImage/v1` `ghcr.io/acme/base-os:1.2`                | 1                                             | unchanged `ghcr.io/acme/base-os:1.2`                         |
 | `docs`          | `Wget/v1` `https://docs.example.com/demo/guide.tar`     | 2                                             | `Wget/v1` `https://artifacts.example.com/ocm/demo/guide.tar` |
 | `app-image`     | `OCIImage/v1` `ghcr.io/acme/app:1.0.0`                  | 3                                             | `ociArtifact/v1` `ghcr.io/target-org/ocm/acme/app:1.0.0`     |
-| `chart`         | `helm/v1` `https://charts.acme.io/stable` + `app:1.0.0` | 3                                             | `ociArtifact/v1` `ghcr.io/target-org/ocm/stable/app:1.0.0`   |
+| `chart`         | `helm/v1` `oci://charts.acme.io/stable` + `app:1.0.0`   | 3                                             | `ociArtifact/v1` `ghcr.io/target-org/ocm/stable/app:1.0.0`   |
 | `config`        | `LocalBlob/v1` `application/json`                       | 4 (3's `match` is false: not an OCI manifest) | `LocalBlob/v1`                                               |
 | `sources`       | `GitHub/v1` (pinned commit)                             | 4                                             | `LocalBlob/v1`                                               |
 | `models`        | `S3/v2`                                                 | 4                                             | `LocalBlob/v1`                                               |

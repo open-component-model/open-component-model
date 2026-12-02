@@ -115,7 +115,9 @@ How the graph is built:
     2. CTFAddComponentVersion -> OCIAddComponentVersion
     3. Transfer{OCI,CTF}LocalBlobTo{OCI,CTF}LocalBlob (local blobs, streamed)
     4. TransferOCIArtifactTo{OCI,CTF}LocalBlob (local blob uploader), or TransferOCIArtifact (OCI uploader)
-    5. GetHelmChart -> ConvertHelmToOCI -> OCIAddLocalResource / AddOCIArtifact (OCI uploader)
+    5. Helm charts, by source:
+       - OCI registry (oci://):    GetHelmChart -> ConvertHelmToOCI -> OCIAddLocalResource / AddOCIArtifact (OCI uploader)
+       - Helm repo (http(s)://):   GetHelmChart -> OCIAddLocalResource (the chart tgz is copied as is to keep its digest)
     6. DownloadWgetResource / DownloadS3Resource -> OCIAddLocalResource
     7. GetGitResource -> OCIAddLocalResource, or GetGitResource / OCIGetLocalResource -> AddGitResource (Git uploader)`,
 		Example: strings.TrimSpace(`

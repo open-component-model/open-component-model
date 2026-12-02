@@ -130,8 +130,8 @@ You transferred a component version with the default settings. Depending on wher
 and how the resources must land, continue with a specialized guide:
 
 - [Upload OCI Images]({{< relref "docs/guides/transfer/upload-oci-images.md" >}})
-  makes the component's container images and Helm charts directly pullable with
-  `docker`, `oras`, `crane`, or `helm`.
+  makes the component's container images and `oci://` Helm charts directly
+  pullable with `docker`, `oras`, `crane`, or `helm`.
 - [Transfer Components across an Air Gap]({{< relref "docs/guides/transfer/air-gap-transfer.md" >}})
   moves a self-contained copy across a network boundary.
 - [Upload to JFrog Artifactory]({{< relref "docs/guides/transfer/upload-to-jfrog-artifactory.md" >}})

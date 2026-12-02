@@ -97,7 +97,7 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 	manifestBlobWithHostPortName := dockerManifestLocalBlobResource("my-image", "1.0.0")
 	manifestBlobWithHostPortName.Access.(*descriptorv2.LocalBlob).ReferenceName = "127.0.0.1:5000/org/image:v1"
 
-	helmChartWithPathAndInlineVersion := helmResource("my-chart", "2.0.0", "https://charts.example.com/charts/sub/", "my-chart:2.0.0")
+	helmChartWithPathAndInlineVersion := helmResource("my-chart", "2.0.0", "oci://charts.example.com/charts/sub/", "my-chart:2.0.0")
 	helmChartWithPathAndInlineVersion.Access.(*helmv1.Helm).Version = ""
 
 	manifestBlobWithDottedName := dockerManifestLocalBlobResource("my-image", "1.0.0")
@@ -112,8 +112,9 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 		// wantImageRef is the evaluated image reference of the node at wantImageRefAt.
 		wantImageRef   string
 		wantImageRefAt int
-		wantCleanup    int
-		wantErr        string
+		// wantCleanup builds the expected cleanup expressions from the transformation IDs.
+		wantCleanup func(ids []string) []string
+		wantErr     string
 	}{
 		{
 			name:           "OCI image streams to the target repository",
@@ -143,14 +144,26 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 			wantImageRefAt: 0,
 		},
 		{
-			name:           "Helm chart is converted and added as OCI artifact",
+			name:      "default match skips an HTTP Helm chart, the local blob uploader copies it",
+			target:    testOCIRepo("ghcr.io/target"),
+			resource:  helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart"),
+			uploaders: withLocalBlobUploader(ociUploaders()...),
+			wantTypes: []runtime.Type{helmv1alpha1.GetHelmChartV1alpha1, ociv1alpha1.OCIAddLocalResourceV1alpha1, ociv1alpha1.OCIAddComponentVersionV1alpha1, FileCleanupVersionedType},
+			wantCleanup: func(ids []string) []string {
+				return []string{"${" + ids[1] + ".spec.file}", "${" + ids[0] + ".output.?provFile}"}
+			},
+		},
+		{
+			name:           "oci:// Helm chart is converted and added as OCI artifact",
 			target:         testOCIRepo("ghcr.io/target"),
-			resource:       helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart"),
+			resource:       helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", "my-chart"),
 			uploaders:      ociUploaders(),
 			wantTypes:      []runtime.Type{helmv1alpha1.GetHelmChartV1alpha1, helmv1alpha1.ConvertHelmToOCIV1alpha1, addOCIArtifact, ociv1alpha1.OCIAddComponentVersionV1alpha1, FileCleanupVersionedType},
-			wantImageRef:   "ghcr.io/target/my-chart:1.0.0",
+			wantImageRef:   "ghcr.io/target/charts/my-chart:1.0.0",
 			wantImageRefAt: 2,
-			wantCleanup:    3,
+			wantCleanup: func(ids []string) []string {
+				return []string{"${" + ids[1] + ".spec.chartFile}", "${" + ids[1] + ".spec.?provFile}", "${" + ids[2] + ".spec.file}"}
+			},
 		},
 		{
 			name:           "reference name is relative to the target: a host-like first component stays in the repository",
@@ -348,6 +361,15 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 			wantErr: "oci uploader cannot upload access type",
 		},
 		{
+			name:     "a selected HTTP Helm chart fails the build",
+			target:   testOCIRepo("ghcr.io/target"),
+			resource: helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart"),
+			uploaders: []transferv1alpha1.UploaderConfig{&transferv1alpha1.OCIUploaderConfig{
+				Match: `resource.access.isType("Helm")`,
+			}},
+			wantErr: "only oci:// charts are uploaded (adjust match)",
+		},
+		{
 			name:     "a selected local blob without an OCI manifest fails the build",
 			target:   testOCIRepo("ghcr.io/target"),
 			resource: localBlobResource("my-resource", "1.0.0"),
@@ -423,8 +445,12 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 			if tc.wantImageRef != "" {
 				r.Equal(tc.wantImageRef, evaluateTemplate(t, tgd, specImageReference(t, tgd.Transformations[tc.wantImageRefAt])))
 			}
-			if tc.wantCleanup > 0 {
-				r.Len(cleanupFileExpressions(t, findCleanupTransformation(tgd)), tc.wantCleanup)
+			if tc.wantCleanup != nil {
+				ids := make([]string, len(tgd.Transformations))
+				for i, tr := range tgd.Transformations {
+					ids[i] = tr.ID
+				}
+				r.Equal(tc.wantCleanup(ids), cleanupFileExpressions(t, findCleanupTransformation(tgd)))
 			}
 		})
 	}
