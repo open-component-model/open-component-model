@@ -1,0 +1,34 @@
+// Package scheduler is the scheduler role of the Open Delivery Gear service: the loops
+// that decide what is to be scanned and keep what the service shows of it up to date.
+// It scans nothing itself; it writes tasks into the work queue, which the dispatcher
+// role works off.
+//
+// The loops, each safe to run in any number of processes at once:
+//
+//   - Expansion turns a scan policy into resources and tasks: it claims a policy that
+//     is due, reads the component versions it covers from their repository, records the
+//     resources it selects and enqueues what they need (a task to find out a digest, a
+//     first scan, a scan that is due again). A policy is claimed for a lease, so two
+//     processes never expand it at the same time.
+//   - The re-match trigger notices that a scanner refreshed its vulnerability database
+//     and starts a wave: a match task for every artifact the scanner has scanned. The
+//     wave is an operation whose progress is tracked until its tasks are done or the
+//     next wave supersedes it.
+//   - The change-feed trigger asks the scanners that have one which artifacts changed
+//     at their source and enqueues a match task for each.
+//   - The summariser computes the summaries of the policies that were marked out of
+//     date.
+//   - Maintenance gives the tasks of workers that died back to the queue, removes
+//     expired login state and creates and drops the partitions of the history.
+//   - The operations runner runs triage policy activations, resuming one that another
+//     process left unfinished.
+//
+// Every loop takes what it works on with a claim of the store or settles who acts with
+// a compare-and-set there; none holds a transaction while it reads a registry or asks a
+// scanner. What is decided by time is decided against the clock of the database
+// wherever the store offers it.
+//
+// The rules about findings are not here: which scanners scan a resource is the
+// registry's question to the triage policy (scanners.Registry.Select), and what a task
+// is for is package plan.
+package scheduler

@@ -1,0 +1,333 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+
+	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
+	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/scan/service"
+)
+
+// scan works on a content or match task: it has the scanner of the task scan the
+// artifact and commits the report, or parks the task when the scanner works on its own
+// time. Any other end is the returned error, which settle turns into what becomes of
+// the task.
+func (d *Dispatcher) scan(r *run) error {
+	task := r.task
+	if task.ArtifactID == nil {
+		return fmt.Errorf("task %d of kind %s has no artifact", task.ID, task.Kind)
+	}
+	scanner, ok := d.scanners.Get(task.Scanner)
+	if !ok {
+		return fmt.Errorf("scanner %q is not configured", task.Scanner)
+	}
+	status, _ := d.scanners.Status(task.Scanner)
+	if !status.Known() {
+		// What the scanner reports and accepts is not known before it has answered once.
+		return fmt.Errorf("%w: scanner %q has not answered yet: %s", scan.ErrNotReady, task.Scanner, status.LastError)
+	}
+	r.capabilities = status.Capabilities
+
+	if task.ExternalID != "" {
+		return d.poll(r, scanner)
+	}
+
+	request, err := d.request(r, scanner)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, scanner.Timeout)
+	defer cancel()
+	report, accepted, err := scanner.Client.Scan(ctx, request)
+	switch {
+	case err != nil && r.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("the scan did not finish within the %s the scanner is given: %w", scanner.Timeout, err)
+	case err != nil:
+		return err
+	case accepted != nil:
+		return d.park(r, accepted)
+	}
+	// The client checked the report against the target; what the scanner declares to
+	// report is known here.
+	if err := service.ValidateReport(report, &request.Target, r.capabilities.FindingTypes); err != nil {
+		return fmt.Errorf("the scanner answered with an invalid report: %w", err)
+	}
+	return d.commit(r, report)
+}
+
+// poll asks the scanner for the report of a scan it accepted earlier.
+func (d *Dispatcher) poll(r *run, scanner scanners.Scanner) error {
+	task := r.task
+	ctx, cancel := context.WithTimeout(r.ctx, scanner.Timeout)
+	defer cancel()
+	report, accepted, err := scanner.Client.Poll(ctx, task.ExternalID)
+	var answer *service.Error
+	switch {
+	case errors.As(err, &answer) && answer.Status == http.StatusNotFound:
+		// The scanner forgot the scan: the task starts over.
+		return fmt.Errorf("the scanner does not know scan %q any more: %w", task.ExternalID, err)
+	case err != nil:
+		return err
+	case accepted != nil:
+		return d.park(r, accepted)
+	}
+	// The request the report answers is not known any more: the report is checked
+	// against the contract and against what the scanner declares.
+	if err := service.ValidateReport(report, nil, r.capabilities.FindingTypes); err != nil {
+		return fmt.Errorf("the scanner answered with an invalid report: %w", err)
+	}
+	r.target = report.Target
+	return d.commit(r, report)
+}
+
+// request builds the scan request of a task: a usage of the artifact as context for the
+// scanner, and the target.
+//
+// A scanner that reads SBOMs only is given the SBOMs that are stored for the artifact,
+// those attached to it or those of the scanner its configuration names; it needs neither
+// the content nor a registry. A match task of any other scanner is given the SBOMs the
+// scanner stored with its content scan. A content task has the usage resolved and
+// prepared (scan.Prepare), which downloads the content unless the mode and the attached
+// SBOMs make that unnecessary.
+func (d *Dispatcher) request(r *run, scanner scanners.Scanner) (scan.Request, error) {
+	task := r.task
+	usage, err := d.store.UsageFor(r.ctx, *task.ArtifactID)
+	if errors.Is(err, store.ErrNotFound) {
+		return scan.Request{}, fmt.Errorf("%w: only uploads and imports use artifact %s", errNoUsage, task.Digest)
+	}
+	if err != nil {
+		return scan.Request{}, err
+	}
+
+	var target scan.Target
+	switch {
+	case d.scanners.SBOMOnly(task.Scanner):
+		target, err = d.storedSBOMs(r, scanner.SBOMFrom, store.SourceOCM, scanner.SBOMFrom)
+	case task.Kind == store.TaskMatch:
+		if target, err = d.storedSBOMs(r, "", task.Scanner, store.SourceOCM); errors.Is(err, errNoSBOM) {
+			err = errNeedsContent
+		}
+	default:
+		target, err = d.content(r, usage)
+	}
+	if err != nil {
+		return scan.Request{}, err
+	}
+	r.target = target.Kind
+	return scan.Request{Resource: usage.Resource, Target: target}, nil
+}
+
+// storedSBOMs returns the sbom target made of the SBOMs that are stored for the
+// artifact of the task, from the first of the sources that has any.
+//
+// Without any the error is errSourcePending when waitFor names a scanner that has not
+// scanned the artifact yet (its content scan will store them), and errNoSBOM otherwise.
+func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (scan.Target, error) {
+	artifact := *r.task.ArtifactID
+	named := make([]string, 0, len(sources))
+	for _, source := range sources {
+		if source != "" {
+			named = append(named, source)
+		}
+	}
+	stored, err := d.store.SBOMParts(r.ctx, artifact, named...)
+	if err != nil {
+		return scan.Target{}, err
+	}
+	if len(stored) == 0 {
+		if waitFor != "" {
+			// The scanner that takes the inventory still has the artifact in its queue:
+			// its scan will store the SBOMs, or end without any.
+			open, _, err := d.store.ListTasks(r.ctx, store.TaskFilter{
+				Visible: store.AllTenants(), Scanner: waitFor, Digest: r.task.Digest,
+				States: []store.TaskState{store.TaskPending, store.TaskRunning, store.TaskWaiting},
+			}, store.Page{Size: 1})
+			if err != nil {
+				return scan.Target{}, err
+			}
+			if len(open) > 0 {
+				return scan.Target{}, fmt.Errorf("%w: %q", errSourcePending, waitFor)
+			}
+		}
+		return scan.Target{}, fmt.Errorf("%w for artifact %s", errNoSBOM, r.task.Digest)
+	}
+	target := scan.Target{Kind: scan.TargetKindSBOM, Parts: make([]scan.Part, 0, len(stored))}
+	for i := range stored {
+		part, err := scan.NewSBOMPart(stored[i].Platform, stored[i].SBOM)
+		if err != nil {
+			return scan.Target{}, fmt.Errorf("stored sbom of artifact %s from %q: %w", r.task.Digest, stored[i].Source, err)
+		}
+		target.Parts = append(target.Parts, part)
+	}
+	return target, nil
+}
+
+// content prepares the content of the artifact as the usage names it: the registry host
+// of the usage is asked for a token, the resource is looked up in the descriptor of its
+// component version, and scan.Prepare decides what the scanner is given. What is
+// downloaded is spooled to the temporary directory of the process, and removed when the
+// work on the task ends.
+func (d *Dispatcher) content(r *run, usage *store.Resource) (scan.Target, error) {
+	if err := d.takeToken(r, usage.Repository); err != nil {
+		return scan.Target{}, err
+	}
+	desc, err := d.ocm.Descriptor(r.ctx, usage.Repository, usage.ComponentName, usage.ComponentVersion)
+	if err != nil {
+		return scan.Target{}, err
+	}
+	res, err := findResource(desc, usage.Resource)
+	if err != nil {
+		return scan.Target{}, err
+	}
+	// The descriptor is read again: when it names another digest than the one the task
+	// is about, what would be scanned is not the artifact of the task.
+	if declared := scan.DigestString(res.Digest); declared != "" && declared != r.task.Digest {
+		return scan.Target{}, fmt.Errorf("resource %q of %s:%s is declared with digest %s, the task is about %s: the next expansion of its policy links it anew",
+			res.Name, usage.ComponentName, usage.ComponentVersion, declared, r.task.Digest)
+	}
+	source, err := d.ocm.Source(r.ctx, usage.Repository, desc)
+	if err != nil {
+		return scan.Target{}, err
+	}
+	spooled := &spool{source: source, root: d.tempDir}
+	r.cleanup = spooled.remove
+
+	target, err := scan.Prepare(r.ctx, spooled, res, r.task.Mode)
+	if err != nil {
+		return scan.Target{}, err
+	}
+	if target.Kind == scan.TargetKindSBOM {
+		// SBOMs that came with the artifact are kept: a later match needs no registry.
+		if err := d.keepSBOMs(r, target); err != nil {
+			return scan.Target{}, err
+		}
+	}
+	return target, nil
+}
+
+// takeToken takes a download token of the registry host of a repository. A repository
+// that is no registry needs none.
+func (d *Dispatcher) takeToken(r *run, repository []byte) error {
+	host, err := d.ocm.Host(repository)
+	if err != nil {
+		return err
+	}
+	if host == "" {
+		return nil
+	}
+	granted, err := d.store.TakeToken(r.ctx, "registry/"+host, d.rateLimit.RequestsPerSecond, float64(d.rateLimit.Burst))
+	if err != nil {
+		return err
+	}
+	if !granted {
+		d.metrics.denied(r.ctx, host)
+		return fmt.Errorf("%w: %s", errRateLimited, host)
+	}
+	return nil
+}
+
+// findResource returns the resource of a descriptor that a usage stands for.
+func findResource(desc *descriptor.Descriptor, usage scan.Resource) (*descriptor.Resource, error) {
+	wanted := scan.NormaliseExtraIdentity(usage.ExtraIdentity, false)
+	for i := range desc.Component.Resources {
+		res := &desc.Component.Resources[i]
+		candidate := scan.FromDescriptor(desc.Component.Name, desc.Component.Version, res)
+		if candidate.Name == usage.Name && candidate.Version == usage.Version && candidate.Type == usage.Type &&
+			scan.NormaliseExtraIdentity(candidate.ExtraIdentity, false) == wanted {
+			return res, nil
+		}
+	}
+	return nil, fmt.Errorf("component version %s:%s has no resource %q of type %q and version %q any more",
+		desc.Component.Name, desc.Component.Version, usage.Name, usage.Type, usage.Version)
+}
+
+// keepSBOMs stores the parts of an sbom target that was prepared from what is attached
+// to the artifact as its SBOMs of the source "ocm", one per platform.
+func (d *Dispatcher) keepSBOMs(r *run, target scan.Target) error {
+	for i := range target.Parts {
+		part := &target.Parts[i]
+		format := sbomFormat(part.MediaType)
+		if format == "" {
+			// Scanned as it is, but not something a later match could be given.
+			slog.DebugContext(r.ctx, "an sbom of a media type without known format is not kept", "task", r.task.ID,
+				"digest", r.task.Digest, "media_type", part.MediaType)
+			continue
+		}
+		reader, err := part.Content.ReadCloser()
+		if err != nil {
+			return fmt.Errorf("reading the sbom of platform %q: %w", part.Platform, err)
+		}
+		document, err := io.ReadAll(reader)
+		if err = errors.Join(err, reader.Close()); err != nil {
+			return fmt.Errorf("reading the sbom of platform %q: %w", part.Platform, err)
+		}
+		err = d.store.PutSBOM(r.ctx, *r.task.ArtifactID, store.SourceOCM, part.Platform, scan.SBOM{Format: format, Document: document})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sbomFormat returns the SBOM format a media type stands for, empty for one that is no
+// SBOM format the scan library knows.
+func sbomFormat(mediaType string) string {
+	for _, format := range []string{scan.SBOMFormatCycloneDX, scan.SBOMFormatSPDX} {
+		if mediaType != "" && (scan.SBOM{Format: format}).MediaType() == mediaType {
+			return format
+		}
+	}
+	return ""
+}
+
+// commit commits the report of the task's scan, which ends the task.
+func (d *Dispatcher) commit(r *run, report *scan.Report) error {
+	task := r.task
+	ctx, cancel := r.settling(max(2*d.lease, minCommitTimeout))
+	defer cancel()
+	started := time.Now()
+	result, err := d.store.CommitScan(ctx, store.CommitScanParams{
+		ArtifactID:     *task.ArtifactID,
+		Scanner:        task.Scanner,
+		ScannerVersion: r.capabilities.Version,
+		Kind:           store.ScanKind(task.Kind),
+		Cause:          task.Cause,
+		Report:         report,
+		FindingTypes:   r.capabilities.FindingTypes,
+		Task:           &store.TaskLease{ID: task.ID, Owner: d.owner},
+	})
+	if err != nil {
+		return fmt.Errorf("committing the report: %w", err)
+	}
+
+	d.metrics.scanned(ctx, r, store.ScanSucceeded)
+	for _, change := range result.ExternalChanges {
+		d.metrics.externalChange(ctx, task.Scanner, change)
+	}
+	// A resync found something the change feed of the scanner had not announced.
+	if task.Cause == store.CauseResync && r.capabilities.ChangeFeed && !result.Unchanged {
+		d.metrics.silentChange(ctx, task.Scanner)
+	}
+	if result.Skipped > 0 {
+		slog.WarnContext(ctx, "the report holds findings that can never be categorised; they were left out",
+			"task", task.ID, "scanner", task.Scanner, "digest", task.Digest, "findings", result.Skipped)
+	}
+	// An unchanged report is the steady state of every wave: it is not worth a line.
+	level := slog.LevelInfo
+	if result.Unchanged {
+		level = slog.LevelDebug
+	}
+	slog.Log(ctx, level, "scan committed", "task", task.ID, "kind", task.Kind, "scanner", task.Scanner, "digest", task.Digest,
+		"cause", task.Cause, "unchanged", result.Unchanged, "observations", result.Observations, "opened", result.Opened,
+		"changed", result.Changed, "reopened", result.Reopened, "resolved", result.Resolved,
+		"assessed", result.Assessed.Changed, "commit", time.Since(started).Round(time.Millisecond).String())
+	return nil
+}

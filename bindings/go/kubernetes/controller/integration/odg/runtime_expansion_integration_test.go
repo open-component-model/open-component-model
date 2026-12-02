@@ -1,0 +1,209 @@
+package odg_test
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
+	"ocm.software/open-component-model/bindings/go/scan"
+)
+
+// The component the component of the scenarios references.
+const rtBaseComponent = "example.org/base"
+
+// Test_Integration_Expansion pins what the expansion of a scan policy makes of its spec:
+// which versions and resources it selects, what it does with a spec it cannot serve and
+// with a policy that is suspended, how a resource without digest gets one, and what the
+// summary of the policy says afterwards.
+func Test_Integration_Expansion(t *testing.T) {
+	db := storetest.New(t)
+	registry := rtStartRegistry(t)
+	drive := rtStoreDriver{db}
+	publisher := rtNewPublisher(t, registry)
+	publisher.component(rtBaseComponent, "3.1.0").blob("os", "the base system", true).publish()
+	publisher.component(rtAppComponent, "0.9.0").blob("img", "the image of 0.9.0", true).publish()
+	publisher.component(rtAppComponent, "1.0.0").referencing(rtBaseComponent, "3.1.0").
+		blob("img", "the image of 1.0.0", true).blob("notes", "release notes", true).publish()
+	const undeclared = "content the descriptor names no digest of"
+	publisher.component("example.org/loose", "1.0.0").blob("data", undeclared, false).blob("more", "more of it", false).publish()
+
+	trivy := rtNewStub(t, "trivy")
+	trivy.change(func(s *rtStub) { s.findings = rtEverywhere(rtCVE) })
+	running := rtStartScanning(t, db, rtQuickScheduler, rtQuickDispatcher, []string{"scheduler", "dispatcher"},
+		// One download per registry host at a time, refilled quickly: the second has to wait.
+		rtScanEntry(entry{"hostRateLimit": entry{"requestsPerSecond": 20, "burst": 1}}, rtScannerEntry("trivy", trivy.URL, nil)),
+		rtPlainHTTPEntry(registry.address))
+
+	// selected returns what a policy selects, as "<component>:<version>/<resource>".
+	selected := func(t *testing.T, policy string) []string {
+		t.Helper()
+		return storetest.Value[[]string](t, db, `
+			SELECT COALESCE(array_agg(r.component_name || ':' || r.component_version || '/' || r.name ORDER BY r.component_name, r.component_version, r.name), '{}')
+			FROM policy_resources pr JOIN resources r ON r.id = pr.resource_id WHERE pr.policy_id = $1 AND pr.ended_at IS NULL`, policy)
+	}
+	expanded := func(t *testing.T, id string) *store.Policy {
+		t.Helper()
+		var policy *store.Policy
+		eventually(t, func(c *assert.CollectT) {
+			var err error
+			policy, err = db.Store.GetPolicy(t.Context(), id)
+			require.NoError(c, err)
+			assert.NotNil(c, policy.LastExpandedAt)
+			assert.Empty(c, policy.LastError)
+		}, "the policy was not expanded")
+		rtQueueIsEmpty(t, db)
+		return policy
+	}
+
+	t.Run("without a selection the newest version is covered, with everything it references", func(t *testing.T) {
+		drive.putPolicy(t, "newest", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, nil))
+		policy := expanded(t, "newest")
+		assert.Equal(t, []string{rtAppComponent + ":1.0.0/img", rtAppComponent + ":1.0.0/notes", rtBaseComponent + ":3.1.0/os"}, selected(t, "newest"))
+		assert.True(t, policy.NextExpandAt.After(db.Now(t).Add(50*time.Minute)), "it is due again after the resolve interval of the service")
+		assert.Empty(t, policy.Traceparent)
+	})
+
+	t.Run("versions and resources are selected as the spec says", func(t *testing.T) {
+		recursive := false
+		drive.putPolicy(t, "narrow", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
+			spec.Versions.Constraint = "<1.0.0"
+			spec.Recursive = &recursive
+		}))
+		expanded(t, "narrow")
+		assert.Equal(t, []string{rtAppComponent + ":0.9.0/img"}, selected(t, "narrow"))
+
+		drive.putPolicy(t, "named", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
+			spec.Versions.Exact = []string{"1.0.0", "0.9.0"}
+			spec.Resources.Names = []string{"img", "os"}
+		}))
+		expanded(t, "named")
+		assert.Equal(t, []string{rtAppComponent + ":0.9.0/img", rtAppComponent + ":1.0.0/img", rtBaseComponent + ":3.1.0/os"}, selected(t, "named"))
+
+		// A spec that selects less than before ends what it no longer selects.
+		drive.putPolicy(t, "named", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
+			spec.Versions.Exact = []string{"1.0.0"}
+			spec.Resources.Identities = []map[string]string{{"name": "img", "version": "1.0.0"}}
+		}))
+		eventually(t, func(c *assert.CollectT) {
+			assert.Equal(c, []string{rtAppComponent + ":1.0.0/img"}, selected(t, "named"))
+		}, "the selection was not narrowed")
+		assert.Equal(t, 2, rtCount(t, db, `SELECT count(*) FROM policy_resources WHERE policy_id = 'named' AND ended_at IS NOT NULL`))
+	})
+
+	t.Run("a spec the service cannot serve is the error of the policy, until it is put right", func(t *testing.T) {
+		drive.putPolicy(t, "broken", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
+			spec.Scanners = []string{"nessus"}
+		}))
+		eventually(t, func(c *assert.CollectT) {
+			policy, err := db.Store.GetPolicy(t.Context(), "broken")
+			require.NoError(c, err)
+			assert.Contains(c, policy.LastError, `scanner "nessus" is not registered`)
+			assert.Positive(c, policy.ExpansionFailures)
+			assert.Nil(c, policy.LastExpandedAt)
+		}, "the expansion did not fail")
+		assert.Empty(t, selected(t, "broken"), "a failed expansion selects nothing")
+		failed, _ := running.rtMetric("ocm_system_ocm_k8s_toolkit_policy_expansions_total", "outcome", "error")
+		assert.Positive(t, failed)
+
+		drive.putPolicy(t, "broken", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
+			spec.Scanners = []string{"trivy"}
+		}))
+		expanded(t, "broken")
+		assert.Len(t, selected(t, "broken"), 3)
+
+		// A component that is not in the repository.
+		drive.putPolicy(t, "missing", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
+			spec.Versions.Exact = []string{"7.7.7"}
+		}))
+		eventually(t, func(c *assert.CollectT) {
+			policy, err := db.Store.GetPolicy(t.Context(), "missing")
+			require.NoError(c, err)
+			assert.Contains(c, policy.LastError, "7.7.7")
+		}, "the expansion of a version that does not exist did not fail")
+	})
+
+	t.Run("a suspended policy is kept and not expanded", func(t *testing.T) {
+		suspended := true
+		spec := rtPolicySpec(registry.specification(), rtAppComponent, func(spec *odgv2.ScanPolicySpec) { spec.Suspend = &suspended })
+		drive.putPolicy(t, "paused", "team-a", spec)
+		// Another policy is put after it and expanded: the expansion has passed it by.
+		drive.putPolicy(t, "after", "team-a", rtPolicySpec(registry.specification(), rtBaseComponent, nil))
+		expanded(t, "after")
+		paused, err := db.Store.GetPolicy(t.Context(), "paused")
+		require.NoError(t, err)
+		assert.Nil(t, paused.LastExpandedAt)
+		assert.Empty(t, paused.LastError)
+		assert.Empty(t, selected(t, "paused"))
+		assert.True(t, paused.NextExpandAt.After(db.Now(t).Add(50*time.Minute)), "it is looked at again after its resolve interval")
+
+		spec.Suspend = nil
+		drive.putPolicy(t, "paused", "team-a", spec)
+		expanded(t, "paused")
+		assert.Len(t, selected(t, "paused"), 3)
+	})
+
+	t.Run("a resource without digest is fetched to find out which artifact it is", func(t *testing.T) {
+		scans := len(trivy.seen())
+		drive.putPolicy(t, "loose", "team-a", rtPolicySpec(registry.specification(), "example.org/loose", nil))
+		expanded(t, "loose")
+		eventually(t, func(c *assert.CollectT) {
+			linked, err := rtCountRows(db, `SELECT count(*) FROM resources WHERE component_name = 'example.org/loose' AND artifact_id IS NOT NULL`)
+			require.NoError(c, err)
+			assert.Equal(c, 2, linked)
+			scanned, err := rtCountRows(db, `SELECT count(*) FROM scans WHERE cause = 'resolve' AND status = 'succeeded'`)
+			require.NoError(c, err)
+			assert.Equal(c, 2, scanned)
+		}, "the resources were not resolved and scanned")
+		rtQueueIsEmpty(t, db)
+
+		sum := sha256.Sum256([]byte(undeclared))
+		assert.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), storetest.Value[string](t, db, `
+			SELECT a.digest FROM resources r JOIN artifacts a ON a.id = r.artifact_id WHERE r.component_name = 'example.org/loose' AND r.name = 'data'`))
+		assert.Len(t, trivy.seen(), scans+2)
+		assert.Len(t, drive.findings(t, rtQuery{policy: "loose"}), 2, "what is found for the artifact is assessed for the resource")
+		denied, _ := running.rtMetric("ocm_system_ocm_k8s_toolkit_rate_limit_denied_total", "host", registry.address)
+		assert.Positive(t, denied, "the downloads of one registry host share its token bucket")
+
+		// The next expansion fetches the resources again; they are what they were.
+		rtExpandNow(t, db, "loose")
+		eventually(t, func(c *assert.CollectT) {
+			policy, err := db.Store.GetPolicy(t.Context(), "loose")
+			require.NoError(c, err)
+			assert.True(c, policy.NextExpandAt.After(db.Now(t).Add(time.Minute)))
+		}, "the policy was not expanded again")
+		rtQueueIsEmpty(t, db)
+		assert.Len(t, trivy.seen(), scans+2, "content that did not change is not scanned again")
+		assert.Equal(t, 2, rtCount(t, db, `SELECT count(*) FROM artifacts a WHERE EXISTS (
+			SELECT 1 FROM resources r WHERE r.artifact_id = a.id AND r.component_name = 'example.org/loose')`))
+	})
+
+	t.Run("the summary of a policy counts its resources", func(t *testing.T) {
+		eventually(t, func(c *assert.CollectT) {
+			policy, err := db.Store.GetPolicy(t.Context(), "newest")
+			require.NoError(c, err)
+			var summary odgv2.PolicySummary
+			require.NoError(c, json.Unmarshal(policy.Summary, &summary))
+			assert.Equal(c, 3, summary.Resources)
+			assert.Equal(c, 3, summary.Artifacts)
+			assert.Equal(c, 3, summary.Scanned)
+			assert.Zero(c, summary.Pending)
+			assert.Zero(c, summary.Failed)
+			assert.NotNil(c, summary.LastScanAt)
+			assert.Nil(c, summary.OldestPendingAt)
+			assert.Equal(c, []odgv2.FindingSummary{{Type: string(scan.FindingTypeVulnerability), Severity: "CRITICAL", Open: 3}}, summary.Findings)
+			require.Len(c, summary.Versions, 2)
+			assert.Equal(c, rtBaseComponent, summary.Versions[1].Component)
+			assert.Equal(c, 1, summary.Versions[1].Resources)
+			assert.Positive(c, policy.SummaryRevision)
+			assert.Nil(c, policy.SummaryDirtyAt)
+		}, "the summary of the policy is not what was found")
+	})
+}
