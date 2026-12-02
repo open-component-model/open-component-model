@@ -132,6 +132,75 @@ func Test_Integration_Settings(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, moved)
 	})
+
+	t.Run("every call for the cursor records when the feed was read", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		const feed = "blackduck"
+
+		state := func() store.ScannerState {
+			s, err := db.Store.GetScannerState(ctx, feed)
+			require.NoError(t, err)
+			return s
+		}
+		// readAt says that the feed was last read at the time of the database plus offset.
+		readAt := func(offset string) time.Time {
+			db.Exec(t, `UPDATE settings SET value = value || jsonb_build_object('cursor_checked_at', now() + $2::interval) WHERE key = $1`,
+				"scanner/"+feed, offset)
+			at := state().CursorCheckedAt
+			require.NotNil(t, at)
+			return *at
+		}
+		const margin = 30 * time.Minute
+
+		assert.Nil(t, state().CursorCheckedAt, "never read")
+		_, err := db.Store.AdvanceScannerDB(ctx, feed, time.Now())
+		require.NoError(t, err)
+		assert.Nil(t, state().CursorCheckedAt, "a database time is no read of the feed")
+
+		moved, err := db.Store.SetScannerCursor(ctx, feed, "", "c1")
+		require.NoError(t, err)
+		assert.True(t, moved)
+		first := state()
+		require.NotNil(t, first.CursorCheckedAt)
+		assert.Equal(t, time.UTC, first.CursorCheckedAt.Location())
+		assert.NotNil(t, first.DBUpdatedAt, "the database time stays")
+
+		// The feed had nothing new: the cursor stays where it is, the read is recorded.
+		before := readAt("-1 hour")
+		moved, err = db.Store.SetScannerCursor(ctx, feed, "c1", "c1")
+		require.NoError(t, err)
+		assert.True(t, moved)
+		assert.Equal(t, "c1", state().Cursor)
+		assert.Greater(t, state().CursorCheckedAt.Sub(before), margin)
+
+		// Another process moved the cursor first: this one read the feed all the same.
+		before = readAt("-1 hour")
+		moved, err = db.Store.SetScannerCursor(ctx, feed, "c0", "c2")
+		require.NoError(t, err)
+		assert.False(t, moved)
+		assert.Equal(t, "c1", state().Cursor)
+		assert.Greater(t, state().CursorCheckedAt.Sub(before), margin)
+
+		// The time never goes back, whatever the clocks do.
+		ahead := readAt("1 hour")
+		moved, err = db.Store.SetScannerCursor(ctx, feed, "c1", "c2")
+		require.NoError(t, err)
+		assert.True(t, moved)
+		assert.Equal(t, store.ScannerState{DBUpdatedAt: first.DBUpdatedAt, Cursor: "c2", CursorCheckedAt: &ahead}, state())
+
+		// A scanner without a record: a call that names a cursor that is not there moves
+		// nothing and records the read.
+		moved, err = db.Store.SetScannerCursor(ctx, "other", "c0", "c1")
+		require.NoError(t, err)
+		assert.False(t, moved)
+		other, err := db.Store.GetScannerState(ctx, "other")
+		require.NoError(t, err)
+		assert.Empty(t, other.Cursor)
+		assert.NotNil(t, other.CursorCheckedAt)
+		assert.Nil(t, other.DBUpdatedAt)
+	})
 }
 
 func Test_Integration_TakeToken(t *testing.T) {

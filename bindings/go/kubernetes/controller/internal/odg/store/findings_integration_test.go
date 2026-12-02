@@ -350,6 +350,13 @@ func Test_Integration_AssessmentSummaries(t *testing.T) {
 	assert.Nil(t, u[2].LastScanAt)
 	assert.Equal(t, [3]int{0, 1, 0}, [3]int{u[2].TasksPending, u[2].TasksRunning, u[2].TasksFailed})
 	assert.Equal(t, 1, u[3].ScansSucceeded)
+	// What a summary counts is resources: scanned, pending (also while a task runs or the
+	// digest is being resolved) and failed.
+	counts := func(u store.PolicyUsage) [3]bool { return [3]bool{u.Scanned(), u.Pending(), u.Failed()} }
+	assert.Equal(t, [3]bool{true, true, false}, counts(u[0]))
+	assert.Equal(t, [3]bool{true, false, true}, counts(u[1]), "one scanner succeeded, the other did not")
+	assert.Equal(t, [3]bool{false, true, false}, counts(u[2]), "a running task that resolves the digest")
+	assert.Equal(t, [3]bool{true, false, false}, counts(u[3]))
 	empty, err := db.Store.PolicySummary(ctx, "nope")
 	require.NoError(t, err)
 	assert.Empty(t, empty.Usages)
@@ -362,7 +369,7 @@ func Test_Integration_AssessmentSummaries(t *testing.T) {
 	assert.Equal(t, rows[:2], tracked[0].Summary)
 	assert.Equal(t, rows[2:], tracked[1].Summary)
 	assert.Empty(t, tracked[2].Summary)
-	report, err := db.Store.GetPolicyResource(ctx, "app", first.ID)
+	report, err := db.Store.GetPolicyResource(ctx, "app", first.ID, store.AllTenants())
 	require.NoError(t, err)
 	assert.Equal(t, rows[:2], report.Summary)
 	assert.Len(t, report.Tasks, 1)

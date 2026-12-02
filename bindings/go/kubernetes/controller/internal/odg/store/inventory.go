@@ -635,18 +635,21 @@ func (q Queries) ListPolicyResources(ctx context.Context, f PolicyResourceFilter
 }
 
 // GetPolicyResource returns the active reference of a policy that is not deleted to a
-// resource, ErrNotFound when there is none.
-func (q Queries) GetPolicyResource(ctx context.Context, policyID string, resourceID int64) (*PolicyResource, error) {
+// resource, as far as visible: ErrNotFound when there is none or when the policy is of
+// a tenant that is not visible. Of the policies selecting the resource only the visible
+// ones are named, as in the lists.
+func (q Queries) GetPolicyResource(ctx context.Context, policyID string, resourceID int64, visible Tenants) (*PolicyResource, error) {
 	ref, err := found(one(q.db.QueryRow(ctx, policyResourceSelect+`
-		WHERE pr.policy_id = $1 AND pr.resource_id = $2 AND pr.ended_at IS NULL AND p.deleted_at IS NULL`,
-		policyID, resourceID), scanPolicyResource))
+		WHERE pr.policy_id = $1 AND pr.resource_id = $2 AND pr.ended_at IS NULL AND p.deleted_at IS NULL
+		  AND ($3::text[] IS NULL OR p.tenant = ANY($3::text[]))`,
+		policyID, resourceID, visible.arg()), scanPolicyResource))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("reading resource %d of policy %q: %w", resourceID, policyID, err)
 	}
-	out, err := q.policyResources(ctx, []policyResourceRow{*ref}, AllTenants())
+	out, err := q.policyResources(ctx, []policyResourceRow{*ref}, visible)
 	if err != nil {
 		return nil, fmt.Errorf("reading resource %d of policy %q: %w", resourceID, policyID, err)
 	}

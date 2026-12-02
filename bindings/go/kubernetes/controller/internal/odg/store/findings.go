@@ -986,6 +986,9 @@ func (q Queries) summaryRows(ctx context.Context, condition string, arg any) ([]
 // are open (TasksPending and TasksRunning together). How the open tasks split up, and
 // which is the oldest pending one, it shows as of the last change that marked it; both
 // are right again when the task ends.
+//
+// A summary counts resources, not scans or tasks: Scanned, Pending and Failed say
+// whether a usage counts, and each is exact in the sense above.
 type PolicyUsage struct {
 	ResourceID       int64
 	ComponentName    string
@@ -1007,6 +1010,25 @@ type PolicyUsage struct {
 	TasksFailed  int
 	// OldestPendingAt is when the oldest pending task was enqueued, nil without one.
 	OldestPendingAt *time.Time
+}
+
+// Scanned reports whether the usage counts as scanned in the summary of its policy: at
+// least one scanner's last scan of its artifact succeeded.
+func (u PolicyUsage) Scanned() bool {
+	return u.ScansSucceeded > 0
+}
+
+// Pending reports whether the usage counts as pending in the summary of its policy: a
+// task of its artifact, or the task resolving it, is pending, running or waiting for
+// its scanner.
+func (u PolicyUsage) Pending() bool {
+	return u.TasksPending+u.TasksRunning > 0
+}
+
+// Failed reports whether the usage counts as failed in the summary of its policy: a
+// task of its artifact, or the task resolving it, has failed.
+func (u PolicyUsage) Failed() bool {
+	return u.TasksFailed > 0
 }
 
 // PolicySummaryData is what the summary of a scan policy is computed from.

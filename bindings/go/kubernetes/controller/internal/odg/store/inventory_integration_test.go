@@ -480,19 +480,49 @@ func Test_Integration_PolicyResources(t *testing.T) {
 	})
 
 	t.Run("one reference", func(t *testing.T) {
-		got, err := db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID)
+		got, err := db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID, all)
 		require.NoError(t, err)
 		assert.Equal(t, "chart", got.Name)
 		assert.Equal(t, "prod/a", got.Tenant)
 		require.Len(t, got.Tasks, 1)
 
-		_, err = db.Store.GetPolicyResource(ctx, "prod.b.app", chart.ID)
+		_, err = db.Store.GetPolicyResource(ctx, "prod.b.app", chart.ID, all)
 		require.ErrorIs(t, err, store.ErrNotFound, "no reference of that policy")
+	})
+
+	t.Run("one reference is seen with the tenant of its policy, and names no policy of another", func(t *testing.T) {
+		tenantA, tenantB := store.OnlyTenants("prod/a"), store.OnlyTenants("prod/b")
+
+		got, err := db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, all)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"prod.a.app", "prod.b.app"}, got.Policies)
+
+		got, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, tenantA)
+		require.NoError(t, err)
+		assert.Equal(t, "prod/a", got.Tenant)
+		assert.Equal(t, []string{"prod.a.app"}, got.Policies, "the policy of the other tenant selects it too and is not named")
+		assert.Len(t, got.Tasks, 2)
+		assert.Len(t, got.LastScans, 1)
+
+		got, err = db.Store.GetPolicyResource(ctx, "prod.b.app", image.ID, tenantB)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"prod.b.app"}, got.Policies)
+
+		// The same resource through the policy of the other tenant does not exist for it.
+		_, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, tenantB)
+		require.ErrorIs(t, err, store.ErrNotFound)
+		_, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, store.OnlyTenants(""))
+		require.ErrorIs(t, err, store.ErrNotFound)
+		_, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, store.Tenants{})
+		require.ErrorIs(t, err, store.ErrNotFound, "the zero value sees nothing")
+		got, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, store.OnlyTenants("prod/a", "prod/b"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"prod.a.app", "prod.b.app"}, got.Policies)
 	})
 
 	t.Run("ended references and deleted policies are not listed", func(t *testing.T) {
 		setResources(t, db, "prod.a.app", image.ID)
-		_, err := db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID)
+		_, err := db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID, all)
 		require.ErrorIs(t, err, store.ErrNotFound)
 
 		_, err = db.Store.DeletePolicy(ctx, "prod.b.app")

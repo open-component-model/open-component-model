@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -27,6 +28,11 @@ type Rescoring struct {
 
 	// Tenant is the tenant the rescoring belongs to; empty applies to every tenant.
 	Tenant string
+	// ExtraIdentity is the extra identity of the resource the rescoring is bound to,
+	// without its version, as it was submitted; nil when it has none (the scope binds
+	// no resource, or any extra identity). Scope.ExtraIdentityKey is its normalised
+	// form and what matching uses.
+	ExtraIdentity map[string]string
 	// Selector is the reduced finding the rescoring was made with, as it was submitted.
 	// The subject is derived from it.
 	Selector jsontext.Value
@@ -54,9 +60,15 @@ type NewRescoring struct {
 	// (see triage.RescoringSubject, which derives the subject from it).
 	Selector map[string]any
 	// Scope is where it applies (triage.ScopeFor).
-	Scope    triage.RescoringScope
-	Severity string
-	Comment  string
+	Scope triage.RescoringScope
+	// ExtraIdentity is the extra identity of the resource the scope was made for. It
+	// is kept without its "version" attribute, so that the rescoring can be shown and
+	// exported with it; Scope.ExtraIdentityKey must be its normalised form
+	// (scan.NormaliseExtraIdentity without the version, which is what triage.ScopeFor
+	// sets for a resource with this extra identity).
+	ExtraIdentity map[string]string
+	Severity      string
+	Comment       string
 	// AllowedProcessingTime replaces the allowed processing time of the categorisation
 	// when it is set.
 	AllowedProcessingTime *time.Duration
@@ -101,8 +113,8 @@ const (
 	rs.triage_policy, COALESCE(rs.author_id::text, ''), `
 	rescoringTimes = `rs.created_at, rs.revoked_at, COALESCE(rs.revoked_by::text, '')`
 
-	rescoringColumns = rescoringKey + `rs.subject, rs.evidence, ` + rescoringScope + `rs.author, ` + rescoringTimes
-	candidateColumns = rescoringKey + `'{}'::jsonb, '{}'::jsonb, ` + rescoringScope + `'{}'::jsonb, ` + rescoringTimes
+	rescoringColumns = rescoringKey + `rs.subject, rs.evidence, rs.extra_identity, ` + rescoringScope + `rs.author, ` + rescoringTimes
+	candidateColumns = rescoringKey + `'{}'::jsonb, '{}'::jsonb, NULL::jsonb, ` + rescoringScope + `'{}'::jsonb, ` + rescoringTimes
 )
 
 func scanRescoring(row pgx.Row) (Rescoring, error) {
@@ -110,14 +122,20 @@ func scanRescoring(row pgx.Row) (Rescoring, error) {
 		r          Rescoring
 		subjectKey string
 		seconds    *int64
+		extra      []byte
 	)
-	err := row.Scan(&r.ID, &r.Tenant, &r.FindingType, &subjectKey, &r.Subject.IDs, (*[]byte)(&r.Selector), (*[]byte)(&r.Evidence),
+	err := row.Scan(&r.ID, &r.Tenant, &r.FindingType, &subjectKey, &r.Subject.IDs, (*[]byte)(&r.Selector), (*[]byte)(&r.Evidence), &extra,
 		&r.Scope.Scope, &r.Scope.ComponentName, &r.Scope.ResourceName, &r.Scope.ExtraIdentityKey,
 		&r.Scope.ResourceVersion, &r.Scope.ComponentVersion, &r.Scope.Kind,
 		&r.Severity, &r.Comment, &seconds, &r.DueDate, &r.MatchingRules,
 		&r.TriagePolicy, &r.AuthorID, (*[]byte)(&r.Author), &r.CreatedAt, &r.RevokedAt, &r.RevokedBy)
 	if err != nil {
 		return Rescoring{}, err
+	}
+	if extra != nil {
+		if err := json.Unmarshal(extra, &r.ExtraIdentity); err != nil {
+			return Rescoring{}, fmt.Errorf("rescoring %s: extra identity: %w", r.ID, err)
+		}
 	}
 	r.Subject.Keys = []string{subjectKey}
 	if seconds != nil {
@@ -147,6 +165,20 @@ func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescori
 	}
 	if err := in.Scope.Validate(); err != nil {
 		return nil, fmt.Errorf("creating a rescoring: %w", err)
+	}
+	// The key matching uses and the extra identity that is shown must say the same.
+	if key := scan.NormaliseExtraIdentity(in.ExtraIdentity, true); key != in.Scope.ExtraIdentityKey {
+		return nil, fmt.Errorf("creating a rescoring: the scope is bound to the extra identity %q, the extra identity given is %q",
+			in.Scope.ExtraIdentityKey, key)
+	}
+	var extraIdentity []byte
+	if in.Scope.ExtraIdentityKey != "" && triage.Rank(in.Scope.Scope) >= triage.Rank(triage.ScopeArtefact) {
+		versionless := maps.Clone(in.ExtraIdentity)
+		delete(versionless, "version")
+		var err error
+		if extraIdentity, err = json.Marshal(versionless, ocmruntime.JSONOptions); err != nil {
+			return nil, fmt.Errorf("creating a rescoring: extra identity: %w", err)
+		}
 	}
 	subject, err := triage.RescoringSubject(in.FindingType, in.Selector)
 	if err != nil {
@@ -203,9 +235,9 @@ func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescori
 		created, err = one(q.db.QueryRow(ctx, `
 INSERT INTO rescorings AS rs (tenant, finding_type, subject_key, subject_ids, subject, scope, component_name, resource_name,
 	extra_identity_key, resource_version, component_version, artefact_kind, severity, comment,
-	allowed_processing_time_seconds, due_date, matching_rules, triage_policy, author_id, author, created_at)
+	allowed_processing_time_seconds, due_date, matching_rules, triage_policy, author_id, author, created_at, extra_identity)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULLIF($14, ''), $15, $16, $17, $18, NULLIF($19, '')::uuid, $20,
-	COALESCE($21, now()))
+	COALESCE($21, now()), $22)
 RETURNING `+rescoringColumns,
 			in.Tenant, in.FindingType, subject.Keys[0], subject.IDs, selector, in.Scope.Scope,
 			bound(triage.ScopeComponent, in.Scope.ComponentName, false),
@@ -214,7 +246,7 @@ RETURNING `+rescoringColumns,
 			bound(triage.ScopeSingle, in.Scope.ResourceVersion, false),
 			bound(triage.ScopeSingle, in.Scope.ComponentVersion, true),
 			bound(triage.ScopeArtefact, in.Scope.Kind, true),
-			in.Severity, in.Comment, seconds, due, rules, policy, in.AuthorID, jsonOr(in.Author, "{}"), createdAt,
+			in.Severity, in.Comment, seconds, due, rules, policy, in.AuthorID, jsonOr(in.Author, "{}"), createdAt, extraIdentity,
 		), scanRescoring)
 		if err != nil {
 			return err

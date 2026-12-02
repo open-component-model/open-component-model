@@ -148,6 +148,16 @@
 // are exact about the tasks that are open and those that failed, and about how the open
 // ones split up only as of the last mark.
 //
+// The counts of a summary are counts of resources, not of scans or tasks: a task of an
+// artifact that several resources of the policy use counts once for each of them.
+// [Queries.PolicySummary] returns one [PolicyUsage] per resource with everything the
+// counts need, and the usage says how it counts: scanned when the last scan of at least
+// one scanner succeeded for its artifact ([PolicyUsage.Scanned]); pending when a task of
+// its artifact, or the task resolving a resource without digest, is pending, running or
+// waiting ([PolicyUsage.Pending]); failed when such a task has failed
+// ([PolicyUsage.Failed]). A resource can be scanned, pending and failed at once. The sum
+// of TasksPending and TasksRunning over the usages is not the pending count.
+//
 // A mark is written in the transaction of the change, so it is never visible before the
 // change is. The summariser claims dirty summaries for a lease ([Queries.ClaimDirty]),
 // computes them without holding any lock or transaction ([Queries.PolicySummary]) and

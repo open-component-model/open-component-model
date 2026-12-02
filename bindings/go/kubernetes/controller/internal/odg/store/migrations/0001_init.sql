@@ -12,7 +12,7 @@
 -- Every index names the statement it serves.
 
 CREATE TABLE settings (                                  -- small coordination records
-  key TEXT PRIMARY KEY,                                  -- 'active_triage_policy' -> {"hash": ...}; 'scanner/<name>' -> {"db_updated_at": ..., "cursor": ...}
+  key TEXT PRIMARY KEY,                                  -- 'active_triage_policy' -> {"hash": ...}; 'scanner/<name>' -> {"db_updated_at": ..., "cursor": ..., "cursor_checked_at": ...}
   value JSONB NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -234,7 +234,8 @@ CREATE TABLE rescorings (                                -- triage decisions; re
   scope TEXT NOT NULL CHECK (scope IN ('global','component','artefact','single')),
   component_name TEXT,
   resource_name TEXT,
-  extra_identity_key TEXT,                               -- version-less; empty = any extra identity
+  extra_identity_key TEXT,                               -- version-less; empty = any extra identity; what matching uses
+  extra_identity JSONB,                                  -- the version-less extra identity as submitted, of which extra_identity_key is the normalised form; NULL = none
   resource_version TEXT,
   component_version TEXT,                                -- scope 'single' only (legacy rule); NULL otherwise
   artefact_kind TEXT,                                    -- scopes 'artefact' and 'single'; NULL = any kind

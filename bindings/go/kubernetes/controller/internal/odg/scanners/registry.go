@@ -21,6 +21,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/service"
 	scanv1alpha1 "ocm.software/open-component-model/bindings/go/scan/spec/config/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/triage"
 )
 
 const (
@@ -344,4 +345,58 @@ func (r *Registry) Accepting(resourceType string) []string {
 		}
 	}
 	return names
+}
+
+// Select returns the names of the scanners that scan the resource, in the order of the
+// configuration. It is the one rule for that question: the expansion of a scan policy
+// and a scan that is triggered by hand both ask it.
+//
+// With requested names (the scanners a policy or a trigger names) the answer is exactly
+// those scanners, each once; a name that is not registered is an error that names it.
+// What such a scanner can do is not looked at: a scanner that turns the resource down
+// says so when it is asked, and the scan is recorded as skipped.
+//
+// Without requested names it is every registered scanner
+//   - whose capabilities accept the type of the resource, and
+//   - for at least one of whose finding types the triage policy has a configuration
+//     whose filter matches the resource: a scan whose findings would all go unassessed
+//     is not started.
+//
+// The capabilities are the ones the scanner reported last, also when it has failed
+// since. A scanner that never reported its capabilities is selected only when it is
+// requested by name: nothing is known about what it scans. A caller that selects
+// periodically (the expansion of a policy) picks it up on the first run after the
+// scanner answered.
+func (r *Registry) Select(res scan.Resource, policy triage.Policy, requested []string) ([]string, error) {
+	if len(requested) > 0 {
+		wanted := make(map[string]bool, len(requested))
+		for _, name := range requested {
+			if _, ok := r.byName[name]; !ok {
+				return nil, fmt.Errorf("scanners: scanner %q is not registered", name)
+			}
+			wanted[name] = true
+		}
+		names := make([]string, 0, len(wanted))
+		for _, e := range r.entries {
+			if wanted[e.Name] {
+				names = append(names, e.Name)
+			}
+		}
+		return names, nil
+	}
+
+	var names []string
+	for _, e := range r.entries {
+		status := e.current()
+		if !status.Known() || !status.Capabilities.AcceptsResourceType(res.Type) {
+			continue
+		}
+		for _, findingType := range status.Capabilities.FindingTypes {
+			if cfg, ok := policy.Config(findingType); ok && cfg.Matches(res) {
+				names = append(names, e.Name)
+				break
+			}
+		}
+	}
+	return names, nil
 }

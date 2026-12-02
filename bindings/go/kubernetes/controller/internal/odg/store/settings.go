@@ -48,14 +48,17 @@ type ScannerState struct {
 	DBUpdatedAt *time.Time
 	// Cursor is the position in the scanner's change feed, empty before the first poll.
 	Cursor string
+	// CursorCheckedAt is when the change feed was last read: when SetScannerCursor was
+	// last called for the scanner, whatever became of the cursor. Nil before the first.
+	CursorCheckedAt *time.Time
 }
 
 // GetScannerState returns the record of a scanner, the zero value when there is none.
 func (q Queries) GetScannerState(ctx context.Context, scanner string) (ScannerState, error) {
 	var state ScannerState
 	err := q.db.QueryRow(ctx, `
-		SELECT (value->>'db_updated_at')::timestamptz, COALESCE(value->>'cursor', '')
-		FROM settings WHERE key = $1`, settingScannerPrefix+scanner).Scan(&state.DBUpdatedAt, &state.Cursor)
+		SELECT (value->>'db_updated_at')::timestamptz, COALESCE(value->>'cursor', ''), (value->>'cursor_checked_at')::timestamptz
+		FROM settings WHERE key = $1`, settingScannerPrefix+scanner).Scan(&state.DBUpdatedAt, &state.Cursor, &state.CursorCheckedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScannerState{}, nil
 	}
@@ -85,24 +88,31 @@ ON CONFLICT (key) DO UPDATE
 // SetScannerCursor moves the change-feed cursor of a scanner from old to next and
 // reports whether it did: false when another process moved it first. An empty old
 // stands for "no cursor yet".
+//
+// A caller calls it after it has read the feed from old. Every call therefore records
+// the time of the database as the time the feed was last read
+// (ScannerState.CursorCheckedAt): also when the feed had nothing new (next equals old)
+// and when the call does not move the cursor because another process read the same
+// stretch of the feed first. A read that failed is not followed by a call and leaves
+// the time alone.
 func (q Queries) SetScannerCursor(ctx context.Context, scanner, old, next string) (bool, error) {
-	var moved int64
-	err := q.db.QueryRow(ctx, `
-WITH upd AS (
-	UPDATE settings s SET value = s.value || jsonb_build_object('cursor', $3::text), updated_at = now()
-	WHERE s.key = $1 AND COALESCE(s.value->>'cursor', '') = $2::text
-	RETURNING 1
-), ins AS (
-	INSERT INTO settings (key, value)
-	SELECT $1, jsonb_build_object('cursor', $3::text)
-	WHERE $2::text = '' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = $1)
-	ON CONFLICT (key) DO NOTHING
-	RETURNING 1
-)
-SELECT (SELECT count(*) FROM upd) + (SELECT count(*) FROM ins)`,
-		settingScannerPrefix+scanner, old, next).Scan(&moved)
+	// The record exists after the first statement, with or without a cursor, so the
+	// second is a plain compare-and-set.
+	_, err := q.db.Exec(ctx, `
+INSERT INTO settings AS s (key, value) VALUES ($1, jsonb_build_object('cursor_checked_at', now()))
+ON CONFLICT (key) DO UPDATE
+	SET value = s.value || jsonb_build_object('cursor_checked_at', GREATEST(now(), (s.value->>'cursor_checked_at')::timestamptz)),
+	    updated_at = now()`,
+		settingScannerPrefix+scanner)
+	if err != nil {
+		return false, fmt.Errorf("recording that the change feed of scanner %q was read: %w", scanner, err)
+	}
+	tag, err := q.db.Exec(ctx, `
+UPDATE settings s SET value = s.value || jsonb_build_object('cursor', $3::text), updated_at = now()
+WHERE s.key = $1 AND COALESCE(s.value->>'cursor', '') = $2::text`,
+		settingScannerPrefix+scanner, old, next)
 	if err != nil {
 		return false, fmt.Errorf("moving the change-feed cursor of scanner %q: %w", scanner, err)
 	}
-	return moved == 1, nil
+	return tag.RowsAffected() == 1, nil
 }
