@@ -84,10 +84,13 @@ Justification:
 
 Evolve the `toiPackage` resource so the CLI no longer owns templating. An executor may
 declare an optional, typed `transform` specification plus the component-local resources
-the transform needs. When present, the CLI resolves credentials, then calls a
+the transform needs. When present, the CLI **resolves every input from the component
+version and materializes it to a local file** (using OCM's credentials), then calls a
 `toi_config_transform` plugin selected by the transform spec's `runtime.Type`, passing
-the transform resources, the raw user input, (optionally) the package, and the resolved
-credentials; the plugin returns the content that becomes `/toi/inputs/parameters`.
+local-file locations (user input, transform resources, optionally the package) each
+paired with resource metadata, plus any credentials the transform itself needs; the
+plugin reads the local files and writes a local file that becomes `/toi/inputs/parameters`.
+The plugin does **no fetching or authentication of inputs** — that is OCM's job.
 
 When **no** `transform` is declared, the raw user input (after JSON-schema validation)
 becomes `/toi/inputs/parameters` directly — **no plugin required**. This covers
@@ -142,11 +145,21 @@ credentials + location-based I/O, as in `blobtransformer`/`input`), but with
 
 * **Selection**: by the `runtime.Type` of the transform `Specification` — the plugin's
   capability declares `SupportedTransformSpecTypes`. No plugin-by-resource-ref.
-* **Request**: the typed `Specification`; a set of input `types.Location`s (the N
-  `transformResources` as component-local files, the raw user input, optionally the
-  package); and `credentials runtime.Typed` (resolved by the CLI's credential graph).
-  An `IdentityProvider.GetIdentity` lets the manager resolve plugin credentials.
-* **Response**: an output `types.Location` whose content becomes `/toi/inputs/parameters`.
+* **Request**: the typed `Specification`; the inputs as `TransformInput`s — each a
+  `types.Location` **of kind `localFile`** paired with resource metadata (`Identity` +
+  `ResourceType`) so the plugin can tell them apart — for the user input, the N
+  `transformResources`, and optionally the package; plus `credentials runtime.Typed`.
+  **OCM resolves and materializes every input to a local file BEFORE the call** (using
+  OCM's credentials); the plugin never fetches or authenticates to a content source.
+  `credentials` are for the transform's own needs (e.g. calling a templating service),
+  NOT for fetching inputs. An `IdentityProvider.GetIdentity` lets the manager resolve
+  those plugin credentials.
+* **Response**: an output `types.Location` (also `localFile`) whose content becomes
+  `/toi/inputs/parameters`.
+* **Consistency**: `types.Location` is used uniformly across the contract for both
+  built-in and external transforms, and is stipulated to be `localFile`. This keeps large
+  or numerous resource blobs on disk (no in-memory pressure) and keeps stub/test code on
+  the same mechanism as production code.
 * **Built-in vs external**: a transform type MAY ship built-in (e.g. a trivial
   pass-through/merge) or as an external plugin, via the same contract.
 * **Optional `validate` (not built for the straw-man)**: the contract COULD later

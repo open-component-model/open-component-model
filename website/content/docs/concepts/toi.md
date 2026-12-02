@@ -76,10 +76,20 @@ This contract is preserved from OCM v1 so existing executor images keep working.
 
 In v2 the CLI does not own a templating language. When an executor needs to transform
 user input (for example, map it into executor-specific parameters or inject credential
-values), it declares a typed `transform` specification. The CLI selects a
-`toi_config_transform` **plugin** by that type and hands it the transform resources, the
-raw user input, and the resolved credentials; the plugin's output becomes
-`/toi/inputs/parameters`.
+values), it declares a typed `transform` specification. OCM resolves every input from the
+component version and **materializes it to a local file** (using OCM's credentials), then
+selects a `toi_config_transform` **plugin** by the spec type and hands it those local
+files — the user input, the transform resources, and optionally the package — each paired
+with resource metadata so the plugin can tell them apart. The plugin reads local files and
+writes a local file; it does **no fetching or authentication of inputs**. Its output
+becomes `/toi/inputs/parameters`.
+
+{{< callout type="note" >}}
+Inputs and outputs cross the plugin boundary as **local-file locations**, not in-memory
+content. OCM does all resolution and authentication; the plugin only reads and writes
+local files. This keeps large resources off the heap and keeps test stubs on the same
+mechanism as production code.
+{{< /callout >}}
 
 If no transform is declared, the raw (schema-validated) user input becomes `parameters`
 directly — no plugin needed. This suits executor images that already contain the OCM CLI
