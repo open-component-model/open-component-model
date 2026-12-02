@@ -1,0 +1,29 @@
+# Written by the OCM v1 0.52.0 CLI: `ocm create ca`, `ocm add resources`, then
+# `ocm sign cv -N jsonNormalisation/v1` on the archive, signatures stripped.
+# OCM v1 stored creationTime as 2026-06-19T05:16:31Z; it is restated here with
+# a +02:00 offset (the same instant), which OCM v1 still verifies. The recorded
+# digest is ccde3bd8fd7b822f1ce2b03538c1e58a5af6777d4ef33bd2440c0b0e1f0b2642.
+---
+component:
+  componentReferences: []
+  creationTime: "2026-06-19T07:16:31+02:00"
+  name: acme.org/ts
+  provider: acme.org
+  repositoryContexts: []
+  resources:
+  - access:
+      localReference: sha256.5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
+      mediaType: application/octet-stream
+      type: localBlob
+    digest:
+      hashAlgorithm: SHA-256
+      normalisationAlgorithm: genericBlobDigest/v1
+      value: 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
+    name: text
+    relation: local
+    type: plainText
+    version: 1.0.0
+  sources: []
+  version: 1.0.0
+meta:
+  schemaVersion: v2

@@ -53,7 +53,7 @@ func (algo) Normalise(cd *descruntime.Descriptor) ([]byte, error) {
 // NormaliseOCMv1 serialises the descriptor the way the OCM v1 CLI computes
 // jsonNormalisation/v1. It differs from the cc-utils form returned by the
 // registered algorithm in resource types (kept verbatim), provider labels
-// (filtered to signing labels), objects inside arrays (rewritten to the entry
+// (filtered to signing labels), creationTime (converted to UTC), objects inside arrays (rewritten to the entry
 // form), and number and string spelling (Go's encoding/json: float64 numbers,
 // HTML characters and U+2028/U+2029 escaped). algorithms.Verify uses it as a
 // fallback when the cc-utils digest does not match, but only if
@@ -90,7 +90,7 @@ func OCMv1Applicable(cd *descruntime.Descriptor) error {
 		return err
 	}
 	if comp, ok := m["component"].(map[string]any); ok {
-		if s, ok := comp["provider"].(string); ok {
+		if s, ok := comp["provider"].(string); ok && strings.HasPrefix(strings.TrimSpace(s), "{") {
 			var obj any
 			if err := json.Unmarshal([]byte(s), &obj, runtime.PreserveJSONNumbers); err == nil {
 				comp["provider"] = obj
@@ -380,7 +380,7 @@ func transformComponent(c map[string]any, v variant) error {
 
 	normaliseProvider(c, v)
 
-	if err := normaliseCreationTime(c); err != nil {
+	if err := normaliseCreationTime(c, v); err != nil {
 		return err
 	}
 
@@ -524,7 +524,10 @@ func normaliseProvider(c map[string]any, v variant) {
 // part is >= 0.5s (time.Round rounds half away from zero, which agrees for the
 // microsecond-precision timestamps the store emits). An absent or empty value
 // was already dropped by omitempty.
-func normaliseCreationTime(c map[string]any) error {
+//
+// The OCM v1 variant converts to UTC first, as OCM v1 parses creationTime into
+// a UTC timestamp: 2026-06-19T07:16:30.6+02:00 becomes 2026-06-19T05:16:31Z.
+func normaliseCreationTime(c map[string]any, v variant) error {
 	s, ok := c["creationTime"].(string)
 	if !ok || s == "" {
 		return nil
@@ -532,6 +535,9 @@ func normaliseCreationTime(c map[string]any) error {
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
 		return fmt.Errorf("parsing creationTime %q: %w", s, err)
+	}
+	if v == ocmV1 {
+		t = t.UTC()
 	}
 	t = t.Round(time.Second)
 	c["creationTime"] = t.Format("2006-01-02T15:04:05") + "Z"

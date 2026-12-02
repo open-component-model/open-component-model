@@ -148,6 +148,12 @@ component:
 			require.ErrorContains(t, err, bad)
 		})
 	}
+	t.Run("bare provider name", func(t *testing.T) {
+		for _, provider := range []string{`"` + bad + `"`, `'[{"a":1}]'`} {
+			desc := fromYAML(t, fmt.Sprintf("meta: {schemaVersion: v2}\ncomponent: {name: acme.org/p, version: 1.0.0, provider: %s, repositoryContexts: [], componentReferences: [], sources: [], resources: []}\n", provider))
+			require.NoError(t, v1.OCMv1Applicable(desc), "a provider name is a string, not a value")
+		}
+	})
 }
 
 func TestOCMv1ApplicableObjectsInArrays(t *testing.T) {

@@ -618,6 +618,43 @@ func TestVerifyRealOCMv1SignatureWithObjectInArray(t *testing.T) {
 	r.ErrorContains(err, algorithms.MigrationGuide)
 }
 
+// TestVerifyRealOCMv1SignatureWithCreationTimeOffset uses a descriptor and
+// digest written by the OCM v1 0.52.0 CLI, with creationTime restated with an
+// offset. OCM v1 signs the UTC instant; relabelling the wall-clock time as UTC
+// is a different instant, which OCM v1 rejects as well.
+func TestVerifyRealOCMv1SignatureWithCreationTimeOffset(t *testing.T) {
+	r := require.New(t)
+	data, err := os.ReadFile("testdata/ocmv1-creationtime-offset.yaml")
+	r.NoError(err)
+	expected := descruntime.Digest{
+		HashAlgorithm:          "SHA-256",
+		NormalisationAlgorithm: jsonV1,
+		Value:                  "ccde3bd8fd7b822f1ce2b03538c1e58a5af6777d4ef33bd2440c0b0e1f0b2642",
+	}
+	for _, tc := range []struct {
+		creationTime string
+		wantErr      error
+	}{
+		{creationTime: "2026-06-19T07:16:31+02:00"},
+		{creationTime: "2026-06-19T05:16:30.6Z"},
+		{creationTime: "2026-06-19T07:16:31Z", wantErr: algorithms.ErrDigestMismatch},
+	} {
+		t.Run(tc.creationTime, func(t *testing.T) {
+			r := require.New(t)
+			var v2desc v2.Descriptor
+			r.NoError(yaml.Unmarshal(bytes.Replace(data, []byte("2026-06-19T07:16:31+02:00"), []byte(tc.creationTime), 1), &v2desc))
+			desc, err := descruntime.ConvertFromV2(&v2desc)
+			r.NoError(err)
+			err = algorithms.Verify(desc, expected)
+			if tc.wantErr == nil {
+				r.NoError(err)
+				return
+			}
+			r.ErrorIs(err, tc.wantErr)
+		})
+	}
+}
+
 // TestVerifyJSONNormalisationV1FallbackRejectsReshapedArray: a cc-utils
 // signature over a list of single-key objects must not verify the value
 // reshaped into the objects OCM v1 would rewrite to those bytes.

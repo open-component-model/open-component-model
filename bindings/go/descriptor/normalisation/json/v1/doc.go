@@ -88,6 +88,7 @@
 //   - Resource types: kept verbatim, not canonicalised through the cc-utils
 //     ArtefactType table.
 //   - Provider labels: filtered to signing labels like all other labels.
+//   - creationTime: converted to UTC before it is formatted with "Z".
 //   - Numbers: decoded as float64 and spelled by Go's encoding/json (0.00001;
 //     integers above 2^53 lose precision).
 //   - HTML characters &, < and > are escaped to \u0026, \u003c, \u003e,
