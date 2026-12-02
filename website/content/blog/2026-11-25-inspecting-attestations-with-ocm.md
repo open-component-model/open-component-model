@@ -144,6 +144,6 @@ channels, but a few things are still ahead:
 - **Integration with OpenDeliveryGear.** The earlier SBOM post explored feeding the output to ODG
   for VEX-aware scanning. That path opens up once the download step is in place.
 
-The pull request is open for feedback:
+The pull request containing the prototype:
 
-- Pull request: [open-component-model/open-component-model#4391](https://github.com/open-component-model/open-component-model/pull/4391)
+- Pull request: [open-component-model/open-component-model#4414](https://github.com/open-component-model/open-component-model/pull/4414)
