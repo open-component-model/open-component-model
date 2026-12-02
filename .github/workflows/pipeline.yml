@@ -73,6 +73,9 @@ on:
       controller_image_digest:
         description: "Digest of the pushed controller image."
         value: ${{ jobs.publish_controller.outputs.image_digest }}
+      controller_odg_image_digests:
+        description: "Digests of the pushed Open Delivery Gear images, as '<image>=<digest>' pairs separated by spaces (what the helm/package task takes as ODG_IMAGE_DIGESTS)."
+        value: ${{ jobs.publish_controller.outputs.odg_image_digests }}
       controller_chart_digest:
         description: "Digest of the pushed Helm chart."
         value: ${{ jobs.publish_controller.outputs.chart_digest }}
@@ -292,6 +295,7 @@ jobs:
     runs-on: ubuntu-26.04-arm
     outputs:
       image_digest: ${{ steps.image-digest.outputs.digest }}
+      odg_image_digests: ${{ steps.odg-images.outputs.digests }}
       chart_digest: ${{ steps.chart-digest.outputs.digest }}
       chart_artifact_name: controller-chart-${{ needs.build_controller.outputs.version }}
     permissions:
@@ -399,6 +403,7 @@ jobs:
           VERSION: ${{ needs.build_controller.outputs.version }}
         run: |
           set -euo pipefail
+          digests=()
           for image in odg odg-trivy-scanner odg-grype-scanner odg-license-scanner odg-blackduck-scanner odg-apiserver; do
             oras cp --from-oci-layout "tmp/oci/${image}.tar:${VERSION}" "${IMAGE_REPO}/${image}:${VERSION}"
             if [[ "$REF" == main ]]; then
@@ -407,7 +412,10 @@ jobs:
             digest="$(oras resolve "${IMAGE_REPO}/${image}:${VERSION}")"
             [[ "$digest" == sha256:* ]] || { echo "::error::oras resolve returned unexpected digest for ${IMAGE_REPO}/${image}:${VERSION}: '$digest'"; exit 1; }
             echo "${image}=${digest}" >> "$GITHUB_OUTPUT"
+            digests+=("${image}=${digest}")
           done
+          # All six on one line: what the chart is pinned to, here and in the release.
+          echo "digests=${digests[*]}" >> "$GITHUB_OUTPUT"
 
       - name: Attest Open Delivery Gear service image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -457,13 +465,17 @@ jobs:
           subject-name: ${{ env.IMAGE_REPO }}/odg-apiserver
           push-to-registry: true
 
+      # The chart names every image it runs by digest: the controller and the six
+      # Open Delivery Gear images.
       - name: Package and push chart with digest
         working-directory: ${{ env.CONTROLLER_DIR }}
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
           IMAGE_DIGEST: ${{ steps.image-digest.outputs.digest }}
+          ODG_IMAGE_DIGESTS: ${{ steps.odg-images.outputs.digests }}
         run: |
-          task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
+          task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}" \
+            ODG_IMAGE_REPOSITORY_PREFIX="${IMAGE_REPO}" ODG_IMAGE_DIGESTS="${ODG_IMAGE_DIGESTS}"
           task helm/push VERSION="${VERSION}" REGISTRY="${IMAGE_NAME}"
 
       - name: Tag chart with main floating tag

@@ -316,6 +316,8 @@ tasks:
   #   OCI_OUTPUT   write an OCI layout tar to this path
   #   BUILDX       the buildx command, see docker-build/image
   # Local use, e.g. for kind: `task docker-build/odg LOAD=true`.
+  # LOAD, PUSH and OCI_OUTPUT are handed on explicitly: a task that calls one of these
+  # tasks with them (odg/kind/up) would otherwise build without loading.
   docker-build/odg:
     desc: "Build the Open Delivery Gear service image ODG_IMG with the dashboard embedded (PLATFORMS; LOAD=true: host architecture, into the local daemon; PUSH=true; OCI_OUTPUT=<tar>; BUILDX=<buildx command>)"
     cmd:
@@ -326,6 +328,9 @@ tasks:
         TITLE: ocm-odg
         DESCRIPTION: Open Delivery Gear service
         LOAD_HOST_PLATFORM: "true"
+        LOAD: '{{.LOAD | default ""}}'
+        PUSH: '{{.PUSH | default ""}}'
+        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
 
   docker-build/trivy-scanner:
     desc: "Build the Open Delivery Gear Trivy scanner image TRIVY_SCANNER_IMG with the trivy release of TRIVY_VERSION (variables as docker-build/odg)"
@@ -339,6 +344,9 @@ tasks:
         LOAD_HOST_PLATFORM: "true"
         # The image tag of a Trivy release has no "v".
         TOOL_IMAGE: 'aquasec/trivy:${TRIVY_VERSION#v}'
+        LOAD: '{{.LOAD | default ""}}'
+        PUSH: '{{.PUSH | default ""}}'
+        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
 
   docker-build/grype-scanner:
     desc: "Build the Open Delivery Gear Grype scanner image GRYPE_SCANNER_IMG with the grype release of GRYPE_VERSION (variables as docker-build/odg)"
@@ -351,6 +359,9 @@ tasks:
         DESCRIPTION: Open Delivery Gear Grype scanner service
         LOAD_HOST_PLATFORM: "true"
         TOOL_IMAGE: 'anchore/grype:${GRYPE_VERSION}'
+        LOAD: '{{.LOAD | default ""}}'
+        PUSH: '{{.PUSH | default ""}}'
+        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
 
   docker-build/license-scanner:
     desc: "Build the Open Delivery Gear licence scanner image LICENSE_SCANNER_IMG (variables as docker-build/odg)"
@@ -362,6 +373,9 @@ tasks:
         TITLE: ocm-odg-license-scanner
         DESCRIPTION: Open Delivery Gear licence scanner service
         LOAD_HOST_PLATFORM: "true"
+        LOAD: '{{.LOAD | default ""}}'
+        PUSH: '{{.PUSH | default ""}}'
+        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
 
   docker-build/blackduck-scanner:
     desc: "Build the Open Delivery Gear Black Duck scanner image BLACKDUCK_SCANNER_IMG (variables as docker-build/odg)"
@@ -373,6 +387,9 @@ tasks:
         TITLE: ocm-odg-blackduck-scanner
         DESCRIPTION: Open Delivery Gear Black Duck scanner service
         LOAD_HOST_PLATFORM: "true"
+        LOAD: '{{.LOAD | default ""}}'
+        PUSH: '{{.PUSH | default ""}}'
+        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
 
   docker-build/odg-apiserver:
     desc: "Build the Open Delivery Gear aggregated API server image ODG_APISERVER_IMG (variables as docker-build/odg)"
@@ -384,6 +401,9 @@ tasks:
         TITLE: ocm-odg-apiserver
         DESCRIPTION: Open Delivery Gear aggregated API server
         LOAD_HOST_PLATFORM: "true"
+        LOAD: '{{.LOAD | default ""}}'
+        PUSH: '{{.PUSH | default ""}}'
+        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
 
   # The one image build of this Taskfile; the docker-build tasks above set its variables.
   # Every Dockerfile needs BuildKit, so the build runs through buildx: BUILDX when given
@@ -536,12 +556,55 @@ tasks:
 
 
   helm/package:
-    desc: "Package the Helm chart with the specified version"
+    desc: "Package the Helm chart with the specified version. IMAGE_REPOSITORY, VERSION and IMAGE_DIGEST name and pin the controller image. ODG_IMAGE_DIGESTS pins the six Open Delivery Gear images to <VERSION>@<digest>: '<image>=<digest>' pairs separated by spaces, for odg, odg-trivy-scanner, odg-grype-scanner, odg-license-scanner, odg-blackduck-scanner and odg-apiserver, all six or none; ODG_IMAGE_REPOSITORY_PREFIX names where they are (<prefix>/<image>)."
     deps: [yq]
+    vars:
+      # The Open Delivery Gear images and where the values name each: <image>=<path of its image values>.
+      ODG_IMAGE_VALUES: >-
+        odg=.odg.image
+        odg-trivy-scanner=.odg.scanners.trivy.image
+        odg-grype-scanner=.odg.scanners.grype.image
+        odg-license-scanner=.odg.scanners.license.image
+        odg-blackduck-scanner=.odg.scanners.blackduck.image
+        odg-apiserver=.odg.apiserver.image
     cmds:
       - mkdir -p dist
+      # Checked before anything is written. A chart that pins some of the images of a
+      # release and floats the others would run a mix: a digest is required for each of
+      # the six, and VERSION with them.
+      - |
+        {{ if .ODG_IMAGE_DIGESTS }}
+        set -eu
+        if [ -z '{{.VERSION | default ""}}' ]; then
+          echo "ERROR: ODG_IMAGE_DIGESTS needs VERSION: the images are pinned as <VERSION>@<digest>" >&2
+          exit 1
+        fi
+        for entry in {{.ODG_IMAGE_VALUES}}; do
+          digest=""
+          for pair in {{.ODG_IMAGE_DIGESTS}}; do
+            if [ "${pair%%=*}" = "${entry%%=*}" ]; then digest="${pair#*=}"; fi
+          done
+          case "$digest" in
+            sha256:*) ;;
+            *) echo "ERROR: ODG_IMAGE_DIGESTS names no sha256 digest for ${entry%%=*}" >&2; exit 1 ;;
+          esac
+        done
+        {{ end }}
       - '{{ if .IMAGE_REPOSITORY }}{{.YQ}} -i ".manager.image.repository = \"{{.IMAGE_REPOSITORY}}\"" chart/values.yaml{{end}}'
       - '{{ if .VERSION }}{{.YQ}} -i ".manager.image.tag = \"{{.VERSION}}{{ if .IMAGE_DIGEST }}@{{.IMAGE_DIGEST}}{{ end }}\"" chart/values.yaml{{end}}'
+      - |
+        {{ if .ODG_IMAGE_DIGESTS }}
+        set -eu
+        for entry in {{.ODG_IMAGE_VALUES}}; do
+          image="${entry%%=*}"
+          values="${entry#*=}"
+          for pair in {{.ODG_IMAGE_DIGESTS}}; do
+            if [ "${pair%%=*}" = "$image" ]; then digest="${pair#*=}"; fi
+          done
+          {{ if .ODG_IMAGE_REPOSITORY_PREFIX }}'{{.YQ}}' -i "${values}.repository = \"{{.ODG_IMAGE_REPOSITORY_PREFIX}}/${image}\"" chart/values.yaml{{ end }}
+          '{{.YQ}}' -i "${values}.tag = \"{{.VERSION}}@${digest}\"" chart/values.yaml
+        done
+        {{ end }}
       - helm package chart/ --destination dist/ {{if .VERSION}}--version {{.VERSION}}{{end}} {{if .APP_VERSION}}--app-version {{.APP_VERSION}}{{end}}
 
   helm/push:
@@ -559,11 +622,13 @@ tasks:
       - helm template ocm-k8s-toolkit chart/ --namespace ocm-k8s-toolkit-system -f chart/test-values.yaml > dist/generated.yaml
 
   helm/install:
-    desc: "Install the Helm chart into a namespace that enforces the restricted Pod Security Standard. VALUES and KUBE_CONTEXT override the values file and the target context."
+    desc: "Install the Helm chart into a namespace that enforces the restricted Pod Security Standard. VALUES and KUBE_CONTEXT override the values file and the target context; TIMEOUT (120s) bounds the hooks and the wait for the workloads; WAIT=false returns once the release is applied, for callers that watch the rollouts themselves."
     vars:
       VALUES: '{{.VALUES | default "chart/test-values.yaml"}}'
       # kubectl and Helm must target the same cluster, or the namespace lands on the current context.
       KUBECTL_CONTEXT: '{{if .KUBE_CONTEXT}}--context {{.KUBE_CONTEXT}}{{end}}'
+      TIMEOUT: '{{.TIMEOUT | default "120s"}}'
+      WAIT: '{{.WAIT | default "true"}}'
     cmds:
       # Enforcing "restricted" makes the install fail if the chart's pod spec
       # regresses on the hardening baseline (non-root, seccomp, no privilege
@@ -574,8 +639,7 @@ tasks:
         helm upgrade --install ocm-k8s-toolkit chart/ \
           {{if .KUBE_CONTEXT}}--kube-context {{.KUBE_CONTEXT}} {{end}}-f {{.VALUES}} \
           --namespace ocm-k8s-toolkit-system \
-          --wait \
-          --timeout 120s
+          {{if eq .WAIT "true"}}--wait {{end}}--timeout {{.TIMEOUT}}
 
   helm/install-crds:
     desc: "Render the chart CRDs and apply them to the current kube-context"
@@ -585,6 +649,61 @@ tasks:
   helm/uninstall:
     desc: "Uninstall the Helm chart"
     cmd: 'helm uninstall ocm-k8s-toolkit --namespace ocm-k8s-toolkit-system --ignore-not-found'
+
+  # Open Delivery Gear on kind: one command builds the images and brings up a cluster with
+  # the controller, the service, its scanners and the aggregated API, then scans a demo
+  # component. Run from the repository root (`task bindings/go/kubernetes/controller:odg/kind/up`):
+  # the demo builds the ocm CLI through the root Taskfile.
+  # The names are fixed and shared with the files under hack/odg: cluster `ocm-odg` (context
+  # `kind-ocm-odg`), registry container `ocm-odg-registry` (localhost:5557 on the host).
+  odg/kind/up:
+    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there. BUILDX=<buildx command> as for docker-build; ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
+    vars:
+      ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT | default "45m"}}'
+    cmds:
+      # One after the other: six builds at once need more memory than a small Docker VM
+      # has beside a running cluster.
+      - for: [docker-build, docker-build/odg, docker-build/trivy-scanner, docker-build/grype-scanner, docker-build/license-scanner, docker-build/odg-apiserver]
+        task: '{{.ITEM}}'
+        vars:
+          LOAD: "true"
+      - 'KIND_NODE_IMAGE_VERSION={{.KIND_NODE_IMAGE_VERSION}} REGISTRY_IMAGE_VERSION={{.REGISTRY_IMAGE_VERSION}} bash hack/odg/setup.sh'
+      - 'bash hack/odg/load-images.sh ocm-odg ocm-k8s-toolkit-system {{.CONTROLLER_IMG}} {{.ODG_IMG}} {{.TRIVY_SCANNER_IMG}} {{.GRYPE_SCANNER_IMG}} {{.LICENSE_SCANNER_IMG}} {{.ODG_APISERVER_IMG}}'
+      # The database and the Secret with its login come first: the schema migration is a
+      # pre-install hook of the release.
+      - 'kubectl --context kind-ocm-odg apply -f hack/odg/postgres.yaml'
+      - 'kubectl --context kind-ocm-odg rollout status deployment/odg-postgres --namespace ocm-k8s-toolkit-system --timeout 5m'
+      # No --wait: Helm would wait in silence. The rollouts are watched below, which names
+      # the workload that is not ready yet.
+      - task: helm/install
+        vars:
+          VALUES: hack/odg/values.yaml
+          KUBE_CONTEXT: kind-ocm-odg
+          WAIT: "false"
+      - 'kubectl --context kind-ocm-odg rollout status deployment --namespace ocm-k8s-toolkit-system --selector app.kubernetes.io/instance=ocm-k8s-toolkit --timeout {{.ROLLOUT_TIMEOUT}}'
+      - 'kubectl --context kind-ocm-odg wait --for=condition=Available apiservice/v1alpha1.scan.delivery.ocm.software --timeout 2m'
+      - task: odg/kind/demo
+
+  odg/kind/demo:
+    desc: "Publish the demo component (hack/odg/component-constructor.yaml) to the registry of the 'ocm-odg' cluster, apply its Repository, Component and ScanPolicy (hack/odg/demo.yaml) and wait until the ScanPolicy is ready, that is, scanned by every scanner. READY_TIMEOUT (15m) bounds the wait."
+    vars:
+      READY_TIMEOUT: '{{.READY_TIMEOUT | default "15m"}}'
+    cmds:
+      - task: ':bindings/go/cli:build'
+      - '"{{.PROJECT_ROOT}}/bindings/go/cli/tmp/bin/ocm" add component-version --repository oci::localhost:5557 --constructor hack/odg/component-constructor.yaml --config hack/odg/ocmconfig.yaml --blob-cache-directory "{{.TASKFILE_DIR}}/tmp/odg/blob-cache"'
+      - 'kubectl --context kind-ocm-odg apply -f hack/odg/demo.yaml'
+      - 'kubectl --context kind-ocm-odg wait --for=condition=Ready scanpolicy/odg-demo --namespace default --timeout {{.READY_TIMEOUT}}'
+      - 'kubectl --context kind-ocm-odg get scanpolicy --all-namespaces'
+
+  odg/kind/port-forward:
+    desc: "Forward localhost:8082 to the Open Delivery Gear service of the 'ocm-odg' cluster: the dashboard at http://localhost:8082, the API below /api/v2. Runs until interrupted."
+    cmd: 'kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system port-forward svc/ocm-k8s-toolkit-odg 8082:80'
+
+  odg/kind/down:
+    desc: "Delete the 'ocm-odg' kind cluster and its registry container. Only affects what odg/kind/up created."
+    cmds:
+      - 'kind delete cluster --name ocm-odg'
+      - 'if docker inspect ocm-odg-registry >/dev/null 2>&1; then docker rm -f ocm-odg-registry; fi'
 
   helm/docs:
     desc: "Generate Helm chart documentation"

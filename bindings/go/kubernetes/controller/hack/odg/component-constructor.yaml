@@ -1,0 +1,15 @@
+# The component version the Open Delivery Gear kind workflow publishes and scans
+# (task odg/kind/demo): one image, referenced where it is. The image has several
+# platforms; every one of them is scanned.
+components:
+  - name: ocm.software/odg/demo
+    version: "1.0.0"
+    provider:
+      name: ocm.software
+    resources:
+      - name: podinfo
+        type: ociImage
+        version: "6.5.0"
+        access:
+          type: OCIImage/v1
+          imageReference: ghcr.io/stefanprodan/podinfo:6.5.0

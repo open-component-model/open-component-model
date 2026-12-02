@@ -12,6 +12,7 @@ import {
   copyNotificationCfg,
   TOKEN_KEY,
 } from './consts'
+import { withDueDate } from './dueDate'
 import { withDescriptorDefaults } from './ocm/descriptor'
 import {
   retryAfterSeconds,
@@ -541,7 +542,7 @@ const rescore = {
     const proposals = await _toJson(withAuth(url))
     noteTenants(proposals)
 
-    return proposals
+    return Array.isArray(proposals) ? proposals.map(withDueDate) : proposals
   },
   create: async ({rescorings}) => {
     const url = new URL(routes.rescore)

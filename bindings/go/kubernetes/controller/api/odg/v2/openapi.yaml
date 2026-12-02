@@ -885,8 +885,15 @@ paths:
       description: |
         Lists the scanners of the service configuration, in its order, each with what it
         declared when it was last asked for its capabilities and with the size of its lane
-        of the queue. Health and capabilities are those the answering replica of the
-        service observed.
+        of the queue. Health is what the answering replica of the service observed, and
+        so are the capabilities of a scanner that answered it.
+
+        A scanner that has not answered the answering replica (the replica started while
+        the scanner was down) is listed with `healthy: false` and with what it last
+        declared to any process of the service: `version`, `finding_types`,
+        `resource_types` and `target_kinds`. They are empty or absent only for a scanner
+        that never answered any process. That is for reading: no scan is scheduled on
+        what a scanner declared earlier.
 
         Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
         the whole queue.
@@ -2755,24 +2762,30 @@ components:
           x-go-type-skip-optional-pointer: true
         version:
           type: string
-          description: The version the scanner declared last; empty when it never answered
+          description: |
+            The version the scanner declared last, to the answering replica or, when it has
+            not answered that replica, to any process of the service; empty when it never
+            answered any
         db_updated_at:
           type: string
           format: date-time
           nullable: true
-          description: The state of its vulnerability database; null when it has none or never answered
+          description: The state of its vulnerability database; null when it has none or has not answered the answering replica
         finding_types:
           type: array
-          description: The finding types the scanner declared last; empty when it never answered
+          description: |
+            The finding types the scanner declared last, to the answering replica or, when
+            it has not answered that replica, to any process of the service; empty when it
+            never answered any
           items: { type: string }
         resource_types:
           type: array
-          description: The resource types the scanner scans; absent means any
+          description: The resource types the scanner scans, as it declared them last (see `finding_types`); absent means any
           items: { type: string }
           x-go-type-skip-optional-pointer: true
         target_kinds:
           type: array
-          description: The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`); absent means any
+          description: The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`), as it declared them last (see `finding_types`); absent means any
           items: { type: string }
           x-go-type-skip-optional-pointer: true
         sbom_from:
@@ -2796,7 +2809,7 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: When it last answered; null when it never did
+          description: When it last answered the answering replica; null when it has not
         pending:
           type: integer
           format: int64

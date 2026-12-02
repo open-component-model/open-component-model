@@ -1,9 +1,12 @@
 /**
  * Components as the pages read them.
  *
- * odg-core serialised every member of a component descriptor, empty ones included; the service
- * leaves out `labels` and `extraIdentity` where they are empty, as the component descriptor
- * format allows. The pages read both without asking whether they are there.
+ * The pages read `labels` and `extraIdentity` without asking whether they are there. The service
+ * writes both in every descriptor, empty ones included, as odg-core did. What it answers without
+ * `labels` are the entries of the dependencies route that only name a component version
+ * (`populate=componentReferences`, and component versions that could not be read): they carry a
+ * name, a version and where they come from, in odg-core too. The defaults below are for those,
+ * and keep a page from failing on a descriptor member a service leaves out.
  *
  * This module has no dependency so it runs under `node --test`.
  */

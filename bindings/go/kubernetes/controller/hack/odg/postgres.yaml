@@ -1,0 +1,124 @@
+# Development PostgreSQL for the Open Delivery Gear kind workflow (task odg/kind/up).
+# The chart never deploys a database; this one keeps its data in an emptyDir and is gone with its pod.
+# The login below is the well-known one of this throwaway database, nothing else uses it.
+#
+# Applied before the chart is installed: the schema migration is a pre-install hook of the
+# release and needs the database and the Secret odg-ocmconfig.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ocm-k8s-toolkit-system
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: odg-postgres
+  namespace: ocm-k8s-toolkit-system
+stringData:
+  POSTGRES_DB: odg
+  POSTGRES_USER: odg
+  POSTGRES_PASSWORD: odg
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: odg-postgres
+  namespace: ocm-k8s-toolkit-system
+  labels:
+    app.kubernetes.io/name: odg-postgres
+spec:
+  replicas: 1
+  # The data directory is an emptyDir: never run two pods on one database.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: odg-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: odg-postgres
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:17
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: odg-postgres
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "odg", "-d", "odg", "-h", "127.0.0.1"]
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: odg-postgres
+  namespace: ocm-k8s-toolkit-system
+spec:
+  selector:
+    app.kubernetes.io/name: odg-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+# What odg.ocmConfigSecretRef names: the OCM configuration with the secrets of the service,
+# here only the login of the database above.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: odg-ocmconfig
+  namespace: ocm-k8s-toolkit-system
+stringData:
+  .ocmconfig: |
+    type: generic.config.ocm.software/v1
+    configurations:
+      - type: credentials.config.ocm.software
+        consumers:
+          - identity:
+              type: PostgreSQL/v1
+              hostname: odg-postgres
+              port: "5432"
+              path: odg
+            credentials:
+              - type: Credentials/v1
+                properties:
+                  username: odg
+                  password: odg

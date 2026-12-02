@@ -272,6 +272,14 @@ tests:
       - equal:
           path: spec.groups[0].rules[7].expr
           value: sum by (scanner) (rate(ocm_system_ocm_k8s_toolkit_scan_task_releases_total{reason="busy"}[10m])) > 0 unless sum by (scanner) (rate(ocm_system_ocm_k8s_toolkit_scans_total[10m])) > 0
+      # Only releases of a scanner that was asked and did not take the scan count: a
+      # scanner waiting for the SBOMs of another one (reason sbom_wait) is not unavailable.
+      - notMatchRegex:
+          path: spec.groups[0].rules[7].expr
+          pattern: sbom_wait|reason=~|reason!
+      - matchRegex:
+          path: spec.groups[0].rules[7].annotations.description
+          pattern: waits for the SBOMs of another one \(sbomFrom\) is not counted
       - equal:
           path: spec.groups[0].rules[7].for
           value: 15m

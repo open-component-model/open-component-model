@@ -1,0 +1,9 @@
+# OCM configuration of the ocm CLI in the Open Delivery Gear kind workflow
+# (task odg/kind/demo): the registry container of the workflow, as the host
+# reaches it, serves plain HTTP.
+type: generic.config.ocm.software/v1
+configurations:
+  - type: http.config.ocm.software/v1alpha1
+    hosts:
+      "localhost:5557":
+        plainHTTP: true

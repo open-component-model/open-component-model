@@ -1,0 +1,62 @@
+# A second tenant for the Open Delivery Gear kind workflow: the demo component once more,
+# selected by a ScanPolicy of another namespace. Not applied by `task odg/kind/up`:
+#
+#   kubectl --context kind-ocm-odg apply -f hack/odg/demo-second-tenant.yaml
+#
+# The service keeps the resource twice, as a usage of the tenant kind/default and as one
+# of the tenant kind/team-b, each with its own assessments, report and rescorings. The
+# image itself is scanned once per scanner: scans, findings and SBOMs belong to the
+# artifact, whichever tenant uses it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-b
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ocm-plain-http
+  namespace: team-b
+data:
+  .ocmconfig: |
+    type: generic.config.ocm.software/v1
+    configurations:
+      - type: http.config.ocm.software/v1alpha1
+        hosts:
+          "ocm-odg-registry:5000":
+            plainHTTP: true
+---
+apiVersion: delivery.ocm.software/v1alpha1
+kind: Repository
+metadata:
+  name: odg-demo
+  namespace: team-b
+spec:
+  repositorySpec:
+    baseUrl: http://ocm-odg-registry:5000
+    type: OCIRegistry
+  interval: 10m
+  ocmConfig:
+    - kind: ConfigMap
+      name: ocm-plain-http
+---
+apiVersion: delivery.ocm.software/v1alpha1
+kind: Component
+metadata:
+  name: odg-demo
+  namespace: team-b
+spec:
+  component: ocm.software/odg/demo
+  repositoryRef:
+    name: odg-demo
+  semver: 1.0.0
+  interval: 10m
+---
+apiVersion: delivery.ocm.software/v1alpha1
+kind: ScanPolicy
+metadata:
+  name: odg-demo
+  namespace: team-b
+spec:
+  componentRef:
+    name: odg-demo

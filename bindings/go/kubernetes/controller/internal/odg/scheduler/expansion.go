@@ -68,7 +68,15 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 		trace.WithAttributes(attribute.String("odg.policy.id", policy.ID), attribute.Int64("odg.policy.generation", policy.Generation)))
 	defer span.End()
 
+	// A policy that names no scanners gets every scanner that scans its resources, as
+	// far as the scanners have said what they scan: those that have not answered this
+	// process yet are left out, and the policy is expanded again when they answer.
+	s.expanding(policy.ID)
+	var missing []string
 	if err == nil {
+		if len(spec.Scanners) == 0 {
+			missing = s.unanswered()
+		}
 		work, stop := context.WithCancelCause(ctx)
 		held := s.holdClaim(work, policy, stop)
 		err = s.expandPolicy(work, policy, spec)
@@ -102,6 +110,7 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 		s.metrics.expansions.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.AttrOutcome, telemetry.OutcomeError)))
 	default:
 		s.finishExpansion(finishCtx, policy, s.nextExpansion(policy.ID, spec), "")
+		s.expandedWithout(finishCtx, policy, missing)
 		s.metrics.expansions.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.AttrOutcome, telemetry.OutcomeOK)))
 	}
 }

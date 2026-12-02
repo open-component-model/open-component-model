@@ -3,10 +3,12 @@ package odg_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,6 +209,70 @@ func Test_Integration_SBOMWait(t *testing.T) {
 	assert.Len(t, grype.seen(), artifacts, "and every artifact was read from its sbom once")
 }
 
+// rtLate is a scanner that is served but does not say what it scans until a test lets
+// it: a scanner that is still starting, as one is that downloads its vulnerability
+// database first.
+type rtLate struct {
+	*rtStub
+
+	started atomic.Bool
+}
+
+func (s *rtLate) Capabilities(ctx context.Context) (scan.Capabilities, error) {
+	if !s.started.Load() {
+		return scan.Capabilities{}, errors.New("the scanner is still starting")
+	}
+	return s.rtStub.Capabilities(ctx)
+}
+
+// Test_Integration_LateScanner pins that a scanner which answers only after a policy
+// was expanded gets the artifacts of the policy when it answers, and not an expansion
+// interval later. A policy that names no scanners is planned with the scanners that
+// have said what they scan, and on a new installation the policies are there before a
+// scanner has downloaded its vulnerability database.
+func Test_Integration_LateScanner(t *testing.T) {
+	db := storetest.New(t)
+	registry := rtStartRegistry(t)
+	published := rtNewPublisher(t, registry).component(rtAppComponent, "1.0.0").blob("img", "the image of 1.0.0", true)
+	published.publish()
+
+	trivy := rtNewStub(t, "trivy")
+	grype := &rtLate{rtStub: &rtStub{
+		capabilities: scan.Capabilities{
+			Name:         "grype",
+			Version:      "1.0.0",
+			FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+		},
+		inventory: true,
+	}}
+	grype.URL = rtServeScanner(t, grype)
+	// The policies of this service are expanded once and then an hour later: nothing but
+	// the answer of the scanner makes the policy due again within the test.
+	rtStartScanning(t, db, rtQuickScheduler, rtQuickDispatcher, []string{"scheduler", "dispatcher"},
+		rtScanEntry(nil, rtScannerEntry("trivy", trivy.URL, nil), rtScannerEntry("grype", grype.URL, nil)),
+		rtPlainHTTPEntry(registry.address))
+
+	scannedBy := func(t *testing.T, scanner, what string) {
+		t.Helper()
+		eventually(t, func(c *assert.CollectT) {
+			done, err := rtCountRows(db, `SELECT count(*) FROM artifact_scans WHERE scanner = $1 AND last_status = 'succeeded'`, scanner)
+			require.NoError(c, err)
+			assert.Equal(c, 1, done)
+		}, what)
+		rtQueueIsEmpty(t, db)
+	}
+
+	rtPutPolicy(t, db, "app", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, nil), "")
+	scannedBy(t, "trivy", "the scanner that had answered did not scan the artifact")
+	assert.Empty(t, grype.seen(), "nothing is sent to a scanner that has not said what it scans")
+	assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scans WHERE scanner = 'grype'`))
+
+	grype.started.Store(true)
+	scannedBy(t, "grype", "the scanner that answered after the policy was expanded did not get its artifact")
+	assert.Len(t, grype.seen(), 1)
+	assert.Len(t, trivy.seen(), 1, "the scanner that had scanned the artifact is not asked again")
+}
+
 // rtFeed is a scanner whose source changes without being asked: it announces the digests
 // a test tells it to, to whoever reads its change rtFeed.
 type rtFeed struct {
@@ -305,9 +371,11 @@ func Test_Integration_ChangeFeed(t *testing.T) {
 	t.Run("a scanner that reads the sboms of another waits for them without using up attempts", func(t *testing.T) {
 		drive.putPolicy(t, "app", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, nil))
 		eventually(t, func(c *assert.CollectT) {
-			waited, _ := running.rtMetric("ocm_system_ocm_k8s_toolkit_scan_task_releases_total", "scanner", "blackduck", "reason", "busy")
+			waited, _ := running.rtMetric("ocm_system_ocm_k8s_toolkit_scan_task_releases_total", "scanner", "blackduck", "reason", "sbom_wait")
 			assert.GreaterOrEqual(c, waited, 2.0)
 		}, "the task of the scanner without sboms was not put back")
+		busy, _ := running.rtMetric("ocm_system_ocm_k8s_toolkit_scan_task_releases_total", "scanner", "blackduck", "reason", "busy")
+		assert.Zero(t, busy, "a scanner that waits for the sboms of another one is not a busy scanner")
 		assert.Empty(t, source.seen(), "nothing is sent to a scanner that only reads sboms while there are none")
 		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scans`))
 		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scan_tasks WHERE scanner = 'blackduck' AND attempts > 1`))

@@ -1,0 +1,171 @@
+# Helm values of the Open Delivery Gear kind workflow (task odg/kind/up): the controller,
+# the service with its dispatcher, the Trivy, Grype and licence scanners and the aggregated
+# API server, all from the images the workflow built and loaded into the kind node.
+# Development only: no authentication, a throwaway database (hack/odg/postgres.yaml).
+manager:
+  image:
+    repository: ghcr.io/open-component-model/kubernetes/controller
+    tag: latest
+    pullPolicy: IfNotPresent
+  # One replica needs no lease, and a restart then does not wait for the old one to expire.
+  leaderElection:
+    enabled: false
+
+odg:
+  enabled: true
+  # Part of every policy id (kind.<namespace>.<name>) and tenant (kind/<namespace>).
+  clusterID: kind
+  # The database login: the Secret of hack/odg/postgres.yaml.
+  ocmConfigSecretRef:
+    name: odg-ocmconfig
+  config:
+    server:
+      # Where `task odg/kind/port-forward` makes the service reachable.
+      baseURL: http://localhost:8082
+    database:
+      host: odg-postgres
+      name: odg
+      sslMode: disable
+    auth:
+      # Every request is the administrator: no login, no tokens.
+      disabled: true
+  extraConfigurations:
+    # The registry container of the workflow serves plain HTTP; everything else stays on HTTPS.
+    - type: http.config.ocm.software/v1alpha1
+      hosts:
+        "ocm-odg-registry:5000":
+          plainHTTP: true
+  # The triage policy the service proposes, and activates at its first start. It is the
+  # built-in policy (bindings/go/triage/defaults.yaml, repeated here because `findings`
+  # replaces the built-in list as a whole) plus a configuration for licences: without
+  # one, the licences the licence scanner reports are stored but never assessed, and
+  # nothing of that scanner would show.
+  triage:
+    findings:
+      - type: finding/vulnerability
+        categorisations:
+          - id: NONE
+            display_name: Not Exploitable / Accept
+            value: 0
+            rescoring: manual
+          - id: postpone
+            display_name: Postpone
+            value: 1
+            allowed_processing_time: input
+            rescoring: manual
+          - id: LOW
+            display_name: Low
+            value: 1
+            allowed_processing_time: 120
+            rescoring: [manual, automatic]
+            selector:
+              cve_score_range: {min: 0.0, max: 3.9}
+          - id: MEDIUM
+            display_name: Medium
+            value: 2
+            allowed_processing_time: 90
+            rescoring: [manual, automatic]
+            selector:
+              cve_score_range: {min: 4.0, max: 6.9}
+          - id: HIGH
+            display_name: High
+            value: 4
+            allowed_processing_time: 30
+            rescoring: manual
+            selector:
+              cve_score_range: {min: 7.0, max: 8.9}
+          - id: CRITICAL
+            display_name: Critical
+            value: 8
+            allowed_processing_time: 30
+            rescoring: manual
+            selector:
+              cve_score_range: {min: 9.0, max: 10.0}
+        rescoring_ruleset:
+          name: vulnerability-rescoring-v1
+          operations:
+            reduce:
+              order: [CRITICAL, HIGH, MEDIUM, LOW, NONE]
+              value: 1
+          rules:
+            - category_value: network_exposure:public
+              name: network-exposure-public
+              rules:
+                - {cve_values: ["AV:A"], operation: reduce}
+                - {cve_values: ["AV:L", "AV:P"], operation: set-to-NONE}
+            - category_value: network_exposure:protected
+              name: network-exposure-protected
+              rules:
+                - {cve_values: ["AV:N"], operation: reduce}
+                - {cve_values: ["AV:A", "AV:L", "AV:P"], operation: set-to-NONE}
+            - category_value: network_exposure:private
+              name: network-exposure-private
+              rules:
+                - {cve_values: ["AV:N", "AV:A", "AV:L", "AV:P"], operation: set-to-NONE}
+            - category_value: authentication_enforced:true
+              name: authentication-enforced
+              rules:
+                - {cve_values: ["PR:L", "PR:H"], operation: reduce}
+            - category_value: user_interaction:operator
+              name: user-interaction-operator
+              rules:
+                - {cve_values: ["UI:R"], operation: reduce}
+            - category_value: confidentiality_requirement:none
+              name: confidentiality-requirement-none
+              rules:
+                - {cve_values: ["C:H", "C:L"], operation: reduce}
+            - category_value: integrity_requirement:none
+              name: integrity-requirement-none
+              rules:
+                - {cve_values: ["I:H", "I:L"], operation: reduce}
+            - category_value: availability_requirement:none
+              name: availability-requirement-none
+              rules:
+                - {cve_values: ["A:H", "A:L"], operation: reduce}
+      # Licences: copyleft licences are to be looked at, everything else is not reported.
+      - type: finding/license
+        categorisations:
+          - id: ACCEPTED
+            display_name: Accepted
+            value: 0
+            rescoring: manual
+          - id: REVIEW
+            display_name: Review
+            value: 2
+            allowed_processing_time: 90
+            rescoring: manual
+            selector:
+              license_names: ["(A|L)?GPL.*", "MPL.*", "EPL.*", "CDDL.*"]
+  apiserver:
+    # One node: a second replica adds nothing here.
+    replicas: 1
+    resources:
+      requests: {cpu: 20m, memory: 96Mi}
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+  dispatcher:
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+    tempVolume:
+      sizeLimit: 4Gi
+  scanners:
+    # The vulnerability databases live in a volume of kind's default storage class, so a
+    # restarted scanner is ready without downloading them again (Trivy about 1.1 GiB with
+    # its Java index, Grype several GiB). They are gone with the cluster.
+    trivy:
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+      cache:
+        persistence:
+          enabled: true
+    grype:
+      enabled: true
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+      cache:
+        persistence:
+          enabled: true
+    license:
+      enabled: true
+      resources:
+        requests: {cpu: 20m, memory: 32Mi}

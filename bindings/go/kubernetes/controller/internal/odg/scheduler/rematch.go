@@ -37,12 +37,17 @@ type waveWatch struct {
 }
 
 // rematch is one round of the re-match trigger for a scanner. It asks the scanner for
-// its capabilities; when its vulnerability database is newer than every one recorded
-// before, this process (and no other: the store settles that) starts a re-match wave.
-// Then it records the progress of the waves that are running.
+// its capabilities. When the scanner has answered, the policies that were expanded
+// before it did are made due (see unplanned). When its vulnerability database is newer
+// than every one recorded before, this process (and no other: the store settles that)
+// starts a re-match wave. Then it records the progress of the waves that are running.
 func (s *Scheduler) rematch(ctx context.Context, scanner string) error {
 	var errs []error
-	if status, ok := s.scanners.Poll(ctx, scanner); ok && status.Healthy && !status.Capabilities.DBUpdatedAt.IsZero() {
+	status, ok := s.scanners.Poll(ctx, scanner)
+	if ok && status.Known() {
+		errs = append(errs, s.replan(ctx, scanner))
+	}
+	if ok && status.Healthy && !status.Capabilities.DBUpdatedAt.IsZero() {
 		updated := status.Capabilities.DBUpdatedAt
 		news, err := s.store.AdvanceScannerDB(ctx, scanner, updated)
 		switch {

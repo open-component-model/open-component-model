@@ -580,6 +580,24 @@ jobs:
             oras tag "$CONTROLLER_IMAGE:${NEW_RELEASE_VERSION}" "latest"
           fi
 
+      # The Open Delivery Gear images of the RC are the images of the release: the
+      # final chart names them by the same digests.
+      - name: Promote Open Delivery Gear image tags
+        env:
+          ODG_IMAGE_DIGESTS: ${{ needs.build_and_test.outputs.controller_odg_image_digests }}
+          NEW_RELEASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+          SET_LATEST: ${{ needs.prepare.outputs.set_latest }}
+        run: |
+          set -euo pipefail
+          [ -n "${ODG_IMAGE_DIGESTS}" ] || { echo "::error::the build published no Open Delivery Gear image digests"; exit 1; }
+          for pair in ${ODG_IMAGE_DIGESTS}; do
+            image="${CONTROLLER_IMAGE%/controller}/${pair%%=*}"
+            oras tag "${image}@${pair#*=}" "${NEW_RELEASE_VERSION}"
+            if [ "${SET_LATEST}" = "true" ]; then
+              oras tag "${image}:${NEW_RELEASE_VERSION}" "latest"
+            fi
+          done
+
       - name: Install Task
         uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
         with:
@@ -597,9 +615,11 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.base_version }}
           IMAGE_DIGEST: ${{ needs.build_and_test.outputs.controller_image_digest }}
+          ODG_IMAGE_DIGESTS: ${{ needs.build_and_test.outputs.controller_odg_image_digests }}
         run: |
           set -euo pipefail
-          task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="$CONTROLLER_IMAGE"
+          task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="$CONTROLLER_IMAGE" \
+            ODG_IMAGE_REPOSITORY_PREFIX="${CONTROLLER_IMAGE%/controller}" ODG_IMAGE_DIGESTS="${ODG_IMAGE_DIGESTS}"
 
       - name: Verify chart equivalence (RC vs final)
         working-directory: ${{ env.CONTROLLER_PATH }}
@@ -624,16 +644,20 @@ jobs:
 
           # Normalize version-dependent fields so RC and final become byte-comparable.
           #   - Chart.yaml: drop version + appVersion (always differ between RC and final).
-          #   - values.yaml: strip the tag portion before "@" in manager.image.tag, leaving
-          #     the @<digest> intact. Contract: the chart MUST pin the manager image by
-          #     digest (image:tag@sha256:...) for this normalization to be meaningful.
-          #     If a future change ships a tag-only pin (no @<digest>), this regex would
-          #     clear the whole string and could mask real drift between RC and final.
+          #   - values.yaml: strip the tag portion before "@" in the tag of every image the
+          #     chart runs (the manager and the six Open Delivery Gear images), leaving the
+          #     @<digest> intact. Contract: the chart MUST pin each of them by digest
+          #     (image:tag@sha256:...) for this normalization to be meaningful: a tag-only
+          #     pin (no @<digest>) would be cleared as a whole and could mask real drift
+          #     between RC and final, so it fails the step.
+          images='.manager.image .odg.image .odg.scanners.trivy.image .odg.scanners.grype.image .odg.scanners.license.image .odg.scanners.blackduck.image .odg.apiserver.image'
           for dir in "$work/rc" "$work/final"; do
-            grep -q '@sha256:' "$dir/values.yaml" \
-              || { echo "::error::$dir/values.yaml is not digest-pinned"; exit 1; }          
             yq -i 'del(.version, .appVersion)' "$dir/Chart.yaml"
-            yq -i '.manager.image.tag |= sub("^[^@]*", "")' "$dir/values.yaml"
+            for image in $images; do
+              yq -e "${image}.tag | test(\"@sha256:\")" "$dir/values.yaml" > /dev/null \
+                || { echo "::error::${image}.tag in $dir/values.yaml is not digest-pinned"; exit 1; }
+              yq -i "${image}.tag |= sub(\"^[^@]*\", \"\")" "$dir/values.yaml"
+            done
           done
 
           diff -r "$work/rc" "$work/final"

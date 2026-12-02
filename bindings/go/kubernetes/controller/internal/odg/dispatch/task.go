@@ -241,9 +241,10 @@ func (d *Dispatcher) settle(r *run, err error) error {
 	case errors.Is(err, errRateLimited):
 		settled = d.release(ctx, r, d.o.RateLimitDelay, false, telemetry.ReasonRateLimited, "")
 	case errors.Is(err, errSourcePending):
-		// The scanner is kept waiting by another one: to the queue that is a scanner
-		// that cannot take the task yet.
-		settled = d.release(ctx, r, d.o.SBOMWait, false, telemetry.ReasonBusy, err.Error())
+		// The scanner is kept waiting by another one. It was not asked, so this is no
+		// release of a busy scanner: the alert on scanners that take no scans counts
+		// those only.
+		settled = d.release(ctx, r, d.o.SBOMWait, false, telemetry.ReasonSBOMWait, err.Error())
 	case errors.Is(err, errNeedsContent):
 		settled = d.upgrade(ctx, r)
 	default:

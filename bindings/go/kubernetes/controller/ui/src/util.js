@@ -273,10 +273,13 @@ export const formatAndSortSprints = (sprints) => {
       return endDate.toLocaleDateString(navigator.language)
     }
 
+    const dueOn = `Due in ${timeDeltaDays} days on ${endDate.toLocaleDateString(navigator.language)}`
+
     return {
       ...commonSprintInfo,
       displayName: displayName(),
-      tooltip: `Sprint ${sprint.name}\nDue in ${timeDeltaDays} days on ${endDate.toLocaleDateString(navigator.language)}`,
+      // a sprint that is the day a finding is due (see dueDate.js) has no name worth showing
+      tooltip: sprint.isDueDate ? dueOn : `Sprint ${sprint.name}\n${dueOn}`,
       color: 'default',
       endDate: endDate,
     }

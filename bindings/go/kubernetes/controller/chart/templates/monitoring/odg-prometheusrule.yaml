@@ -78,7 +78,7 @@ spec:
             - alert: ODGScannerUnavailable
               annotations:
                 summary: A scanner of Open Delivery Gear takes no scans
-                description: 'Tasks of scanner "{{ "{{ $labels.scanner }}" }}" keep going back to the queue because it is busy or not ready, and none of its scans ended in the last ten minutes. A scanner that is given the SBOMs of another one (sbomFrom) is reported the same way while it waits for that scanner.'
+                description: 'Tasks of scanner "{{ "{{ $labels.scanner }}" }}" keep going back to the queue because it is busy or not ready, and none of its scans ended in the last ten minutes. A scanner that waits for the SBOMs of another one (sbomFrom) is not counted: its tasks go back with the reason sbom_wait.'
               expr: sum by (scanner) (rate({{ $m }}scan_task_releases_total{reason="busy"}[10m])) > 0 unless sum by (scanner) (rate({{ $m }}scans_total[10m])) > 0
               for: 15m
               labels:

@@ -103,8 +103,8 @@ const (
 	MetricRateLimitDenied = metricPrefix + "rate_limit_denied"
 
 	// MetricScanTaskReleases counts tasks given back to the queue.
-	// Counter, no unit; attributes scanner, reason ([ReasonBusy], [ReasonRateLimited],
-	// [ReasonError], [ReasonShutdown]). Recorded by the dispatcher.
+	// Counter, no unit; attributes scanner, reason ([ReasonBusy], [ReasonSBOMWait],
+	// [ReasonRateLimited], [ReasonError], [ReasonShutdown]). Recorded by the dispatcher.
 	// Scraped as ocm_system_ocm_k8s_toolkit_scan_task_releases_total.
 	MetricScanTaskReleases = metricPrefix + "scan_task_releases"
 
@@ -169,7 +169,12 @@ const (
 
 // Values of [AttrReason].
 const (
-	ReasonBusy        = "busy"
+	// ReasonBusy: the scanner did not take the scan (busy, not ready, unreachable).
+	ReasonBusy = "busy"
+	// ReasonSBOMWait: the scanner reads the SBOMs of another scanner, and that one has
+	// not scanned the artifact yet. The scanner itself is not asked, so this says
+	// nothing about whether it takes scans.
+	ReasonSBOMWait    = "sbom_wait"
 	ReasonRateLimited = "rate_limited"
 	ReasonError       = "error"
 	ReasonShutdown    = "shutdown"

@@ -1,0 +1,57 @@
+# What the Open Delivery Gear kind workflow applies (task odg/kind/demo): the component
+# version published from hack/odg/component-constructor.yaml as the controller sees it,
+# and a ScanPolicy for it. The controller mirrors the ScanPolicy into the service as the
+# scan policy kind.default.odg-demo of the tenant kind/default.
+#
+# OCM talks plain HTTP only when the HTTP client configuration says so. The controller
+# reads the Repository with this configuration; the service has its own (the http.config
+# entry of hack/odg/values.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ocm-plain-http
+  namespace: default
+data:
+  .ocmconfig: |
+    type: generic.config.ocm.software/v1
+    configurations:
+      - type: http.config.ocm.software/v1alpha1
+        hosts:
+          "ocm-odg-registry:5000":
+            plainHTTP: true
+---
+apiVersion: delivery.ocm.software/v1alpha1
+kind: Repository
+metadata:
+  name: odg-demo
+  namespace: default
+spec:
+  repositorySpec:
+    # The registry container of the workflow, by its name on the kind network.
+    baseUrl: http://ocm-odg-registry:5000
+    type: OCIRegistry
+  interval: 10m
+  ocmConfig:
+    - kind: ConfigMap
+      name: ocm-plain-http
+---
+apiVersion: delivery.ocm.software/v1alpha1
+kind: Component
+metadata:
+  name: odg-demo
+  namespace: default
+spec:
+  component: ocm.software/odg/demo
+  repositoryRef:
+    name: odg-demo
+  semver: 1.0.0
+  interval: 10m
+---
+apiVersion: delivery.ocm.software/v1alpha1
+kind: ScanPolicy
+metadata:
+  name: odg-demo
+  namespace: default
+spec:
+  componentRef:
+    name: odg-demo

@@ -168,6 +168,9 @@ type Scheduler struct {
 	// waves remembers, per scanner, since when a recorded database time has been
 	// without a wave. Each scanner has one loop, which is the only one to use its entry.
 	waves map[string]*waveWatch
+	// unplanned remembers the policies that were expanded while a scanner had not
+	// answered this process, to expand them again when it does.
+	unplanned unplanned
 }
 
 func newScheduler(rt *server.Runtime, o Options) (*Scheduler, error) {
@@ -198,6 +201,7 @@ func newScheduler(rt *server.Runtime, o Options) (*Scheduler, error) {
 		retention:       map[string]time.Duration{},
 		o:               o.withDefaults(),
 		waves:           map[string]*waveWatch{},
+		unplanned:       unplanned{policies: map[string]unplannedPolicy{}},
 	}
 	if retention := rt.ODG.Retention; retention != nil {
 		if retention.Scans != nil {

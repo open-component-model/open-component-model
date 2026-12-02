@@ -1515,14 +1515,16 @@ type Scanner struct {
 	// CheckedAt When the scanner was last asked for its capabilities; null before the first time
 	CheckedAt *time.Time `json:"checked_at"`
 
-	// DBUpdatedAt The state of its vulnerability database; null when it has none or never answered
+	// DBUpdatedAt The state of its vulnerability database; null when it has none or has not answered the answering replica
 	DBUpdatedAt *time.Time `json:"db_updated_at"`
 
 	// Endpoint The base URL of the scanner service
 	Endpoint string `json:"endpoint"`
 	Failed   int64  `json:"failed"`
 
-	// FindingTypes The finding types the scanner declared last; empty when it never answered
+	// FindingTypes The finding types the scanner declared last, to the answering replica or, when
+	// it has not answered that replica, to any process of the service; empty when it
+	// never answered any
 	FindingTypes []string `json:"finding_types"`
 
 	// Healthy The scanner answered when it was last asked for its capabilities
@@ -1537,20 +1539,22 @@ type Scanner struct {
 	// Pending The number of tasks for the scanner in state `pending`
 	Pending int64 `json:"pending"`
 
-	// ResourceTypes The resource types the scanner scans; absent means any
+	// ResourceTypes The resource types the scanner scans, as it declared them last (see `finding_types`); absent means any
 	ResourceTypes []string `json:"resource_types,omitempty"`
 	Running       int64    `json:"running"`
 
 	// SbomFrom The scanner whose stored SBOMs this scanner is given instead of content; absent for a scanner that is given content
 	SbomFrom string `json:"sbom_from,omitempty"`
 
-	// SucceededAt When it last answered; null when it never did
+	// SucceededAt When it last answered the answering replica; null when it has not
 	SucceededAt *time.Time `json:"succeeded_at"`
 
-	// TargetKinds The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`); absent means any
+	// TargetKinds The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`), as it declared them last (see `finding_types`); absent means any
 	TargetKinds []string `json:"target_kinds,omitempty"`
 
-	// Version The version the scanner declared last; empty when it never answered
+	// Version The version the scanner declared last, to the answering replica or, when it has
+	// not answered that replica, to any process of the service; empty when it never
+	// answered any
 	Version string `json:"version"`
 	Waiting int64  `json:"waiting"`
 }
@@ -2640,8 +2644,15 @@ type ClientInterface interface {
 	//
 	// Lists the scanners of the service configuration, in its order, each with what it
 	// declared when it was last asked for its capabilities and with the size of its lane
-	// of the queue. Health and capabilities are those the answering replica of the
-	// service observed.
+	// of the queue. Health is what the answering replica of the service observed, and
+	// so are the capabilities of a scanner that answered it.
+	//
+	// A scanner that has not answered the answering replica (the replica started while
+	// the scanner was down) is listed with `healthy: false` and with what it last
+	// declared to any process of the service: `version`, `finding_types`,
+	// `resource_types` and `target_kinds`. They are empty or absent only for a scanner
+	// that never answered any process. That is for reading: no scan is scheduled on
+	// what a scanner declared earlier.
 	//
 	// Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
 	// the whole queue.
@@ -3574,8 +3585,15 @@ func (c *Client) RetryScanTask(ctx context.Context, id ScanTaskID, reqEditors ..
 //
 // Lists the scanners of the service configuration, in its order, each with what it
 // declared when it was last asked for its capabilities and with the size of its lane
-// of the queue. Health and capabilities are those the answering replica of the
-// service observed.
+// of the queue. Health is what the answering replica of the service observed, and
+// so are the capabilities of a scanner that answered it.
+//
+// A scanner that has not answered the answering replica (the replica started while
+// the scanner was down) is listed with `healthy: false` and with what it last
+// declared to any process of the service: `version`, `finding_types`,
+// `resource_types` and `target_kinds`. They are empty or absent only for a scanner
+// that never answered any process. That is for reading: no scan is scheduled on
+// what a scanner declared earlier.
 //
 // Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
 // the whole queue.
@@ -6029,8 +6047,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Lists the scanners of the service configuration, in its order, each with what it
 	// declared when it was last asked for its capabilities and with the size of its lane
-	// of the queue. Health and capabilities are those the answering replica of the
-	// service observed.
+	// of the queue. Health is what the answering replica of the service observed, and
+	// so are the capabilities of a scanner that answered it.
+	//
+	// A scanner that has not answered the answering replica (the replica started while
+	// the scanner was down) is listed with `healthy: false` and with what it last
+	// declared to any process of the service: `version`, `finding_types`,
+	// `resource_types` and `target_kinds`. They are empty or absent only for a scanner
+	// that never answered any process. That is for reading: no scan is scheduled on
+	// what a scanner declared earlier.
 	//
 	// Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
 	// the whole queue.
@@ -8830,8 +8855,15 @@ func (c *ClientWithResponses) RetryScanTaskWithResponse(ctx context.Context, id 
 //
 // Lists the scanners of the service configuration, in its order, each with what it
 // declared when it was last asked for its capabilities and with the size of its lane
-// of the queue. Health and capabilities are those the answering replica of the
-// service observed.
+// of the queue. Health is what the answering replica of the service observed, and
+// so are the capabilities of a scanner that answered it.
+//
+// A scanner that has not answered the answering replica (the replica started while
+// the scanner was down) is listed with `healthy: false` and with what it last
+// declared to any process of the service: `version`, `finding_types`,
+// `resource_types` and `target_kinds`. They are empty or absent only for a scanner
+// that never answered any process. That is for reading: no scan is scheduled on
+// what a scanner declared earlier.
 //
 // Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
 // the whole queue.

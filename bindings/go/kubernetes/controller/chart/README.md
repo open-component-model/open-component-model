@@ -425,6 +425,18 @@ task helm/package VERSION=1.0.0 APP_VERSION=1.0.0   # Override both
 
 The packaged chart is saved to `dist/chart-<version>.tgz`.
 
+A release pins every image the chart runs by digest. `IMAGE_REPOSITORY` and `IMAGE_DIGEST` name and
+pin the controller image as `<VERSION>@<digest>`; `ODG_IMAGE_DIGESTS` pins the six Open Delivery Gear
+images the same way and needs a digest for each of them, and `ODG_IMAGE_REPOSITORY_PREFIX` says where
+they are (`<prefix>/<image>`):
+
+```bash
+task helm/package VERSION=1.0.0 APP_VERSION=1.0.0 \
+  IMAGE_REPOSITORY=ghcr.io/open-component-model/kubernetes/controller IMAGE_DIGEST=sha256:... \
+  ODG_IMAGE_REPOSITORY_PREFIX=ghcr.io/open-component-model/kubernetes \
+  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-apiserver=sha256:..."
+```
+
 ### Other useful tasks
 
 ```bash
