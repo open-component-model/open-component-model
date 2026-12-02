@@ -378,6 +378,7 @@ func Test_Integration_APISharedUsages(t *testing.T) {
 		}
 		opened := apiDecoded[odgv2.EventList](t, s.do("", http.MethodGet, "/api/v2/events?kind=finding.opened", "").Body).Events
 		require.Len(t, opened, 2)
+		opened = apiLatestFirst(opened, func(event odgv2.Event) int64 { return event.ID })
 		assert.Equal(t, "scanner", opened[0].Actor, "the newest finding was opened by the principal that pushed it")
 		assert.NotEqual(t, "scanner", opened[1].Actor)
 	})

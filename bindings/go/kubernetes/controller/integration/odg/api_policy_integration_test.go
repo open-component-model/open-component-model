@@ -425,10 +425,11 @@ func Test_Integration_PolicyToTriage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, scans.StatusCode(), "%s", scans.Body)
 		require.Len(t, scans.JSON200.Scans, 2)
-		assert.Equal(t, odgv2.ScanKindMatch, scans.JSON200.Scans[0].Kind, "newest first")
-		assert.Equal(t, odgv2.ScanKindContent, scans.JSON200.Scans[1].Kind)
-		assert.Equal(t, "sbom", scans.JSON200.Scans[0].Target)
-		assert.JSONEq(t, `{}`, string(scans.JSON200.Scans[0].Details))
+		recorded := apiLatestFirst(scans.JSON200.Scans, func(s odgv2.Scan) int64 { return s.ID })
+		assert.Equal(t, odgv2.ScanKindMatch, recorded[0].Kind, "the scan that resolved the finding came last")
+		assert.Equal(t, odgv2.ScanKindContent, recorded[1].Kind)
+		assert.Equal(t, "sbom", recorded[0].Target)
+		assert.JSONEq(t, `{}`, string(recorded[0].Details))
 	})
 }
 

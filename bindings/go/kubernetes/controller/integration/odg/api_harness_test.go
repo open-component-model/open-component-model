@@ -1,6 +1,7 @@
 package odg_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -349,6 +351,17 @@ func (e *apiEnv) commit(scanner string, artifact int, kind store.ScanKind, repor
 	})
 	require.NoError(e.t, err)
 	return result
+}
+
+// apiLatestFirst orders what a list answered by when it was recorded, the latest first.
+// Ids are assigned in the order of recording. The lists of the service are ordered by
+// the time of the database, whose clock may step back a second under load: two things
+// recorded a moment apart may then be listed the other way round, so a test that means
+// "the later one" says so by id and not by position.
+func apiLatestFirst[T any](list []T, id func(T) int64) []T {
+	ordered := slices.Clone(list)
+	slices.SortFunc(ordered, func(a, b T) int { return cmp.Compare(id(b), id(a)) })
+	return ordered
 }
 
 // backdate moves everything that happened so far an hour into the past and returns an

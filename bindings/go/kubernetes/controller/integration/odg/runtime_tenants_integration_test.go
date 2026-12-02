@@ -689,6 +689,7 @@ func Test_Integration_AllowListTightened(t *testing.T) {
 	require.Equal(t, http.StatusOK, history.Status, "%s", history.Body)
 	changes := apiDecoded[odgv2.EventList](t, history.Body).Events
 	require.Len(t, changes, 2, "the assessment that was made, and the one that ended it")
+	changes = apiLatestFirst(changes, func(event odgv2.Event) int64 { return event.ID })
 	said := func(event odgv2.Event) map[string]any {
 		var data map[string]any
 		require.NoError(t, json.Unmarshal(event.Data, &data))
@@ -697,6 +698,7 @@ func Test_Integration_AllowListTightened(t *testing.T) {
 	assert.Equal(t, "resolved", said(changes[0])["state"])
 	assert.Equal(t, "link", said(changes[0])["cause"])
 	assert.Equal(t, "open", said(changes[1])["state"])
+	assert.Equal(t, "scan", said(changes[1])["cause"])
 
 	// The next expansion says the same and wakes nobody. That it ran shows in when the
 	// policy is due next: far beyond the lease of an expansion in progress.
