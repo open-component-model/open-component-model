@@ -159,6 +159,26 @@ tests:
       - hasDocuments:
           count: 1
 
+  # The token the chart mounts into its clients must be one the kube-apiserver refuses.
+  # A kube-apiserver accepts its issuer as audience unless it was given other audiences.
+  - it: refuses the issuer of a provider as the audience of the clients
+    values:
+      - values/auth.yaml
+    set:
+      odg.clientAudience: https://kubernetes.default.svc.cluster.local
+    asserts:
+      - failedTemplate:
+          errorPattern: 'odg.clientAudience "https://kubernetes.default.svc.cluster.local" is the issuer of the provider "cluster"'
+
+  - it: looks at the audience of the clients only while the service authenticates
+    values:
+      - values/enabled.yaml
+    set:
+      odg.clientAudience: https://kubernetes.default.svc.cluster.local
+    asserts:
+      - hasDocuments:
+          count: 1
+
   # What the scanners of the release must not be: checked where their description is made,
   # which this template is the first to ask for. (A scanner whose sbomFrom names a scanner
   # nobody runs is refused where the scan.config is put together: scanners_test.yaml.)

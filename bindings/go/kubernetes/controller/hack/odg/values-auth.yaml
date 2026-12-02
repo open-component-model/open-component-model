@@ -7,25 +7,21 @@
 # bindings below. Nobody logs in with a browser (a cluster issues tokens and has no login
 # page), so the dashboard has no user in this variant; the API is called with a token:
 #
-#   token="$(kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system create token odg-admin)"
+#   token="$(kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system create token odg-admin --audience odg)"
 #   curl -H "Authorization: Bearer ${token}" http://localhost:8082/api/v2/scan-policies
+#
+# The controller manager and the aggregated API server present tokens of that audience as
+# well: the chart mounts one into each (odg.clientAudience, "odg" by default) and writes
+# the credential that names it.
 #
 # What the variant needs besides these values is in hack/odg/auth.yaml (applied by the
 # task) and in the Secret odg-ocmconfig-auth, which hack/odg/auth-secret.sh makes when the
 # task runs: no key is in this repository.
-manager:
-  # The Secret of hack/odg/auth.yaml that says where the manager finds its token.
-  ocmConfigSecretRef:
-    name: odg-manager-ocmconfig
-
 odg:
   # The Secret hack/odg/auth-secret.sh makes: the database login of odg-ocmconfig, the
   # session key odg-session, and the CA certificate of the cluster as a second key.
   ocmConfigSecretRef:
     name: odg-ocmconfig-auth
-  apiserver:
-    ocmConfigSecretRef:
-      name: odg-apiserver-ocmconfig
   config:
     # server.baseURL stays http://localhost:8082 (hack/odg/values.yaml). With
     # authentication on the service accepts an http base URL for localhost and 127.0.0.1
@@ -44,11 +40,12 @@ odg:
           # No login goes through this provider, so the service is no client of it. The
           # field is required and says nothing here.
           clientID: odg
-          # `aud` of the tokens that are accepted. A token Kubernetes mounts into a pod,
-          # and one of `kubectl create token` without --audience, is for the
-          # kube-apiserver, whose audience is the issuer unless it was given another
-          # (--api-audiences).
-          audiences: [https://kubernetes.default.svc.cluster.local]
+          # `aud` of the tokens that are accepted: odg.clientAudience, and nothing else.
+          # A token Kubernetes mounts into a pod, and one of `kubectl create token`
+          # without --audience, is for the kube-apiserver (its audience is the issuer
+          # unless it was given another with --api-audiences). The service must never be
+          # handed such a token, so it refuses them.
+          audiences: [odg]
           roleBindings:
             # The controller manager mirrors the ScanPolicy objects of every namespace.
             - subjects:

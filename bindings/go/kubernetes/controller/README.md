@@ -130,13 +130,15 @@ curl -s localhost:8083/metrics | grep scans_total
 **Authentication.** With `AUTH=true` (on `odg/kind/up` or `odg/kind/install`) the chart is
 installed with `hack/odg/values-auth.yaml` on top: the service authenticates every request, and
 its identity provider is the cluster. The controller manager and the aggregated API server
-present their service account tokens; `hack/odg/auth.yaml` holds what they and the service need
-in the cluster, and the session key of the service is generated into a Secret when the task
-runs. A cluster issues tokens and has no login page, so nobody can log in to the dashboard in
-this variant. Call the API with a token:
+present service account tokens of the audience `odg`, which the chart mounts into them;
+`hack/odg/auth.yaml` holds what the service needs in the cluster, and its session key is
+generated into a Secret when the task runs. A cluster issues tokens and has no login page, so
+nobody can log in to the dashboard in this variant. Call the API with a token of that
+audience (the service refuses a token that is meant for the kube-apiserver, which is what
+`create token` makes without `--audience`):
 
 ```bash
-token="$(kubectl --context kind-ocm-odg -n ocm-k8s-toolkit-system create token odg-admin)"
+token="$(kubectl --context kind-ocm-odg -n ocm-k8s-toolkit-system create token odg-admin --audience odg)"
 curl -H "Authorization: Bearer ${token}" http://localhost:8082/api/v2/scan-policies
 ```
 

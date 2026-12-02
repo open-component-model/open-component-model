@@ -17,6 +17,7 @@ import (
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
+	"ocm.software/open-component-model/bindings/go/triage"
 )
 
 // Test_Integration_ScanPolicyCR runs the ScanPolicy controller of the manager against
@@ -199,6 +200,40 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Equal(t, 2, rtCount(t, db, `SELECT count(*) FROM findings`))
 	})
 
+	t.Run("many decisions at once are few writes of the status", func(t *testing.T) {
+		// Five hundred changes of what the findings of the policy count as, one after
+		// the other as fast as the service takes them: a rescoring for every tenant that
+		// lowers the vulnerability, and its revocation, 250 times. Each of them changes
+		// the summary of the policy.
+		const decisions = 500
+		drive := rtStoreDriver{db}
+		from, listed := len(env.seen()), env.requests.of(http.MethodGet)
+		for range decisions / 2 {
+			lowered := drive.rescore(t, rtRescoring{
+				resource: rtUsage("1.0.0", "img"), scope: triage.ScopeGlobal,
+				selector: map[string]any{"package_name": "openssl", "cve": rtCVE}, severity: "MEDIUM",
+			})
+			drive.revoke(t, lowered)
+		}
+		env.polls()
+		policy := env.until(key, "the object does not show the findings as they are in the end", func(c *assert.CollectT, policy *v1alpha1.ScanPolicy) {
+			isReady, reason, message := crReady(policy)
+			require.True(c, isReady, "%s: %s", reason, message)
+			require.Equal(c, critical(2), policy.Status.Findings)
+		})
+		assert.Equal(t, decisions/2, rtCount(t, db, `SELECT count(*) FROM rescorings`))
+		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM rescorings WHERE revoked_at IS NULL`), "none is in force any more")
+
+		// The object is written when the controller asked the service what changed and
+		// was told of the policy: at most once per question, however much changed between
+		// two of them, and never once per decision.
+		writes, asked := len(env.seen())-from, env.requests.of(http.MethodGet)-listed
+		t.Logf("%d decisions: the object was written %d times, the controller asked the service %d times", decisions, writes, asked)
+		assert.LessOrEqual(t, writes, asked, "the object was written more often than the controller asked for changes")
+		assert.Less(t, writes, decisions/5, "the object was written about once per decision")
+		assert.Equal(t, policy.Status.SummaryRevision, env.policy(id).SummaryRevision, "the status is that of the last summary")
+	})
+
 	t.Run("a changed spec is pending until the service resolved it", func(t *testing.T) {
 		from := len(env.seen())
 		puts := env.requests.of(http.MethodPut)
@@ -280,7 +315,8 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Equal(t, assessments, rtCount(t, db, `SELECT count(*) FROM assessments`))
 		assert.Equal(t, scans, rtCount(t, db, `SELECT count(*) FROM scans`))
 
-		// The controller mirrors objects and creates none: no Job and no Pod per scan.
+		// The controller mirrors objects and creates none: no Job and no Pod per scan,
+		// and no object of any kind of its own besides the Component the test made.
 		pods, jobs, policies := &corev1.PodList{}, &batchv1.JobList{}, &v1alpha1.ScanPolicyList{}
 		require.NoError(t, env.cluster.List(t.Context(), pods))
 		require.NoError(t, env.cluster.List(t.Context(), jobs))
@@ -288,5 +324,15 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Empty(t, pods.Items)
 		assert.Empty(t, jobs.Items)
 		assert.Empty(t, policies.Items)
+		components, resources, deployers := &v1alpha1.ComponentList{}, &v1alpha1.ResourceList{}, &v1alpha1.DeployerList{}
+		repositories, replications := &v1alpha1.RepositoryList{}, &v1alpha1.ReplicationList{}
+		for _, list := range []client.ObjectList{components, resources, deployers, repositories, replications} {
+			require.NoError(t, env.cluster.List(t.Context(), list))
+		}
+		assert.Len(t, components.Items, 1)
+		assert.Empty(t, resources.Items)
+		assert.Empty(t, deployers.Items)
+		assert.Empty(t, repositories.Items)
+		assert.Empty(t, replications.Items)
 	})
 }

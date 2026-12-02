@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"encoding/json/jsontext"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -147,6 +148,40 @@ func Test_Integration_ScannerDeclarationsAcrossRestarts(t *testing.T) {
 		assert.Equal(t, "trivy", tasks[0].Scanner)
 		assert.Equal(t, store.TaskPending, tasks[0].State, "it waits in the queue until the scanner is back")
 		assert.EqualValues(t, 1, storetest.Value[int64](t, db, `SELECT count(*) FROM scan_tasks`))
+	})
+
+	t.Run("a pushed report is held to what the scanner declared to the other process", func(t *testing.T) {
+		// A process of its own: nothing but the push makes it recall the declarations.
+		pushedTo, third := process(t)
+		status, ok := pushedTo.Status("trivy")
+		require.True(t, ok)
+		require.False(t, status.Known())
+		require.Empty(t, status.Capabilities.FindingTypes, "nothing was recalled before the push")
+
+		now := db.Now(t)
+		report := func(result scan.PlatformResult) *scan.Report {
+			return &scan.Report{Target: scan.TargetKindFile, Results: []scan.PlatformResult{result}, StartedAt: now, FinishedAt: now}
+		}
+		licences := scan.PlatformResult{Other: []scan.Finding{{
+			Type: "finding/license",
+			Data: jsontext.Value(`{"package_name":"openssl","package_version":"1.1.1","license":{"name":"Apache-2.0"}}`),
+		}}}
+		score := 9.8
+		vulnerabilities := scan.PlatformResult{Vulnerabilities: []scan.VulnerabilityFinding{{
+			PackageName: "openssl", PackageVersion: "1.1.1", CVE: "CVE-2024-0001", CVSSScore: &score,
+		}}}
+
+		_, err := third.services.Reports.Ingest(ctx, third.admin, service.IngestInput{Scanner: "trivy", Digest: digest(1), Report: report(licences)})
+		require.ErrorIs(t, err, service.ErrInvalidArgument, "the scanner declared vulnerabilities only")
+		require.ErrorContains(t, err, "which the scanner does not declare")
+		assert.EqualValues(t, 0, storetest.Value[int64](t, db, `SELECT count(*) FROM findings WHERE type = 'finding/license'`))
+
+		result, err := third.services.Reports.Ingest(ctx, third.admin, service.IngestInput{Scanner: "trivy", Digest: digest(1), Report: report(vulnerabilities)})
+		require.NoError(t, err, "a report of what it declared is taken while it is down")
+		assert.NotZero(t, result.ScanID)
+
+		_, err = third.services.Reports.Ingest(ctx, third.admin, service.IngestInput{Scanner: "never", Digest: digest(1), Report: report(licences)})
+		require.NoError(t, err, "a scanner nothing is known of, to any process, is held to no declaration")
 	})
 
 	t.Run("when the scanner answers this process, it is healthy again and declares the same", func(t *testing.T) {

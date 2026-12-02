@@ -2,12 +2,14 @@ package odg_test
 
 import (
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/server"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
@@ -92,6 +94,24 @@ func Test_Integration_Operations(t *testing.T) {
 
 		_, err = db.Store.ActivateTriagePolicy(ctx, stricterPolicy.Hash, "a test", "")
 		require.ErrorIs(t, err, store.ErrOperationActive, "while an activation runs no other is accepted")
+
+		// What the API says of the activation meanwhile. A process that serves the API
+		// runs no operation: the activation stays where it is.
+		api := rtStartScanning(t, db, rtQuickScheduler, rtQuickDispatcher, []string{"api"}, rtScanEntry(nil))
+		client, err := odgv2.NewClientWithResponses(api.URL, odgv2.WithHTTPClient(&http.Client{Timeout: wait}))
+		require.NoError(t, err)
+		shown, err := client.GetOperationWithResponse(ctx, operation.ID)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, shown.StatusCode(), "%s", shown.Body)
+		assert.Equal(t, odgv2.OperationStateRunning, shown.JSON200.Operation.State)
+		assert.EqualValues(t, store.ReassessBatchSize, shown.JSON200.Operation.Processed, "the API shows how far the activation is")
+		require.NotNil(t, shown.JSON200.Operation.Total)
+		assert.EqualValues(t, pairs, *shown.JSON200.Operation.Total)
+		refused, err := client.ActivateTriagePolicyWithResponse(ctx, stricterPolicy.Hash)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusConflict, refused.StatusCode(), "%s", refused.Body)
+		assert.Equal(t, odgv2.ErrorCodeConflict, refused.JSON409.Error.Code)
+		require.NoError(t, api.shutdown())
 	})
 
 	t.Run("the next scheduler continues it, and no pair is assessed twice", func(t *testing.T) {

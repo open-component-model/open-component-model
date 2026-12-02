@@ -62,6 +62,7 @@ type Options struct {
 //     proposal is only reported: a process never changes how findings are assessed by
 //     being started.
 //  5. The scanners are asked for their capabilities once, and from then on regularly.
+//     What they declare is kept in the database from the first answer on.
 //  6. The components are built and mount their routes; then they run, and /ready
 //     answers 200.
 //
@@ -302,6 +303,11 @@ func (p *process) work(ctx context.Context, rt *Runtime, active triage.Policy) e
 	workCtx, stopWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopWork()
 	var work sync.WaitGroup
+	// What the scanners answer is kept for all processes of the service from the first
+	// answer on, whatever the roles of this process are: a component that hands the
+	// registry the store only when it is built would let the first answer go by, and a
+	// process that has no scheduler would keep it with the next poll at the earliest.
+	p.scanners.KeepDeclarations(rt.Store)
 	work.Go(func() { _ = p.scanners.Run(workCtx) })
 	select {
 	case <-p.scanners.Polled():

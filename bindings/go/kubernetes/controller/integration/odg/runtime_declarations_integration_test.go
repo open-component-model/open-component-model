@@ -1,12 +1,15 @@
 package odg_test
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -294,4 +297,49 @@ func Test_Integration_ScannerDeclarationsOfReplicas(t *testing.T) {
 	_, revision := rtDeclared(t, db)
 	assert.EqualValues(t, 2, revision, "the first declaration of each scanner, once")
 	assert.Equal(t, 2, rtCount(t, db, `SELECT count(*) FROM scan_tasks`))
+}
+
+// rtCounted is a scanner that counts how often it is asked what it scans.
+type rtCounted struct {
+	*rtStub
+	asked atomic.Int32
+}
+
+func (s *rtCounted) Capabilities(ctx context.Context) (scan.Capabilities, error) {
+	s.asked.Add(1)
+	return s.rtStub.Capabilities(ctx)
+}
+
+// Test_Integration_ScannerDeclarationOfTheFirstAnswer pins that a process keeps what a
+// scanner declares from the first answer on, whatever its roles are: the process hands
+// its registry the store before it asks any scanner. A process without scheduler asks a
+// scanner every 30 seconds and nothing else of it; were the store handed over by the
+// parts of a role when they are built, which is after the first answer, a scanner that
+// is new would be known to the service a poll later than it answered.
+//
+// The part the process is built with here does nothing: only the process itself can
+// have handed the store over.
+func Test_Integration_ScannerDeclarationOfTheFirstAnswer(t *testing.T) {
+	for _, role := range []odgv1alpha1.Role{odgv1alpha1.RoleDispatcher, odgv1alpha1.RoleAPI} {
+		t.Run("a process with the role "+string(role), func(t *testing.T) {
+			db := storetest.New(t)
+			trivy := &rtCounted{rtStub: &rtStub{capabilities: scan.Capabilities{
+				Name: "trivy", Version: "1.0.0", FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+			}}}
+			trivy.URL = rtServeScanner(t, trivy)
+
+			entries := append(serviceEntries(t, db.Config, string(role)), rtScanEntry(nil, rtScannerEntry("trivy", trivy.URL, nil)))
+			started := startService(t, newProbe().as(role), configFile(t, entries...))
+			started.waitReady()
+
+			eventually(t, func(c *assert.CollectT) {
+				declared, revision, err := db.Store.ScannerDeclarations(context.WithoutCancel(t.Context()), []string{"trivy"})
+				require.NoError(c, err)
+				require.Contains(c, declared, "trivy")
+				assert.Equal(c, []scan.FindingType{scan.FindingTypeVulnerability}, declared["trivy"].FindingTypes)
+				assert.EqualValues(c, 1, revision)
+			}, "what the scanner declared was not kept")
+			require.EqualValues(t, 1, trivy.asked.Load(), "the declaration was kept with a later answer than the first")
+		})
+	}
 }

@@ -5,14 +5,19 @@
 {{- if $odg.enabled }}
 {{- /*
 The entry that turns the ScanPolicy controller on: the manager mirrors ScanPolicy
-objects into the service of this release. A token for it, when the service
-authenticates, comes from the Secret of manager.ocmConfigSecretRef.
+objects into the service of this release. When the service authenticates, the entry
+that follows names the token the manager presents: the one the Deployment mounts with
+the audience odg.clientAudience.
 */}}
 {{- $client := dict
     "type" "odg.client.config.ocm.software/v1alpha1"
     "endpoint" (include "ocm-k8s-toolkit.odg.endpoint" .)
     "clusterID" $odg.clusterID }}
-{{- $_ := set $config "configurations" (append ($config.configurations | default list) $client) }}
+{{- $entries := append ($config.configurations | default list) $client }}
+{{- if include "ocm-k8s-toolkit.odg.clientToken.enabled" . }}
+{{- $entries = append $entries (include "ocm-k8s-toolkit.odg.clientCredentials" . | fromYaml) }}
+{{- end }}
+{{- $_ := set $config "configurations" $entries }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap

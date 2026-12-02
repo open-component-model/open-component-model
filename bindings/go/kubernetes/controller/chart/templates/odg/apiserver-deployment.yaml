@@ -97,6 +97,9 @@ spec:
                       name: ocm-secret
                       readOnly: true
                     {{- end }}
+                    {{- if include "ocm-k8s-toolkit.odg.clientToken.enabled" . }}
+                    {{- include "ocm-k8s-toolkit.odg.clientTokenVolumeMount" . | nindent 20 }}
+                    {{- end }}
                     {{- if .Values.certManager.enable }}
                     - mountPath: /etc/odg-apiserver/tls
                       name: tls
@@ -124,6 +127,9 @@ spec:
                 - name: ocm-secret
                   secret:
                     secretName: {{ $secret }}
+                {{- end }}
+                {{- if include "ocm-k8s-toolkit.odg.clientToken.enabled" . }}
+                {{- include "ocm-k8s-toolkit.odg.clientTokenVolume" . | nindent 16 }}
                 {{- end }}
                 {{- if .Values.certManager.enable }}
                 - name: tls

@@ -93,9 +93,10 @@ value of the chart.
          # credentials of the registries the scan policies read from, as for every OCM tool
    ```
 
-   This Secret is for the service and the dispatcher only. The other processes get Secrets of
-   their own with nothing but their own entries (below): a process refuses a configuration
-   that holds a credential type it does not know, such as the session key of the service.
+   This Secret is for the service and the dispatcher only. The other processes have
+   configurations of their own with nothing but their own entries: a process refuses a
+   configuration that holds a credential type it does not know, such as the session key of
+   the service.
 3. **`odg.clusterID`**: one DNS label that names this cluster among the clusters of one service.
    It is part of every policy id and tenant of the cluster and must never change.
 4. **`odg.config.server.baseURL`** and a way for users to reach the Service `<fullname>-odg`
@@ -109,11 +110,11 @@ value of the chart.
    - at every provider the redirect URI `<baseURL>/auth/oidc/callback/<provider name>`;
    - `sessionKeys` when the service runs more than one replica, or sessions are to survive a
      restart.
-6. **Role bindings and tokens for the clients of the chart**, when authentication is on. They
-   present service account tokens of the cluster, so the service-account issuer of the cluster
-   is one of the providers, with the audience of those tokens in `audiences` (see
-   [The cluster as an identity provider](#the-cluster-as-an-identity-provider) for what the
-   service needs to verify them).
+6. **Role bindings for the clients of the chart**, when authentication is on. They present
+   service account tokens of the cluster, so the service-account issuer of the cluster is one
+   of the providers, with `odg.clientAudience` (default `odg`) as its only entry in `audiences`
+   (see [The cluster as an identity provider](#the-cluster-as-an-identity-provider) for what
+   the service needs to verify them).
 
    | Client | Subject (`oidc-sub`) | Role | Tenants |
    |---|---|---|---|
@@ -121,26 +122,23 @@ value of the chart.
    | Aggregated API server | `system:serviceaccount:<namespace>:<fullname>-odg-apiserver` | `reader` | `<clusterID>/.*` and `""` (the empty tenant shows operations) |
    | A scanner that pushes reports (none of this chart does) | its service account | `scanner` | `.*` |
 
-   Each client finds its token through a Secret of its own with a `credentials.config.ocm.software`
-   entry, named by `manager.ocmConfigSecretRef` and `odg.apiserver.ocmConfigSecretRef`:
-
-   ```yaml
-   type: generic.config.ocm.software/v1
-   configurations:
-     - type: credentials.config.ocm.software
-       consumers:
-         - identity: {type: ODG/v1, hostname: <fullname>-odg, port: "80"}
-           credentials:
-             - type: Credentials/v1
-               properties: {bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token}
-   ```
-
    `values.yaml` shows a complete `odg.config` with these bindings, and the notes of an
    install print the subjects and redirect URIs of the release.
 
-   The token Kubernetes mounts into a pod is meant for the kube-apiserver: the service is
-   handed a token the kube-apiserver accepts, too. The chart mounts no token with an
-   audience of its own.
+   The tokens need nothing from you. The token Kubernetes mounts into every pod is meant for
+   the kube-apiserver, and a service that accepted it would hold tokens the kube-apiserver
+   accepts. So with authentication on the chart mounts a second token into the controller
+   manager and the aggregated API server: a projected service account token with the audience
+   `odg.clientAudience`, at `/var/run/secrets/odg/token`, renewed by the kubelet. It also writes
+   the credential that names the file, for the consumer identity
+   `{type: ODG/v1, hostname: <fullname>-odg, port: "<odg.service.port>"}`, into the configuration of
+   both. The chart refuses an audience that is the issuer of a provider, which is what a
+   kube-apiserver accepts by default.
+
+   With `odg.clientAudience: ""` the chart mounts and writes nothing, and each client needs that
+   credential, with `bearerToken` or `bearerTokenFile`, in a Secret named by
+   `manager.ocmConfigSecretRef` and `odg.apiserver.ocmConfigSecretRef`. Do not set both: a client
+   must find one credential for the service.
 7. **For Black Duck** (`odg.scanners.blackduck.enabled`): `config.url` and a Secret, named by
    its `ocmConfigSecretRef`, with the credential `{type: BlackDuck/v1, scheme: https, hostname: <host of the URL>}`
    and the property `apiToken`.
@@ -152,9 +150,11 @@ The entry of `odg.config.auth.oidc` for the service-account issuer of the cluste
 - `issuer`: the `iss` claim of the cluster's service account tokens, character for character.
   `kubectl get --raw /.well-known/openid-configuration` prints it (`issuer`) together with
   where the keys are (`jwks_uri`).
-- `audiences`: the audience of the tokens the clients present. For the token Kubernetes mounts
-  into a pod that is the audience of the kube-apiserver: the issuer, unless the kube-apiserver
-  was started with `--api-audiences`.
+- `audiences`: `odg.clientAudience`, and nothing else. Never the audience of the
+  kube-apiserver (the issuer, unless the kube-apiserver was started with `--api-audiences`):
+  that is the audience of the token Kubernetes mounts into every pod of the cluster, and of
+  `kubectl create token` without `--audience`. A person who calls the API with a service
+  account asks for the audience: `kubectl create token <service account> --audience odg`.
 - `clientID`: required, and without meaning here: nobody logs in through this provider. The
   discovery document of a cluster names no login endpoints, so the service lists the provider
   on no login page and accepts its tokens only. Users need a provider of their own.
@@ -356,9 +356,10 @@ Kubernetes: `>=1.26.0-0`
 | odg.apiserver.image.repository | string | `"ghcr.io/open-component-model/kubernetes/odg-apiserver"` | Image repository of the aggregated API server |
 | odg.apiserver.image.tag | string | `"latest"` | Image tag of the aggregated API server |
 | odg.apiserver.ocmConfigSecretRef.key | string | `".ocmconfig"` | Key of that Secret |
-| odg.apiserver.ocmConfigSecretRef.name | string | `""` | Name of an existing Secret with the OCM configuration that holds the token the server presents to the service: a `credentials.config` entry for the identity `{type: ODG/v1, hostname, port}` of the service with `bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token`. Needed when the service authenticates |
+| odg.apiserver.ocmConfigSecretRef.name | string | `""` | Name of an existing Secret with further OCM configuration for the aggregated API server, passed as a second `--ocm-config`. Empty: none. With `odg.clientAudience` empty and the service authenticating, it holds the token the server presents: a `credentials.config` entry for the identity `{type: ODG/v1, hostname, port}` of the service with `bearerToken` or `bearerTokenFile` |
 | odg.apiserver.replicas | int | `2` | Replicas of the aggregated API server. More than one adds a PodDisruptionBudget |
 | odg.apiserver.resources | object | `{}` | Resource limits and requests of the aggregated API server |
+| odg.clientAudience | string | `"odg"` | Audience of the service account tokens the controller manager and the aggregated API server present to the service. With authentication on, the chart mounts a token of this audience into both (a projected volume, renewed by the kubelet) and writes the `ODG/v1` credential that names it into their configuration. It must not be an audience of the kube-apiserver (by default the issuer URL of the cluster): the service must never hold a token the kube-apiserver accepts. Name it in `audiences` of the provider that stands for this cluster in `odg.config.auth.oidc`, and nothing else there. Empty: no token is mounted, and each client needs an `ODG/v1` credential in the Secret of its `ocmConfigSecretRef` |
 | odg.clusterID | string | `""` | Stable name of this cluster among the clusters of one service: one DNS label (lower-case letters, digits, `-`; no dots). It is part of the id (`<clusterID>.<namespace>.<name>`) and of the tenant (`<clusterID>/<namespace>`) of every scan policy the cluster mirrors, and must never change. Required with `odg.enabled` |
 | odg.config | object | `{}` | Body of the `odg.config.ocm.software` entry: `server`, `database`, `auth`, `retention`, `tenants`. `type` and `roles` are set by the chart, `server.bindAddress` defaults to `:8082`. With authentication on, `server.baseURL` must be an `https://` URL (or name `localhost`), and every OIDC provider needs the redirect URI `<server.baseURL>/auth/oidc/callback/<provider name>` registered. `tenants` restricts where the scan policies of a tenant may read from: `[{pattern: "prod/team-a", repositories: [ghcr.io/acme, "*.pkg.dev/acme-prod"]}]`; a tenant no entry matches is not restricted |
 | odg.dispatcher.replicas | int | `1` | Replicas of the dispatcher Deployment (role `dispatcher`). Scans in flight per scanner = replicas x the scanner's `concurrency` in `scan.config` |

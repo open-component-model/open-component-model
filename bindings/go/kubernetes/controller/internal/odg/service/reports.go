@@ -53,8 +53,10 @@ func (s Reports) MayIngest(p auth.Principal) error {
 // the open findings of its datasource that it does not contain, so a name nobody
 // configured must not be able to stand for a datasource. The report has to keep the
 // scanner contract, and may only hold finding types the scanner declared when that is
-// known. The artifact must be known. A report with a finding the store cannot keep is
-// refused as a whole.
+// known: what the scanner answered this process, and while it has not answered it
+// (the process started while the scanner was down), what is kept as its declaration
+// for all processes of the service. The artifact must be known. A report with a
+// finding the store cannot keep is refused as a whole.
 func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (store.CommitScanResult, error) {
 	var none store.CommitScanResult
 	if err := s.MayIngest(p); err != nil {
@@ -72,10 +74,15 @@ func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (
 	if !ok {
 		return none, invalidf("scanner %q is not configured: reports are accepted for the scanners of scan.config.ocm.software only", in.Scanner)
 	}
-	var declared []scan.FindingType
-	if status.Known() {
-		declared = status.Capabilities.FindingTypes
+	if !status.Known() {
+		// The scanner has not answered this process: what it declared to another one,
+		// or to an earlier one, is what its reports are held to.
+		if _, err := s.scanners.Recall(ctx); err != nil {
+			return none, err
+		}
+		status, _ = s.scanners.Status(in.Scanner)
 	}
+	declared := status.Capabilities.FindingTypes
 	if err := scanservice.ValidateReport(in.Report, nil, declared); err != nil {
 		return none, invalidf("report: %v", err)
 	}

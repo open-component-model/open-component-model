@@ -86,8 +86,8 @@ manager:
   # `type` defaults to `generic.config.ocm.software/v1`. Example: `{configurations: [{type: oci.cache.config.ocm.software/v1alpha1, remotePolicy: Always}]}`
   ocmConfig: {}
   ## Existing Secret with further OCM configuration for the controller, passed as a second --ocm-config.
-  ## It is for what must not be in a ConfigMap: with odg.enabled and authentication on, the
-  ## credentials.config entry with the token the manager presents to the service (see "Open Delivery Gear" in the README).
+  ## It is for what must not be in a ConfigMap. The token the manager presents to the Open Delivery Gear
+  ## service is not one of these: the chart mounts it and names it itself (odg.clientAudience).
   ocmConfigSecretRef:
     # -- Name of an existing Secret with further OCM configuration for the controller. Empty: none
     name: ""
@@ -263,10 +263,10 @@ odg:
   ##           roleBindings:
   ##             - subjects: [{type: oidc-sub, name: ".*"}]
   ##               roles: [reader]
-  ##         - name: cluster               # service account tokens of this cluster; issuer and audience as the cluster issues them
+  ##         - name: cluster               # service account tokens of this cluster; the audience is odg.clientAudience
   ##           issuer: https://kubernetes.default.svc.cluster.local
   ##           clientID: odg
-  ##           audiences: [https://kubernetes.default.svc.cluster.local]
+  ##           audiences: [odg]
   ##           roleBindings:
   ##             # the controller manager mirrors the ScanPolicy objects of this cluster
   ##             - subjects: [{type: oidc-sub, name: "system:serviceaccount:<namespace>:<fullname>-controller-manager"}]
@@ -302,6 +302,8 @@ odg:
     name: ""
     # -- Key of the Secret that holds the OCM configuration file
     key: ".ocmconfig"
+  # -- Audience of the service account tokens the controller manager and the aggregated API server present to the service. With authentication on, the chart mounts a token of this audience into both (a projected volume, renewed by the kubelet) and writes the `ODG/v1` credential that names it into their configuration. It must not be an audience of the kube-apiserver (by default the issuer URL of the cluster): the service must never hold a token the kube-apiserver accepts. Name it in `audiences` of the provider that stands for this cluster in `odg.config.auth.oidc`, and nothing else there. Empty: no token is mounted, and each client needs an `ODG/v1` credential in the Secret of its `ocmConfigSecretRef`
+  clientAudience: odg
   service:
     # -- Port of the Service of the API, UI and legacy routes
     port: 80
@@ -339,7 +341,8 @@ odg:
     # -- ODGChangeFeedStale: time since the change feed of a scanner was last read
     changeFeedStaleSeconds: 900
   ## The aggregated API server: `kubectl get resourcereports|scantasks|scanners|operations`, read-only.
-  ## Kubernetes RBAC decides who reads; upstream it reads with its own identity (ocmConfigSecretRef).
+  ## Kubernetes RBAC decides who reads; upstream it reads with its own identity: a service account
+  ## token of the audience odg.clientAudience.
   apiserver:
     # -- Deploy the aggregated API server and register the APIService `v1alpha1.scan.delivery.ocm.software`. Without `certManager.enable` the APIService skips TLS verification. An APIService that is unavailable degrades API discovery of the cluster and blocks namespace deletion: run two replicas outside development
     enabled: true
@@ -355,7 +358,7 @@ odg:
     # -- Resource limits and requests of the aggregated API server
     resources: {}
     ocmConfigSecretRef:
-      # -- Name of an existing Secret with the OCM configuration that holds the token the server presents to the service: a `credentials.config` entry for the identity `{type: ODG/v1, hostname, port}` of the service with `bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token`. Needed when the service authenticates
+      # -- Name of an existing Secret with further OCM configuration for the aggregated API server, passed as a second `--ocm-config`. Empty: none. With `odg.clientAudience` empty and the service authenticating, it holds the token the server presents: a `credentials.config` entry for the identity `{type: ODG/v1, hostname, port}` of the service with `bearerToken` or `bearerTokenFile`
       name: ""
       # -- Key of that Secret
       key: ".ocmconfig"

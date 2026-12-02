@@ -18,6 +18,7 @@ You must provide a TLS certificate for the webhook server:
 {{- if $odg.enabled }}
 {{- $service := include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg" "context" $) }}
 {{- $baseURL := trimSuffix "/" (toString $odg.config.server.baseURL) }}
+{{- $audience := toString $odg.clientAudience }}
 Open Delivery Gear is deployed for cluster "{{ $odg.clusterID }}".
 
   Service:  {{ include "ocm-k8s-toolkit.odg.endpoint" . }} (in the cluster), {{ $baseURL }} (for users)
@@ -55,8 +56,8 @@ Authentication is on. What is left to you:
      {{- end }}
 
   2. The clients of this release present service account tokens of this cluster. Configure the
-     service-account issuer of the cluster as a provider in odg.config.auth.oidc, with its audience
-     in "audiences", and bind these subjects ("sub" claims) there:
+     service-account issuer of the cluster as a provider in odg.config.auth.oidc, with the audience
+     of step 3 in "audiences", and bind these subjects ("sub" claims) there:
 
        system:serviceaccount:{{ .Release.Namespace }}:{{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "controller-manager" "context" $) }}
          roles: [writer]   tenants: ["{{ $odg.clusterID }}/.*"]
@@ -68,16 +69,32 @@ Authentication is on. What is left to you:
        {{- end }}
        a scanner that pushes reports (POST /api/v2/scan-reports; none of this chart does)
          roles: [scanner]  tenants: [".*"]
-
-  3. Give both clients their token: a Secret with a credentials.config entry for the consumer
-     identity {type: ODG/v1, hostname: {{ $service }}, port: "{{ int $odg.service.port }}"} with the property
-     bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token,
-     named by manager.ocmConfigSecretRef{{ if $odg.apiserver.enabled }} and odg.apiserver.ocmConfigSecretRef{{ end }}.
+{{ if $audience }}
+  3. Both clients present a token of the audience "{{ $audience }}" (odg.clientAudience), which the chart
+     mounts into them and names in their configuration. The provider of step 2 names that audience in
+     its "audiences" (without any, its clientID is the audience), and none the kube-apiserver accepts:
+     the token Kubernetes mounts into every pod must be refused by the service.
+     {{- $named := false }}
+     {{- range $odg.config.auth.oidc }}
+     {{- if has $audience (.audiences | default (list .clientID)) }}
+     {{- $named = true }}
+     {{- end }}
+     {{- end }}
+     {{- if not $named }}
+     WARNING: no provider of odg.config.auth.oidc accepts the audience "{{ $audience }}": the service
+     answers the manager{{ if $odg.apiserver.enabled }} and the aggregated API server{{ end }} 401.
+     {{- end }}
+     {{- else }}
+  3. odg.clientAudience is empty: the chart mounts no token. Give both clients their token: a Secret
+     with a credentials.config entry for the consumer identity
+     {type: ODG/v1, hostname: {{ $service }}, port: "{{ int $odg.service.port }}"} with the property bearerToken or
+     bearerTokenFile, named by manager.ocmConfigSecretRef{{ if $odg.apiserver.enabled }} and odg.apiserver.ocmConfigSecretRef{{ end }}.
      {{- if not (dig "ocmConfigSecretRef" "name" "" .Values.manager) }}
      manager.ocmConfigSecretRef.name is not set: the service answers the manager 401.
      {{- end }}
      {{- if and $odg.apiserver.enabled (not $odg.apiserver.ocmConfigSecretRef.name) }}
      odg.apiserver.ocmConfigSecretRef.name is not set: kubectl reads of the aggregated API fail.
+     {{- end }}
      {{- end }}
 
   4. Session keys and OIDC client secrets are credentials of the Secret of odg.ocmConfigSecretRef:

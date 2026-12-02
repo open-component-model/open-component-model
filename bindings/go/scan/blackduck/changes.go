@@ -17,12 +17,25 @@ const MaxCursorAge = 7 * 24 * time.Hour
 // Changes returns the digests of the artifacts Black Duck announced changes for since
 // cursor, sorted, and the cursor to ask with next.
 //
-// The cursor is an instant (RFC 3339): the time of the newest notification that was
-// seen. An empty cursor returns no digests and a cursor for now, and so does a cursor
-// older than [MaxCursorAge] and one that is no instant: the feed starts over rather
-// than standing still. Notifications are read again from the feed overlap before the
-// cursor, for those that became visible late, so a change can be returned more than
-// once.
+// The cursor is an instant (RFC 3339): how far the feed has been read, which is the
+// time of the read or, when that is later, of the newest notification that was seen.
+// It never goes back. An empty cursor returns no digests and a cursor for now, and so
+// does a cursor older than [MaxCursorAge] and one that is no instant: the feed starts
+// over rather than standing still.
+//
+// Notifications are read again from the feed overlap before the cursor, for those that
+// became visible late, so a change is returned more than once: by every read whose
+// cursor is less than the overlap past it, and by no read after that. A caller that
+// reads the feed every minute with the default overlap of ten minutes is told about a
+// change about ten times, and then no more.
+//
+// The cursor is read from the clock of this process, the notifications carry the time
+// of the server. A server whose clock is behind by less than the overlap loses nothing:
+// its notifications are older than the cursor by the difference, which the overlap
+// covers. One that is behind by more loses changes until the periodic re-reading of
+// every artifact finds them. A server whose clock is ahead is asked for nothing newer
+// than the time of the read, so its notifications are returned late by the difference,
+// and for as much longer.
 //
 // The feed is the vulnerability notifications of the user the scanner acts as, for the
 // versions of the scanner's project. Black Duck announces vulnerabilities that were
@@ -36,7 +49,7 @@ func (s *Scanner) Changes(ctx context.Context, cursor string) (digests []string,
 	if _, err := s.ready(); err != nil {
 		return nil, "", err
 	}
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	if cursor == "" {
 		return nil, formatCursor(now), nil
 	}
@@ -72,7 +85,14 @@ func (s *Scanner) Changes(ctx context.Context, cursor string) (digests []string,
 		digests = append(digests, digest)
 	}
 	slices.Sort(digests)
-	return digests, formatCursor(newest), nil
+	// The feed has been read up to now. A cursor that stayed at the newest notification
+	// would keep that notification inside the overlap of every later read, and its
+	// artifact would be announced again with each of them, for good.
+	read := newest
+	if now.After(read) {
+		read = now
+	}
+	return digests, formatCursor(read), nil
 }
 
 // formatCursor returns the cursor for an instant.

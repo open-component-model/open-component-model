@@ -80,6 +80,12 @@ migration hook. Takes the values below odg.
 {{- if and (gt (int .replicas) 1) (not (dig "auth" "sessionKeys" (list) $config)) }}
 {{- fail "odg.replicas > 1 requires odg.config.auth.sessionKeys: a process without a session key makes one up, and the replicas would not accept each other's sessions" }}
 {{- end }}
+{{- $audience := toString .clientAudience }}
+{{- range dig "auth" "oidc" (list) $config }}
+{{- if and $audience (eq $audience (toString .issuer)) }}
+{{- fail (printf "odg.clientAudience %q is the issuer of the provider %q: a cluster's kube-apiserver accepts tokens whose audience is its issuer, and the service must not be handed a token the kube-apiserver accepts. Choose an audience of its own, and name it in the audiences of that provider" $audience .name) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 
@@ -295,4 +301,60 @@ named, a Secret with further OCM configuration (credentials). Each takes a dict 
   secret:
     secretName: {{ .secretRef.name }}
 {{- end }}
+{{- end }}
+
+{{/*
+The token the clients of the service in this release present to it: the controller
+manager and the aggregated API server, as their service accounts.
+
+The token Kubernetes mounts into every pod is for the kube-apiserver. Presenting that
+one would hand the service a token the kube-apiserver accepts. So the chart mounts a
+second token into both, a projected one with the audience odg.clientAudience, which
+nothing but the service accepts, and writes the credential that names its file into
+their OCM configuration.
+
+"true" when it does: Open Delivery Gear is enabled, the service authenticates, and an
+audience is set. Takes the root context.
+*/}}
+{{- define "ocm-k8s-toolkit.odg.clientToken.enabled" -}}
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if and $odg.enabled (not (dig "auth" "disabled" false $odg.config)) (ne (toString $odg.clientAudience) "") }}true{{ end }}
+{{- end }}
+
+{{/*
+The credentials.config entry that names the token for the service of this release, as
+YAML: the ODG consumer identity of the endpoint the clients are configured with. Takes
+the root context.
+*/}}
+{{- define "ocm-k8s-toolkit.odg.clientCredentials" -}}
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- $identity := dict
+    "type" "ODG/v1"
+    "hostname" (include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg" "context" .))
+    "port" (toString (int $odg.service.port)) }}
+{{- $credentials := dict "type" "Credentials/v1" "properties" (dict "bearerTokenFile" "/var/run/secrets/odg/token") }}
+{{- toYaml (dict
+    "type" "credentials.config.ocm.software/v1"
+    "consumers" (list (dict "identity" $identity "credentials" (list $credentials)))) }}
+{{- end }}
+
+{{/*
+Volume mount and volume of that token. The kubelet renews the file well before the
+token expires, and the clients read it for every request. Both take the root context.
+*/}}
+{{- define "ocm-k8s-toolkit.odg.clientTokenVolumeMount" -}}
+- mountPath: /var/run/secrets/odg
+  name: odg-token
+  readOnly: true
+{{- end }}
+
+{{- define "ocm-k8s-toolkit.odg.clientTokenVolume" -}}
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+- name: odg-token
+  projected:
+    sources:
+        - serviceAccountToken:
+            audience: {{ toString $odg.clientAudience | quote }}
+            expirationSeconds: 3600
+            path: token
 {{- end }}

@@ -87,6 +87,8 @@ type Scanner struct {
 	// The pace of Run: how soon a failed connection is tried again at first and at
 	// most, and how often a connection that works is renewed.
 	reconnectFirst, reconnectMax, reconnectEvery time.Duration
+	// now is the clock the change feed reads its cursor from.
+	now func() time.Time
 }
 
 // connection is the state of the scanner towards its server.
@@ -169,6 +171,7 @@ func New(client *Client, opts ...Option) *Scanner {
 		reconnectFirst:   firstReconnect,
 		reconnectMax:     maxReconnect,
 		reconnectEvery:   reconnectInterval,
+		now:              time.Now,
 	}
 	for _, opt := range opts {
 		opt(s)

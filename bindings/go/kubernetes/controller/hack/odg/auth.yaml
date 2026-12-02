@@ -23,54 +23,14 @@ subjects:
     kind: Group
     name: system:unauthenticated
 ---
-# What manager.ocmConfigSecretRef names: where the controller manager finds the token it
-# presents to the service. It is the service-account token Kubernetes mounts into the pod
-# and renews there; the file is read for every request.
-apiVersion: v1
-kind: Secret
-metadata:
-  name: odg-manager-ocmconfig
-  namespace: ocm-k8s-toolkit-system
-stringData:
-  .ocmconfig: |
-    type: generic.config.ocm.software/v1
-    configurations:
-      - type: credentials.config.ocm.software
-        consumers:
-          - identity:
-              type: ODG/v1
-              hostname: ocm-k8s-toolkit-odg
-              port: "80"
-            credentials:
-              - type: Credentials/v1
-                properties:
-                  bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
----
-# What odg.apiserver.ocmConfigSecretRef names: the same for the aggregated API server.
-apiVersion: v1
-kind: Secret
-metadata:
-  name: odg-apiserver-ocmconfig
-  namespace: ocm-k8s-toolkit-system
-stringData:
-  .ocmconfig: |
-    type: generic.config.ocm.software/v1
-    configurations:
-      - type: credentials.config.ocm.software
-        consumers:
-          - identity:
-              type: ODG/v1
-              hostname: ocm-k8s-toolkit-odg
-              port: "80"
-            credentials:
-              - type: Credentials/v1
-                properties:
-                  bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
----
 # Who you are when you call the API yourself: hack/odg/values-auth.yaml binds this service
-# account to the role admin for every tenant.
+# account to the role admin for every tenant. The service accepts tokens of the audience
+# "odg" only (odg.clientAudience), never one the kube-apiserver accepts:
 #
-#   kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system create token odg-admin
+#   kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system create token odg-admin --audience odg
+#
+# The controller manager and the aggregated API server need nothing here: the chart mounts
+# a token of that audience into both and tells them where it is.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

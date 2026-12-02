@@ -27,6 +27,13 @@
 // scores. Those are seen when an artifact is scanned again, which the caller does
 // periodically.
 //
+// The feed is read from a cursor, which is a time of this process's clock, while the
+// notifications carry the time of the Black Duck server. Every read goes back by the
+// feed overlap (feedOverlap of the configuration, ten minutes by default), which
+// therefore has to exceed the difference between the two clocks: a server that is
+// further behind than the overlap announces changes the feed never returns. A change
+// is returned by every read within the overlap after it, and by none later.
+//
 // # The REST API
 //
 // [Client] is the only place that knows the REST API of Black Duck. Its calls follow

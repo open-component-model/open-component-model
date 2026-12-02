@@ -3,7 +3,11 @@ package odg_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +19,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
 	"ocm.software/open-component-model/bindings/go/scan"
+	scanservice "ocm.software/open-component-model/bindings/go/scan/service"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
@@ -354,5 +359,48 @@ func Test_Integration_Commands(t *testing.T) {
 		active, err := database.ActiveTriagePolicy(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, defaultHash, active.Hash)
+	})
+}
+
+// Test_Integration_ConfigScannerTrust pins that a process reaches a scanner that serves
+// TLS with a certificate no public authority signed exactly when its
+// http.config.ocm.software names that certificate for the host of the scanner: the
+// connections to scanners are configured where every other outbound connection is.
+func Test_Integration_ConfigScannerTrust(t *testing.T) {
+	db := storetest.New(t)
+	scanner := httptest.NewTLSServer(scanservice.NewHandler(apiStub{capabilities: scan.Capabilities{
+		Name: "trivy", Version: "1.0.0", FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+	}}, 1, t.TempDir()))
+	t.Cleanup(scanner.Close)
+	authority := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(authority, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: scanner.Certificate().Raw}), 0o600))
+	configured := entry{"type": "scan.config.ocm.software/v1alpha1", "scanners": []entry{{"name": "trivy", "endpoint": scanner.URL}}}
+	trusting := entry{"type": "http.config.ocm.software/v1alpha1", "hosts": entry{
+		strings.TrimPrefix(scanner.URL, "https://"): entry{"rootCAsPEMFile": authority},
+	}}
+
+	// asked starts a process, which asks every scanner what it scans before it is
+	// ready, and returns what became of that.
+	asked := func(t *testing.T, entries ...entry) (healthy bool, failure string) {
+		t.Helper()
+		part := newProbe()
+		started := startService(t, part.as(odgv1alpha1.RoleScheduler),
+			configFile(t, append(serviceEntries(t, db.Config, "scheduler"), entries...)...))
+		started.waitReady()
+		status, ok := part.rt().Scanners.Status("trivy")
+		require.True(t, ok)
+		require.NoError(t, started.shutdown())
+		return status.Healthy, status.LastError
+	}
+
+	t.Run("without an entry for its host the certificate of the scanner is not trusted", func(t *testing.T) {
+		healthy, failure := asked(t, configured)
+		require.False(t, healthy)
+		require.Contains(t, failure, "certificate")
+	})
+
+	t.Run("with the certificate named for its host the scanner is reached", func(t *testing.T) {
+		healthy, failure := asked(t, configured, trusting)
+		require.True(t, healthy, failure)
 	})
 }

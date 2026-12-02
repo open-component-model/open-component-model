@@ -12,6 +12,11 @@
     "clusterID" $odg.clusterID
     "apiserver" $server }}
 {{- $telemetry := include "ocm-k8s-toolkit.odg.telemetryEntry" (dict "serviceName" "odg-apiserver" "odg" $odg) | fromYaml }}
+{{- $entries := list $client $telemetry }}
+{{- if include "ocm-k8s-toolkit.odg.clientToken.enabled" . }}
+{{- /* The token the server presents to the service: the one the Deployment mounts with the audience odg.clientAudience. */}}
+{{- $entries = append $entries (include "ocm-k8s-toolkit.odg.clientCredentials" . | fromYaml) }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -21,5 +26,5 @@ metadata:
     namespace: {{ .Release.Namespace }}
 data:
     config.yaml: |
-        {{- toYaml (dict "type" "generic.config.ocm.software/v1" "configurations" (list $client $telemetry)) | nindent 8 }}
+        {{- toYaml (dict "type" "generic.config.ocm.software/v1" "configurations" $entries) | nindent 8 }}
 {{- end }}

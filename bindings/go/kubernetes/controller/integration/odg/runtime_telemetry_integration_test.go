@@ -2,6 +2,7 @@ package odg_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -12,9 +13,9 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/server"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
 )
 
 // rtRecordSpans makes every span of the process end up in memory until the test ends,
@@ -69,7 +70,7 @@ func Test_Integration_Telemetry(t *testing.T) {
 		s.findings = rtEverywhere(rtCVE)
 		s.capabilities.DBUpdatedAt = time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)
 	})
-	running := rtStartScanning(t, db, rtQuickScheduler, rtQuickDispatcher, []string{"scheduler", "dispatcher"},
+	running := rtStartScanning(t, db, rtQuickScheduler, rtQuickDispatcher, []string{"api", "scheduler", "dispatcher"},
 		rtScanEntry(nil, rtScannerEntry("trivy", trivy.URL, nil)), rtPlainHTTPEntry(registry.address))
 	succeeded := func(t *testing.T, want int) {
 		t.Helper()
@@ -81,26 +82,33 @@ func Test_Integration_Telemetry(t *testing.T) {
 		rtQueueIsEmpty(t, db)
 	}
 
-	// What the API does when a policy is put: the span of the request is what the
-	// policy is stored with.
-	ctx, request := otel.Tracer("test").Start(t.Context(), "PUT /api/v2/scan-policies/{id}", trace.WithSpanKind(trace.SpanKindServer))
-	rtPutPolicy(t, db, "app", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, nil), telemetry.Traceparent(ctx))
-	request.End()
+	// The policy is put through the API: the span of that request is what the policy
+	// is stored with.
+	api, err := odgv2.NewClientWithResponses(running.URL, odgv2.WithHTTPClient(&http.Client{Timeout: wait}))
+	require.NoError(t, err)
+	put, err := api.PutScanPolicyWithResponse(t.Context(), "app", odgv2.PutScanPolicyRequest{
+		Spec: rtPolicySpec(registry.specification(), rtAppComponent, nil),
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, put.StatusCode(), "%s", put.Body)
 	succeeded(t, 1)
 
 	t.Run("one trace reaches from the request that put the policy to the scanner", func(t *testing.T) {
-		var expansion, task, served tracetest.SpanStubs
+		var request, expansion, task, served tracetest.SpanStubs
 		eventually(t, func(c *assert.CollectT) {
 			recorded := spans()
+			request = rtNamed(recorded, "PUT /api/v2/scan-policies/{id}")
 			expansion, task, served = rtNamed(recorded, "odg.policy_expansion"), rtNamed(recorded, "odg.scan_task"), rtNamed(recorded, "POST /v1/scans")
+			assert.Len(c, request, 1)
 			assert.Len(c, expansion, 1)
 			assert.Len(c, task, 1)
 			assert.Len(c, served, 1)
 		}, "the spans of the scan did not end")
-		traceID := request.SpanContext().TraceID()
+		assert.Equal(t, trace.SpanKindServer, request[0].SpanKind, "the span of the request the API served")
+		traceID := request[0].SpanContext.TraceID()
 
 		assert.Equal(t, traceID, expansion[0].SpanContext.TraceID())
-		assert.Equal(t, request.SpanContext().SpanID(), expansion[0].Parent.SpanID(), "the expansion continues the request")
+		assert.Equal(t, request[0].SpanContext.SpanID(), expansion[0].Parent.SpanID(), "the expansion continues the request")
 		assert.Equal(t, "app", rtAttribute(expansion[0], "odg.policy.id"))
 
 		assert.Equal(t, traceID, task[0].SpanContext.TraceID())
@@ -143,7 +151,9 @@ func Test_Integration_Telemetry(t *testing.T) {
 
 		assert.False(t, matched[0].Parent.IsValid(), "the task starts a trace")
 		assert.NotEqual(t, started.SpanContext.TraceID(), matched[0].SpanContext.TraceID())
-		assert.NotEqual(t, request.SpanContext().TraceID(), matched[0].SpanContext.TraceID())
+		requested := rtNamed(spans(), "PUT /api/v2/scan-policies/{id}")
+		require.Len(t, requested, 1)
+		assert.NotEqual(t, requested[0].SpanContext.TraceID(), matched[0].SpanContext.TraceID())
 		require.Len(t, matched[0].Links, 1)
 		assert.Equal(t, started.SpanContext.TraceID(), matched[0].Links[0].SpanContext.TraceID())
 		assert.Equal(t, started.SpanContext.SpanID(), matched[0].Links[0].SpanContext.SpanID())

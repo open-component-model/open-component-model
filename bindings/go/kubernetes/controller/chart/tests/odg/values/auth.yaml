@@ -22,6 +22,8 @@ odg:
         - name: cluster
           issuer: https://kubernetes.default.svc.cluster.local
           clientID: odg
+          # odg.clientAudience: the audience of the tokens the chart mounts into its clients.
+          audiences: [odg]
           roleBindings:
             - subjects: [{type: oidc-sub, name: "system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-controller-manager"}]
               roles: [writer]

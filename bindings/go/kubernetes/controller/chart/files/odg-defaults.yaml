@@ -22,6 +22,7 @@ extraConfigurations: []
 ocmConfigSecretRef:
   name: ""
   key: ".ocmconfig"
+clientAudience: odg
 service:
   port: 80
 tlsSecretName: ""

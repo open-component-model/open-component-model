@@ -4,7 +4,7 @@
 {{- end }}
 {{- /* With Open Delivery Gear the manager is a client of its service: odg.enabled adds the client entry to the OCM config. */}}
 {{- $ocmConfig := or .Values.manager.ocmConfig (include "ocm-k8s-toolkit.odg.values" . | fromYaml).enabled }}
-{{- /* An existing Secret with further OCM config, for what must not be in a ConfigMap: the token the manager presents to the service. */}}
+{{- /* An existing Secret with further OCM config, for what must not be in a ConfigMap. */}}
 {{- $ocmSecret := dig "ocmConfigSecretRef" "name" "" .Values.manager }}
 apiVersion: apps/v1
 kind: Deployment
@@ -244,6 +244,10 @@ spec:
                       name: ocm-secret
                       readOnly: true
                     {{- end }}
+                    {{- /* The token the manager presents to the Open Delivery Gear service, see "ocm-k8s-toolkit.odg.clientToken.enabled". */}}
+                    {{- if include "ocm-k8s-toolkit.odg.clientToken.enabled" . }}
+                    {{- include "ocm-k8s-toolkit.odg.clientTokenVolumeMount" . | nindent 20 }}
+                    {{- end }}
                     {{- if .Values.webhook.enable }}
                     - mountPath: /tmp/k8s-webhook-server/serving-certs
                       name: cert
@@ -271,6 +275,9 @@ spec:
                 - name: ocm-secret
                   secret:
                     secretName: {{ $ocmSecret }}
+                {{- end }}
+                {{- if include "ocm-k8s-toolkit.odg.clientToken.enabled" . }}
+                {{- include "ocm-k8s-toolkit.odg.clientTokenVolume" . | nindent 16 }}
                 {{- end }}
                 {{- if .Values.webhook.enable }}
                 - name: cert
