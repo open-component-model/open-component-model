@@ -178,6 +178,10 @@ func verifyNormalizedPin(ctx context.Context, desc *descriptor.Descriptor, pin *
 		if !errors.Is(err, algorithms.ErrDigestMismatch) {
 			return fmt.Errorf("getting component version %s:%s pinned to %s failed: %w", component, version, FormatDigestPin(pin), err)
 		}
+		// GenerateDigest records v3 as v4alpha2, which is not what a v3 pin is checked against.
+		if pin.NormalisationAlgorithm == algorithms.LegacyV3 {
+			return fmt.Errorf("component version %s:%s does not match pinned digest %s: %w", component, version, FormatDigestPin(pin), err)
+		}
 		if resolved, rerr := signing.GenerateDigest(ctx, desc, slog.Default(), pin.NormalisationAlgorithm, pin.HashAlgorithm); rerr == nil {
 			return fmt.Errorf("component version %s:%s does not match pinned digest %s: resolved digest is %s: %w",
 				component, version, FormatDigestPin(pin), FormatDigestPin(resolved), err)

@@ -114,12 +114,21 @@ func TestVerifyNormalizedPin_LegacyV3NullLabel(t *testing.T) {
 	r.NoError(err)
 	r.NoError(verifyNormalizedPin(ctx, desc, v4Pin), "a pin recorded as v4alpha2 must keep verifying")
 
-	wrong, err := ParseDigestPin("jsonNormalisation.v3+sha256:" + strings.Repeat("00", 32))
+	// A v3 pin over the v4alpha2 bytes: the error names the digest of the v1 bytes it was
+	// checked against, not a v4alpha2 digest equal to the pin.
+	v3OverV4, err := ParseDigestPin("jsonNormalisation.v3+sha256:" + recorded.Value)
+	r.NoError(err)
+	err = verifyNormalizedPin(ctx, desc, v3OverV4)
+	r.ErrorIs(err, algorithms.ErrDigestMismatch)
+	r.ErrorContains(err, "does not match pinned digest")
+	r.ErrorContains(err, digest.SHA256.FromBytes(legacy).Encoded())
+	r.NotContains(err.Error(), "resolved digest is")
+
+	wrong, err := ParseDigestPin("jsonNormalisation.v4alpha2+sha256:" + strings.Repeat("00", 32))
 	r.NoError(err)
 	err = verifyNormalizedPin(ctx, desc, wrong)
-	r.ErrorContains(err, "does not match pinned digest")
-	r.ErrorContains(err, "resolved digest is")
 	r.ErrorIs(err, algorithms.ErrDigestMismatch)
+	r.ErrorContains(err, "resolved digest is "+FormatDigestPin(recorded))
 }
 
 // TestVerifyNormalizedPin_V1 is a regression for the verify-only guard: a
