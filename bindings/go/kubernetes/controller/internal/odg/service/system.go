@@ -1,0 +1,190 @@
+package service
+
+import (
+	"context"
+	"errors"
+
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
+)
+
+// TriagePolicies are the stored triage policies and the one in force.
+type TriagePolicies struct{ *core }
+
+// List returns every stored triage policy, oldest first.
+func (s TriagePolicies) List(ctx context.Context, p auth.Principal) ([]store.TriagePolicy, error) {
+	if _, err := scopeOf(p, readers); err != nil {
+		return nil, err
+	}
+	return s.store.ListTriagePolicies(ctx)
+}
+
+// Activate asks for a stored triage policy to be put in force and returns the operation
+// that does it. Nothing is assessed here: the operation is run by whoever claims it, the
+// scheduler of the service. Another activation that is pending or running is a conflict.
+func (s TriagePolicies) Activate(ctx context.Context, p auth.Principal, hash string) (*store.Operation, error) {
+	if _, err := scopeOf(p, admins); err != nil {
+		return nil, err
+	}
+	operation, err := s.store.ActivateTriagePolicy(ctx, hash, p.Actor(), telemetry.Traceparent(ctx))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, notFoundf("no triage policy with hash %q is stored", hash)
+	case errors.Is(err, store.ErrOperationActive):
+		return nil, conflictf("another activation of a triage policy is pending or running")
+	case err != nil:
+		return nil, err
+	}
+	return operation, nil
+}
+
+// Operations is the long-running work of the service. It concerns the service as a
+// whole: a principal sees it when a tenant pattern of the request matches the empty
+// tenant.
+type Operations struct{ *core }
+
+// OperationFilter selects operations. An empty field does not restrict.
+type OperationFilter struct {
+	Kinds  []store.OperationKind
+	States []store.OperationState
+}
+
+// List returns one page of the operations, newest first; nothing for a principal that
+// does not see the empty tenant.
+func (s Operations) List(ctx context.Context, p auth.Principal, f OperationFilter, page store.Page) ([]store.Operation, string, error) {
+	scope, err := scopeOf(p, readers)
+	if err != nil {
+		return nil, "", err
+	}
+	operations, next, err := s.store.ListOperations(ctx, store.OperationFilter{Kinds: f.Kinds, States: f.States}, page)
+	if err != nil {
+		return nil, "", badToken(err)
+	}
+	if !scope.Matches("") {
+		return []store.Operation{}, "", nil
+	}
+	return operations, next, nil
+}
+
+// Get returns an operation.
+func (s Operations) Get(ctx context.Context, p auth.Principal, id int64) (*store.Operation, error) {
+	scope, err := scopeOf(p, readers)
+	if err != nil {
+		return nil, err
+	}
+	if !scope.Matches("") {
+		return nil, notFoundf("operation %d does not exist", id)
+	}
+	operation, err := s.store.GetOperation(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, notFoundf("operation %d does not exist", id)
+	}
+	return operation, err
+}
+
+// Scanners are the configured scanners.
+type Scanners struct{ *core }
+
+// Scanner is a configured scanner with what this process observed of it, what the
+// processes of the service recorded about it, and the size of its lane of the queue.
+type Scanner struct {
+	scanners.Listed
+
+	// State is what the scheduler recorded: the vulnerability database a re-match wave
+	// was started for, and when the change feed was last read.
+	State store.ScannerState
+	// Pending, Running, Waiting and Failed count the tasks for the scanner by state,
+	// over the whole queue.
+	Pending int64
+	Running int64
+	Waiting int64
+	Failed  int64
+}
+
+// List returns the scanners of the configuration, in its order.
+func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error) {
+	if _, err := scopeOf(p, everyone); err != nil {
+		return nil, err
+	}
+	counts, err := s.store.CountByState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	listed := s.scanners.List()
+	result := make([]Scanner, 0, len(listed))
+	for _, entry := range listed {
+		scanner := Scanner{Listed: entry}
+		if scanner.State, err = s.store.GetScannerState(ctx, entry.Name); err != nil {
+			return nil, err
+		}
+		for _, count := range counts {
+			if count.Scanner != entry.Name {
+				continue
+			}
+			switch count.State {
+			case store.TaskPending:
+				scanner.Pending += count.Count
+			case store.TaskRunning:
+				scanner.Running += count.Count
+			case store.TaskWaiting:
+				scanner.Waiting += count.Count
+			case store.TaskFailed:
+				scanner.Failed += count.Count
+			}
+		}
+		result = append(result, scanner)
+	}
+	return result, nil
+}
+
+// ResourceReports are what scan policies report about the resources they select.
+type ResourceReports struct{ *core }
+
+// ReportFilter selects resource reports. One of PolicyID and OriginCluster is required.
+type ReportFilter struct {
+	PolicyID string
+	// OriginCluster, OriginNamespace and OriginName select the reports of the policies
+	// mirrored from custom resources; the latter two narrow the first.
+	OriginCluster   string
+	OriginNamespace string
+	OriginName      string
+}
+
+// List returns one page of the reports of the scan policies the principal sees, ordered
+// by policy and resource.
+func (s ResourceReports) List(ctx context.Context, p auth.Principal, f ReportFilter, page store.Page) ([]store.PolicyResource, string, error) {
+	_, visible, err := s.reading(ctx, p, readers)
+	if err != nil {
+		return nil, "", err
+	}
+	if f.PolicyID == "" && f.OriginCluster == "" {
+		return nil, "", invalidf("at least one of policy_id and origin_cluster is required")
+	}
+	if f.OriginCluster == "" && (f.OriginNamespace != "" || f.OriginName != "") {
+		return nil, "", invalidf("origin_namespace and origin_name narrow origin_cluster, which is not given")
+	}
+	reports, next, err := s.store.ListPolicyResources(ctx, store.PolicyResourceFilter{
+		Visible:         visible,
+		PolicyID:        f.PolicyID,
+		OriginCluster:   f.OriginCluster,
+		OriginNamespace: f.OriginNamespace,
+		OriginName:      f.OriginName,
+	}, page)
+	return reports, next, badToken(err)
+}
+
+// Get returns the report of one resource a scan policy of a tenant the principal sees
+// selects at present.
+func (s ResourceReports) Get(ctx context.Context, p auth.Principal, policyID string, resourceID int64) (*store.PolicyResource, error) {
+	_, visible, err := s.reading(ctx, p, readers)
+	if err != nil {
+		return nil, err
+	}
+	report, err := s.store.GetPolicyResource(ctx, policyID, resourceID, visible)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, notFoundf("scan policy %q does not select resource %d", policyID, resourceID)
+	}
+	return report, err
+}
