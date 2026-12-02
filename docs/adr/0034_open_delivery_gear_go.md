@@ -67,39 +67,119 @@ Justification:
 
 Dropped legacy features: search DSL and Query tab, diff, DORA, sprints, special components, tests, upgrade PRs, legacy SBOM download and blob store, runtime-artefact routes, issue-replicator trigger, GitHub OAuth and App login, custom RBAC secrets, profiles.
 
-#### High-level Architecture
+#### Service Landscape
 
 ```mermaid
 flowchart LR
-    subgraph clients [Clients of the API]
-        UI[odg-ui]
-        CI[CI / scripts]
-        PY[legacy Python extensions]
-        CTRL[OCM controller: ScanPolicy reconciler]
-        PUSH[scanners pushing updates]
-        AGG[odg-apiserver: aggregated API, read-only]
+    subgraph clients [Clients of /api/v2]
+        UI[Dashboard, embedded in the service]
+        CTRL[OCM controller manager: ScanPolicy reconciler and poller]
+        AGG[odg-apiserver: aggregated API, get and list only]
+        CI[CI, scripts, legacy Python clients]
+        PUSH[scanners pushing reports]
     end
-    subgraph odg [ODG service - Kubernetes-free]
-        API[role api: /api/v2 + legacy + UI]
-        SCHED[role scheduler]
-        DISP[role dispatcher]
+    KUBECTL[kubectl + Kubernetes RBAC] -->|APIService| AGG
+    subgraph odg [odg binary - links no Kubernetes package]
+        API[role api: /api/v2, legacy routes, auth, dashboard]
+        SCHED[role scheduler: expansion, re-match waves, change feeds, summaries, maintenance]
+        DISP[role dispatcher: worker goroutines per scanner]
         PG[(PostgreSQL)]
     end
-    REG[(OCM repositories / registries)]
-    SCAN[Scanner services]
+    IDP[OIDC providers, incl. the cluster's service-account issuer]
+    REG[(OCM repositories and registries)]
+    subgraph scanners [Scanner services - one Deployment each]
+        TRIVY[trivy-scanner]
+        GRYPE[grype-scanner]
+        LIC[license-scanner]
+        BD[blackduck-scanner]
+    end
+    BDS[Black Duck server]
     UI --> API
+    CTRL -->|PUT policy, poll summary revisions| API
+    AGG -->|GET| API
     CI --> API
-    PY --> API
-    CTRL --> API
-    PUSH --> API
-    AGG --> API
+    PUSH -->|POST scan-reports| API
+    API -->|verify tokens| IDP
     API --> PG
     SCHED --> PG
     DISP --> PG
-    SCHED -->|descriptors| REG
-    DISP -->|content, first scan only| REG
-    DISP -->|POST /v1/scans| SCAN
+    SCHED -->|versions, descriptors| REG
+    DISP -->|content, first scan per digest only| REG
+    DISP -->|POST /v1/scans, HTTP/1.1| scanners
+    SCHED -->|GET /v1/capabilities, /v1/changes| scanners
+    BD --> BDS
 ```
+
+The same pipeline runs without the service: `ocm scan` composes the `scan` and `triage` libraries in one process.
+
+#### Data Model
+
+```mermaid
+erDiagram
+    scan_policies ||--o{ policy_resources : selects
+    resources ||--o{ policy_resources : "is selected by"
+    artifacts ||--o{ resources : "is used by"
+    artifacts ||--o{ artifact_sboms : "one per source and platform"
+    artifacts ||--o{ artifact_scans : "state per scanner"
+    artifacts ||--o{ scan_tasks : "queued work"
+    artifacts ||--o{ scans : "history, monthly partitions"
+    artifacts ||--o{ findings : has
+    findings ||--o| external_assessments : "the source's own triage"
+    resources ||--o{ assessments : "effective state"
+    findings ||--o{ assessments : "assessed per usage"
+    resources ||--o{ resource_summaries : "counts per type and scanner"
+    rescorings ||--o{ assessments : decides
+    triage_policies ||--o{ assessments : "assessed under"
+    scan_policies {
+        text id PK
+        text tenant
+        jsonb spec
+        bigint generation
+        bigint expanded_generation
+        bigint summary_revision
+    }
+    resources {
+        bigint id PK
+        text tenant
+        text component_name
+        text component_version
+        text name
+        bigint artifact_id FK
+        text link_error
+    }
+    artifacts {
+        bigint id PK
+        text digest UK
+    }
+    findings {
+        bigint id PK
+        bigint artifact_id FK
+        text type
+        text datasource
+        text key
+        timestamptz resolved_at
+    }
+    assessments {
+        bigint resource_id PK
+        bigint finding_id PK
+        text effective_severity
+        date due_date
+        uuid rescoring_id
+        text triage_policy
+    }
+    rescorings {
+        uuid id PK
+        text tenant
+        text scope
+        text severity
+        timestamptz revoked_at
+    }
+```
+
+* **Artifact** (content, by digest): findings, SBOMs, scans and tasks hang here and are shared by everyone who uses the artifact.
+* **Usage** (`resources`): one resource of one component version of one tenant. Assessments, summaries and history hang here.
+* Further tables: `events` (append-only history, monthly partitions), `operations` (long-running work with progress and resume), `finding_lineage` (first discovery, never collected), `settings`, `users`, `refresh_tokens`, `oidc_flows`, `rate_limits`, `legacy_metadata`, `summary_marks`.
+* Application code deletes only from `scan_tasks`, `oidc_flows` and `refresh_tokens`.
 
 #### Contract
 
