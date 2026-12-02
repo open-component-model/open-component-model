@@ -180,6 +180,12 @@ func tsaNamespaceManifests(namespace string, signerAnchor, tsaCreds map[string]a
 				"verifier":  map[string]any{"type": "RSASigningConfiguration/v1alpha1"},
 			},
 			map[string]any{"type": "credentials.config.ocm.software", "consumers": consumers},
+			// Same as hacks/ocm-plain-http.yaml, which lives in the default namespace and cannot be referenced here.
+			map[string]any{
+				"type":      "http.config.ocm.software/v1alpha1",
+				"plainHTTP": true,
+				"hosts":     map[string]any{"ghcr.io": map[string]any{"plainHTTP": false}},
+			},
 		},
 	})
 	Expect(err).NotTo(HaveOccurred())
@@ -197,6 +203,7 @@ func tsaNamespaceManifests(namespace string, signerAnchor, tsaCreds map[string]a
 			"spec": map[string]any{
 				"repositorySpec": map[string]any{"type": "OCIRegistry", "baseUrl": imageRegistry},
 				"interval":       "10m",
+				"ocmConfig":      []any{map[string]any{"apiVersion": "v1", "kind": "Secret", "name": "tsa-ocmconfig"}},
 			},
 		},
 		{
