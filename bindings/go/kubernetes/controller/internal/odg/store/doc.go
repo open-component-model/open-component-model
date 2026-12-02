@@ -20,11 +20,12 @@
 //
 // A method that fails on a Tx may have left the transaction unusable; return the error
 // from the InTx function so that everything is rolled back. The sentinel errors of this
-// package ([ErrNotFound], [ErrOperationActive], [ErrTenantConflict], [ErrLeaseLost],
-// [ErrNotFailed], [ErrInvalidPageToken]) are the exception: they are detected without a
-// failing statement, and the transaction stays usable after them. Where a method could
-// have written before it finds one of them out ([Queries.CommitScan],
-// [Queries.SaveSummary]), it takes back what it wrote.
+// package ([ErrNotFound], [ErrOperationActive], [ErrTenantConflict], [ErrOtherTenant],
+// [ErrLeaseLost], [ErrNotFailed], [ErrInvalidPageToken], [ErrFindingNotKeyed]) and the
+// [ReportError] of a report that is refused for its content are the exception: they are
+// detected without a failing statement, and the transaction stays usable after them.
+// Where a method could have written before it finds one of them out
+// ([Queries.CommitScan], [Queries.SaveSummary]), it takes back what it wrote.
 //
 // Transactions run at PostgreSQL's default isolation level, READ COMMITTED. Methods whose
 // name starts with Claim select rows FOR UPDATE SKIP LOCKED and change them so that they
@@ -92,8 +93,9 @@
 // For a caller that combines methods in a transaction the order means:
 //
 //   - [Queries.SetPolicyResources] comes first, resources are upserted next, then
-//     [Queries.Reassess] is called once with everything there is to assess, and tasks are
-//     enqueued after that. [Queries.FinishExpansion] has a transaction of its own.
+//     [Queries.Reassess] is called once with everything there is to assess (the usages
+//     that were linked to an artifact), and tasks are enqueued after that.
+//     [Queries.FinishExpansion] has a transaction of its own.
 //   - [Queries.RecordScan] comes before the call that releases, fails or finishes the
 //     task of the scan.
 //   - Several resources are upserted, and several tasks enqueued, in a stable order.
@@ -189,6 +191,43 @@
 // scanned, found and decided stays; "gone" is a timestamp (ended, resolved, revoked,
 // deleted). Retention is the explicit dropping of whole monthly partitions of the scan
 // and event history ([Store.DropExpiredPartitions]).
+//
+// # Tenants
+//
+// A usage, that is a row of the resources, belongs to exactly one tenant: the same
+// resource of the same component version that scan policies of two tenants select is
+// two usages ([Resource.Tenant], part of what a usage is unique by). Whoever creates or
+// looks a usage up by its coordinates therefore names the tenant
+// ([Queries.UpsertResource], [Queries.UpsertUploadResource], the Tenant of the filters):
+// an expansion that of its policy, an upload the one it names, an import the empty one.
+// The empty tenant is a tenant like the others for usages and policies. A policy selects
+// usages of its own tenant only ([Queries.SetPolicyResources] refuses others with
+// [ErrOtherTenant]); two policies of one tenant that select the same resource share its
+// usage. The tenant of a usage and of a policy never changes.
+//
+// What is the tenant's own, per usage: its assessments, the summaries of them
+// (resource_summaries), and the events about them, which carry the tenant of the usage.
+// What is shared is everything of the artifact: its scan state and scans, its SBOMs, its
+// findings and what their source says about them, and its tasks. An artifact is scanned
+// once however many tenants use it, and a report is assessed for every usage of the
+// artifact, of every tenant ([Queries.ArtifactTenants] names them: who a write to what
+// belongs to the artifact concerns). First discoveries (finding_lineage) are kept by the
+// lineage of a usage, which has no tenant: a finding that was discovered for a resource
+// in one tenant, or imported, has that discovery date for the same resource in every
+// tenant. An artifact that only stands for an upload without digest ([UploadDigest]) is
+// per tenant: nothing says that two tenants mean the same content.
+//
+// A rescoring of a tenant can apply to the usages of that tenant only; a rescoring of
+// the empty tenant can apply to the usages of every tenant. The store narrows the
+// candidates of a usage to those two kinds and leaves the decision to triage.
+//
+// A read shows what its [Tenants] may see: a usage, its assessments and the events about
+// it by the tenant of the usage, whatever policy references it or once did; what belongs
+// to an artifact (scans, tasks, the events of its findings) when a usage of the artifact
+// is seen, where a task that resolves a resource is seen with that resource; a policy by
+// its tenant; a rescoring by its tenant, and one of the empty tenant whenever any tenant
+// is seen, because it decides the findings of all of them. [Queries.ListTenants] names
+// the tenants there are: those of policies, of usages and of rescorings.
 //
 // # Values
 //

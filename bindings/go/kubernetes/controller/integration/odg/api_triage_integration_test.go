@@ -13,7 +13,6 @@ import (
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
-	servicev1 "ocm.software/open-component-model/bindings/go/scan/service/v1"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
@@ -425,7 +424,7 @@ func Test_Integration_APIScanners(t *testing.T) {
 
 	t.Run("a scan that is asked for goes to every scanner that scans the resource", func(t *testing.T) {
 		triggered, err := env.admin.TriggerScansWithResponse(ctx, odgv2.TriggerScansRequest{
-			Resources: []servicev1.Resource{{ComponentName: component, ComponentVersion: "1.0.0", Name: "img", Type: "ociImage"}},
+			Resources: []odgv2.UsageSelector{{ComponentName: component, ComponentVersion: "1.0.0", Name: "img", Type: "ociImage"}},
 		})
 		require.NoError(t, err)
 		require.Equal(t, http.StatusCreated, triggered.StatusCode(), "%s", triggered.Body)
@@ -445,7 +444,7 @@ func Test_Integration_APIScanners(t *testing.T) {
 
 		// Asking again asks for nothing new.
 		again, err := env.admin.TriggerScansWithResponse(ctx, odgv2.TriggerScansRequest{
-			Resources: []servicev1.Resource{{ComponentName: component, ComponentVersion: "1.0.0", Name: "img", Type: "ociImage"}},
+			Resources: []odgv2.UsageSelector{{ComponentName: component, ComponentVersion: "1.0.0", Name: "img", Type: "ociImage"}},
 			Scanners:  []string{"grype"},
 			Priority:  odgv2.PriorityLow,
 		})
@@ -487,7 +486,7 @@ func Test_Integration_APIScanners(t *testing.T) {
 
 		// Both findings are what one rescoring would be about: one proposal.
 		proposals, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{
-			Resources: []servicev1.Resource{{Name: "img", Type: "ociImage"}},
+			Resources: []odgv2.UsageSelector{{Name: "img", Type: "ociImage"}},
 		})
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, proposals.StatusCode(), "%s", proposals.Body)
@@ -512,7 +511,7 @@ func Test_Integration_APIScanners(t *testing.T) {
 
 		assert.Len(t, env.query(env.admin, odgv2.QueryFindingsRequest{PolicyID: "app"}), 3)
 		proposals, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{
-			Resources: []servicev1.Resource{{Name: "img", Type: "ociImage"}},
+			Resources: []odgv2.UsageSelector{{Name: "img", Type: "ociImage"}},
 			Types:     []string{string(scan.FindingTypeLicense)},
 		})
 		require.NoError(t, err)

@@ -308,7 +308,7 @@ func Test_Integration_Seed(t *testing.T) {
 	assert.Len(t, report.Results[0].Vulnerabilities, findingsPerArtifact)
 
 	// The sequences follow the copied ids: the store can go on writing.
-	ref, err := db.Store.UpsertResource(ctx, scan.Resource{
+	ref, err := db.Store.UpsertResource(ctx, "", scan.Resource{
 		ComponentName: "example.org/bench/new", ComponentVersion: "1.0.0", Name: "new", Version: "1.0.0", Type: "ociImage",
 		Digest: Digest(data.Artifacts + 1),
 	}, store.OriginPolicy, nil, nil)

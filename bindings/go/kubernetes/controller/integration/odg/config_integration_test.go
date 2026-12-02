@@ -158,7 +158,7 @@ func Test_Integration_Config(t *testing.T) {
 func seedFindings(t *testing.T, database *store.Store) int {
 	t.Helper()
 	ctx := t.Context()
-	resource, err := database.UpsertUploadResource(ctx, scan.Resource{
+	resource, err := database.UpsertUploadResource(ctx, "", scan.Resource{
 		ComponentName: "example.org/app", ComponentVersion: "1.0.0", Name: "image", Type: "ociImage", Version: "1.0.0",
 	}, store.OriginUpload)
 	require.NoError(t, err)

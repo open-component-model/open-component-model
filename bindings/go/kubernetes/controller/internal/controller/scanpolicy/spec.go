@@ -135,13 +135,16 @@ func commonSpec(spec *v1alpha1.ScanPolicySpec, component *v1alpha1.ComponentInfo
 		return odgv2.ScanPolicySpec{}, fmt.Errorf("unknown mode %q", spec.Mode)
 	}
 
+	// The names differ: the API's `interval` is how often the policy is expanded, which
+	// the custom resource calls resolveInterval, and the custom resource's interval, how
+	// often artifacts are scanned again, is the API's `rescan_interval`.
 	result := odgv2.ScanPolicySpec{
-		Repository:      repository,
-		Component:       component.Component,
-		Scanners:        slices.Clone(spec.Scanners),
-		Mode:            mode,
-		Interval:        duration(spec.Interval),
-		ResolveInterval: duration(spec.ResolveInterval),
+		Repository:     repository,
+		Component:      component.Component,
+		Scanners:       slices.Clone(spec.Scanners),
+		Mode:           mode,
+		Interval:       duration(spec.ResolveInterval),
+		RescanInterval: duration(spec.Interval),
 	}
 	// Absent means false: the flag is only written when it is set, so that the spec of
 	// a policy has one form.

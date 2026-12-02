@@ -39,6 +39,10 @@ type rtStored struct {
 	digest             string
 }
 
+// rtTenant is the tenant of the usages and the policies of the scenarios that write to
+// the store themselves.
+const rtTenant = "team-a"
+
 // rtStoreArtifact records the usage number n of the component of the scenarios and the
 // SBOM the scanner has of its artifact, so that a match task for it can be worked on.
 func rtStoreArtifact(t *testing.T, db *storetest.DB, scanner string, n int) rtStored {
@@ -47,7 +51,7 @@ func rtStoreArtifact(t *testing.T, db *storetest.DB, scanner string, n int) rtSt
 		ComponentName: rtAppComponent, ComponentVersion: "1.0.0", Name: fmt.Sprintf("img-%03d", n), Version: "1.0.0", Type: "ociImage",
 		Digest: fmt.Sprintf("sha256:%064x", n),
 	}
-	ref, err := db.Store.UpsertResource(t.Context(), res, store.OriginPolicy, []byte(rtAnyRepository), nil)
+	ref, err := db.Store.UpsertResource(t.Context(), rtTenant, res, store.OriginPolicy, []byte(rtAnyRepository), nil)
 	require.NoError(t, err)
 	require.NotNil(t, ref.ArtifactID)
 	require.NoError(t, db.Store.PutSBOM(t.Context(), *ref.ArtifactID, scanner, "", scan.SBOM{
@@ -71,7 +75,7 @@ func rtMatch(t *testing.T, db *storetest.DB, scanner string, artifact int64, pri
 func rtTrack(t *testing.T, db *storetest.DB, id string, resources ...int64) {
 	t.Helper()
 	suspended := true
-	policy := rtPutPolicy(t, db, id, "team-a", rtPolicySpec([]byte(rtAnyRepository), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
+	policy := rtPutPolicy(t, db, id, rtTenant, rtPolicySpec([]byte(rtAnyRepository), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
 		spec.Suspend = &suspended
 	}), "")
 	_, _, err := db.Store.SetPolicyResources(t.Context(), id, policy.Generation, resources)

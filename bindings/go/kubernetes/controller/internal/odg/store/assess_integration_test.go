@@ -184,8 +184,8 @@ func rescore(t *testing.T, db *storetest.DB, scope triage.RescoringScope, severi
 func Test_Integration_Rescorings(t *testing.T) {
 	t.Parallel()
 
-	// Three usages with CVE-1 in openssl (and CVE-2 in zlib): two versions of "img" and
-	// one "sidecar" of another component.
+	// Three usages with CVE-1 in openssl (and CVE-2 in zlib): two versions of "img", which
+	// are usages of team-a, and one "sidecar" of another component, a usage of team-b.
 	type fixture struct {
 		db                *storetest.DB
 		v1, v2, sidecar   store.ResourceRef
@@ -196,7 +196,7 @@ func Test_Integration_Rescorings(t *testing.T) {
 		f := fixture{db: newTriageDB(t)}
 		f.img1, f.img2 = usage("1.0.0", "img", 1), usage("1.1.0", "img", 2)
 		f.other = scan.Resource{ComponentName: "example.org/other", ComponentVersion: "2.0.0", Name: "sidecar", Version: "2.0.0", Type: "ociImage", Digest: digest(3)}
-		f.v1, f.v2, f.sidecar = upsert(t, f.db, f.img1), upsert(t, f.db, f.img2), upsert(t, f.db, f.other)
+		f.v1, f.v2, f.sidecar = upsertIn(t, f.db, "team-a", f.img1), upsertIn(t, f.db, "team-a", f.img2), upsertIn(t, f.db, "team-b", f.other)
 		selected(t, f.db, "app", "team-a", f.v1.ID, f.v2.ID)
 		selected(t, f.db, "other", "team-b", f.sidecar.ID)
 		for _, ref := range []store.ResourceRef{f.v1, f.v2, f.sidecar} {
@@ -323,9 +323,12 @@ func Test_Integration_Rescorings(t *testing.T) {
 		}, store.Page{})
 		require.NoError(t, err)
 		assert.Len(t, byComponent, 2)
-		none, _, err := db.Store.ListRescorings(ctx, store.RescoringFilter{Visible: store.OnlyTenants("team-a")}, store.Page{})
+		forTenant, _, err := db.Store.ListRescorings(ctx, store.RescoringFilter{Visible: store.OnlyTenants("team-a")}, store.Page{})
 		require.NoError(t, err)
-		assert.Empty(t, none, "these belong to no tenant")
+		assert.Len(t, forTenant, 3, "rescorings of the empty tenant decide the findings of every tenant and are listed for each")
+		nobody, _, err := db.Store.ListRescorings(ctx, store.RescoringFilter{Visible: store.OnlyTenants()}, store.Page{})
+		require.NoError(t, err)
+		assert.Empty(t, nobody, "who sees no tenant sees none")
 		got, err := db.Store.GetRescoring(ctx, single.ID)
 		require.NoError(t, err)
 		assert.Equal(t, triage.ScopeSingle, got.Scope.Scope)
@@ -361,11 +364,14 @@ func Test_Integration_Rescorings(t *testing.T) {
 		assert.Equal(t, 1, count(t, db, `SELECT count(*) FROM rescorings WHERE scope = 'single' AND component_version = '9.9.9' AND resource_version = '1.1.0'`))
 	})
 
-	t.Run("a rescoring of a tenant applies where a policy of that tenant selects the usage", func(t *testing.T) {
+	t.Run("a rescoring of a tenant applies to the usages of that tenant, one of the empty tenant to all", func(t *testing.T) {
 		t.Parallel()
 		f := setup(t)
 		db, ctx := f.db, t.Context()
-		mine := rescore(t, db, scopeOf(f.img1, triage.ScopeGlobal), "LOW", func(in *store.NewRescoring) { in.Tenant = "team-b" })
+		ofTenant := func(tenant string) func(*store.NewRescoring) {
+			return func(in *store.NewRescoring) { in.Tenant = tenant }
+		}
+		mine := rescore(t, db, scopeOf(f.img1, triage.ScopeGlobal), "LOW", ofTenant("team-b"))
 		assert.Equal(t, [3]string{"CRITICAL", "CRITICAL", "LOW"}, cve1(t, f), "only the usage of team-b")
 		assert.Equal(t, 1, count(t, db, `SELECT count(*) FROM events WHERE kind = 'rescoring.created' AND tenant = 'team-b'`))
 
@@ -375,23 +381,82 @@ func Test_Integration_Rescorings(t *testing.T) {
 		}
 		assert.Equal(t, [3]string{"CRITICAL", "CRITICAL", "LOW"}, cve1(t, f))
 
-		// A policy of team-b begins to select a usage of team-a: reassessing it applies the rescoring.
-		selected(t, db, "more", "team-b", f.v1.ID)
-		_, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{f.v1.ID}, Cause: store.AssessLink})
+		// A policy of team-b selects what a policy of team-a selects: the same resource and
+		// the same artifact, and a usage of its own, with an assessment of its own.
+		v1B := upsertIn(t, db, "team-b", f.img1)
+		require.True(t, v1B.ArtifactChanged)
+		require.NotEqual(t, f.v1.ID, v1B.ID)
+		require.Equal(t, *f.v1.ArtifactID, *v1B.ArtifactID)
+		selected(t, db, "more", "team-b", v1B.ID)
+		_, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{v1B.ID}, Cause: store.AssessLink})
 		require.NoError(t, err)
-		assert.Equal(t, [3]string{"LOW", "CRITICAL", "LOW"}, cve1(t, f))
+		ofB := func() string {
+			return effective(t, assessments(t, db, v1B.ID))["CVE-1"]
+		}
+		assert.Equal(t, "LOW", ofB(), "the rescoring of its tenant applies to it")
+		assert.Equal(t, [3]string{"CRITICAL", "CRITICAL", "LOW"}, cve1(t, f), "and not to the usage of team-a, which is assessed as before")
 
-		applicable, err := db.Store.ApplicableRescorings(ctx, f.v2.ID, nil)
+		// The other way round: a more specific rescoring of team-a changes nothing for team-b.
+		theirs := rescore(t, db, scopeOf(f.img1, triage.ScopeComponent), "MEDIUM", ofTenant("team-a"))
+		assert.Equal(t, [3]string{"MEDIUM", "MEDIUM", "LOW"}, cve1(t, f))
+		assert.Equal(t, "LOW", ofB())
+		applicable, err := db.Store.ApplicableRescorings(ctx, f.v1.ID, nil)
+		require.NoError(t, err)
+		require.Len(t, applicable, 1)
+		require.Len(t, applicable[0].Rescorings, 1, "the rescoring of team-b is no candidate for a usage of team-a")
+		assert.Equal(t, theirs.ID, applicable[0].Rescorings[0].ID)
+
+		// A rescoring of the empty tenant applies to the usages of both, and revoking it
+		// gives each back what its own tenant decided.
+		everyone := rescore(t, db, scopeOf(f.img1, triage.ScopeSingle), "NONE")
+		assert.Equal(t, [3]string{"NONE", "MEDIUM", "LOW"}, cve1(t, f))
+		assert.Equal(t, "NONE", ofB())
+		applicable, err = db.Store.ApplicableRescorings(ctx, v1B.ID, nil)
+		require.NoError(t, err)
+		require.Len(t, applicable, 1)
+		require.Len(t, applicable[0].Rescorings, 2)
+		assert.Equal(t, []string{everyone.ID, mine.ID}, []string{applicable[0].Rescorings[0].ID, applicable[0].Rescorings[1].ID},
+			"the one of every tenant and the one of its own, the more specific first")
+		_, revoked, err := db.Store.RevokeRescoring(ctx, everyone.ID, "", "tester")
+		require.NoError(t, err)
+		require.True(t, revoked)
+		assert.Equal(t, [3]string{"MEDIUM", "MEDIUM", "LOW"}, cve1(t, f))
+		assert.Equal(t, "LOW", ofB())
+		_, revoked, err = db.Store.RevokeRescoring(ctx, theirs.ID, "", "tester")
+		require.NoError(t, err)
+		require.True(t, revoked)
+		assert.Equal(t, [3]string{"CRITICAL", "CRITICAL", "LOW"}, cve1(t, f))
+		assert.Equal(t, "LOW", ofB(), "revoking the rescoring of team-a changes nothing for team-b")
+
+		applicable, err = db.Store.ApplicableRescorings(ctx, f.v2.ID, nil)
 		require.NoError(t, err)
 		assert.Empty(t, applicable)
 		applicable, err = db.Store.ApplicableRescorings(ctx, f.v1.ID, nil)
 		require.NoError(t, err)
+		assert.Empty(t, applicable, "the same resource in team-a has none any more")
+		applicable, err = db.Store.ApplicableRescorings(ctx, v1B.ID, nil)
+		require.NoError(t, err)
 		require.Len(t, applicable, 1)
 		assert.Equal(t, mine.ID, applicable[0].Rescorings[0].ID)
 
-		listed, _, err := db.Store.ListRescorings(ctx, store.RescoringFilter{Visible: store.OnlyTenants("team-b")}, store.Page{})
-		require.NoError(t, err)
-		assert.Len(t, listed, 1)
+		ids := func(visible store.Tenants, revoked bool) []string {
+			listed, _, err := db.Store.ListRescorings(ctx, store.RescoringFilter{Visible: visible, IncludeRevoked: revoked}, store.Page{})
+			require.NoError(t, err)
+			out := []string{}
+			for _, r := range listed {
+				out = append(out, r.ID)
+			}
+			return out
+		}
+		assert.Equal(t, []string{mine.ID}, ids(store.OnlyTenants("team-b"), false))
+		assert.Equal(t, []string{everyone.ID, mine.ID}, ids(store.OnlyTenants("team-b"), true),
+			"its own and the one of the empty tenant, not the one of team-a")
+		assert.Equal(t, []string{everyone.ID, theirs.ID}, ids(store.OnlyTenants("team-a"), true))
+		assert.Equal(t, []string{everyone.ID}, ids(store.OnlyTenants("team-c"), true), "a tenant with no rescoring of its own")
+		assert.Equal(t, []string{everyone.ID}, ids(store.OnlyTenants(""), true))
+		assert.Empty(t, ids(store.OnlyTenants(), true))
+		assert.Empty(t, ids(store.Tenants{}, true))
+		assert.Len(t, ids(store.AllTenants(), true), 3)
 	})
 
 	t.Run("a rescoring matches by package url and alias, and carries its own deadline", func(t *testing.T) {

@@ -13,7 +13,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/service"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
-	servicev1 "ocm.software/open-component-model/bindings/go/scan/service/v1"
 )
 
 // emptyObject is what a free-form member is when there is nothing to say.
@@ -66,22 +65,28 @@ func optionalDay(at *time.Time) *openapi_types.Date {
 	return &openapi_types.Date{Time: *at}
 }
 
-// toResource returns a resource in the form of the contract.
-func toResource(r scan.Resource) servicev1.Resource {
-	return servicev1.Resource{
+// toResource returns a usage in the form of the contract: its identity and the tenant
+// it belongs to.
+func toResource(tenant string, r scan.Resource) odgv2.Resource {
+	kind := odgv2.ResourceKind(r.Kind)
+	if kind == "" {
+		kind = odgv2.ResourceKindResource
+	}
+	return odgv2.Resource{
+		Tenant:           tenant,
 		ComponentName:    r.ComponentName,
 		ComponentVersion: r.ComponentVersion,
 		Digest:           r.Digest,
 		ExtraIdentity:    r.ExtraIdentity,
-		Kind:             servicev1.ResourceKind(r.Kind),
+		Kind:             kind,
 		Name:             r.Name,
 		Type:             r.Type,
 		Version:          r.Version,
 	}
 }
 
-// fromResource reads a resource of the contract.
-func fromResource(r servicev1.Resource) scan.Resource {
+// fromSelector reads the coordinates of a selector of resources.
+func fromSelector(r odgv2.UsageSelector) scan.Resource {
 	return scan.Resource{
 		ComponentName:    r.ComponentName,
 		ComponentVersion: r.ComponentVersion,
@@ -94,33 +99,34 @@ func fromResource(r servicev1.Resource) scan.Resource {
 	}
 }
 
-// fromResources reads resources of the contract.
-func fromResources(resources []servicev1.Resource) []scan.Resource {
-	converted := make([]scan.Resource, len(resources))
-	for i := range resources {
-		converted[i] = fromResource(resources[i])
+// fromSelectors reads the coordinates of selectors of resources.
+func fromSelectors(selectors []odgv2.UsageSelector) []scan.Resource {
+	converted := make([]scan.Resource, len(selectors))
+	for i := range selectors {
+		converted[i] = fromSelector(selectors[i])
 	}
 	return converted
 }
 
 func toOrigin(o store.PolicyOrigin) odgv2.Origin {
-	return odgv2.Origin{Cluster: o.Cluster, Namespace: o.Namespace, Name: o.Name}
+	return odgv2.Origin{Cluster: o.Cluster, ClusterUID: o.ClusterUID, Namespace: o.Namespace, Name: o.Name}
 }
 
 // toPolicy returns a scan policy in the form of the contract. The stored spec and
 // summary are documents of the contract; one that does not read as such is an error.
 func toPolicy(p *store.Policy) (odgv2.ScanPolicy, error) {
 	policy := odgv2.ScanPolicy{
-		ID:              p.ID,
-		Tenant:          p.Tenant,
-		Origin:          toOrigin(p.Origin),
-		Generation:      p.Generation,
-		LastExpandedAt:  p.LastExpandedAt,
-		LastError:       p.LastError,
-		SummaryRevision: p.SummaryRevision,
-		CreatedAt:       p.CreatedAt,
-		UpdatedAt:       p.UpdatedAt,
-		DeletedAt:       p.DeletedAt,
+		ID:                 p.ID,
+		Tenant:             p.Tenant,
+		Origin:             toOrigin(p.Origin),
+		Generation:         p.Generation,
+		ExpandedGeneration: p.ExpandedGeneration,
+		LastExpandedAt:     p.LastExpandedAt,
+		LastError:          p.LastError,
+		SummaryRevision:    p.SummaryRevision,
+		CreatedAt:          p.CreatedAt,
+		UpdatedAt:          p.UpdatedAt,
+		DeletedAt:          p.DeletedAt,
 	}
 	if err := json.Unmarshal(p.Spec, &policy.Spec); err != nil {
 		return policy, fmt.Errorf("the stored spec of scan policy %q: %w", p.ID, err)
@@ -153,7 +159,7 @@ func toScanState(s *store.ArtifactScan) odgv2.ArtifactScanState {
 func toTracked(r *store.TrackedResource) odgv2.TrackedResource {
 	tracked := odgv2.TrackedResource{
 		ID:          r.ID,
-		Resource:    toResource(r.Resource.Resource),
+		Resource:    toResource(r.Tenant, r.Resource.Resource),
 		Policies:    list(r.Policies),
 		LastScans:   make([]odgv2.ArtifactScanState, len(r.LastScans)),
 		Summary:     make([]odgv2.ResourceFindingSummary, len(r.Summary)),
@@ -179,7 +185,7 @@ func toFinding(f *service.Finding) odgv2.Finding {
 	finding := odgv2.Finding{
 		ID:                     f.Finding.ID,
 		ResourceID:             f.ResourceID,
-		Resource:               toResource(f.Resource),
+		Resource:               toResource(f.Tenant, f.Resource),
 		Type:                   string(f.Finding.Type),
 		Datasource:             f.Finding.Datasource,
 		Key:                    f.Finding.Key,
@@ -258,7 +264,8 @@ func toRescorings(rescorings []store.Rescoring) []odgv2.Rescoring {
 
 func toProposal(p *service.Proposal) odgv2.Proposal {
 	return odgv2.Proposal{
-		Resource:             toResource(p.Resource.Resource),
+		ResourceID:           p.Resource.ID,
+		Resource:             toResource(p.Resource.Tenant, p.Resource.Resource),
 		FindingType:          string(p.FindingType),
 		Finding:              object(p.Finding),
 		PackageVersions:      list(p.PackageVersions),
@@ -291,8 +298,8 @@ func toTask(t *service.Task) odgv2.ScanTask {
 		LastError:      t.LastError,
 	}
 	if t.Resource != nil {
-		resource := toResource(t.Resource.Resource)
-		task.Resource = &resource
+		resource := toResource(t.Resource.Tenant, t.Resource.Resource)
+		task.Resource, task.ResourceID = &resource, &t.Resource.ID
 	}
 	return task
 }
@@ -366,7 +373,7 @@ func toEvent(e *service.Event) odgv2.Event {
 		Data:        object(e.Data),
 	}
 	if e.Resource != nil {
-		resource := toResource(e.Resource.Resource)
+		resource := toResource(e.Resource.Tenant, e.Resource.Resource)
 		event.Resource = &resource
 	}
 	return event

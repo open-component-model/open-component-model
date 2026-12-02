@@ -12,17 +12,21 @@ info:
     ## Terms
 
     * A **scan policy** says what to scan: versions and resources of one component. The
-      service expands it into resources.
-    * A **resource** is a usage: one resource of one component version. It has a numeric id.
+      service expands it into resources. It belongs to one tenant.
+    * A **resource** is a usage: one resource of one component version, in one tenant. It
+      has a numeric id. The same resource of the same component version that scan policies
+      of two tenants select is two resources, each with its own id.
     * An **artifact** is content, identified by its digest. It is the unit that is scanned:
-      resources with the same digest share one artifact, its scans, its SBOMs and its
-      findings.
+      resources with the same digest, of whatever tenant, share one artifact, its scans,
+      its SBOMs and its findings. An artifact is scanned once however many tenants use it.
     * A **finding** is what a scanner (its datasource) reported about an artifact. Its
       assessment, the effective severity and due date, belongs to a usage: the same finding
-      can be assessed differently in two resources. Where this API lists findings, an entry
-      is one finding in one resource.
+      can be assessed differently in two resources, and each tenant has its own assessment
+      of a finding of an artifact several tenants use. Where this API lists findings, an
+      entry is one finding in one resource.
     * A **rescoring** is a triage decision of a person: findings with a subject get another
-      severity in the usages its scope covers. A rescoring is revoked, never deleted.
+      severity in the usages its scope covers, among the usages of its tenant. A rescoring
+      is revoked, never deleted.
     * The **triage policy** is the versioned configuration assessments are made under,
       identified by its hash.
 
@@ -42,7 +46,7 @@ info:
 
     * `reader`: every `GET`, and the `POST` operations that only read (`queryFindings`,
       `proposeRescorings`).
-    * `writer`: every operation except `activateTriagePolicy`.
+    * `writer`: every operation except `activateTriagePolicy` and `ingestScanReport`.
     * `admin`: every operation.
     * `scanner`: `ingestScanReport` and `listScanners`.
 
@@ -54,15 +58,24 @@ info:
     Only the bindings of the roles that permit the operation count: their tenant patterns
     are the patterns of the request.
 
-    * A scan policy belongs to exactly one tenant, a free string (the controller uses
-      `<cluster id>/<namespace>`). It is visible when a pattern matches its tenant.
-    * A resource is visible when a visible scan policy selects it or once selected it. A
-      resource that was uploaded or imported belongs to the empty tenant `""` and is visible
-      when a pattern matches the empty string, as `.*` does.
-    * An artifact, its SBOMs, its scans, its tasks and its findings are visible when a
-      resource with that artifact is visible.
-    * A rescoring belongs to one tenant; the empty tenant means that it applies to every
-      tenant. It is listed, and may be created or revoked, when a pattern matches its tenant.
+    * A scan policy belongs to exactly one tenant, a string (the controller uses
+      `<cluster id>/<namespace>`). It is visible when a pattern matches its tenant. A
+      policy of a tenant other than the empty one has an id that begins with the tenant
+      (see `PutScanPolicyRequest`).
+    * A resource belongs to exactly one tenant: the tenant of the scan policies that select
+      it, or the tenant an upload names. Imports, and uploads that name no tenant, belong
+      to the empty tenant `""`. A resource is visible when a pattern matches its tenant
+      (the empty string for the empty tenant, as `.*` does), whether or not a policy
+      selects it at present. Its findings, as they are assessed in it, are visible with it.
+    * An artifact, its SBOMs, its scans, its tasks and the events about its findings are
+      visible when a resource with that artifact is visible. They are shared: what one
+      tenant sees of an artifact, every other tenant that uses the artifact sees too.
+    * A rescoring belongs to one tenant and applies to the resources of that tenant only.
+      A rescoring of the empty tenant applies to the resources of every tenant. A rescoring
+      is listed when a pattern matches its tenant; one of the empty tenant decides findings
+      of every tenant and is listed for every principal a reading role of which matches
+      at least one tenant that exists. It may be created or revoked when a pattern of a
+      writing role matches its tenant (the empty string for the empty tenant).
     * Operations, triage policies and scanners concern the service as a whole. Operations
       are visible when a pattern matches the empty tenant; triage policies and scanners are
       visible to every principal whose role permits the operation.
@@ -71,6 +84,17 @@ info:
     single object, and lists leave it out. 403 `permission_denied` is the answer to a write
     that names a tenant no pattern of the request matches, and to a write to an object the
     principal sees only through a role that does not permit the write.
+
+    A write to what several tenants share needs the whole audience: the patterns of the
+    request must match every tenant that has a resource with the artifact (403 otherwise).
+    That holds for changing, retrying and deleting a task. A pushed scan report
+    (`ingestScanReport`) needs a binding that matches every tenant (`.*`). Asking for a
+    scan (`triggerScans`) harms nobody and needs the resource alone.
+
+    A request that names one resource by its coordinates (`UsageSelector`) can match the
+    same resource in several visible tenants. Where exactly one resource is needed, such a
+    request is answered 400 with a message that names the tenants; it names the one it
+    means with `tenant`, or by its id (`resource_ids`).
 
     ## Errors
 
@@ -86,11 +110,27 @@ info:
     filters it was returned for; anything else is answered 400. A page can hold fewer
     entries than asked for without being the last.
 
+    ## Limits
+
+    * A request body is at most 4 MiB; the body of `ingestScanReport` is at most 256 MiB.
+      A larger body is answered 400.
+    * A request names at most 200 resources by selector (`resources`), at most 200
+      component versions (`components`) and at most 1000 resources by id (`resource_ids`).
+      More are answered 400.
+
     ## Compatibility
 
-    * A request body with a member the service does not know is answered 400.
+    * A request body with a member the service does not know is answered 400. A member
+      that is added to a request of this contract later is therefore refused by a service
+      that is older than the member: a client that sends it must know that the service has
+      it.
     * A client ignores members of an answer it does not know. A member that is added to
       this contract later is optional.
+    * The enumerations of answers may gain values: `TaskCause`, `OperationKind`,
+      `OperationState`, `ScanKind`, `ScanStatus`, `TaskKind`, `TaskState`,
+      `AssessmentState`, `ExternalMeaning` and `ErrorCode`. A client tolerates a value it
+      does not know (it shows it as it is, or treats it as "other") and does not fail.
+      Values a client sends are checked against the enumeration of the service it talks to.
     * Arrays and objects marked required are never `null`. An optional member that is
       absent means its default or "none"; the service leaves out optional members that are
       empty.
@@ -98,8 +138,8 @@ info:
     ## Formats
 
     * Times are RFC 3339 (`date-time`), days are `YYYY-MM-DD` (`date`).
-    * A duration is a string as Go's `time.ParseDuration` reads it, for example `90m` or
-      `24h`. It is never negative.
+    * A duration is a string of decimal numbers with units, for example `90m` or `24h`
+      (see `Duration` for exactly what is accepted). It is never negative.
     * A digest is `<algorithm>:<hex>`, for example `sha256:…`. An artifact that stands for
       an upload or import without digest has the digest `upload:<hex>`.
     * A platform is `os/arch[/variant]`.
@@ -142,7 +182,8 @@ paths:
         `since_revision` is how a client follows changes: it remembers the highest
         `summary_revision` it has seen and asks for the policies with a greater one. A
         revision is assigned whenever what a client shows of a policy changes (its summary,
-        `last_error`), and revisions become visible in their order, so nothing is missed.
+        `last_error`, `expanded_generation`), and revisions become visible in their order,
+        so nothing is missed.
 
         Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
         request matches; `tenant` narrows the list to one tenant.
@@ -186,11 +227,18 @@ paths:
       description: |
         Creates the policy, or replaces the spec and origin of an existing one. The request
         is idempotent: putting what is stored changes nothing and schedules nothing. A
-        change counts `generation` up and makes the policy due for expansion at once.
+        change counts `generation` up and makes the policy due for expansion at once;
+        `expanded_generation` follows when an expansion of the new spec has finished.
         Putting a deleted policy brings it back with everything that was found for it.
 
-        The tenant of a policy never changes: a put with another tenant than the stored one
-        is answered 409.
+        The id, the tenant and the origin of a policy are tied (400 otherwise, see
+        `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+        `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+        a tenant other than the empty one has an id that begins with the tenant.
+
+        409 when the policy exists with another tenant (the tenant of a policy never
+        changes), and when it is stored with an `origin.cluster_uid` and the request names
+        another one: two clusters are configured with the same cluster id.
 
         Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
         of the body (403 otherwise).
@@ -263,7 +311,7 @@ paths:
         narrows the list.
 
         Roles: `reader`, `writer`, `admin`. Tenancy: visible resources; `tenant` narrows the
-        list to what is visible with exactly that tenant.
+        list to the resources of exactly that tenant.
       x-odg-roles: [reader, writer, admin]
       parameters:
         - name: policy_id
@@ -286,7 +334,10 @@ paths:
           schema: { type: string }
         - name: tenant
           in: query
-          description: Only what is visible with exactly this tenant; the empty string selects uploads and imports
+          description: |
+            Only the resources of exactly this tenant; the empty string selects the empty
+            tenant (imports, and uploads that named no tenant). A tenant the principal does
+            not see selects nothing.
           schema: { type: string }
         - $ref: '#/components/parameters/PageSize'
         - $ref: '#/components/parameters/PageToken'
@@ -353,8 +404,10 @@ paths:
       summary: Query findings with their assessment
       description: |
         Returns findings as they are assessed in resources: one entry per finding and
-        resource. At least one of `resources`, `components` and `policy_id` is required;
-        several of them select what all of them select.
+        resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+        is required; several of them select what all of them select. `tenant` narrows what
+        they select to the resources of one tenant: the same finding of an artifact that
+        several tenants use is one entry per resource, and so one per tenant.
 
         Without `as_of` the present state is returned, ordered by `due_date` (findings
         without one last), then `effective_severity_value` descending, then `resource_id`
@@ -367,7 +420,8 @@ paths:
         so is history that retention has removed.
 
         Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-        resource, component or policy the principal does not see selects nothing.
+        resource, resource id, component, policy or tenant the principal does not see
+        selects nothing.
       x-odg-roles: [reader, writer, admin]
       requestBody:
         required: true
@@ -399,6 +453,12 @@ paths:
         the rescoring rule set of the triage policy gives; otherwise it is the severity of
         the scanner.
 
+        Every entry of `resources` must name one resource: one that matches several is
+        answered 400 (when it is the same resource in several tenants the message names the
+        tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+        matches none has no proposals. The rescorings that apply are those of the tenant of
+        the resource and those of the empty tenant, never those of another tenant.
+
         Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
         has no proposals.
       x-odg-roles: [reader, writer, admin]
@@ -427,10 +487,10 @@ paths:
         as it is.
 
         Roles: `reader`, `writer`, `admin`. Tenancy: rescorings whose tenant a pattern of the
-        request matches; those of the empty tenant (they apply to every tenant) are listed
-        for patterns that match the empty string. A rescoring that is not listed can still
-        decide a finding the principal sees: it is then named by the finding's
-        `rescoring_id` and returned among the `applicable_rescorings` of a proposal.
+        request matches. Those of the empty tenant apply to the resources of every tenant:
+        they are listed for every principal whose patterns match at least one tenant that
+        exists, because they decide its findings. A rescoring of another tenant never
+        decides a finding the principal sees.
       x-odg-roles: [reader, writer, admin]
       parameters:
         - name: finding_type
@@ -472,8 +532,8 @@ paths:
         a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 
         Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-        of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-        needs a pattern that matches the empty string.
+        of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+        to the resources of every tenant, needs a pattern that matches the empty string.
       x-odg-roles: [writer, admin]
       requestBody:
         required: true
@@ -502,7 +562,8 @@ paths:
 
         Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant of
         the rescoring (404 for a rescoring the principal does not see at all, 403 for one it
-        sees only as a reader).
+        sees only as a reader; a rescoring of the empty tenant is seen by every reader and
+        revoked only with a pattern that matches the empty string).
       x-odg-roles: [writer, admin]
       parameters:
         - name: id
@@ -530,7 +591,8 @@ paths:
         failed; a task that finished is gone, and what it did is a scan (`listScans`).
 
         Roles: `reader`, `writer`, `admin`. Tenancy: tasks of visible artifacts, and resolve
-        tasks of visible resources.
+        tasks of visible resources. The task of an artifact several tenants use is listed
+        for each of them, with a resource of the tenant that asks (`ScanTask.resource`).
       x-odg-roles: [reader, writer, admin]
       parameters:
         - name: scanner
@@ -567,11 +629,15 @@ paths:
       tags: [queue]
       summary: Ask for scans of resources
       description: |
-        Enqueues scans for the given resources with cause `trigger`. Every resource must
-        match exactly one visible resource (400 when it matches several). For a resource
-        whose artifact is known, one task per scanner is asked for: a `content` task when
-        the scanner never scanned the artifact successfully, a `match` task otherwise. For
-        a resource without digest a `resolve` task is asked for.
+        Enqueues scans for the given resources with cause `trigger`. Every entry of
+        `resources` must name what is to be scanned unambiguously: it matches one visible
+        resource, or several resources that are the same artifact (the same resource in
+        several tenants). An entry that matches resources of different artifacts, or
+        several resources without digest, is answered 400; `tenant` in the entry, or
+        `resource_ids`, says which is meant. For a resource whose artifact is known, one
+        task per scanner is asked for: a `content` task when the scanner never scanned the
+        artifact successfully, a `match` task otherwise. For a resource without digest a
+        `resolve` task is asked for.
 
         There is one task per scanner and artifact: a request for a task that exists is
         merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -581,7 +647,8 @@ paths:
         content can be fetched (only uploads or imports use it): such a resource is not
         covered by a scan policy.
 
-        Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+        Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+        of an artifact other tenants use as well needs no more than that.
       x-odg-roles: [writer, admin]
       requestBody:
         required: true
@@ -627,8 +694,10 @@ paths:
       summary: Change the priority of a task
       description: |
         Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-        resolves, must be visible (404 for a task the principal does not see at all, 403 for
-        one it sees only as a reader).
+        resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+        a resource with its artifact: the patterns of the request must match each of them
+        (403 otherwise, also for a task the principal sees only as a reader). A resolve
+        task belongs to the tenant of the resource it resolves.
       x-odg-roles: [writer, admin]
       requestBody:
         required: true
@@ -739,7 +808,13 @@ paths:
         committed like the report of a scan the service asked for, as a scan of kind `push`
         with the findings under the datasource `scanner`. The report has the form and the
         rules of the scanner contract (400 otherwise); its `target` is the kind of input
-        the scanner worked on.
+        the scanner worked on. The history names the principal that pushed it.
+
+        `scanner` must be the name of a scanner of the service configuration (400
+        otherwise): the finding types that scanner declares are the ones the report speaks
+        for. A report with a finding the service cannot store (no type, data that is no
+        object or from which the key of the finding cannot be worked out) is answered 400,
+        and nothing of it is committed.
 
         A report that is not `partial` says everything the scanner knows about the artifact:
         open findings of the scanner that it does not contain are resolved. A `partial`
@@ -748,9 +823,11 @@ paths:
         404 when no artifact with that digest is known: reports are accepted for artifacts
         of tracked resources only.
 
-        Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-        visible (404 otherwise).
-      x-odg-roles: [scanner, writer, admin]
+        Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+        findings belong to the artifact, which every tenant that uses it shares. A report
+        is therefore accepted only from a principal whose binding of one of these roles
+        matches every tenant (the pattern `.*`); any other principal is answered 403.
+      x-odg-roles: [scanner, admin]
       requestBody:
         required: true
         content:
@@ -859,12 +936,13 @@ paths:
         `to` when the window does not end now).
 
         Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
-        event that names a resource is visible with that resource. An event that names an
-        artifact and no resource (a finding that was opened, changed or resolved, what its
-        source says about it) is visible with any visible resource that has the artifact.
-        Every other event is visible when a pattern of the request matches the tenant it
-        carries: that of the scan policy or rescoring it is about, and the empty tenant for
-        what concerns the service as a whole.
+        event that names a resource is visible with that resource, that is with the tenant
+        of the resource, which the event carries. An event that names an artifact and no
+        resource (a finding that was opened, changed or resolved, what its source says
+        about it) is visible with any visible resource that has the artifact. Every other
+        event is visible when a pattern of the request matches the tenant it carries: that
+        of the scan policy or rescoring it is about, and the empty tenant for what concerns
+        the service as a whole.
       x-odg-roles: [reader, writer, admin]
       parameters:
         - name: kind
@@ -992,17 +1070,26 @@ paths:
         A resource report is one resource a scan policy selects at present, with the scan
         state of its artifact, its tasks and a summary of its open findings. Reports are
         ordered by `policy_id` and `resource_id`. Deleted policies have no reports. The
-        findings themselves are read with `queryFindings` (`policy_id` and the `resource`
-        of the report).
+        findings themselves are read with `queryFindings` (`resource_ids` with the
+        `resource_id` of the report).
 
-        At least one of `policy_id` and `origin_cluster` is required.
+        At least one of `policy_id`, `tenant` and `origin_cluster` is required.
 
-        Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies.
+        Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies; the
+        resources of a report are of the tenant of its policy.
       x-odg-roles: [reader, writer, admin]
       parameters:
         - name: policy_id
           in: query
           description: Only the reports of this scan policy
+          schema: { type: string }
+        - name: tenant
+          in: query
+          description: |
+            Only the reports of the policies of exactly this tenant; the empty string
+            selects the empty tenant. A tenant the principal does not see selects nothing.
+            It is how the reports of one namespace of a cluster are read: the tenant of the
+            policies mirrored from it is `<cluster>/<namespace>`.
           schema: { type: string }
         - name: origin_cluster
           in: query
@@ -1098,7 +1185,9 @@ components:
       description: |
         The id of the scan policy, chosen by the client: lower-case letters, digits, `.`,
         `_` and `-`, starting and ending with a letter or digit, at most 253 characters.
-        The controller uses `<cluster id>.<namespace>.<name>`.
+        The id of a policy of a tenant other than the empty one begins with the tenant,
+        `/` written as `.`, followed by `.`; the controller uses
+        `<cluster id>.<namespace>.<name>` for the tenant `<cluster id>/<namespace>`.
       schema:
         type: string
         pattern: '^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$'
@@ -1144,7 +1233,7 @@ components:
       type: string
       description: |
         A built-in role. `reader` reads; `writer` also changes scan policies, rescorings and
-        the queue and pushes reports; `admin` also activates triage policies; `scanner` only
+        the queue; `admin` also activates triage policies and pushes reports; `scanner` only
         pushes reports and lists scanners.
       enum: [reader, writer, admin, scanner]
     ErrorCode:
@@ -1169,9 +1258,13 @@ components:
     Duration:
       type: string
       description: |
-        A duration as Go's `time.ParseDuration` reads it: decimal numbers, each with a unit
-        `ns`, `us`, `ms`, `s`, `m` or `h`, for example `30s`, `90m`, `24h` or `1h30m`.
-        Never negative.
+        A duration: one or more decimal numbers, each directly followed by a unit `ns`,
+        `us` (or `µs`), `ms`, `s`, `m` or `h`, for example `30s`, `90m`, `24h`, `1.5h` or
+        `1h30m`. Never negative. The service accepts exactly the strings that match the
+        pattern and whose value Go's `time.ParseDuration` can hold (a little more than 290
+        years); anything else is answered 400. That is narrower than what
+        `time.ParseDuration` reads: a `0` without unit, a sign, and a number without a digit
+        before or after its point (`.5h`, `1.h`) are refused. Zero is written `0s`.
       pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
     ScanMode:
       type: string
@@ -1266,17 +1359,41 @@ components:
       type: object
       description: |
         The custom resource a scan policy is mirrored from; every member is absent for a
-        policy that was created through this API directly.
+        policy that was created through this API directly. An origin is complete or
+        absent: `cluster`, `namespace` and `name` are given together, and `cluster_uid`
+        only with them. The policy mirrored from it has the id
+        `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`.
       properties:
         cluster:
           type: string
-          description: The stable name of the cluster (the `clusterID` of the controller)
+          description: |
+            The stable name of the cluster (the `clusterID` of the controller): lower-case
+            letters, digits and `-`, at most 63 characters
+          maxLength: 63
+          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
           x-go-type-skip-optional-pointer: true
         namespace:
           type: string
+          description: The namespace of the custom resource, a DNS label
+          maxLength: 63
+          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
           x-go-type-skip-optional-pointer: true
         name:
           type: string
+          description: |
+            The name of the custom resource, a DNS subdomain. Together with cluster and
+            namespace it must make up a valid policy id (at most 253 characters in all).
+          maxLength: 253
+          pattern: '^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$'
+          x-go-type-skip-optional-pointer: true
+        cluster_uid:
+          type: string
+          description: |
+            What tells two clusters apart that are configured with the same `cluster`: the
+            UID of the cluster's `kube-system` namespace. Optional. It is stored with the
+            policy and returned; a put that names another one than the stored one is
+            answered 409, and a put that names none keeps the stored one.
+          maxLength: 63
           x-go-type-skip-optional-pointer: true
     VersionSelector:
       type: object
@@ -1383,20 +1500,20 @@ components:
         interval:
           allOf:
             - $ref: '#/components/schemas/Duration'
+          description: |
+            How often the policy is expanded again: new versions are found, and resources
+            that declare no digest are fetched again to see whether they changed. Default:
+            the `resolveInterval` of the service configuration.
+          x-go-type-skip-optional-pointer: true
+        rescan_interval:
+          allOf:
+            - $ref: '#/components/schemas/Duration'
           default: 0s
           description: |
             How often every artifact is scanned again whether or not anything announced a
             change. Default `0s`: the resync interval the service configures for the
             scanner, and without one only when the scanner refreshes its vulnerability
             database or announces a change.
-          x-go-type-skip-optional-pointer: true
-        resolve_interval:
-          allOf:
-            - $ref: '#/components/schemas/Duration'
-          description: |
-            How often the policy is expanded again: new versions are found, and resources
-            that declare no digest are fetched again to see whether they changed. Default:
-            the `resolveInterval` of the service configuration.
           x-go-type-skip-optional-pointer: true
         suspend:
           type: boolean
@@ -1406,11 +1523,27 @@ components:
             no versions are resolved and no scans are scheduled for it (default false).
     PutScanPolicyRequest:
       type: object
+      description: |
+        What a scan policy is put with. `id` (of the path), `tenant` and `origin` are tied,
+        and a request that breaks one of these rules is answered 400:
+
+        * An `origin` is absent, or complete: `cluster`, `namespace` and `name` are all
+          given and valid, and `cluster_uid` is given only with them.
+        * With an origin the id is `<cluster>.<namespace>.<name>` and the tenant is
+          `<cluster>/<namespace>`.
+        * A policy of a tenant other than the empty one has an id that begins with the
+          tenant, every `/` written as `.`, followed by `.`: a policy of tenant
+          `prod/team-a` has an id `prod.team-a.<rest>`. Such a tenant therefore consists of
+          the characters of an id and `/`.
+
+        A policy of the empty tenant without origin may have any valid id.
       required: [spec]
       properties:
         tenant:
           type: string
           description: The tenant the policy belongs to (default the empty tenant)
+          maxLength: 253
+          pattern: '^([a-z0-9]([a-z0-9._/-]{0,251}[a-z0-9])?)?$'
           x-go-type-skip-optional-pointer: true
         origin:
           allOf:
@@ -1498,18 +1631,28 @@ components:
           description: When the oldest pending task of the resources was enqueued; absent when none is pending
     ScanPolicy:
       type: object
-      required: [id, tenant, origin, spec, generation, last_expanded_at, summary_revision, created_at, updated_at, deleted_at]
+      required: [id, tenant, origin, spec, generation, expanded_generation, last_expanded_at, summary_revision, created_at, updated_at, deleted_at]
       properties:
         id: { type: string }
         tenant:
           type: string
-          description: The tenant the policy belongs to; it never changes
+          description: The tenant the policy belongs to; it never changes. The resources it selects are of this tenant.
         origin: { $ref: '#/components/schemas/Origin' }
         spec: { $ref: '#/components/schemas/ScanPolicySpec' }
         generation:
           type: integer
           format: int64
           description: Counts the changes of spec and origin, starting at 1
+        expanded_generation:
+          type: integer
+          format: int64
+          description: |
+            The `generation` of the spec the last finished expansion worked on, whether it
+            succeeded or failed; 0 before the first. While it is lower than `generation`,
+            `last_error`, `last_expanded_at` and what `summary` counts still describe an
+            older spec. When it reaches `generation` the policy gets a new
+            `summary_revision`; the summary of the new selection follows a few seconds
+            later, with a revision of its own when it differs.
         last_expanded_at:
           type: string
           format: date-time
@@ -1527,8 +1670,9 @@ components:
           type: integer
           format: int64
           description: |
-            Orders the policies by when their `summary` or `last_error` last changed; 0
-            before the first change (see `listScanPolicies`)
+            Orders the policies by when their `summary`, `last_error` or
+            `expanded_generation` last changed; 0 before the first change (see
+            `listScanPolicies`)
         created_at: { type: string, format: date-time }
         updated_at:
           type: string
@@ -1588,6 +1732,96 @@ components:
           type: integer
           minimum: 0
           description: The number of open findings whose effective severity has a value above 0
+    ResourceKind:
+      type: string
+      description: |
+        The kind of artefact a usage is: a `resource` or a `source` of a component version,
+        or a `runtime` artefact that no component version describes.
+      enum: [resource, source, runtime]
+    Resource:
+      type: object
+      description: |
+        A usage as this API returns it: one resource of one component version, in one
+        tenant. The members other than `tenant` are those of the resource of the scanner
+        contract; a scanner is never told a tenant. The same coordinates with another
+        `tenant` are another resource, with an id and assessments of its own.
+      required: [tenant, name, type, kind]
+      properties:
+        tenant:
+          type: string
+          description: |
+            The tenant the usage belongs to: that of the scan policies that select it, or
+            the one an upload named. Empty for the empty tenant (imports, and uploads that
+            named none).
+        component_name:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        component_version:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        name: { type: string, minLength: 1 }
+        version:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        type: { type: string, minLength: 1 }
+        extra_identity:
+          type: object
+          description: The extra identity of the resource, without `name`; absent when it has none
+          additionalProperties: { type: string }
+          x-go-type-skip-optional-pointer: true
+        digest:
+          type: string
+          description: The digest of the artifact the usage is, as `<algorithm>:<hex>`; absent while it is not known
+          x-go-type-skip-optional-pointer: true
+        kind: { $ref: '#/components/schemas/ResourceKind' }
+    UsageSelector:
+      type: object
+      description: |
+        Names resources by their coordinates. It selects the visible resources that equal
+        it in every member it gives; a member it does not give does not narrow, with one
+        exception: `extra_identity` is compared as a whole, so a selector without one, or
+        with an empty one, selects only resources that have no extra identity (the identity
+        rule of OCM: a resource `img` without extra identity and a resource `img` with
+        `architecture: arm64` are two resources).
+
+        The same coordinates can exist in several tenants, as resources of their own. A
+        selector without `tenant` matches them in every tenant the principal sees; where
+        one resource is needed, `tenant` says which (or the request uses `resource_ids`).
+      required: [name, type]
+      properties:
+        tenant:
+          type: string
+          description: |
+            Only resources of exactly this tenant; the empty string is the empty tenant.
+            Absent: the resources of every visible tenant. A tenant the principal does not
+            see selects nothing.
+        component_name:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        component_version:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        name: { type: string, minLength: 1 }
+        version:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        type: { type: string, minLength: 1 }
+        extra_identity:
+          type: object
+          description: |
+            The extra identity of the resource, without `name`, all of it. Absent or empty:
+            the resource has no extra identity.
+          additionalProperties: { type: string }
+          x-go-type-skip-optional-pointer: true
+        digest:
+          type: string
+          description: Only resources that are this artifact
+          x-go-type-skip-optional-pointer: true
+        kind:
+          allOf:
+            - $ref: '#/components/schemas/ResourceKind'
+          description: Only resources of this kind; absent means any kind
+          x-go-type-skip-optional-pointer: true
     TrackedResource:
       type: object
       description: A resource the service tracks, with its scan state and a summary of its findings
@@ -1599,11 +1833,13 @@ components:
           description: The id of the resource (`resource_id` elsewhere)
         resource:
           allOf:
-            - $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource'
-          description: The identity of the usage; `digest` is absent while the digest is not known
+            - $ref: '#/components/schemas/Resource'
+          description: The usage, with its tenant and identity; `digest` is absent while the digest is not known
         policies:
           type: array
-          description: The ids of the visible scan policies that select the resource at present, sorted
+          description: |
+            The ids of the scan policies that select the resource at present, sorted. They
+            are policies of the tenant of the resource.
           items: { type: string }
         last_scans:
           type: array
@@ -1647,19 +1883,30 @@ components:
     QueryFindingsRequest:
       type: object
       description: |
-        Which findings to return. A `Resource` here is a filter: it selects the resources
-        that equal it in every member it gives (`component_name`, `component_version`,
-        `name`, `version`, `type`, `extra_identity`, `kind`, `digest`); members it does not
-        give do not narrow. `name` and `type` are required.
+        Which findings to return. At least one of `resources`, `resource_ids`, `components`
+        and `policy_id` is required.
       properties:
         resources:
           type: array
-          description: The findings in the resources these select
-          items: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+          description: The findings in the resources these select (see `UsageSelector`)
+          maxItems: 200
+          items: { $ref: '#/components/schemas/UsageSelector' }
           x-go-type-skip-optional-pointer: true
+        resource_ids:
+          type: array
+          description: The findings in the resources with these ids; an id the principal does not see selects nothing
+          maxItems: 1000
+          items: { type: integer, format: int64 }
+          x-go-type-skip-optional-pointer: true
+        tenant:
+          type: string
+          description: |
+            Only findings in resources of exactly this tenant; the empty string is the
+            empty tenant. It narrows what the other members select and is not enough alone.
         components:
           type: array
           description: The findings in the resources of these component versions
+          maxItems: 200
           items: { $ref: '#/components/schemas/ComponentVersion' }
           x-go-type-skip-optional-pointer: true
         policy_id:
@@ -1769,7 +2016,10 @@ components:
           type: integer
           format: int64
           description: The id of the resource the finding is assessed in
-        resource: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+        resource:
+          allOf:
+            - $ref: '#/components/schemas/Resource'
+          description: That resource; its `tenant` is the tenant whose assessment of the finding this is
         type:
           type: string
           description: The finding type
@@ -1907,7 +2157,10 @@ components:
       properties:
         tenant:
           type: string
-          description: The tenant the rescoring belongs to. Default the empty tenant, with which it applies to every tenant.
+          description: |
+            The tenant the rescoring belongs to: it applies to the resources of this tenant
+            only. Default the empty tenant, with which it applies to the resources of every
+            tenant.
           x-go-type-skip-optional-pointer: true
         finding_type:
           type: string
@@ -1984,7 +2237,9 @@ components:
           description: The id of the rescoring, a UUID
         tenant:
           type: string
-          description: The tenant the rescoring belongs to; empty when it applies to every tenant
+          description: |
+            The tenant the rescoring belongs to and to whose resources it applies; empty
+            when it applies to the resources of every tenant
         finding_type: { type: string }
         subject:
           type: object
@@ -2060,16 +2315,23 @@ components:
         rescoring: { $ref: '#/components/schemas/Rescoring' }
     ProposeRescoringsRequest:
       type: object
-      required: [resources]
+      description: The resources to propose for. At least one of `resources` and `resource_ids` is required.
       properties:
         resources:
           type: array
           description: |
-            The resources to propose for. Each selects resources as in
-            `QueryFindingsRequest`; one that matches several is answered 400, one that
-            matches none has no proposals.
-          minItems: 1
-          items: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+            The resources to propose for, by their coordinates (see `UsageSelector`). An
+            entry that matches several resources is answered 400, one that matches none has
+            no proposals.
+          maxItems: 200
+          items: { $ref: '#/components/schemas/UsageSelector' }
+          x-go-type-skip-optional-pointer: true
+        resource_ids:
+          type: array
+          description: The resources to propose for, by their ids; an id the principal does not see has no proposals
+          maxItems: 1000
+          items: { type: integer, format: int64 }
+          x-go-type-skip-optional-pointer: true
         types:
           type: array
           description: Only findings of these types; default every type the triage policy configures
@@ -2079,6 +2341,7 @@ components:
       type: object
       description: The open findings of one resource that one rescoring would be about
       required:
+        - resource_id
         - resource
         - finding_type
         - finding
@@ -2090,7 +2353,14 @@ components:
         - discovered_at
         - due_date
       properties:
-        resource: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+        resource_id:
+          type: integer
+          format: int64
+          description: The id of the resource the proposal is for
+        resource:
+          allOf:
+            - $ref: '#/components/schemas/Resource'
+          description: That resource
         finding_type: { type: string }
         finding:
           type: object
@@ -2117,7 +2387,10 @@ components:
           items: { type: string }
         applicable_rescorings:
           type: array
-          description: The rescorings that apply to the group in this resource, the one that decides first
+          description: |
+            The rescorings that apply to the group in this resource, the one that decides
+            first. They are rescorings of the tenant of the resource and of the empty
+            tenant.
           items: { $ref: '#/components/schemas/Rescoring' }
         discovered_at: { type: string, format: date }
         due_date:
@@ -2145,10 +2418,19 @@ components:
           type: string
           description: The digest of the artifact; absent for a `resolve` task
           x-go-type-skip-optional-pointer: true
+        resource_id:
+          type: integer
+          format: int64
+          description: The id of `resource`; absent when `resource` is
         resource:
           allOf:
-            - $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource'
-          description: The resource a `resolve` task resolves; absent for other tasks
+            - $ref: '#/components/schemas/Resource'
+          description: |
+            A usage the task concerns, as far as the principal sees one: for a `resolve`
+            task the resource it resolves; for a `content` or `match` task a visible
+            resource that is the artifact (of several the one seen last). It is present for
+            every task for which there is one. The task of an artifact several tenants use
+            shows each of them a resource of its own.
         mode: { $ref: '#/components/schemas/ScanMode' }
         priority: { $ref: '#/components/schemas/Priority' }
         state: { $ref: '#/components/schemas/TaskState' }
@@ -2211,15 +2493,23 @@ components:
         task: { $ref: '#/components/schemas/ScanTask' }
     TriggerScansRequest:
       type: object
-      required: [resources]
+      description: The resources to scan. At least one of `resources` and `resource_ids` is required.
       properties:
         resources:
           type: array
           description: |
-            The resources to scan. Each selects resources as in `QueryFindingsRequest` and
-            must match exactly one.
-          minItems: 1
-          items: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+            The resources to scan, by their coordinates (see `UsageSelector`). An entry
+            names one resource, or several resources that are the same artifact (the same
+            resource in several tenants).
+          maxItems: 200
+          items: { $ref: '#/components/schemas/UsageSelector' }
+          x-go-type-skip-optional-pointer: true
+        resource_ids:
+          type: array
+          description: The resources to scan, by their ids; an id the principal does not see is answered 409 like a selector that matches nothing
+          maxItems: 1000
+          items: { type: integer, format: int64 }
+          x-go-type-skip-optional-pointer: true
         scanners:
           type: array
           description: |
@@ -2312,10 +2602,10 @@ components:
           type: string
           minLength: 1
           description: |
-            The name of the scanner; it is the datasource of the findings. For a scanner of
-            the service configuration, the finding types it declares are the ones a report
-            that is not `partial` resolves missing findings of; for any other name these
-            are all findings of the datasource.
+            The name of the scanner, which is the datasource of the findings. It must be
+            the name of a scanner of the service configuration (400 otherwise); the finding
+            types that scanner declares are the ones a report that is not `partial`
+            resolves missing findings of.
         digest:
           type: string
           minLength: 1
@@ -2471,8 +2761,9 @@ components:
         tenant:
           type: string
           description: |
-            The tenant of the scan policy or rescoring the event is about; empty for events
-            about findings, assessments and the service as a whole
+            The tenant the event belongs to: for an event about a resource the tenant of
+            that resource; otherwise the tenant of the scan policy or rescoring it is about;
+            empty for events about findings and about the service as a whole
         policy_id:
           type: string
           description: The scan policy the event is about
@@ -2483,8 +2774,8 @@ components:
           description: The resource the event is about
         resource:
           allOf:
-            - $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource'
-          description: The identity of that resource
+            - $ref: '#/components/schemas/Resource'
+          description: That resource
         digest:
           type: string
           description: The artifact the event is about
@@ -2594,7 +2885,7 @@ components:
         policy_id: { type: string }
         tenant:
           type: string
-          description: The tenant of the policy
+          description: The tenant of the policy, which is the tenant of the resource
         origin: { $ref: '#/components/schemas/Origin' }
         resource_id: { type: integer, format: int64 }
         resource: { $ref: '#/components/schemas/TrackedResource' }

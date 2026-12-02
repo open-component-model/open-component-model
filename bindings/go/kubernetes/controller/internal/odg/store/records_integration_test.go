@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -405,12 +406,14 @@ func Test_Integration_Events(t *testing.T) {
 		assert.Equal(t, []string{"rescoring.created/team-a", "assessment.changed/team-a"}, kinds(window))
 	})
 
-	t.Run("an event about no resource and no artifact is seen with the tenant it carries", func(t *testing.T) {
-		// The resources and the artifact the other events name do not exist here: nobody
-		// but a reader of everything sees them (Test_Integration_EventVisibility has the
-		// rules for those).
-		assert.Equal(t, []string{"rescoring.created/team-a"}, kinds(list(t, store.EventFilter{Visible: store.OnlyTenants("team-a")})))
-		assert.Equal(t, []string{"scan_policy.put/team-b"}, kinds(list(t, store.EventFilter{Visible: store.OnlyTenants("team-b")})))
+	t.Run("an event that names no artifact alone is seen with the tenant it carries", func(t *testing.T) {
+		// The resources and the artifact the events name do not exist here, so the events
+		// about resources keep the tenant they were given, which is what they are seen
+		// with; the one about an artifact has no usage and nobody but a reader of
+		// everything sees it (Test_Integration_EventVisibility has the rules).
+		assert.Equal(t, []string{"assessment.changed/team-a", "rescoring.created/team-a", "assessment.changed/team-a"},
+			kinds(list(t, store.EventFilter{Visible: store.OnlyTenants("team-a")})))
+		assert.Equal(t, []string{"assessment.changed/team-b", "scan_policy.put/team-b"}, kinds(list(t, store.EventFilter{Visible: store.OnlyTenants("team-b")})))
 		assert.Empty(t, list(t, store.EventFilter{Visible: store.OnlyTenants("")}))
 		assert.Empty(t, list(t, store.EventFilter{}))
 	})
@@ -512,7 +515,7 @@ func Test_Integration_UsersAndLogin(t *testing.T) {
 			for _, bad := range []string{"", "alice", "0b0e7f3c-1c4a-4a53-9d53-9b6d4a2f0cZZ", "0b0e7f3c1c4a4a539d539b6d4a2f0c11"} {
 				_, err := tx.GetUser(ctx, bad)
 				require.ErrorIs(t, err, store.ErrNotFound, bad)
-				require.ErrorIs(t, tx.CreateRefreshToken(ctx, []byte("h"), bad, time.Now().Add(time.Hour)), store.ErrNotFound, bad)
+				require.ErrorIs(t, tx.CreateRefreshToken(ctx, []byte("h"), bad, time.Time{}, time.Now().Add(time.Hour)), store.ErrNotFound, bad)
 			}
 			_, err := tx.GetUser(ctx, created.ID)
 			return err
@@ -546,29 +549,32 @@ func Test_Integration_UsersAndLogin(t *testing.T) {
 
 	t.Run("a refresh token is rotated on use", func(t *testing.T) {
 		in90Days := db.Now(t).Add(90 * 24 * time.Hour)
-		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("hash-1"), created.ID, in90Days))
+		// The login was nine days ago: every token of the chain says so.
+		loggedIn := db.Now(t).Add(-9 * 24 * time.Hour).Truncate(time.Microsecond)
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("hash-1"), created.ID, loggedIn, in90Days))
 
-		user, err := db.Store.RotateRefreshToken(ctx, []byte("hash-1"), []byte("hash-2"), in90Days)
+		user, loginAt, err := db.Store.RotateRefreshToken(ctx, []byte("hash-1"), []byte("hash-2"), in90Days)
 		require.NoError(t, err)
 		assert.Equal(t, created.ID, user.ID)
 		assert.Equal(t, "alice", user.Subject)
+		assert.True(t, loggedIn.Equal(loginAt), "the login the chain started with: %s, not %s", loggedIn, loginAt)
 
-		_, err = db.Store.RotateRefreshToken(ctx, []byte("hash-1"), []byte("hash-3"), in90Days)
+		_, _, err = db.Store.RotateRefreshToken(ctx, []byte("hash-1"), []byte("hash-3"), in90Days)
 		require.ErrorIs(t, err, store.ErrNotFound, "a used token is gone")
 		assert.Zero(t, storetest.Value[int64](t, db, `SELECT count(*) FROM refresh_tokens WHERE token_hash = $1`, []byte("hash-3")),
 			"and nothing was issued for it")
 
 		// An expired token is refused and stays for the sweep.
-		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("old"), created.ID, db.Now(t).Add(-10*time.Minute)))
-		_, err = db.Store.RotateRefreshToken(ctx, []byte("old"), []byte("new"), in90Days)
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("old"), created.ID, time.Time{}, db.Now(t).Add(-10*time.Minute)))
+		_, _, err = db.Store.RotateRefreshToken(ctx, []byte("old"), []byte("new"), in90Days)
 		require.ErrorIs(t, err, store.ErrNotFound)
 
-		// Two requests with the same token: one wins.
+		// Two requests with the same token: one wins, and its successor keeps the login time.
 		var winners atomic.Int64
 		var wg sync.WaitGroup
 		for i := range 8 {
 			wg.Go(func() {
-				_, err := db.Store.RotateRefreshToken(ctx, []byte("hash-2"), fmt.Appendf(nil, "next-%d", i), in90Days)
+				_, _, err := db.Store.RotateRefreshToken(ctx, []byte("hash-2"), fmt.Appendf(nil, "next-%d", i), in90Days)
 				if err == nil {
 					winners.Add(1)
 				}
@@ -576,15 +582,86 @@ func Test_Integration_UsersAndLogin(t *testing.T) {
 		}
 		wg.Wait()
 		assert.EqualValues(t, 1, winners.Load())
+		assert.True(t, loggedIn.Equal(storetest.Value[time.Time](t, db,
+			`SELECT login_at FROM refresh_tokens WHERE convert_from(token_hash, 'UTF8') LIKE 'next-%'`)), "a rotation copies the login time")
 
 		// Logout.
-		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("session"), created.ID, in90Days))
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("session"), created.ID, time.Time{}, in90Days))
 		require.NoError(t, db.Store.DeleteRefreshToken(ctx, []byte("session")))
 		require.NoError(t, db.Store.DeleteRefreshToken(ctx, []byte("session")), "logging out twice is fine")
-		_, err = db.Store.RotateRefreshToken(ctx, []byte("session"), []byte("x"), in90Days)
+		_, _, err = db.Store.RotateRefreshToken(ctx, []byte("session"), []byte("x"), in90Days)
 		require.ErrorIs(t, err, store.ErrNotFound)
 
-		require.ErrorIs(t, db.Store.CreateRefreshToken(ctx, []byte("orphan"), "0b0e7f3c-1c4a-4a53-9d53-9b6d4a2f0c11", in90Days), store.ErrNotFound)
+		require.ErrorIs(t, db.Store.CreateRefreshToken(ctx, []byte("orphan"), "0b0e7f3c-1c4a-4a53-9d53-9b6d4a2f0c11", time.Time{}, in90Days), store.ErrNotFound)
+	})
+
+	t.Run("a token without a login time is of a login that happens now", func(t *testing.T) {
+		before := db.Now(t).Add(-time.Minute)
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("fresh"), created.ID, time.Time{}, db.Now(t).Add(time.Hour)))
+		_, loginAt, err := db.Store.RotateRefreshToken(ctx, []byte("fresh"), []byte("fresh-2"), db.Now(t).Add(time.Hour))
+		require.NoError(t, err)
+		assert.True(t, loginAt.After(before) && loginAt.Before(db.Now(t).Add(time.Minute)), "login at %s", loginAt)
+		assert.Equal(t, time.UTC, loginAt.Location())
+	})
+
+	t.Run("a refresh token is revoked, and says whose it was", func(t *testing.T) {
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("to-revoke"), created.ID, time.Time{}, db.Now(t).Add(time.Hour)))
+		user, err := db.Store.RevokeRefreshToken(ctx, []byte("to-revoke"))
+		require.NoError(t, err)
+		assert.Equal(t, created.ID, user.ID)
+		assert.Equal(t, "alice", user.Subject)
+		_, err = db.Store.RevokeRefreshToken(ctx, []byte("to-revoke"))
+		require.ErrorIs(t, err, store.ErrNotFound, "it is gone")
+		_, _, err = db.Store.RotateRefreshToken(ctx, []byte("to-revoke"), []byte("after"), db.Now(t).Add(time.Hour))
+		require.ErrorIs(t, err, store.ErrNotFound)
+		_, err = db.Store.RevokeRefreshToken(ctx, []byte("never issued"))
+		require.ErrorIs(t, err, store.ErrNotFound)
+
+		// A token that has expired still names its user, and goes.
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("stale"), created.ID, time.Time{}, db.Now(t).Add(-10*time.Minute)))
+		user, err = db.Store.RevokeRefreshToken(ctx, []byte("stale"))
+		require.NoError(t, err)
+		assert.Equal(t, created.ID, user.ID)
+
+		// In a transaction a token that does not exist leaves the transaction usable.
+		require.NoError(t, db.Store.InTx(ctx, func(tx *store.Tx) error {
+			if _, err := tx.RevokeRefreshToken(ctx, []byte("never issued")); !errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("got %w", err)
+			}
+			return tx.AppendEvent(ctx, store.Event{Kind: store.EventAuthLogout, Actor: created.ID})
+		}))
+	})
+
+	t.Run("every session of a user is ended at once", func(t *testing.T) {
+		other, err := db.Store.UpsertUser(ctx, store.UserLogin{Issuer: "https://idp.example.org", Subject: "bob"})
+		require.NoError(t, err)
+		db.Exec(t, `DELETE FROM refresh_tokens`)
+		in1Hour := db.Now(t).Add(time.Hour)
+		for _, name := range []string{"laptop", "phone", "expired"} {
+			expires := in1Hour
+			if name == "expired" {
+				expires = db.Now(t).Add(-time.Hour)
+			}
+			require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte(name), created.ID, time.Time{}, expires))
+		}
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte("bob"), other.ID, time.Time{}, in1Hour))
+
+		ended, err := db.Store.DeleteRefreshTokensOfUser(ctx, created.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 3, ended, "expired ones included")
+		_, _, err = db.Store.RotateRefreshToken(ctx, []byte("laptop"), []byte("laptop-2"), in1Hour)
+		require.ErrorIs(t, err, store.ErrNotFound)
+		_, _, err = db.Store.RotateRefreshToken(ctx, []byte("bob"), []byte("bob-2"), in1Hour)
+		require.NoError(t, err, "the sessions of others stay")
+
+		ended, err = db.Store.DeleteRefreshTokensOfUser(ctx, created.ID)
+		require.NoError(t, err)
+		assert.Zero(t, ended)
+		for _, nobody := range []string{"", "not-a-uuid", "0b0e7f3c-1c4a-4a53-9d53-9b6d4a2f0c11"} {
+			ended, err = db.Store.DeleteRefreshTokensOfUser(ctx, nobody)
+			require.NoError(t, err, nobody)
+			assert.Zero(t, ended, nobody)
+		}
 	})
 }
 

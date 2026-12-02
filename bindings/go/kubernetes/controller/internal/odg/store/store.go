@@ -36,7 +36,37 @@ var (
 	ErrNotFailed = errors.New("the task has not failed")
 	// ErrInvalidPageToken is returned by a list for a page token it did not issue.
 	ErrInvalidPageToken = errors.New("invalid page token")
+	// ErrOtherTenant is returned by SetPolicyResources when a resource it is given
+	// belongs to another tenant than the scan policy: a policy selects usages of its own
+	// tenant only.
+	ErrOtherTenant = errors.New("the resource belongs to another tenant than the scan policy")
+	// ErrFindingNotKeyed is matched by the error for a finding that cannot be stored
+	// because of what it says: it has no type, its data is no object, or the key and the
+	// subjects findings are stored by cannot be worked out from its data (the triage
+	// library decides that). CommitScan and UpsertFindings return it, wrapped with what
+	// is wrong, before they write anything. Sending the same finding again fails again.
+	ErrFindingNotKeyed = errors.New("the finding cannot be keyed")
 )
+
+// ReportError is the error of [Queries.CommitScan] for a report that is refused for its
+// content: committing the same report again fails the same way. Err says what is wrong
+// and matches the cause ([ErrFindingNotKeyed]). Nothing of the report was written, and a
+// caller's transaction stays usable.
+//
+// A worker that gets it stops retrying the scan, and an API answers it as a mistake of
+// the request. Every other error of CommitScan is about the state of the store or the
+// database and may pass.
+type ReportError struct {
+	Err error
+}
+
+func (e *ReportError) Error() string {
+	return "the report is refused: " + e.Err.Error()
+}
+
+func (e *ReportError) Unwrap() error {
+	return e.Err
+}
 
 // ConnConfig says where the database is and who logs in.
 //
@@ -359,9 +389,12 @@ func formatTokenTime(t time.Time) string {
 
 // Tenants says which tenants a read may show. The zero value shows nothing.
 //
-// A scan policy belongs to one tenant. A resource is visible with every tenant whose
-// policies select it or once selected it, and a resource that was uploaded or imported
-// is visible with the empty tenant.
+// A scan policy and a usage (a resource row) each belong to exactly one tenant, and so
+// does a rescoring; the empty tenant is a tenant like any other for policies and usages
+// (imports and uploads that name no tenant are usages of it), and for a rescoring it
+// means that the rescoring applies to the usages of every tenant. What belongs to an
+// artifact (its scans, its tasks, the events of its findings) is shown when a usage of
+// the artifact is.
 type Tenants struct {
 	all   bool
 	names []string
@@ -372,8 +405,8 @@ func AllTenants() Tenants {
 	return Tenants{all: true}
 }
 
-// OnlyTenants shows what belongs to one of the named tenants. The empty name stands for
-// what belongs to no tenant.
+// OnlyTenants shows what belongs to one of the named tenants. The empty name is the
+// empty tenant. Without a name nothing is shown.
 func OnlyTenants(names ...string) Tenants {
 	if names == nil {
 		names = []string{}
@@ -417,13 +450,18 @@ func (c *conditions) where() string {
 	return " WHERE " + strings.Join(c.sql, " AND ")
 }
 
-// resourceVisible is the condition that the resource with the given id column and origin
-// column is visible with the tenants of the placeholder (see Tenants).
-func resourceVisible(id, origin, placeholder string) string {
-	return "(" + placeholder + "::text[] IS NULL" +
-		" OR (" + origin + " <> 'policy' AND '' = ANY(" + placeholder + "::text[]))" +
-		" OR EXISTS (SELECT 1 FROM policy_resources vpr JOIN scan_policies vp ON vp.id = vpr.policy_id" +
-		" WHERE vpr.resource_id = " + id + " AND vp.tenant = ANY(" + placeholder + "::text[])))"
+// resourceVisible is the condition that a usage whose tenant is the given column is
+// visible with the tenants of the placeholder (see Tenants).
+func resourceVisible(tenant, placeholder string) string {
+	return "(" + placeholder + "::text[] IS NULL OR " + tenant + " = ANY(" + placeholder + "::text[]))"
+}
+
+// usageVisible is the condition that a usage of the artifact of the given id column is
+// visible with the tenants of the placeholder: what belongs to an artifact is shown to
+// whoever sees one of its usages.
+func usageVisible(artifactID, placeholder string) string {
+	return "EXISTS (SELECT 1 FROM resources vr WHERE vr.artifact_id = " + artifactID +
+		" AND vr.tenant = ANY(" + placeholder + "::text[]))"
 }
 
 // nullIfEmpty turns an empty text into NULL.

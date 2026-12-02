@@ -15,7 +15,6 @@ import (
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
-	servicev1 "ocm.software/open-component-model/bindings/go/scan/service/v1"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
@@ -240,16 +239,16 @@ func Test_Integration_PolicyToTriage(t *testing.T) {
 		// The other ways to say which resources are meant select the same findings.
 		byComponent := env.query(env.admin, odgv2.QueryFindingsRequest{Components: []odgv2.ComponentVersion{{Name: component, Version: "1.0.0"}}})
 		assert.Len(t, byComponent, 2)
-		byResource := env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []servicev1.Resource{{Name: "base", Type: "ociImage"}}})
+		byResource := env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{{Name: "base", Type: "ociImage"}}})
 		assert.Len(t, byResource, 2)
 		both := env.query(env.admin, odgv2.QueryFindingsRequest{
 			Components: []odgv2.ComponentVersion{{Name: component, Version: "1.0.0"}},
-			Resources:  []servicev1.Resource{{Name: "base", Type: "ociImage"}},
+			Resources:  []odgv2.UsageSelector{{Name: "base", Type: "ociImage"}},
 			PolicyID:   "app",
 		})
 		require.Len(t, both, 1, "several selectors select what all of them select")
 		assert.Equal(t, ids[1], both[0].ResourceID)
-		assert.Empty(t, env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []servicev1.Resource{{Name: "other", Type: "ociImage"}}, PolicyID: "app"}))
+		assert.Empty(t, env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{{Name: "other", Type: "ociImage"}}, PolicyID: "app"}))
 
 		minimum, tomorrow := 9, openapi_types.Date{Time: findings[0].DiscoveredAt.Add(24 * time.Hour)}
 		assert.Empty(t, env.query(env.admin, odgv2.QueryFindingsRequest{PolicyID: "app", MinSeverityValue: &minimum}))
@@ -284,7 +283,7 @@ func Test_Integration_PolicyToTriage(t *testing.T) {
 			assert.Equal(t, rescoring.ID, *finding.RescoringID)
 		}
 
-		proposals, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{Resources: []servicev1.Resource{
+		proposals, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{Resources: []odgv2.UsageSelector{
 			{ComponentName: component, ComponentVersion: "1.0.0", Name: "img", Type: "ociImage"},
 			{ComponentName: component, ComponentVersion: "1.0.0", Name: "base", Type: "ociImage"},
 			{ComponentName: component, ComponentVersion: "9.9.9", Name: "img", Type: "ociImage"},
@@ -543,7 +542,7 @@ func Test_Integration_APIProposals(t *testing.T) {
 		Vulnerabilities: []scan.VulnerabilityFinding{apiVulnerability(apiCVE, 9.8), other},
 	}))
 
-	proposals, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{Resources: []servicev1.Resource{
+	proposals, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{Resources: []odgv2.UsageSelector{
 		{ComponentName: "example.org/edge", Name: "img", Type: "ociImage"},
 		{ComponentName: component, Name: "img", Type: "ociImage"},
 	}})
@@ -571,7 +570,7 @@ func Test_Integration_APIProposals(t *testing.T) {
 	// A rescoring made from the proposal decides, and is then what is proposed.
 	env.rescore(env.admin, "", odgv2.RescoringScopeArtefact, odgv2.RescoringResource{ComponentName: component, Name: "img"}, internal.ProposedSeverity)
 	again, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{
-		Resources: []servicev1.Resource{{ComponentName: component, Name: "img", Type: "ociImage"}},
+		Resources: []odgv2.UsageSelector{{ComponentName: component, Name: "img", Type: "ociImage"}},
 	})
 	require.NoError(t, err)
 	require.Len(t, again.JSON200.Proposals, 1)
@@ -595,25 +594,25 @@ func Test_Integration_APIExtraIdentity(t *testing.T) {
 	env.commit("trivy", 1, store.ScanKindContent, env.critical())
 	env.commit("trivy", 2, store.ScanKindContent, env.critical())
 
-	named := servicev1.Resource{ComponentName: component, Name: "agent", Type: "ociImage"}
+	named := odgv2.UsageSelector{ComponentName: component, Name: "agent", Type: "ociImage"}
 	exact := named
 	exact.ExtraIdentity = map[string]string{"architecture": "arm64"}
 
-	assert.Len(t, env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []servicev1.Resource{named}}), 2,
+	assert.Len(t, env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{named}}), 2,
 		"a selector without extra identity does not narrow by it")
-	selected := env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []servicev1.Resource{exact}})
+	selected := env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{exact}})
 	require.Len(t, selected, 1)
 	assert.Equal(t, ids[1], selected[0].ResourceID)
 	assert.Equal(t, map[string]string{"architecture": "arm64"}, selected[0].Resource.ExtraIdentity)
 
 	for name, c := range map[string]struct {
-		resource servicev1.Resource
+		resource odgv2.UsageSelector
 		status   int
 	}{
 		"a selector that matches both usages": {named, http.StatusBadRequest},
 		"a selector that names one":           {exact, http.StatusCreated},
 	} {
-		triggered, err := env.admin.TriggerScansWithResponse(ctx, odgv2.TriggerScansRequest{Resources: []servicev1.Resource{c.resource}})
+		triggered, err := env.admin.TriggerScansWithResponse(ctx, odgv2.TriggerScansRequest{Resources: []odgv2.UsageSelector{c.resource}})
 		require.NoError(t, err)
 		require.Equal(t, c.status, triggered.StatusCode(), "%s: %s", name, triggered.Body)
 		if triggered.JSON201 != nil {
@@ -621,7 +620,7 @@ func Test_Integration_APIExtraIdentity(t *testing.T) {
 			assert.Equal(t, apiDigest(2), triggered.JSON201.Tasks[0].Digest)
 		}
 	}
-	ambiguous, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{Resources: []servicev1.Resource{named}})
+	ambiguous, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{Resources: []odgv2.UsageSelector{named}})
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusBadRequest, ambiguous.StatusCode(), "%s", ambiguous.Body)
 

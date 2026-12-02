@@ -20,6 +20,12 @@ type PolicyOrigin struct {
 	Cluster   string `json:"cluster,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name,omitempty"`
+	// ClusterUID is what tells two clusters apart that were configured with the same
+	// Cluster name (the UID of the cluster's kube-system namespace); empty when the
+	// client gave none. The store keeps and returns it as part of the origin; that a
+	// policy is not taken over by a cluster with another UID is for the caller to check
+	// before it puts.
+	ClusterUID string `json:"cluster_uid,omitempty"`
 }
 
 // Policy is a scan policy: what to scan, and the summary of what was found.
@@ -31,6 +37,11 @@ type Policy struct {
 	Origin PolicyOrigin
 	// Generation counts the changes of Spec and Origin, starting at 1.
 	Generation int64
+	// ExpandedGeneration is the generation of the spec the last expansion that finished
+	// worked on, whether it succeeded or failed (FinishExpansion); 0 before the first.
+	// While it is lower than Generation, LastError, LastExpandedAt and what the summary
+	// counts still describe an older spec.
+	ExpandedGeneration int64
 	// NextExpandAt is when the policy is expanded next. While an expansion runs it is the
 	// end of that expansion's lease.
 	NextExpandAt time.Time
@@ -71,7 +82,10 @@ type PolicyInput struct {
 // PolicyFilter selects scan policies. An empty field does not restrict.
 type PolicyFilter struct {
 	// Visible restricts the list to policies of these tenants; the zero value sees nothing.
-	Visible       Tenants
+	Visible Tenants
+	// Tenant selects the policies of exactly this tenant, as far as visible; nil does not
+	// restrict, a pointer to "" selects the empty tenant.
+	Tenant        *string
 	OriginCluster string
 	// SinceRevision selects the policies whose SummaryRevision is greater.
 	SinceRevision *int64
@@ -81,7 +95,7 @@ type PolicyFilter struct {
 	IncludeDeleted bool
 }
 
-const policyColumns = `p.id, p.tenant, p.spec, p.origin, p.generation, p.next_expand_at, p.last_expanded_at,
+const policyColumns = `p.id, p.tenant, p.spec, p.origin, p.generation, p.expanded_generation, p.next_expand_at, p.last_expanded_at,
 	COALESCE(p.last_error, ''), p.expansion_failures, p.summary, p.summary_revision,
 	(SELECT m.dirty_at FROM summary_marks m WHERE m.policy_id = p.id),
 	COALESCE(p.traceparent, ''), p.created_at, p.updated_at, p.deleted_at`
@@ -89,7 +103,7 @@ const policyColumns = `p.id, p.tenant, p.spec, p.origin, p.generation, p.next_ex
 func scanPolicy(row pgx.Row) (Policy, error) {
 	var p Policy
 	var origin []byte
-	err := row.Scan(&p.ID, &p.Tenant, (*[]byte)(&p.Spec), &origin, &p.Generation, &p.NextExpandAt, &p.LastExpandedAt,
+	err := row.Scan(&p.ID, &p.Tenant, (*[]byte)(&p.Spec), &origin, &p.Generation, &p.ExpandedGeneration, &p.NextExpandAt, &p.LastExpandedAt,
 		&p.LastError, &p.ExpansionFailures, (*[]byte)(&p.Summary), &p.SummaryRevision, &p.SummaryDirtyAt,
 		&p.Traceparent, &p.CreatedAt, &p.UpdatedAt, &p.DeletedAt)
 	if err != nil {
@@ -236,18 +250,22 @@ func (q Queries) ExtendExpansion(ctx context.Context, id string, generation int6
 
 // FinishExpansion records the end of an expansion of the policy at the given generation
 // (the one ClaimDuePolicy returned): next is when it is due again, errText the error, or
-// empty for success.
+// empty for success. The generation becomes the policy's ExpandedGeneration, whatever
+// the outcome: it says which spec the error, the time of the last expansion and the
+// selection the summary counts belong to.
 //
 // It also marks the summary dirty, and gives the policy a new summary revision when the
-// expansion error changed, so that clients following revisions see it. When the policy
-// was put again while the expansion ran, the expansion worked on an outdated spec: the
-// policy then stays due at once and keeps the trace context of that put.
+// expansion error or the expanded generation changed, so that clients following
+// revisions see it. When the policy was put again while the expansion ran, the expansion
+// worked on an outdated spec: the policy then stays due at once and keeps the trace
+// context of that put.
 func (q Queries) FinishExpansion(ctx context.Context, id string, generation int64, next time.Time, errText string) error {
 	err := q.atomic(ctx, func(q Queries) error {
 		var errorChanged bool
 		err := q.db.QueryRow(ctx, `
-			SELECT last_error IS DISTINCT FROM NULLIF($2, '') FROM scan_policies WHERE id = $1 FOR NO KEY UPDATE`,
-			id, errText).Scan(&errorChanged)
+			SELECT last_error IS DISTINCT FROM NULLIF($2, '') OR expanded_generation <> $3
+			FROM scan_policies WHERE id = $1 FOR NO KEY UPDATE`,
+			id, errText, generation).Scan(&errorChanged)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -266,6 +284,7 @@ UPDATE scan_policies p SET
 	last_expanded_at = CASE WHEN $4 = '' THEN now() ELSE p.last_expanded_at END,
 	last_error = NULLIF($4, ''),
 	expansion_failures = CASE WHEN $4 = '' THEN 0 ELSE p.expansion_failures + 1 END,
+	expanded_generation = $2,
 	summary_revision = CASE WHEN $5 THEN nextval('scan_policy_revision') ELSE p.summary_revision END
 WHERE p.id = $1`, id, generation, next, errText, errorChanged)
 		if err != nil {
@@ -302,7 +321,7 @@ const pagePolicies = "policies"
 // what changed since with PolicyFilter.SinceRevision.
 func (q Queries) ListPolicies(ctx context.Context, f PolicyFilter, page Page) ([]Policy, string, error) {
 	var c conditions
-	c.add("(?::text[] IS NULL OR p.tenant = ANY(?::text[]))", f.Visible.arg())
+	tenantConditions(&c, "p.tenant", f.Visible, f.Tenant)
 	if !f.IncludeDeleted {
 		c.sql = append(c.sql, "p.deleted_at IS NULL")
 	}

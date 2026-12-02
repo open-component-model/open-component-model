@@ -122,9 +122,11 @@ func (q Queries) lockTriage(ctx context.Context, exclusive bool) error {
 // type whose configuration does not reuse discovery dates it is the day the pair was
 // first assessed.
 //
-// Rescorings of a tenant only apply to usages a policy of that tenant selects or once
-// selected. A caller therefore reassesses the usages whose reference by a policy started
-// (SetPolicyResources), not only those that were linked to an artifact.
+// A usage belongs to one tenant, and the rescorings that can apply to it are those of
+// that tenant and those of the empty tenant, which apply to the usages of every tenant.
+// The same finding of an artifact that usages of two tenants are is therefore assessed
+// once for each, and a rescoring of one tenant changes nothing for the other. Which of
+// the rescorings that can apply decides is for triage to say.
 //
 // What the open assessments of a usage add up to per finding type and datasource
 // (SummaryRows) is brought up to date in the same transaction, once, after the last
@@ -362,8 +364,9 @@ func allPairs(c *conditions, after Pair, limit string) string {
 // pairsOfRescoring selects the pairs a rescoring can apply to, finding by finding. The
 // conditions narrow the search and decide nothing: a finding qualifies when it shares an
 // id with the rescoring, a usage when it is of the component and has the resource name
-// the scope is bound to, and of the tenant the rescoring belongs to. Whether the
-// rescoring applies to a pair, and whether it is the one that decides, says triage.
+// the scope is bound to, and of the tenant the rescoring belongs to (every usage for a
+// rescoring of the empty tenant). Whether the rescoring applies to a pair, and whether
+// it is the one that decides, says triage.
 func pairsOfRescoring(r *Rescoring) pairSource {
 	return func(c *conditions, after Pair, limit string) string {
 		tenant := c.arg(r.Tenant)
@@ -373,9 +376,7 @@ func pairsOfRescoring(r *Rescoring) pairSource {
 			WHERE f.type = ` + c.arg(string(r.FindingType)) + ` AND f.subject_ids && ` + c.arg(r.Subject.IDs) + `::text[]
 			  AND r.component_name = COALESCE(` + c.arg(nullIfEmpty(r.Scope.ComponentName)) + `::text, r.component_name)
 			  AND r.name = COALESCE(` + c.arg(nullIfEmpty(r.Scope.ResourceName)) + `::text, r.name)
-			  AND (` + tenant + ` = '' OR EXISTS (
-			  	SELECT 1 FROM policy_resources pr JOIN scan_policies sp ON sp.id = pr.policy_id
-			  	WHERE pr.resource_id = r.id AND sp.tenant = ` + tenant + `))
+			  AND (` + tenant + ` = '' OR r.tenant = ` + tenant + `)
 			  AND f.id >= ` + finding + ` AND (f.id, r.id) > (` + finding + `, ` + resource + `)
 			ORDER BY f.id, r.id LIMIT ` + limit
 	}
@@ -461,9 +462,12 @@ type assessmentWrites struct {
 	policy          []string
 	externalApplied []bool
 	cause           []string
+	// tenant is the tenant of the usage: the event of the write carries it.
+	tenant []string
 }
 
-func (w *assessmentWrites) add(p Pair, v *assessmentValues, cause AssessCause) {
+func (w *assessmentWrites) add(p Pair, v *assessmentValues, cause AssessCause, tenant string) {
+	w.tenant = append(w.tenant, tenant)
 	w.resourceID = append(w.resourceID, p.ResourceID)
 	w.findingID = append(w.findingID, p.FindingID)
 	w.findingType = append(w.findingType, v.findingType)
@@ -662,9 +666,9 @@ func (a *assessment) assessPairs(ctx context.Context, selected []Pair) error {
 type assessedResource struct {
 	scan.Resource
 
-	// tenants are the tenants of the policies that select or once selected the usage,
-	// as far as a candidate rescoring is bound to one of them.
-	tenants []string
+	// tenant is the tenant the usage belongs to: rescorings of that tenant and of the
+	// empty tenant can apply to it.
+	tenant string
 }
 
 func (a *assessment) loadResources(ctx context.Context, pairs []pairRow) (map[int64]*assessedResource, error) {
@@ -677,7 +681,7 @@ func (a *assessment) loadResources(ctx context.Context, pairs []pairRow) (map[in
 		}
 	}
 	rows, err := a.q.db.Query(ctx, `
-		SELECT r.id, r.component_name, r.component_version, r.kind, r.name, r.type, r.version, r.extra_identity
+		SELECT r.id, r.tenant, r.component_name, r.component_version, r.kind, r.name, r.type, r.version, r.extra_identity
 		FROM resources r WHERE r.id = ANY($1::bigint[])`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("reading resources: %w", err)
@@ -685,13 +689,14 @@ func (a *assessment) loadResources(ctx context.Context, pairs []pairRow) (map[in
 	resources := make(map[int64]*assessedResource, len(ids))
 	var (
 		id            int64
+		tenant        string
 		res           scan.Resource
 		extraIdentity []byte
 	)
 	_, err = pgx.ForEachRow(rows, []any{
-		&id, &res.ComponentName, &res.ComponentVersion, &res.Kind, &res.Name, &res.Type, &res.Version, &extraIdentity,
+		&id, &tenant, &res.ComponentName, &res.ComponentVersion, &res.Kind, &res.Name, &res.Type, &res.Version, &extraIdentity,
 	}, func() error {
-		r := &assessedResource{Resource: res}
+		r := &assessedResource{Resource: res, tenant: tenant}
 		r.ExtraIdentity = nil
 		if err := json.Unmarshal(extraIdentity, &r.ExtraIdentity); err != nil {
 			return fmt.Errorf("resource %d: extra identity: %w", id, err)
@@ -778,10 +783,9 @@ type candidateSet struct {
 	visible []triage.Rescoring
 }
 
-// loadCandidates reads the rescorings that are not revoked and share a finding type and
-// an id with the findings of the batch. That narrows the search; which of them apply
-// to a pair decides triage. When a candidate belongs to a tenant, the tenants of the
-// resources are read as well.
+// loadCandidates reads the rescorings that are not revoked, share a finding type and an
+// id with the findings of the batch and are of the empty tenant or of the tenant of one
+// of its usages. That narrows the search; which of them apply to a pair decides triage.
 func (a *assessment) loadCandidates(ctx context.Context, pairs []pairRow, resources map[int64]*assessedResource) (*candidateSet, error) {
 	var (
 		types []string
@@ -811,7 +815,14 @@ func (a *assessment) loadCandidates(ctx context.Context, pairs []pairRow, resour
 			}
 		}
 	}
-	rescorings, err := a.q.candidateRescorings(ctx, types, ids)
+	tenants := []string{""}
+	for _, r := range resources {
+		if !slices.Contains(tenants, r.tenant) {
+			tenants = append(tenants, r.tenant)
+		}
+	}
+	slices.Sort(tenants)
+	rescorings, err := a.q.candidateRescorings(ctx, types, ids, tenants)
 	if err != nil {
 		return nil, err
 	}
@@ -820,7 +831,6 @@ func (a *assessment) loadCandidates(ctx context.Context, pairs []pairRow, resour
 		return set, nil
 	}
 	set.byID = make(map[string][]triage.Rescoring, len(rescorings))
-	var tenants []string
 	for i := range rescorings {
 		r := &rescorings[i]
 		for _, id := range r.Subject.IDs {
@@ -831,45 +841,14 @@ func (a *assessment) loadCandidates(ctx context.Context, pairs []pairRow, resour
 				set.tenants = map[string]string{}
 			}
 			set.tenants[r.ID] = r.Tenant
-			if !slices.Contains(tenants, r.Tenant) {
-				tenants = append(tenants, r.Tenant)
-			}
 		}
-	}
-	if len(tenants) == 0 {
-		return set, nil
-	}
-
-	resourceIDs := make([]int64, 0, len(resources))
-	for id := range resources {
-		resourceIDs = append(resourceIDs, id)
-	}
-	rows, err := a.q.db.Query(ctx, `
-		SELECT DISTINCT pr.resource_id, sp.tenant
-		FROM scan_policies sp JOIN policy_resources pr ON pr.policy_id = sp.id
-		WHERE sp.tenant = ANY($1::text[]) AND pr.resource_id = ANY($2::bigint[])`, tenants, resourceIDs)
-	if err != nil {
-		return nil, fmt.Errorf("reading the tenants of resources: %w", err)
-	}
-	var (
-		resourceID int64
-		tenant     string
-	)
-	_, err = pgx.ForEachRow(rows, []any{&resourceID, &tenant}, func() error {
-		if r := resources[resourceID]; r != nil {
-			r.tenants = append(r.tenants, tenant)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reading the tenants of resources: %w", err)
 	}
 	return set, nil
 }
 
 // of returns the candidates for one finding in one usage: those about one of the ids of
-// the finding that belong to no tenant or to a tenant of the usage. The result is valid
-// until the next call.
+// the finding that belong to the empty tenant or to the tenant of the usage. The result
+// is valid until the next call.
 func (c *candidateSet) of(f *assessedFinding, r *assessedResource) []triage.Rescoring {
 	if len(c.byID) == 0 {
 		return nil
@@ -894,7 +873,7 @@ func (c *candidateSet) of(f *assessedFinding, r *assessedResource) []triage.Resc
 	}
 	c.visible = c.visible[:0]
 	for i := range list {
-		if tenant, bound := c.tenants[list[i].ID]; !bound || slices.Contains(r.tenants, tenant) {
+		if tenant, bound := c.tenants[list[i].ID]; !bound || tenant == r.tenant {
 			c.visible = append(c.visible, list[i])
 		}
 	}
@@ -967,7 +946,7 @@ func (a *assessment) assess(p *pairRow, r *assessedResource, candidates *candida
 			values := p.existing
 			values.state = AssessmentResolved
 			a.groups[summaryGroup{p.ResourceID, values.findingType, values.datasource}] = struct{}{}
-			writes.add(p.Pair, &values, a.cause)
+			writes.add(p.Pair, &values, a.cause, r.tenant)
 		}
 	}
 	if !p.linked {
@@ -1048,7 +1027,7 @@ func (a *assessment) assess(p *pairRow, r *assessedResource, candidates *candida
 	if p.stored && (p.existing.findingType != values.findingType || p.existing.datasource != values.datasource) {
 		a.groups[summaryGroup{p.ResourceID, p.existing.findingType, p.existing.datasource}] = struct{}{}
 	}
-	writes.add(p.Pair, &values, cause)
+	writes.add(p.Pair, &values, cause, r.tenant)
 }
 
 // dateOf returns the day of t in UTC, at midnight: what a date column holds.
@@ -1068,11 +1047,11 @@ func (a *assessment) write(ctx context.Context, w *assessmentWrites) error {
 	rows, err := a.q.db.Query(ctx, `
 WITH input AS MATERIALIZED (
 	SELECT i.resource_id, i.finding_id, i.type, i.datasource, i.state, i.severity, i.severity_value, i.effective_severity,
-	       i.effective_value, i.rescoring_id, i.discovered_at, i.due_date, i.triage_policy, i.external_applied, i.cause
+	       i.effective_value, i.rescoring_id, i.discovered_at, i.due_date, i.triage_policy, i.external_applied, i.cause, i.tenant
 	FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[], $8::text[],
-	            $9::int[], $10::text[], $11::date[], $12::date[], $13::text[], $14::boolean[], $15::text[])
+	            $9::int[], $10::text[], $11::date[], $12::date[], $13::text[], $14::boolean[], $15::text[], $18::text[])
 	AS i(resource_id, finding_id, type, datasource, state, severity, severity_value, effective_severity,
-	     effective_value, rescoring_id, discovered_at, due_date, triage_policy, external_applied, cause)
+	     effective_value, rescoring_id, discovered_at, due_date, triage_policy, external_applied, cause, tenant)
 ), written AS (
 	INSERT INTO assessments AS a (resource_id, finding_id, type, datasource, state, severity, severity_value,
 		effective_severity, effective_value, rescoring_id, discovered_at, due_date, triage_policy, external_applied)
@@ -1094,8 +1073,8 @@ WITH input AS MATERIALIZED (
 	RETURNING a.resource_id, a.finding_id, a.state, a.severity, a.severity_value, a.effective_severity, a.effective_value,
 	          a.rescoring_id, a.discovered_at, a.due_date, a.triage_policy, a.external_applied
 ), recorded AS (
-	INSERT INTO events (kind, actor, resource_id, finding_id, rescoring_id, data)
-	SELECT $16, $17, w.resource_id, w.finding_id, w.rescoring_id, jsonb_build_object(
+	INSERT INTO events (kind, actor, tenant, resource_id, finding_id, rescoring_id, data)
+	SELECT $16, $17, i.tenant, w.resource_id, w.finding_id, w.rescoring_id, jsonb_build_object(
 		'state', w.state, 'severity', w.severity, 'severity_value', w.severity_value,
 		'effective_severity', w.effective_severity, 'effective_value', w.effective_value,
 		'rescoring_id', w.rescoring_id, 'discovered_at', w.discovered_at, 'due_date', w.due_date,
@@ -1105,7 +1084,7 @@ WITH input AS MATERIALIZED (
 SELECT resource_id FROM written`,
 		w.resourceID, w.findingID, w.findingType, w.datasource, w.state, w.severity, w.severityValue, w.effective,
 		w.effectiveValue, w.rescoringID, w.discovered, w.due, w.policy, w.externalApplied, w.cause,
-		EventAssessmentChanged, a.actor)
+		EventAssessmentChanged, a.actor, w.tenant)
 	if err != nil {
 		return fmt.Errorf("writing assessments: %w", err)
 	}

@@ -97,20 +97,20 @@ func TestValidateSpec(t *testing.T) {
 		change  func(spec *odgv2.ScanPolicySpec)
 		wantErr string
 	}{
-		"no component":               {func(s *odgv2.ScanPolicySpec) { s.Component = "" }, "spec.component is required"},
-		"no repository":              {func(s *odgv2.ScanPolicySpec) { s.Repository = nil }, "spec.repository is required"},
-		"a repository that is null":  {func(s *odgv2.ScanPolicySpec) { s.Repository = []byte(`null`) }, "spec.repository is required"},
-		"a repository that is text":  {func(s *odgv2.ScanPolicySpec) { s.Repository = []byte(`"ghcr.io"`) }, "spec.repository is required"},
-		"a repository that is cut":   {func(s *odgv2.ScanPolicySpec) { s.Repository = []byte(`{"type":`) }, "spec.repository is required"},
-		"an empty exact version":     {func(s *odgv2.ScanPolicySpec) { s.Versions.Exact = []string{"1.0.0", ""} }, "spec.versions.exact"},
-		"latest below one":           {func(s *odgv2.ScanPolicySpec) { s.Versions.Latest = &zero }, "spec.versions.latest must be at least 1"},
-		"an empty resource type":     {func(s *odgv2.ScanPolicySpec) { s.Resources.Types = []string{""} }, "spec.resources.types"},
-		"an empty resource name":     {func(s *odgv2.ScanPolicySpec) { s.Resources.Names = []string{"a", ""} }, "spec.resources.names"},
-		"an empty scanner name":      {func(s *odgv2.ScanPolicySpec) { s.Scanners = []string{""} }, "spec.scanners"},
-		"an unknown mode":            {func(s *odgv2.ScanPolicySpec) { s.Mode = "source" }, `spec.mode "source"`},
-		"an interval that is none":   {func(s *odgv2.ScanPolicySpec) { s.Interval = "daily" }, "spec.interval"},
-		"a negative interval":        {func(s *odgv2.ScanPolicySpec) { s.Interval = "-1h" }, "spec.interval"},
-		"a resolve interval in days": {func(s *odgv2.ScanPolicySpec) { s.ResolveInterval = "1d" }, "spec.resolve_interval"},
+		"no component":                   {func(s *odgv2.ScanPolicySpec) { s.Component = "" }, "spec.component is required"},
+		"no repository":                  {func(s *odgv2.ScanPolicySpec) { s.Repository = nil }, "spec.repository is required"},
+		"a repository that is null":      {func(s *odgv2.ScanPolicySpec) { s.Repository = []byte(`null`) }, "spec.repository is required"},
+		"a repository that is text":      {func(s *odgv2.ScanPolicySpec) { s.Repository = []byte(`"ghcr.io"`) }, "spec.repository is required"},
+		"a repository that is cut":       {func(s *odgv2.ScanPolicySpec) { s.Repository = []byte(`{"type":`) }, "spec.repository is required"},
+		"an empty exact version":         {func(s *odgv2.ScanPolicySpec) { s.Versions.Exact = []string{"1.0.0", ""} }, "spec.versions.exact"},
+		"latest below one":               {func(s *odgv2.ScanPolicySpec) { s.Versions.Latest = &zero }, "spec.versions.latest must be at least 1"},
+		"an empty resource type":         {func(s *odgv2.ScanPolicySpec) { s.Resources.Types = []string{""} }, "spec.resources.types"},
+		"an empty resource name":         {func(s *odgv2.ScanPolicySpec) { s.Resources.Names = []string{"a", ""} }, "spec.resources.names"},
+		"an empty scanner name":          {func(s *odgv2.ScanPolicySpec) { s.Scanners = []string{""} }, "spec.scanners"},
+		"an unknown mode":                {func(s *odgv2.ScanPolicySpec) { s.Mode = "source" }, `spec.mode "source"`},
+		"a rescan interval that is none": {func(s *odgv2.ScanPolicySpec) { s.RescanInterval = "daily" }, "spec.rescan_interval"},
+		"a negative rescan interval":     {func(s *odgv2.ScanPolicySpec) { s.RescanInterval = "-1h" }, "spec.rescan_interval"},
+		"an interval in days":            {func(s *odgv2.ScanPolicySpec) { s.Interval = "1d" }, "spec.interval"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := valid()
@@ -125,7 +125,7 @@ func TestValidateSpec(t *testing.T) {
 		spec := valid()
 		spec.Versions = odgv2.VersionSelector{Constraint: ">=1.0.0", Latest: &two, ReleasedAfter: new(time.Now())}
 		spec.Resources = odgv2.ResourceSelector{Types: []string{"ociImage"}, Names: []string{"img"}, Identities: []map[string]string{{"name": "img"}}}
-		spec.Scanners, spec.Mode, spec.Interval, spec.ResolveInterval = []string{"trivy"}, odgv2.ScanModeSbom, "24h", "1h30m"
+		spec.Scanners, spec.Mode, spec.RescanInterval, spec.Interval = []string{"trivy"}, odgv2.ScanModeSbom, "24h", "1h30m"
 		spec.Recursive, spec.Suspend = new(false), new(true)
 		require.NoError(t, ValidateSpec(&spec))
 	})
@@ -154,10 +154,10 @@ func TestSpecHasOneStoredForm(t *testing.T) {
 
 	// What is given stays, also when it is the default.
 	explicit := terse
-	explicit.Recursive, explicit.Mode, explicit.Interval = new(true), odgv2.ScanModeBinary, "0s"
+	explicit.Recursive, explicit.Mode, explicit.RescanInterval = new(true), odgv2.ScanModeBinary, "0s"
 	third, err := policies.normalise(explicit)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"component":"example.org/app","repository":{"type":"OCIRepository/v1","baseUrl":"ghcr.io"},"recursive":true,"mode":"binary","interval":"0s"}`, string(third))
+	assert.JSONEq(t, `{"component":"example.org/app","repository":{"type":"OCIRepository/v1","baseUrl":"ghcr.io"},"recursive":true,"mode":"binary","rescan_interval":"0s"}`, string(third))
 
 	legacy := terse
 	legacy.Repository = []byte(`{"type":"OCIRegistry/v1","baseUrl":"ghcr.io"}`)

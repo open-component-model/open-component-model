@@ -25,7 +25,7 @@ func Test_Integration_RescoringExtraIdentity(t *testing.T) {
 	plain := usage("1.0.0", "plain", 3)
 	plain.ExtraIdentity = map[string]string{"version": "1.0.0"}
 	refs := []store.ResourceRef{upsert(t, db, x86), upsert(t, db, arm), upsert(t, db, plain)}
-	selected(t, db, "app", "team-a", refs[0].ID, refs[1].ID, refs[2].ID)
+	selected(t, db, "app", "", refs[0].ID, refs[1].ID, refs[2].ID)
 	for _, ref := range refs {
 		commit(t, db, *ref.ArtifactID, trivy, reportOf(result("", vuln("openssl", "CVE-1", 9.8))))
 	}

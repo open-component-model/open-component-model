@@ -79,6 +79,21 @@ func (q Queries) GetArtifactByID(ctx context.Context, id int64) (*Artifact, erro
 		`SELECT id, digest, media_type, created_at FROM artifacts WHERE id = $1`, id), scanArtifact))
 }
 
+// GetArtifacts returns the artifacts with the given ids, ordered by id. Ids that do not
+// exist are left out.
+func (q Queries) GetArtifacts(ctx context.Context, ids []int64) ([]Artifact, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.db.Query(ctx,
+		`SELECT id, digest, media_type, created_at FROM artifacts WHERE id = ANY($1::bigint[]) ORDER BY id`, ids)
+	artifacts, err := collect(rows, err, scanArtifact)
+	if err != nil {
+		return nil, fmt.Errorf("reading artifacts: %w", err)
+	}
+	return artifacts, nil
+}
+
 // ArtifactScans returns the scan state of the given artifacts with every scanner that
 // has scanned them, ordered by artifact and scanner.
 func (q Queries) ArtifactScans(ctx context.Context, artifactIDs []int64) ([]ArtifactScan, error) {

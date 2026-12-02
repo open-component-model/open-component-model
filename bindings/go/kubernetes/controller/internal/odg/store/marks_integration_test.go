@@ -365,7 +365,7 @@ func Test_Integration_SummariserHoldsNoLock(t *testing.T) {
 	ctx := t.Context()
 	res := usage("1.0.0", "img", 1)
 	ref := upsert(t, db, res)
-	selected(t, db, "app", "team-a", ref.ID)
+	selected(t, db, "app", "", ref.ID)
 	commit(t, db, *ref.ArtifactID, trivy, reportOf(result("", vuln("openssl", "CVE-1", 9.8))))
 
 	claimed := claimDirty(t, db, 10)
@@ -448,8 +448,8 @@ func Test_Integration_TasksAndScansMarkSummaries(t *testing.T) {
 			// chart whose digest is not known yet.
 			img := upsert(t, db, usage("1.0.0", "img", 1))
 			chart := upsert(t, db, usage("1.0.0", "chart", 0))
-			selected(t, db, "app", "team-a", img.ID)
-			selected(t, db, "charts", "team-b", chart.ID)
+			selected(t, db, "app", "", img.ID)
+			selected(t, db, "charts", "", chart.ID)
 			putPolicy(t, db, "empty", "")
 			artifactID := *img.ArtifactID
 
@@ -602,11 +602,11 @@ func Test_Integration_TasksAndScansMarkSummaries(t *testing.T) {
 				return err
 			}))
 			assert.Equal(t, []string{"app"}, marked(t, func(q store.Queries) error {
-				_, err := q.UpsertResource(ctx, usage("1.0.0", "img", 3), store.OriginPolicy, repository, nil)
+				_, err := q.UpsertResource(ctx, "", usage("1.0.0", "img", 3), store.OriginPolicy, repository, nil)
 				return err
 			}))
 			assert.Empty(t, marked(t, func(q store.Queries) error {
-				_, err := q.UpsertResource(ctx, usage("1.0.0", "img", 3), store.OriginPolicy, repository, nil)
+				_, err := q.UpsertResource(ctx, "", usage("1.0.0", "img", 3), store.OriginPolicy, repository, nil)
 				return err
 			}))
 			app, err := db.Store.GetPolicy(ctx, "app")
@@ -630,7 +630,7 @@ func Test_Integration_SummaryConvergesAfterAWave(t *testing.T) {
 	db := newTriageDB(t)
 	ctx := t.Context()
 	img := upsert(t, db, usage("1.0.0", "img", 1))
-	selected(t, db, "app", "team-a", img.ID)
+	selected(t, db, "app", "", img.ID)
 	report := func() *scan.Report { return reportOf(result("", vuln("openssl", "CVE-1", 9.8))) }
 	commit(t, db, *img.ArtifactID, trivy, report())
 

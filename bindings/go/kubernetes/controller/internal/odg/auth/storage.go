@@ -76,7 +76,8 @@ func (d database) Login(ctx context.Context, login store.UserLogin, refresh *Ref
 			return err
 		}
 		if refresh != nil {
-			if err := tx.CreateRefreshToken(ctx, refresh.Hash, user.ID, refresh.ExpiresAt); err != nil {
+			// The zero login time is the present of the database: the login happens now.
+			if err := tx.CreateRefreshToken(ctx, refresh.Hash, user.ID, time.Time{}, refresh.ExpiresAt); err != nil {
 				return err
 			}
 		}
@@ -91,7 +92,8 @@ func (d database) Login(ctx context.Context, login store.UserLogin, refresh *Ref
 }
 
 func (d database) Rotate(ctx context.Context, oldHash []byte, successor RefreshToken) (*store.User, error) {
-	return d.store.RotateRefreshToken(ctx, oldHash, successor.Hash, successor.ExpiresAt)
+	user, _, err := d.store.RotateRefreshToken(ctx, oldHash, successor.Hash, successor.ExpiresAt)
+	return user, err
 }
 
 func (d database) Discard(ctx context.Context, hash []byte) error {
@@ -106,7 +108,7 @@ func (d database) Logout(ctx context.Context, hash, spare []byte, event store.Ev
 	var user *store.User
 	err := d.store.InTx(ctx, func(tx *store.Tx) error {
 		var err error
-		if user, err = tx.RotateRefreshToken(ctx, hash, spare, time.Now().Add(spareLifetime)); err != nil {
+		if user, _, err = tx.RotateRefreshToken(ctx, hash, spare, time.Now().Add(spareLifetime)); err != nil {
 			return err
 		}
 		if err := tx.DeleteRefreshToken(ctx, spare); err != nil {

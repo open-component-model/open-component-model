@@ -32,7 +32,7 @@ func Test_Integration_Operations(t *testing.T) {
 	)
 	var artifact int64
 	for n := range usages {
-		ref, err := db.Store.UpsertResource(ctx, scan.Resource{
+		ref, err := db.Store.UpsertResource(ctx, "", scan.Resource{
 			ComponentName: rtAppComponent, ComponentVersion: "1.0.0", Name: fmt.Sprintf("img-%03d", n), Version: "1.0.0", Type: "ociImage",
 			Digest: fmt.Sprintf("sha256:%064x", 1),
 		}, store.OriginPolicy, []byte(rtAnyRepository), nil)

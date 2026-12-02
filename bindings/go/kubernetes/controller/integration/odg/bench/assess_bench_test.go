@@ -62,7 +62,7 @@ func freshArtifact(tb testing.TB, db *storetest.DB, data Dataset) int64 {
 	n := benchSequence.Add(1)
 	var artifactID int64
 	for _, version := range versions {
-		ref, err := db.Store.UpsertResource(ctx, scan.Resource{
+		ref, err := db.Store.UpsertResource(ctx, "", scan.Resource{
 			ComponentName: "example.org/bench/fresh", ComponentVersion: version,
 			Name: "fresh-" + strconv.FormatInt(n, 10), Version: version, Type: "ociImage",
 			Digest: Digest(10_000_000 + int(n)),
@@ -144,7 +144,7 @@ func artifactWithManyUsages(tb testing.TB) (db *storetest.DB, artifactID, salt i
 				resources := make([]int64, 0, manyUsages)
 				for u := range manyUsages {
 					version := "1." + strconv.Itoa(u/1000) + ".0"
-					ref, err := tx.UpsertResource(ctx, scan.Resource{
+					ref, err := tx.UpsertResource(ctx, "", scan.Resource{
 						ComponentName: "example.org/bench/many/" + strconv.Itoa(u%1000), ComponentVersion: version,
 						Name: "base", Version: version, Type: "ociImage", Digest: Digest(20_000_000),
 					}, store.OriginPolicy, []byte(`{"type":"OCIRegistry","baseUrl":"registry.example.org/bench"}`), nil)

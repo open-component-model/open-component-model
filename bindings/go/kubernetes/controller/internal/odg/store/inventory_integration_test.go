@@ -30,7 +30,7 @@ func Test_Integration_UpsertResource(t *testing.T) {
 			Digest:        digest(1),
 		}
 		labels := jsontext.Value(`[{"name":"security.ocm.software/risk-profile","value":{"network_exposure":"public"}}]`)
-		ref, err := db.Store.UpsertResource(ctx, r, store.OriginPolicy, repository, labels)
+		ref, err := db.Store.UpsertResource(ctx, "", r, store.OriginPolicy, repository, labels)
 		require.NoError(t, err)
 		require.NotNil(t, ref.ArtifactID)
 		assert.True(t, ref.ArtifactChanged, "a new link to an artifact")
@@ -67,7 +67,7 @@ func Test_Integration_UpsertResource(t *testing.T) {
 		first := upsert(t, db, usage("1.0.0", "image", 1))
 		db.Exec(t, `UPDATE resources SET first_seen_at = now() - interval '1 day', last_seen_at = now() - interval '1 day' WHERE id = $1`, first.ID)
 
-		again, err := db.Store.UpsertResource(ctx, usage("1.0.0", "image", 1), store.OriginPolicy, nil, nil)
+		again, err := db.Store.UpsertResource(ctx, "", usage("1.0.0", "image", 1), store.OriginPolicy, nil, nil)
 		require.NoError(t, err)
 		assert.Equal(t, first.ID, again.ID)
 		assert.Equal(t, first.ArtifactID, again.ArtifactID)
@@ -146,9 +146,9 @@ func Test_Integration_UpsertResource(t *testing.T) {
 		resource := usage("1.0.0", "app", 0)
 		source := resource
 		source.Kind = scan.KindSource
-		a, err := db.Store.UpsertResource(ctx, resource, store.OriginUpload, nil, nil)
+		a, err := db.Store.UpsertResource(ctx, "", resource, store.OriginUpload, nil, nil)
 		require.NoError(t, err)
-		b, err := db.Store.UpsertResource(ctx, source, store.OriginUpload, nil, nil)
+		b, err := db.Store.UpsertResource(ctx, "", source, store.OriginUpload, nil, nil)
 		require.NoError(t, err)
 		assert.NotEqual(t, a.ID, b.ID)
 		got, err := db.Store.GetResource(ctx, b.ID)
@@ -159,7 +159,7 @@ func Test_Integration_UpsertResource(t *testing.T) {
 
 		bad := resource
 		bad.Kind = "binary"
-		_, err = db.Store.UpsertResource(ctx, bad, store.OriginUpload, nil, nil)
+		_, err = db.Store.UpsertResource(ctx, "", bad, store.OriginUpload, nil, nil)
 		require.Error(t, err)
 	})
 
@@ -167,7 +167,7 @@ func Test_Integration_UpsertResource(t *testing.T) {
 		t.Parallel()
 		db := storetest.New(t)
 		ctx := t.Context()
-		uploaded, err := db.Store.UpsertResource(ctx, usage("1.0.0", "image", 0), store.OriginUpload, nil, nil)
+		uploaded, err := db.Store.UpsertResource(ctx, "", usage("1.0.0", "image", 0), store.OriginUpload, nil, nil)
 		require.NoError(t, err)
 		selected := upsert(t, db, usage("1.0.0", "image", 1))
 		assert.Equal(t, uploaded.ID, selected.ID)
@@ -177,7 +177,7 @@ func Test_Integration_UpsertResource(t *testing.T) {
 		assert.NotNil(t, got.Repository)
 
 		// A later upload for it does not take that back.
-		_, err = db.Store.UpsertResource(ctx, usage("1.0.0", "image", 0), store.OriginUpload, nil, nil)
+		_, err = db.Store.UpsertResource(ctx, "", usage("1.0.0", "image", 0), store.OriginUpload, nil, nil)
 		require.NoError(t, err)
 		got, err = db.Store.GetResource(ctx, uploaded.ID)
 		require.NoError(t, err)
@@ -200,7 +200,7 @@ func Test_Integration_UpsertResource(t *testing.T) {
 				// of the first is invisible to the others, who wait for it. The first one
 				// keeps its transaction open until they all do.
 				errs[i] = db.Store.InTx(ctx, func(tx *store.Tx) error {
-					ref, err := tx.UpsertResource(ctx, usage("1.0.0", fmt.Sprintf("image-%d", i), 5), store.OriginPolicy, repository, nil)
+					ref, err := tx.UpsertResource(ctx, "", usage("1.0.0", fmt.Sprintf("image-%d", i), 5), store.OriginPolicy, repository, nil)
 					refs[i] = ref
 					if err == nil && first.CompareAndSwap(false, true) {
 						err = waitBlocked(ctx, db, workers-1)
@@ -224,20 +224,25 @@ func Test_Integration_ResourceReads(t *testing.T) {
 	db := storetest.New(t)
 	ctx := t.Context()
 
-	// app 1.0.0: image (artifact 1), base (artifact 2); app 1.1.0: image (artifact 3), base (artifact 2);
-	// lib 2.0.0: lib (artifact 4), selected by nobody; an upload for a source.
+	// Tenant team-a uses app 1.0.0: image (artifact 1), base (artifact 2), and app 1.1.0: image
+	// (artifact 3), base (artifact 2). Tenant team-b uses app 1.1.0 as well: the same two
+	// resources are usages of its own. lib 2.0.0: lib (artifact 4) is a usage of the empty
+	// tenant that nobody selects, as is an upload for a source.
 	putPolicy(t, db, "team-a.app", "team-a")
 	putPolicy(t, db, "team-b.app", "team-b")
-	image10, base10 := upsert(t, db, usage("1.0.0", "image", 1)), upsert(t, db, usage("1.0.0", "base", 2))
-	image11, base11 := upsert(t, db, usage("1.1.0", "image", 3)), upsert(t, db, usage("1.1.0", "base", 2))
+	image10, base10 := upsertIn(t, db, "team-a", usage("1.0.0", "image", 1)), upsertIn(t, db, "team-a", usage("1.0.0", "base", 2))
+	image11, base11 := upsertIn(t, db, "team-a", usage("1.1.0", "image", 3)), upsertIn(t, db, "team-a", usage("1.1.0", "base", 2))
+	image11B, base11B := upsertIn(t, db, "team-b", usage("1.1.0", "image", 3)), upsertIn(t, db, "team-b", usage("1.1.0", "base", 2))
+	require.NotEqual(t, image11.ID, image11B.ID, "the same resource is one usage per tenant")
+	require.Equal(t, *image11.ArtifactID, *image11B.ArtifactID, "of one artifact")
 	lib := scan.Resource{ComponentName: "example.org/lib", ComponentVersion: "2.0.0", Name: "lib", Version: "2.0.0", Type: "blob", Digest: digest(4)}
 	libRef := upsert(t, db, lib)
 	src := scan.Resource{ComponentName: "example.org/app", ComponentVersion: "1.0.0", Name: "src", Version: "1.0.0", Type: "git", Kind: scan.KindSource}
-	srcRef, err := db.Store.UpsertResource(ctx, src, store.OriginUpload, nil, nil)
+	srcRef, err := db.Store.UpsertResource(ctx, "", src, store.OriginUpload, nil, nil)
 	require.NoError(t, err)
 
 	setResources(t, db, "team-a.app", image10.ID, base10.ID, image11.ID, base11.ID)
-	setResources(t, db, "team-b.app", image11.ID, base11.ID)
+	setResources(t, db, "team-b.app", image11B.ID, base11B.ID)
 	finished := db.Now(t).Add(-time.Hour).Truncate(time.Microsecond)
 	scanned(t, db, *base10.ArtifactID, trivy, store.ScanSucceeded, finished)
 	scanned(t, db, *base10.ArtifactID, grype, store.ScanFailed, finished)
@@ -259,27 +264,55 @@ func Test_Integration_ResourceReads(t *testing.T) {
 	all := store.AllTenants()
 
 	t.Run("filters", func(t *testing.T) {
-		assert.Equal(t, []int64{image10.ID, base10.ID, image11.ID, base11.ID, libRef.ID, srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: all})))
-		assert.Equal(t, []int64{image11.ID, base11.ID}, ids(list(t, store.ResourceFilter{Visible: all, PolicyID: "team-b.app"})))
+		assert.Equal(t, []int64{image10.ID, base10.ID, image11.ID, base11.ID, image11B.ID, base11B.ID, libRef.ID, srcRef.ID},
+			ids(list(t, store.ResourceFilter{Visible: all})))
+		assert.Equal(t, []int64{image11B.ID, base11B.ID}, ids(list(t, store.ResourceFilter{Visible: all, PolicyID: "team-b.app"})))
 		assert.Equal(t, []int64{libRef.ID}, ids(list(t, store.ResourceFilter{Visible: all, ComponentName: "example.org/lib"})))
-		assert.Equal(t, []int64{image11.ID, base11.ID}, ids(list(t, store.ResourceFilter{Visible: all, ComponentName: "example.org/app", ComponentVersion: "1.1.0"})))
-		assert.Equal(t, []int64{image10.ID, image11.ID}, ids(list(t, store.ResourceFilter{Visible: all, Name: "image"})))
-		assert.Equal(t, []int64{base10.ID, base11.ID}, ids(list(t, store.ResourceFilter{Visible: all, Digest: digest(2)})), "the usages of one artifact")
+		assert.Equal(t, []int64{image11.ID, base11.ID, image11B.ID, base11B.ID},
+			ids(list(t, store.ResourceFilter{Visible: all, ComponentName: "example.org/app", ComponentVersion: "1.1.0"})))
+		assert.Equal(t, []int64{image10.ID, image11.ID, image11B.ID}, ids(list(t, store.ResourceFilter{Visible: all, Name: "image"})))
+		assert.Equal(t, []int64{base10.ID, base11.ID, base11B.ID}, ids(list(t, store.ResourceFilter{Visible: all, Digest: digest(2)})),
+			"the usages of one artifact, of every tenant")
 		assert.Equal(t, []int64{srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: all, Kind: scan.KindSource})))
 		assert.Equal(t, []int64{libRef.ID}, ids(list(t, store.ResourceFilter{Visible: all, Type: "blob", Version: "2.0.0"})))
-		assert.Equal(t, []int64{image10.ID, image11.ID}, ids(list(t, store.ResourceFilter{Visible: all, LineageKey: usage("", "image", 0).LineageKey()})),
-			"a lineage spans the versions")
+		assert.Equal(t, []int64{image10.ID, image11.ID, image11B.ID}, ids(list(t, store.ResourceFilter{Visible: all, LineageKey: usage("", "image", 0).LineageKey()})),
+			"a lineage spans the versions and the tenants")
 		none := ""
-		assert.Len(t, list(t, store.ResourceFilter{Visible: all, ExtraIdentityKey: &none}), 6)
+		assert.Len(t, list(t, store.ResourceFilter{Visible: all, ExtraIdentityKey: &none}), 8)
 		arm := "architecture:arm64"
 		assert.Empty(t, list(t, store.ResourceFilter{Visible: all, ExtraIdentityKey: &arm}))
 	})
 
+	t.Run("by tenant and by id", func(t *testing.T) {
+		teamB, nobody, unknown := "team-b", "", "team-z"
+		assert.Equal(t, []int64{image11B.ID, base11B.ID}, ids(list(t, store.ResourceFilter{Visible: all, Tenant: &teamB})))
+		assert.Equal(t, []int64{libRef.ID, srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: all, Tenant: &nobody})),
+			"a pointer to the empty name selects the empty tenant")
+		assert.Empty(t, list(t, store.ResourceFilter{Visible: all, Tenant: &unknown}))
+		assert.Empty(t, list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-a"), Tenant: &teamB}),
+			"the tenant that is asked for must be visible")
+		assert.Equal(t, []int64{base11B.ID}, ids(list(t, store.ResourceFilter{Visible: all, Tenant: &teamB, Name: "base"})))
+
+		assert.Equal(t, []int64{image10.ID, base11B.ID}, ids(list(t, store.ResourceFilter{Visible: all, IDs: []int64{base11B.ID, image10.ID, 9999}})))
+		assert.Equal(t, []int64{image10.ID}, ids(list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-a"), IDs: []int64{base11B.ID, image10.ID}})),
+			"an id of another tenant selects nothing")
+		assert.Empty(t, list(t, store.ResourceFilter{Visible: all, IDs: []int64{}}), "an empty list of ids selects nothing")
+		for _, r := range list(t, store.ResourceFilter{Visible: all}) {
+			want := map[int64]string{image11B.ID: "team-b", base11B.ID: "team-b", libRef.ID: "", srcRef.ID: ""}
+			tenant, other := want[r.ID]
+			if !other {
+				tenant = "team-a"
+			}
+			assert.Equal(t, tenant, r.Tenant, "resource %d", r.ID)
+		}
+	})
+
 	t.Run("a resource comes with its policies and the scans of its artifact", func(t *testing.T) {
 		got := list(t, store.ResourceFilter{Visible: all, Digest: digest(2)})
-		require.Len(t, got, 2)
+		require.Len(t, got, 3)
 		assert.Equal(t, []string{"team-a.app"}, got[0].Policies)
-		assert.Equal(t, []string{"team-a.app", "team-b.app"}, got[1].Policies)
+		assert.Equal(t, []string{"team-a.app"}, got[1].Policies)
+		assert.Equal(t, []string{"team-b.app"}, got[2].Policies, "the usage of a tenant is selected by policies of that tenant only")
 		for _, r := range got {
 			require.Len(t, r.LastScans, 2)
 			assert.Equal(t, store.ArtifactScan{
@@ -294,43 +327,75 @@ func Test_Integration_ResourceReads(t *testing.T) {
 		assert.Empty(t, unscanned[0].LastScans)
 	})
 
-	t.Run("tenants see their resources; uploads belong to the empty tenant", func(t *testing.T) {
+	t.Run("tenants see their usages; uploads that name no tenant belong to the empty one", func(t *testing.T) {
 		assert.Equal(t, []int64{image10.ID, base10.ID, image11.ID, base11.ID}, ids(list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-a")})))
 		teamB := list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-b")})
-		assert.Equal(t, []int64{image11.ID, base11.ID}, ids(teamB))
-		assert.Equal(t, []string{"team-b.app"}, teamB[1].Policies, "the policies of other tenants are not named")
-		assert.Equal(t, []int64{srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: store.OnlyTenants("")})))
+		assert.Equal(t, []int64{image11B.ID, base11B.ID}, ids(teamB))
+		assert.Equal(t, []string{"team-b.app"}, teamB[1].Policies)
+		assert.Equal(t, []int64{libRef.ID, srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: store.OnlyTenants("")})),
+			"a usage of the empty tenant is seen with it, whether a policy selects it or not")
 		assert.Empty(t, list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-c")}))
 		assert.Empty(t, list(t, store.ResourceFilter{}), "the zero value of Tenants sees nothing")
-		assert.Len(t, list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-b", "")}), 3)
-
-		tenants, err := db.Store.ResourceTenants(ctx, base11.ID)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"team-a", "team-b"}, tenants)
-		tenants, err = db.Store.ResourceTenants(ctx, srcRef.ID)
-		require.NoError(t, err)
-		assert.Equal(t, []string{""}, tenants)
-		tenants, err = db.Store.ResourceTenants(ctx, libRef.ID)
-		require.NoError(t, err)
-		assert.Empty(t, tenants, "selected by nobody and not uploaded: visible to all-tenant readers only")
-		_, err = db.Store.ResourceTenants(ctx, 9999)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		assert.Len(t, list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-b", "")}), 4)
 	})
 
-	t.Run("a reference that ended still makes the resource visible", func(t *testing.T) {
+	t.Run("the tenants of an artifact, and a usage of it for whoever asks", func(t *testing.T) {
+		tenants, err := db.Store.ArtifactTenants(ctx, *base11.ArtifactID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"team-a", "team-b"}, tenants)
+		tenants, err = db.Store.ArtifactTenants(ctx, *image10.ArtifactID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"team-a"}, tenants)
+		tenants, err = db.Store.ArtifactTenants(ctx, *libRef.ArtifactID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{""}, tenants)
+		tenants, err = db.Store.ArtifactTenants(ctx, 9999)
+		require.NoError(t, err)
+		assert.Empty(t, tenants, "an artifact nobody uses, or that does not exist")
+
+		// The usage of base 1.0.0 was seen an hour ago: of team-a's two usages of artifact 2
+		// the one of 1.1.0 is the one seen last.
+		db.Exec(t, `UPDATE resources SET last_seen_at = now() - interval '1 hour' WHERE id = $1`, base10.ID)
+		wanted := []int64{*libRef.ArtifactID, *base11.ArtifactID, *image10.ArtifactID, *base11.ArtifactID, 9999}
+		usages := func(visible store.Tenants) []int64 {
+			got, err := db.Store.VisibleUsages(ctx, wanted, visible)
+			require.NoError(t, err)
+			out := make([]int64, len(got))
+			for i, r := range got {
+				out[i] = r.ID
+			}
+			return out
+		}
+		assert.Equal(t, []int64{image10.ID, base11.ID}, usages(store.OnlyTenants("team-a")), "one usage per artifact, in the order of the artifacts")
+		assert.Equal(t, []int64{base11B.ID}, usages(store.OnlyTenants("team-b")), "the usage of the tenant that asks, not that of another")
+		assert.Equal(t, []int64{libRef.ID}, usages(store.OnlyTenants("")))
+		assert.Empty(t, usages(store.OnlyTenants("team-c")))
+		assert.Empty(t, usages(store.Tenants{}))
+		assert.Len(t, usages(all), 3)
+		none, err := db.Store.VisibleUsages(ctx, nil, all)
+		require.NoError(t, err)
+		assert.Empty(t, none)
+		db.Exec(t, `UPDATE resources SET last_seen_at = now() WHERE id = $1`, base10.ID)
+	})
+
+	t.Run("a reference that ended changes nothing about who sees the usage", func(t *testing.T) {
 		putPolicy(t, db, "team-c.old", "team-c")
-		setResources(t, db, "team-c.old", libRef.ID)
+		libC := upsertIn(t, db, "team-c", lib)
+		setResources(t, db, "team-c.old", libC.ID)
 		setResources(t, db, "team-c.old")
 		got := list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-c")})
-		require.Equal(t, []int64{libRef.ID}, ids(got))
-		assert.Empty(t, got[0].Policies, "but no policy selects it any more")
+		require.Equal(t, []int64{libC.ID}, ids(got))
+		assert.Empty(t, got[0].Policies, "no policy selects it any more")
+		assert.Equal(t, []int64{libRef.ID, srcRef.ID}, ids(list(t, store.ResourceFilter{Visible: store.OnlyTenants("")})))
+		db.Exec(t, `UPDATE policy_resources SET ended_at = now() WHERE policy_id = 'team-b.app'`)
+		assert.Equal(t, []int64{image11B.ID, base11B.ID}, ids(list(t, store.ResourceFilter{Visible: store.OnlyTenants("team-b")})))
 	})
 
 	t.Run("pages", func(t *testing.T) {
 		var got []int64
 		page := store.Page{Size: 4}
 		for {
-			resources, next, err := db.Store.ListResources(ctx, store.ResourceFilter{Visible: all}, page)
+			resources, next, err := db.Store.ListResources(ctx, store.ResourceFilter{Visible: all, ComponentName: "example.org/app"}, page)
 			require.NoError(t, err)
 			got = append(got, ids(resources)...)
 			if next == "" {
@@ -338,8 +403,7 @@ func Test_Integration_ResourceReads(t *testing.T) {
 			}
 			page.Token = next
 		}
-		assert.Equal(t, []int64{image10.ID, base10.ID, image11.ID, base11.ID, libRef.ID, srcRef.ID}, got)
-		assert.Len(t, list(t, store.ResourceFilter{Visible: all}), 6)
+		assert.Equal(t, []int64{image10.ID, base10.ID, image11.ID, base11.ID, image11B.ID, base11B.ID, srcRef.ID}, got)
 	})
 
 	t.Run("by id and by component version", func(t *testing.T) {
@@ -352,7 +416,7 @@ func Test_Integration_ResourceReads(t *testing.T) {
 
 		of, err := db.Store.ResourcesOfComponentVersions(ctx, []store.ComponentVersion{
 			{Name: "example.org/app", Version: "1.1.0"}, {Name: "example.org/lib"},
-		}, all)
+		}, nil, store.OnlyTenants("team-a", ""))
 		require.NoError(t, err)
 		var names []string
 		for _, r := range of {
@@ -360,16 +424,24 @@ func Test_Integration_ResourceReads(t *testing.T) {
 		}
 		assert.Equal(t, []string{"1.1.0/image", "1.1.0/base", "2.0.0/lib"}, names)
 
-		visible, err := db.Store.ResourcesOfComponentVersions(ctx, []store.ComponentVersion{{Name: "example.org/app"}}, store.OnlyTenants("team-b"))
+		visible, err := db.Store.ResourcesOfComponentVersions(ctx, []store.ComponentVersion{{Name: "example.org/app"}}, nil, store.OnlyTenants("team-b"))
 		require.NoError(t, err)
 		assert.Len(t, visible, 2)
+		teamB := "team-b"
+		narrowed, err := db.Store.ResourcesOfComponentVersions(ctx, []store.ComponentVersion{{Name: "example.org/app"}}, &teamB, all)
+		require.NoError(t, err)
+		require.Len(t, narrowed, 2)
+		assert.Equal(t, "team-b", narrowed[0].Tenant)
+		hidden, err := db.Store.ResourcesOfComponentVersions(ctx, []store.ComponentVersion{{Name: "example.org/app"}}, &teamB, store.OnlyTenants("team-a"))
+		require.NoError(t, err)
+		assert.Empty(t, hidden)
 	})
 
 	t.Run("a usage to fetch the content of an artifact from", func(t *testing.T) {
-		db.Exec(t, `UPDATE resources SET last_seen_at = now() - interval '1 hour' WHERE id = $1`, base11.ID)
+		db.Exec(t, `UPDATE resources SET last_seen_at = now() - interval '1 hour' WHERE id <> $1 AND artifact_id = $2`, base10.ID, *base10.ArtifactID)
 		got, err := db.Store.UsageFor(ctx, *base10.ArtifactID)
 		require.NoError(t, err)
-		assert.Equal(t, base10.ID, got.ID, "the usage seen last")
+		assert.Equal(t, base10.ID, got.ID, "the usage seen last, of whichever tenant")
 		assert.NotNil(t, got.Repository)
 
 		// An artifact only uploads use has no usage to fetch from.
@@ -392,13 +464,19 @@ func Test_Integration_PolicyResources(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
+	// Two policies of tenant prod/a select the image, and so share its usage; the policy of
+	// prod/b selects the same image, which is a usage of its own of the same artifact.
 	put("prod.a.app", "prod/a", "a", "app")
+	put("prod.a.tools", "prod/a", "a", "tools")
 	put("prod.b.app", "prod/b", "b", "app")
 	putPolicy(t, db, "api-made", "")
-	image, chart := upsert(t, db, usage("1.0.0", "image", 1)), upsert(t, db, usage("1.0.0", "chart", 0))
+	image, chart := upsertIn(t, db, "prod/a", usage("1.0.0", "image", 1)), upsertIn(t, db, "prod/a", usage("1.0.0", "chart", 0))
 	other := upsert(t, db, usage("1.0.0", "other", 2))
+	imageB := upsertIn(t, db, "prod/b", usage("1.0.0", "image", 1))
+	require.NotEqual(t, image.ID, imageB.ID)
+	require.Equal(t, *image.ArtifactID, *imageB.ArtifactID)
 	for id, resources := range map[string][]int64{
-		"prod.a.app": {image.ID, chart.ID}, "prod.b.app": {image.ID}, "api-made": {other.ID},
+		"prod.a.app": {image.ID, chart.ID}, "prod.a.tools": {image.ID}, "prod.b.app": {imageB.ID}, "api-made": {other.ID},
 	} {
 		setResources(t, db, id, resources...)
 	}
@@ -429,14 +507,17 @@ func Test_Integration_PolicyResources(t *testing.T) {
 
 	t.Run("ordered by policy and resource, with the state of each resource", func(t *testing.T) {
 		refs := list(t, store.PolicyResourceFilter{Visible: all})
-		require.Equal(t, []key{{"api-made", other.ID}, {"prod.a.app", image.ID}, {"prod.a.app", chart.ID}, {"prod.b.app", image.ID}}, keys(refs))
+		require.Equal(t, []key{
+			{"api-made", other.ID}, {"prod.a.app", image.ID}, {"prod.a.app", chart.ID}, {"prod.a.tools", image.ID}, {"prod.b.app", imageB.ID},
+		}, keys(refs))
 
 		imageOfA := refs[1]
 		assert.Equal(t, "prod/a", imageOfA.Tenant)
 		assert.Equal(t, store.PolicyOrigin{Cluster: "prod", Namespace: "a", Name: "app"}, imageOfA.Origin)
 		assert.Equal(t, "image", imageOfA.Name)
 		assert.Equal(t, digest(1), imageOfA.Digest)
-		assert.Equal(t, []string{"prod.a.app", "prod.b.app"}, imageOfA.Policies)
+		assert.Equal(t, "prod/a", imageOfA.Resource.Tenant, "the usage is of the tenant of its policy")
+		assert.Equal(t, []string{"prod.a.app", "prod.a.tools"}, imageOfA.Policies, "two policies of one tenant share the usage")
 		require.Len(t, imageOfA.LastScans, 1)
 		assert.Equal(t, trivy, imageOfA.LastScans[0].Scanner)
 		require.Len(t, imageOfA.Tasks, 2, "the tasks of its artifact, of every scanner")
@@ -450,17 +531,26 @@ func Test_Integration_PolicyResources(t *testing.T) {
 	})
 
 	t.Run("filters", func(t *testing.T) {
-		assert.Equal(t, []key{{"prod.b.app", image.ID}}, keys(list(t, store.PolicyResourceFilter{Visible: all, PolicyID: "prod.b.app"})))
-		assert.Len(t, list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "prod"}), 3)
-		assert.Equal(t, []key{{"prod.a.app", image.ID}, {"prod.a.app", chart.ID}},
+		assert.Equal(t, []key{{"prod.b.app", imageB.ID}}, keys(list(t, store.PolicyResourceFilter{Visible: all, PolicyID: "prod.b.app"})))
+		assert.Len(t, list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "prod"}), 4)
+		assert.Equal(t, []key{{"prod.a.app", image.ID}, {"prod.a.app", chart.ID}, {"prod.a.tools", image.ID}},
 			keys(list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "prod", OriginNamespace: "a"})))
 		assert.Len(t, list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "prod", OriginName: "app"}), 3)
 		assert.Empty(t, list(t, store.PolicyResourceFilter{Visible: all, OriginCluster: "dev"}))
 
 		tenantB := list(t, store.PolicyResourceFilter{Visible: store.OnlyTenants("prod/b")})
-		require.Equal(t, []key{{"prod.b.app", image.ID}}, keys(tenantB))
+		require.Equal(t, []key{{"prod.b.app", imageB.ID}}, keys(tenantB))
 		assert.Equal(t, []string{"prod.b.app"}, tenantB[0].Policies)
+		assert.Len(t, tenantB[0].Tasks, 2, "the tasks of the artifact it shares with the other tenant")
 		assert.Empty(t, list(t, store.PolicyResourceFilter{}))
+
+		prodA, prodB, nobody := "prod/a", "prod/b", ""
+		assert.Equal(t, []key{{"prod.b.app", imageB.ID}}, keys(list(t, store.PolicyResourceFilter{Visible: all, Tenant: &prodB})))
+		assert.Len(t, list(t, store.PolicyResourceFilter{Visible: all, Tenant: &prodA}), 3)
+		assert.Equal(t, []key{{"api-made", other.ID}}, keys(list(t, store.PolicyResourceFilter{Visible: all, Tenant: &nobody})))
+		assert.Empty(t, list(t, store.PolicyResourceFilter{Visible: store.OnlyTenants("prod/b"), Tenant: &prodA}), "a tenant that is not visible")
+		assert.Equal(t, []key{{"prod.a.tools", image.ID}},
+			keys(list(t, store.PolicyResourceFilter{Visible: all, Tenant: &prodA, OriginCluster: "prod", OriginName: "tools"})))
 	})
 
 	t.Run("pages", func(t *testing.T) {
@@ -475,8 +565,8 @@ func Test_Integration_PolicyResources(t *testing.T) {
 			}
 			page.Token = next
 		}
-		assert.Len(t, got, 4)
-		assert.Equal(t, key{"prod.b.app", image.ID}, got[3])
+		assert.Len(t, got, 5)
+		assert.Equal(t, key{"prod.b.app", imageB.ID}, got[4])
 	})
 
 	t.Run("pages of every size are the list, within a policy and from one policy to the next", func(t *testing.T) {
@@ -518,34 +608,38 @@ func Test_Integration_PolicyResources(t *testing.T) {
 		require.ErrorIs(t, err, store.ErrNotFound, "no reference of that policy")
 	})
 
-	t.Run("one reference is seen with the tenant of its policy, and names no policy of another", func(t *testing.T) {
+	t.Run("one reference is seen with the tenant of its policy, which is the tenant of the usage", func(t *testing.T) {
 		tenantA, tenantB := store.OnlyTenants("prod/a"), store.OnlyTenants("prod/b")
 
 		got, err := db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, all)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"prod.a.app", "prod.b.app"}, got.Policies)
+		assert.Equal(t, []string{"prod.a.app", "prod.a.tools"}, got.Policies)
 
 		got, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, tenantA)
 		require.NoError(t, err)
 		assert.Equal(t, "prod/a", got.Tenant)
-		assert.Equal(t, []string{"prod.a.app"}, got.Policies, "the policy of the other tenant selects it too and is not named")
+		assert.Equal(t, []string{"prod.a.app", "prod.a.tools"}, got.Policies, "the policy of the other tenant selects a usage of its own and is not named")
 		assert.Len(t, got.Tasks, 2)
 		assert.Len(t, got.LastScans, 1)
 
-		got, err = db.Store.GetPolicyResource(ctx, "prod.b.app", image.ID, tenantB)
+		got, err = db.Store.GetPolicyResource(ctx, "prod.b.app", imageB.ID, tenantB)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"prod.b.app"}, got.Policies)
+		assert.Equal(t, "prod/b", got.Resource.Tenant)
+		assert.Len(t, got.LastScans, 1, "the scans of the artifact are those of every usage of it")
 
-		// The same resource through the policy of the other tenant does not exist for it.
+		// The usage of one tenant does not exist for the other, through whichever policy.
 		_, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, tenantB)
 		require.ErrorIs(t, err, store.ErrNotFound)
+		_, err = db.Store.GetPolicyResource(ctx, "prod.b.app", image.ID, all)
+		require.ErrorIs(t, err, store.ErrNotFound, "a policy references the usage of its own tenant only")
 		_, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, store.OnlyTenants(""))
 		require.ErrorIs(t, err, store.ErrNotFound)
 		_, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, store.Tenants{})
 		require.ErrorIs(t, err, store.ErrNotFound, "the zero value sees nothing")
 		got, err = db.Store.GetPolicyResource(ctx, "prod.a.app", image.ID, store.OnlyTenants("prod/a", "prod/b"))
 		require.NoError(t, err)
-		assert.Equal(t, []string{"prod.a.app", "prod.b.app"}, got.Policies)
+		assert.Equal(t, []string{"prod.a.app", "prod.a.tools"}, got.Policies)
 	})
 
 	t.Run("ended references and deleted policies are not listed", func(t *testing.T) {
@@ -555,7 +649,8 @@ func Test_Integration_PolicyResources(t *testing.T) {
 
 		_, err = db.Store.DeletePolicy(ctx, "prod.b.app")
 		require.NoError(t, err)
-		assert.Equal(t, []key{{"api-made", other.ID}, {"prod.a.app", image.ID}}, keys(list(t, store.PolicyResourceFilter{Visible: all})))
+		assert.Equal(t, []key{{"api-made", other.ID}, {"prod.a.app", image.ID}, {"prod.a.tools", image.ID}},
+			keys(list(t, store.PolicyResourceFilter{Visible: all})))
 	})
 }
 

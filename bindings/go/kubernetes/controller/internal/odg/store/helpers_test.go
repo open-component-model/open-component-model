@@ -43,10 +43,18 @@ func usage(version, name string, n int) scan.Resource {
 	return r
 }
 
-// upsert stores a resource a policy selected and returns its reference.
+// upsert stores a resource a policy of the empty tenant selected and returns its
+// reference.
 func upsert(t *testing.T, db *storetest.DB, r scan.Resource) store.ResourceRef {
 	t.Helper()
-	ref, err := db.Store.UpsertResource(t.Context(), r, store.OriginPolicy, repository, jsontext.Value(`[]`))
+	return upsertIn(t, db, "", r)
+}
+
+// upsertIn stores a resource a policy of the tenant selected, that is the usage of the
+// tenant, and returns its reference.
+func upsertIn(t *testing.T, db *storetest.DB, tenant string, r scan.Resource) store.ResourceRef {
+	t.Helper()
+	ref, err := db.Store.UpsertResource(t.Context(), tenant, r, store.OriginPolicy, repository, jsontext.Value(`[]`))
 	require.NoError(t, err)
 	return ref
 }

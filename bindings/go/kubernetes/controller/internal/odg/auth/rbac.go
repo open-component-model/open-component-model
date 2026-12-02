@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -48,6 +49,10 @@ const (
 // triagePolicies is the prefix of the routes a writer may not call.
 const triagePolicies = "/api/v2/triage-policies/"
 
+// scanReports is the route reports are pushed to. A report writes what every tenant
+// shares, so that a writer, whose role is bound to tenants, may not call it either.
+const scanReports = "/api/v2/scan-reports"
+
 // uiPattern is the pattern the dashboard is mounted with: the catch-all for GET
 // requests nothing else serves. What it serves are static files.
 const uiPattern = "GET /"
@@ -79,23 +84,41 @@ func whole(expression string) string {
 	return "^(?:" + expression + ")$"
 }
 
-// outside returns a regular expression for every path that does not begin with prefix.
-// The regular expressions of Go have no negative lookahead, and what is published has to
-// mean the same to Go, JavaScript and Python: the expression spells the complement out,
-// "does not start with the first character, or goes on with something that does not
-// start with the rest".
-func outside(prefix string) string {
-	expression := ""
-	for i := len(prefix) - 1; i >= 0; i-- {
-		char := prefix[i : i+1]
-		other := "[^" + char + "]" + anything
-		if expression == "" {
-			expression = "(?:" + other + ")?"
-			continue
-		}
-		expression = "(?:" + other + "|" + regexp.QuoteMeta(char) + expression + ")?"
-	}
+// outside returns a regular expression for every path that begins with none of the
+// prefixes. The regular expressions of Go have no negative lookahead, and what is
+// published has to mean the same to Go, JavaScript and Python: the expression spells the
+// complement out, "does not start with the first character of any prefix, or goes on
+// after such a character with something that begins with none of the rests".
+func outside(prefixes ...string) string {
+	expression, _ := complement(prefixes)
 	return expression
+}
+
+// complement returns the expression of outside; false when one of the prefixes is
+// empty, so that every path begins with it and none is outside.
+func complement(prefixes []string) (string, bool) {
+	rests := map[string][]string{}
+	for _, prefix := range prefixes {
+		if prefix == "" {
+			return "", false
+		}
+		rests[prefix[:1]] = append(rests[prefix[:1]], prefix[1:])
+	}
+	firsts := slices.Sorted(maps.Keys(rests))
+	class := "[^"
+	for _, char := range firsts {
+		if strings.Contains(`\]^-`, char) {
+			class += `\`
+		}
+		class += char
+	}
+	alternatives := []string{class + "]" + anything}
+	for _, char := range firsts {
+		if rest, ok := complement(rests[char]); ok {
+			alternatives = append(alternatives, regexp.QuoteMeta(char)+rest)
+		}
+	}
+	return "(?:" + strings.Join(alternatives, "|") + ")?", true
 }
 
 // newRBAC builds the built-in table.
@@ -118,10 +141,10 @@ func newRBAC() *rbac {
 			define(PermissionReadWithPost,
 				[]string{"/artefacts/metadata/query", "/api/v2/findings/query", "/api/v2/rescorings/proposals"},
 				[]string{http.MethodPost}),
-			define(PermissionWriteAll, []string{outside(triagePolicies)},
+			define(PermissionWriteAll, []string{outside(triagePolicies, scanReports)},
 				[]string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodPatch, http.MethodDelete}),
 			define(PermissionAdmin, []string{anything}, []string{anything}),
-			define(PermissionPushScanReports, []string{"/api/v2/scan-reports"}, []string{http.MethodPost}),
+			define(PermissionPushScanReports, []string{scanReports}, []string{http.MethodPost}),
 			define(PermissionListScanners, []string{"/api/v2/scanners"}, []string{http.MethodGet}),
 		},
 		roles: []Role{

@@ -238,7 +238,7 @@ func ValidateSpec(spec *odgv2.ScanPolicySpec) error {
 		return invalidf("spec.mode %q is not one of binary, sbom and sbom_with_binary_fallback", spec.Mode)
 	}
 	for _, duration := range []struct{ name, value string }{
-		{"spec.interval", spec.Interval}, {"spec.resolve_interval", spec.ResolveInterval},
+		{"spec.interval", spec.Interval}, {"spec.rescan_interval", spec.RescanInterval},
 	} {
 		if duration.value == "" {
 			continue

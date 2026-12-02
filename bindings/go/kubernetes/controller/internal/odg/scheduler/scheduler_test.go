@@ -12,10 +12,75 @@ import (
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scheduler/plan"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/triage"
 )
+
+// oneScanner is a registry with one scanner that scans everything and has no resync
+// interval of its own.
+type oneScanner string
+
+func (s oneScanner) Select(scan.Resource, triage.Policy, []string) ([]string, error) {
+	return []string{string(s)}, nil
+}
+
+func (s oneScanner) Get(name string) (scanners.Scanner, bool) {
+	return scanners.Scanner{Name: name}, name == string(s)
+}
+
+// TestIntervalsOfASpec pins which interval of a scan policy drives what: `interval` is
+// how often the policy is expanded and nothing else, `rescan_interval` is how often its
+// artifacts are scanned again and nothing else.
+func TestIntervalsOfASpec(t *testing.T) {
+	const id = "prod.team-a.app"
+	s := &Scheduler{resolveInterval: time.Hour}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	scanned := now.Add(-2 * time.Hour)
+	states := []store.ArtifactScan{{ArtifactID: 7, Scanner: "trivy", SucceededAt: &scanned}}
+	decode := func(t *testing.T, intervals string) plan.Spec {
+		t.Helper()
+		spec, err := plan.Decode([]byte(`{"repository": {"type": "OCIRepository/v1", "baseUrl": "ghcr.io"}, "component": "example.org/app"` + intervals + `}`))
+		require.NoError(t, err)
+		return spec
+	}
+	rescans := func(t *testing.T, spec plan.Spec) []store.NewTask {
+		t.Helper()
+		tasks, err := plan.ArtifactTasks(oneScanner("trivy"), triage.Policy{}, spec, scan.Resource{Name: "img", Type: "ociImage"}, 7, states, now, store.CauseExpansion)
+		require.NoError(t, err)
+		return tasks
+	}
+
+	t.Run("interval is how often the policy is expanded", func(t *testing.T) {
+		spec := decode(t, `, "interval": "10h"`)
+		assert.Equal(t, jittered(10*time.Hour, id), s.nextExpansion(id, spec))
+		assert.Empty(t, rescans(t, spec), "it makes no artifact due for a scan, though the last one is older than it would allow")
+
+		short := decode(t, `, "interval": "1m"`)
+		assert.Empty(t, rescans(t, short))
+	})
+
+	t.Run("rescan_interval is how often an artifact is scanned again", func(t *testing.T) {
+		spec := decode(t, `, "rescan_interval": "1h"`)
+		assert.Equal(t, []store.NewTask{{
+			Kind: store.TaskMatch, Scanner: "trivy", ArtifactID: 7, Priority: plan.PriorityResync, Cause: store.CauseResync,
+		}}, rescans(t, spec))
+		assert.Equal(t, jittered(time.Hour, id), s.nextExpansion(id, spec), "the policy is expanded at the interval of the service")
+
+		long := decode(t, `, "rescan_interval": "10h"`)
+		assert.Empty(t, rescans(t, long), "not before it has passed")
+		assert.Equal(t, jittered(time.Hour, id), s.nextExpansion(id, long), "and it does not put off the expansion")
+	})
+
+	t.Run("both together keep apart", func(t *testing.T) {
+		spec := decode(t, `, "interval": "10h", "rescan_interval": "1h"`)
+		assert.Equal(t, jittered(10*time.Hour, id), s.nextExpansion(id, spec))
+		assert.Len(t, rescans(t, spec), 1)
+	})
+}
 
 func TestOptionsHaveDefaults(t *testing.T) {
 	o := Options{}.withDefaults()

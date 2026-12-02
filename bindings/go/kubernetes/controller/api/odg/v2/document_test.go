@@ -67,7 +67,7 @@ func operations() []operation {
 		{"retryScanTask", http.MethodPost, "/api/v2/scan-tasks/{id}/retry", writers},
 		{"deleteScanTask", http.MethodDelete, "/api/v2/scan-tasks/{id}", writers},
 		{"listScans", http.MethodGet, "/api/v2/scans", readers},
-		{"ingestScanReport", http.MethodPost, "/api/v2/scan-reports", []string{scanner, writer, admin}},
+		{"ingestScanReport", http.MethodPost, "/api/v2/scan-reports", []string{scanner, admin}},
 		{"listScanners", http.MethodGet, "/api/v2/scanners", []string{reader, writer, admin, scanner}},
 		{"listTriagePolicies", http.MethodGet, "/api/v2/triage-policies", readers},
 		{"activateTriagePolicy", http.MethodPost, "/api/v2/triage-policies/{hash}/activate", []string{admin}},
@@ -259,16 +259,17 @@ func TestOperations(t *testing.T) {
 	require.Len(t, byRoute, len(operations()), "the document has no other operation")
 }
 
-// permitting returns the roles whose built-in permissions cover a route (plan step 9):
-// a reader may GET everything and POST the two operations that only read; a writer may
-// do everything but what lies below /api/v2/triage-policies/; an admin may do
+// permitting returns the roles whose built-in permissions cover a route (plan step 9
+// and the tenant design): a reader may GET everything and POST the two operations that
+// only read; a writer may do everything but what lies below /api/v2/triage-policies/
+// and pushing reports, which writes what every tenant shares; an admin may do
 // everything; a scanner may push reports and list scanners.
 func permitting(method, path string) []string {
 	var roles []string
 	if method == http.MethodGet || path == "/api/v2/findings/query" || path == "/api/v2/rescorings/proposals" {
 		roles = append(roles, reader)
 	}
-	if !strings.HasPrefix(path, "/api/v2/triage-policies/") {
+	if !strings.HasPrefix(path, "/api/v2/triage-policies/") && path != "/api/v2/scan-reports" {
 		roles = append(roles, writer)
 	}
 	roles = append(roles, admin)
@@ -356,8 +357,27 @@ func TestReferences(t *testing.T) {
 		}
 		require.Failf(t, "unknown kind of reference", "%s: %q", path, target)
 	})
-	require.Positive(t, external["Resource"], "a resource is the one of the scanner contract")
+	require.Zero(t, external["Resource"], "a resource is the one of this document, which says whose it is")
 	require.Positive(t, external["ScanReport"], "a pushed report is the one of the scanner contract")
+}
+
+// TestResourceIsTheOneOfTheScannerContractWithItsTenant: what the service returns as a
+// resource has the members a scanner is given plus the tenant, under the same names, so
+// that the two never drift apart; a selector has the same members, none of them added.
+func TestResourceIsTheOneOfTheScannerContractWithItsTenant(t *testing.T) {
+	data, err := os.ReadFile(scannerContract)
+	require.NoError(t, err)
+	members := func(d document, schema string) []string {
+		return slices.Sorted(maps.Keys(object(t, d.schema(t, schema)["properties"], schema)))
+	}
+	want := append(members(parseDocument(t, data), "Resource"), "tenant")
+	slices.Sort(want)
+
+	doc := contract(t)
+	require.Equal(t, want, members(doc, "Resource"))
+	require.Equal(t, want, members(doc, "UsageSelector"))
+	require.Equal(t, []string{"kind", "name", "tenant", "type"}, stringSet(t, doc.schema(t, "Resource")["required"], "Resource.required"))
+	require.Equal(t, []string{"name", "type"}, stringSet(t, doc.schema(t, "UsageSelector")["required"], "UsageSelector.required"))
 }
 
 // TestSchemaRules pins the rules the generated code and strict decoding depend on.

@@ -238,7 +238,7 @@ func (a *API) storeUploads(ctx context.Context, actor string, read *uploads) err
 	if len(read.resources) > 0 {
 		err := a.store.InTx(ctx, func(tx *store.Tx) error {
 			for _, at := range order {
-				ref, err := tx.UpsertUploadResource(ctx, read.resources[at], store.OriginUpload)
+				ref, err := tx.UpsertUploadResource(ctx, "", read.resources[at], store.OriginUpload)
 				if err != nil {
 					return err
 				}

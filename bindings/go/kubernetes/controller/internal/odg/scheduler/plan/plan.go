@@ -53,12 +53,13 @@ type Spec struct {
 	Scanners []string
 	// Mode is what a content scan is given.
 	Mode scan.Mode
-	// Interval is how often an artifact is read again whatever was announced; zero
-	// leaves it to the resync interval of each scanner.
+	// Interval is how often the policy is expanded (`interval` of the spec); zero leaves
+	// it to the configuration of the service. It says nothing about scans.
 	Interval time.Duration
-	// ResolveInterval is how often the policy is expanded; zero leaves it to the
-	// configuration of the service.
-	ResolveInterval time.Duration
+	// RescanInterval is how often an artifact is read again whatever was announced
+	// (`rescan_interval` of the spec); zero leaves it to the resync interval of each
+	// scanner.
+	RescanInterval time.Duration
 	// Suspended says that the policy is kept but not expanded.
 	Suspended bool
 }
@@ -96,8 +97,8 @@ func Decode(raw []byte) (Spec, error) {
 	if spec.Interval, err = duration(api.Interval); err != nil {
 		errs = append(errs, fmt.Errorf("interval: %w", err))
 	}
-	if spec.ResolveInterval, err = duration(api.ResolveInterval); err != nil {
-		errs = append(errs, fmt.Errorf("resolve_interval: %w", err))
+	if spec.RescanInterval, err = duration(api.RescanInterval); err != nil {
+		errs = append(errs, fmt.Errorf("rescan_interval: %w", err))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return Spec{}, fmt.Errorf("invalid scan policy spec: %w", err)
@@ -171,7 +172,7 @@ func ArtifactTasks(
 			})
 			continue
 		}
-		interval := spec.Interval
+		interval := spec.RescanInterval
 		if interval == 0 {
 			if scanner, ok := reg.Get(name); ok {
 				interval = scanner.ResyncInterval

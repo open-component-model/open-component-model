@@ -216,7 +216,7 @@ func Test_Integration_SweepAuth(t *testing.T) {
 
 	for name, expires := range map[string]time.Duration{"old": -time.Hour, "fresh": time.Hour} {
 		require.NoError(t, db.Store.CreateOIDCFlow(ctx, store.OIDCFlow{State: name, Provider: "corp", ExpiresAt: db.Now(t).Add(expires)}))
-		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte(name), user.ID, db.Now(t).Add(expires)))
+		require.NoError(t, db.Store.CreateRefreshToken(ctx, []byte(name), user.ID, time.Time{}, db.Now(t).Add(expires)))
 	}
 	flows, tokens, err := db.Store.SweepAuth(ctx)
 	require.NoError(t, err)

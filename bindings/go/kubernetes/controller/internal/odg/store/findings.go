@@ -79,6 +79,45 @@ func (q Queries) FindFinding(ctx context.Context, artifactID int64, datasource s
 		artifactID, findingType, datasource, key), scanFinding))
 }
 
+// FindingKey names a finding by what it is unique by: its artifact, datasource, type and
+// key (triage.ObservationKey).
+type FindingKey struct {
+	ArtifactID int64
+	Datasource string
+	Type       scan.FindingType
+	Key        string
+}
+
+// FindFindings returns the findings with the given keys, resolved or not, ordered by
+// id. A key no finding has is left out; the caller tells them apart by the key fields of
+// the findings.
+func (q Queries) FindFindings(ctx context.Context, keys []FindingKey) ([]Finding, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	var (
+		artifactIDs = make([]int64, len(keys))
+		datasources = make([]string, len(keys))
+		types       = make([]string, len(keys))
+		names       = make([]string, len(keys))
+	)
+	for i, key := range keys {
+		artifactIDs[i], datasources[i], types[i], names[i] = key.ArtifactID, key.Datasource, string(key.Type), key.Key
+	}
+	// One probe of the unique index of findings per key.
+	rows, err := q.db.Query(ctx, `SELECT `+findingColumns+`
+		FROM (SELECT DISTINCT k.artifact_id, k.type, k.datasource, k.key
+		      FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[]) AS k(artifact_id, type, datasource, key)) k
+		JOIN findings f ON f.artifact_id = k.artifact_id AND f.type = k.type AND f.datasource = k.datasource AND f.key = k.key
+		LEFT JOIN artifact_scans fs ON fs.artifact_id = f.artifact_id AND fs.scanner = f.datasource
+		ORDER BY f.id`, artifactIDs, types, datasources, names)
+	findings, err := collect(rows, err, scanFinding)
+	if err != nil {
+		return nil, fmt.Errorf("reading findings by key: %w", err)
+	}
+	return findings, nil
+}
+
 // findingInput is a finding as the statement that merges findings reads it.
 type findingInput struct {
 	ArtifactID     int64          `json:"artifact_id"`
@@ -99,15 +138,15 @@ type findingInput struct {
 
 // newFindingInput derives what is stored beside the data of a finding: the subject
 // rescorings match it on and the subject discovery dates are kept by. Both come from
-// the triage library.
+// the triage library; a finding it cannot derive them from is ErrFindingNotKeyed.
 func newFindingInput(artifactID int64, datasource string, o *triage.Observation) (findingInput, error) {
 	subject, err := triage.FindingSubject(o.Type, o.Data)
 	if err != nil {
-		return findingInput{}, fmt.Errorf("finding %s of type %s: %w", o.Key, o.Type, err)
+		return findingInput{}, fmt.Errorf("%w: finding %s of type %s: %w", ErrFindingNotKeyed, o.Key, o.Type, err)
 	}
 	lineage, err := triage.LineageSubject(o.Type, o.Data)
 	if err != nil {
-		return findingInput{}, fmt.Errorf("finding %s of type %s: %w", o.Key, o.Type, err)
+		return findingInput{}, fmt.Errorf("%w: finding %s of type %s: %w", ErrFindingNotKeyed, o.Key, o.Type, err)
 	}
 	in := findingInput{
 		ArtifactID: artifactID, Type: string(o.Type), Datasource: datasource, Key: o.Key,
@@ -372,7 +411,7 @@ func (q Queries) UpsertFindings(ctx context.Context, uploads []FindingUpload, o 
 		}
 		observation, ok, err := triage.Observe(triage.Finding{Type: u.Type, Data: u.Data})
 		if err != nil {
-			return nil, AssessResult{}, fmt.Errorf("storing findings: finding %d: %w", i, err)
+			return nil, AssessResult{}, fmt.Errorf("storing findings: %w: finding %d: %w", ErrFindingNotKeyed, i, err)
 		}
 		if !ok {
 			refs[i].Skipped = true
@@ -533,24 +572,35 @@ func (q Queries) ResolveFinding(ctx context.Context, id int64, actor string) (re
 	return resolved, nil
 }
 
-// UploadDigest returns the digest of the artifact that stands for a resource whose
-// content is not known by digest: one that only exists because findings were uploaded
-// or imported for it. It is "upload:" and the SHA-256 of the identity of the resource,
-// versions included.
-func UploadDigest(r scan.Resource) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
+// UploadDigest returns the digest of the artifact that stands for a usage whose content
+// is not known by digest: one that only exists because findings were uploaded or
+// imported for it. It is "upload:" and the SHA-256 of the identity of the resource,
+// versions included, and of the tenant when that is not the empty one: without a real
+// digest nothing says that two tenants mean the same content, so each has an artifact,
+// and findings, of its own.
+func UploadDigest(tenant string, r scan.Resource) string {
+	parts := []string{
 		r.ComponentName, r.ComponentVersion, r.EffectiveKind(), r.Name, r.Type, r.Version,
 		scan.NormaliseExtraIdentity(r.ExtraIdentity, false),
-	}, "\x1f")))
+	}
+	if tenant != "" {
+		parts = append([]string{tenant}, parts...)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1f")))
 	return "upload:" + hex.EncodeToString(sum[:])
 }
 
-// UpsertUploadResource records the resource findings are uploaded or imported for
-// (origin is OriginUpload or OriginImport) and makes sure it is linked to an artifact:
-// a resource that has none, because no scan policy ever resolved it, is linked to the
-// artifact of UploadDigest. A resource that is linked keeps its artifact, and the
-// digest of r is not looked at.
-func (q Queries) UpsertUploadResource(ctx context.Context, r scan.Resource, origin string) (ResourceRef, error) {
+// UpsertUploadResource records the usage of the tenant that findings are uploaded or
+// imported for (origin is OriginUpload or OriginImport) and makes sure it is linked to
+// an artifact: a usage that has none, because no scan policy of the tenant ever resolved
+// it, is linked to the artifact of UploadDigest. A usage that is linked keeps its
+// artifact, and the digest of r is not looked at.
+//
+// tenant is the tenant an upload names, and the empty tenant for one that names none and
+// for an import. The artifact a usage is linked to by a scan policy is shared with the
+// usages of other tenants (ArtifactTenants says with which): findings stored for it
+// concern all of them.
+func (q Queries) UpsertUploadResource(ctx context.Context, tenant string, r scan.Resource, origin string) (ResourceRef, error) {
 	if origin != OriginUpload && origin != OriginImport {
 		return ResourceRef{}, fmt.Errorf("upserting resource %q: origin %q is not an upload or an import", r.Name, origin)
 	}
@@ -558,10 +608,10 @@ func (q Queries) UpsertUploadResource(ctx context.Context, r scan.Resource, orig
 	var ref ResourceRef
 	err := q.atomic(ctx, func(q Queries) error {
 		var err error
-		if ref, err = q.UpsertResource(ctx, r, origin, nil, nil); err != nil || ref.ArtifactID != nil {
+		if ref, err = q.UpsertResource(ctx, tenant, r, origin, nil, nil); err != nil || ref.ArtifactID != nil {
 			return err
 		}
-		artifactID, changed, err := q.LinkArtifact(ctx, ref.ID, UploadDigest(r), "")
+		artifactID, changed, err := q.LinkArtifact(ctx, ref.ID, UploadDigest(tenant, r), "")
 		if err != nil {
 			return err
 		}
@@ -574,6 +624,8 @@ func (q Queries) UpsertUploadResource(ctx context.Context, r scan.Resource, orig
 // Assessment is the effective state of a finding in one usage, as it is listed.
 type Assessment struct {
 	ResourceID int64
+	// Tenant is the tenant of the usage.
+	Tenant string
 	// Resource is the identity of the usage, with the digest of its artifact.
 	Resource scan.Resource
 	Finding  Finding
@@ -607,9 +659,13 @@ type Assessment struct {
 
 // AssessmentFilter selects assessments. An empty field does not restrict.
 type AssessmentFilter struct {
-	// Visible restricts the list to usages the tenants may see; the zero value sees nothing.
+	// Visible restricts the list to usages of the tenants; the zero value sees nothing.
 	Visible Tenants
-	// ResourceIDs selects the assessments of these usages.
+	// Tenant selects the assessments of the usages of exactly this tenant, as far as
+	// visible; nil does not restrict, a pointer to "" selects the empty tenant.
+	Tenant *string
+	// ResourceIDs selects the assessments of these usages; nil does not restrict, an
+	// empty list selects nothing.
 	ResourceIDs []int64
 	// PolicyID selects the assessments of the usages a scan policy selects at present.
 	PolicyID string
@@ -627,9 +683,16 @@ type AssessmentFilter struct {
 
 // conditions adds what the filter says about the assessments table a.
 func (f *AssessmentFilter) conditions(c *conditions) {
-	if !f.Visible.all {
-		c.sql = append(c.sql, "EXISTS (SELECT 1 FROM resources vr WHERE vr.id = a.resource_id AND "+
-			resourceVisible("vr.id", "vr.origin", c.arg(f.Visible.arg()))+")")
+	if !f.Visible.all || f.Tenant != nil {
+		// One probe of the usage for both conditions.
+		usage := "vr.id = a.resource_id"
+		if !f.Visible.all {
+			usage += " AND vr.tenant = ANY(" + c.arg(f.Visible.arg()) + "::text[])"
+		}
+		if f.Tenant != nil {
+			usage += " AND vr.tenant = " + c.arg(*f.Tenant)
+		}
+		c.sql = append(c.sql, "EXISTS (SELECT 1 FROM resources vr WHERE "+usage+")")
 	}
 	if f.ResourceIDs != nil {
 		c.add("a.resource_id = ANY(?::bigint[])", f.ResourceIDs)
@@ -651,7 +714,7 @@ func (f *AssessmentFilter) conditions(c *conditions) {
 // assessmentSelect lists the columns of an Assessment from the tables pg (the page: the
 // assessment values), r, ar (resource and its artifact), f, fs (finding and scan
 // state) and x (the external assessment).
-const assessmentSelect = `SELECT pg.resource_id, r.component_name, r.component_version, r.kind, r.name, r.type, r.version, r.extra_identity,
+const assessmentSelect = `SELECT pg.resource_id, r.tenant, r.component_name, r.component_version, r.kind, r.name, r.type, r.version, r.extra_identity,
 	COALESCE(ar.digest, ''), ` + findingColumns + `,
 	pg.state, pg.severity, pg.severity_value, pg.effective_severity, pg.effective_value, COALESCE(pg.rescoring_id::text, ''),
 	pg.discovered_at, pg.due_date, pg.triage_policy, pg.external_applied, pg.updated_at,
@@ -672,7 +735,7 @@ func scanAssessment(row pgx.Row) (Assessment, error) {
 		external      ExternalAssessment
 	)
 	targets := []any{
-		&a.ResourceID, &a.Resource.ComponentName, &a.Resource.ComponentVersion, &a.Resource.Kind, &a.Resource.Name,
+		&a.ResourceID, &a.Tenant, &a.Resource.ComponentName, &a.Resource.ComponentVersion, &a.Resource.Kind, &a.Resource.Name,
 		&a.Resource.Type, &a.Resource.Version, &extraIdentity, &a.Resource.Digest,
 	}
 	targets = append(targets, findingTargets(&a.Finding)...)

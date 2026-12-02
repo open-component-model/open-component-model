@@ -52,6 +52,7 @@ func TestEnumsAreTheValuesOfTheService(t *testing.T) {
 		{"RescoringScope", names(triage.ScopeGlobal, triage.ScopeComponent, triage.ScopeArtefact, triage.ScopeSingle)},
 		{"ExternalMeaning", names(triage.ExternalOpen, triage.ExternalNotAffected, triage.ExternalFixed, triage.ExternalSuppressed)},
 		{"Role", names(odgv1alpha1.AccessRoles()...)},
+		{"ResourceKind", names(scan.KindResource, scan.KindSource, scan.KindRuntime)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.schema, func(t *testing.T) {

@@ -86,7 +86,7 @@ func (d rtStoreDriver) findings(t *testing.T, q rtQuery) []rtFinding {
 	t.Helper()
 	filter := store.AssessmentFilter{Visible: store.AllTenants(), PolicyID: q.policy, Types: q.types, IncludeResolved: q.resolved}
 	if q.components != nil {
-		resources, err := d.db.Store.ResourcesOfComponentVersions(t.Context(), q.components, store.AllTenants())
+		resources, err := d.db.Store.ResourcesOfComponentVersions(t.Context(), q.components, nil, store.AllTenants())
 		require.NoError(t, err)
 		filter.ResourceIDs = []int64{}
 		for i := range resources {
@@ -386,14 +386,15 @@ func Test_Integration_RuntimeRetention(t *testing.T) {
 		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM policy_resources WHERE policy_id = 'app' AND ended_at IS NULL`))
 		assert.Equal(t, 4, rtCount(t, db, `SELECT count(*) FROM policy_resources WHERE policy_id = 'app' AND ended_at IS NOT NULL`))
 
-		// Another policy is expanded meanwhile: the expansion runs, and leaves the
-		// deleted policy alone.
+		// Another policy of the tenant is expanded meanwhile: the expansion runs, and
+		// leaves the deleted policy alone. (A policy of another tenant would record
+		// usages of its own; that is the subject of the tenancy tests of the store.)
 		expanded := storetest.Value[*time.Time](t, db, `SELECT last_expanded_at FROM scan_policies WHERE id = 'app'`)
 		other := rtPolicySpec(env.registry.specification(), rtAppComponent, func(spec *odgv2.ScanPolicySpec) {
 			spec.Versions.Exact = []string{"1.0.0"}
 			spec.Resources.Names = []string{"base"}
 		})
-		drive.putPolicy(t, "other", "team-b", other)
+		drive.putPolicy(t, "other", "team-a", other)
 		eventually(t, func(c *assert.CollectT) {
 			policy, err := db.Store.GetPolicy(t.Context(), "other")
 			require.NoError(c, err)

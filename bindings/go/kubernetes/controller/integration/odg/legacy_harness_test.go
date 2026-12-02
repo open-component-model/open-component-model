@@ -222,7 +222,7 @@ func (e *apiEnv) legacyTrack(policyID, repository string, resources ...scan.Reso
 	require.NoError(e.t, err)
 	ids := make([]int64, 0, len(resources))
 	for _, resource := range resources {
-		ref, err := e.store.UpsertResource(ctx, resource, store.OriginPolicy, jsontext.Value(repository), jsontext.Value("[]"))
+		ref, err := e.store.UpsertResource(ctx, policy.Tenant, resource, store.OriginPolicy, jsontext.Value(repository), jsontext.Value("[]"))
 		require.NoError(e.t, err)
 		ids = append(ids, ref.ID)
 	}

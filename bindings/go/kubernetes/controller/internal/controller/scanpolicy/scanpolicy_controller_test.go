@@ -195,14 +195,14 @@ var _ = Describe("ScanPolicy Controller", func() {
 		call = put(ctx, id, before+1)
 		call.Request.Spec.Repository = nil
 		Expect(call.Request.Spec).To(Equal(odgv2.ScanPolicySpec{
-			Component: componentName,
-			Versions:  odgv2.VersionSelector{Constraint: ">=1.0.0", Latest: new(2)},
-			Resources: odgv2.ResourceSelector{Types: []string{"ociImage"}},
-			Scanners:  []string{"trivy"},
-			Mode:      odgv2.ScanModeSbomWithBinaryFallback,
-			Interval:  "24h0m0s",
-			Recursive: new(true),
-			Suspend:   new(true),
+			Component:      componentName,
+			Versions:       odgv2.VersionSelector{Constraint: ">=1.0.0", Latest: new(2)},
+			Resources:      odgv2.ResourceSelector{Types: []string{"ociImage"}},
+			Scanners:       []string{"trivy"},
+			Mode:           odgv2.ScanModeSbomWithBinaryFallback,
+			RescanInterval: "24h0m0s",
+			Recursive:      new(true),
+			Suspend:        new(true),
 		}))
 		stored, _ := service.stored(id)
 		Expect(stored.Generation).To(Equal(int64(2)), "one change of the spec, however often it was put")

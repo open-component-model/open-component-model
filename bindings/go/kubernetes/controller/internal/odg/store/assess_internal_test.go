@@ -74,9 +74,11 @@ func TestCandidateSet(t *testing.T) {
 		}
 		return out
 	}
-	nobody, teamB := &assessedResource{}, &assessedResource{tenants: []string{"team-b"}}
+	nobody, teamB, teamC := &assessedResource{}, &assessedResource{tenant: "team-b"}, &assessedResource{tenant: "team-c"}
 
 	assert.Equal(t, []string{"a"}, ids(set.of(&assessedFinding{subjectIDs: []string{"CVE-1"}}, nobody)), "the rescoring of a tenant stays with its tenant")
+	assert.Equal(t, []string{"a"}, ids(set.of(&assessedFinding{subjectIDs: []string{"CVE-1"}}, teamC)),
+		"a usage of another tenant gets the rescorings of the empty tenant and not those of team-b")
 	assert.Equal(t, []string{"a", "b"}, ids(set.of(&assessedFinding{subjectIDs: []string{"CVE-1"}}, teamB)))
 	assert.Equal(t, []string{"a", "b"}, ids(set.of(&assessedFinding{subjectIDs: []string{"GHSA-1", "CVE-1"}}, teamB)), "a rescoring that shares two ids is one candidate")
 	assert.Equal(t, []string{"a", "c"}, ids(set.of(&assessedFinding{subjectIDs: []string{"GHSA-1", "CVE-2"}}, nobody)))
@@ -93,15 +95,20 @@ func TestUploadDigest(t *testing.T) {
 	}
 	// What the digest of an upload is must not change: the artifacts of findings that
 	// were uploaded are found by it. It is the SHA-256 of the identity, its parts
-	// separated by the unit separator.
-	got := UploadDigest(r)
+	// separated by the unit separator; a tenant other than the empty one comes first.
+	got := UploadDigest("", r)
 	require.Equal(t, "upload:64165a9dbdf106f93cafc4314b7bd5fe70a6beed17e1abf9b058cf268452301d", got)
+	ofTenant := UploadDigest("team-a", r)
+	assert.Regexp(t, `^upload:[0-9a-f]{64}$`, ofTenant)
+	assert.NotEqual(t, got, ofTenant, "without a digest two tenants do not share an artifact")
+	assert.NotEqual(t, ofTenant, UploadDigest("team-b", r))
+	assert.Equal(t, ofTenant, UploadDigest("team-a", r))
 	explicit := r
 	explicit.Kind = scan.KindResource
-	assert.Equal(t, got, UploadDigest(explicit), "no kind is a resource")
+	assert.Equal(t, got, UploadDigest("", explicit), "no kind is a resource")
 	withDigest := r
 	withDigest.Digest = "sha256:abc"
-	assert.Equal(t, got, UploadDigest(withDigest), "the digest is not part of the identity")
+	assert.Equal(t, got, UploadDigest("", withDigest), "the digest is not part of the identity")
 	for name, change := range map[string]func(*scan.Resource){
 		"component":         func(r *scan.Resource) { r.ComponentName = "example.org/other" },
 		"component version": func(r *scan.Resource) { r.ComponentVersion = "1.0.1" },
@@ -113,7 +120,7 @@ func TestUploadDigest(t *testing.T) {
 	} {
 		other := r
 		change(&other)
-		assert.NotEqual(t, got, UploadDigest(other), name)
+		assert.NotEqual(t, got, UploadDigest("", other), name)
 	}
 }
 

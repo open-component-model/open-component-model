@@ -19,7 +19,7 @@ func Test_Integration_CommitScan(t *testing.T) {
 		t.Parallel()
 		db := newTriageDB(t)
 		ctx := t.Context()
-		ref := upsert(t, db, usage("1.0.0", "img", 1))
+		ref := upsertIn(t, db, "team-a", usage("1.0.0", "img", 1))
 		selected(t, db, "app", "team-a", ref.ID)
 		clean(t, db)
 
@@ -360,7 +360,7 @@ func Test_Integration_RecordScan(t *testing.T) {
 	t.Parallel()
 	db := newTriageDB(t)
 	ctx := t.Context()
-	ref := upsert(t, db, usage("1.0.0", "img", 1))
+	ref := upsertIn(t, db, "team-a", usage("1.0.0", "img", 1))
 	selected(t, db, "app", "team-a", ref.ID)
 	artifactID := *ref.ArtifactID
 	report := func() *scan.Report { return reportOf(result(amd64, vuln("openssl", "CVE-1", 9.8))) }
@@ -438,6 +438,11 @@ func Test_Integration_RecordScan(t *testing.T) {
 	none, _, err := db.Store.ListScans(ctx, store.ScanFilter{Visible: store.OnlyTenants("team-b")}, store.Page{})
 	require.NoError(t, err)
 	assert.Empty(t, none, "scans are visible with the resources that are the artifact")
+	// Another tenant begins to use the artifact: its scans are the scans of that usage too.
+	upsertIn(t, db, "team-b", usage("2.0.0", "copy", 1))
+	shared, _, err := db.Store.ListScans(ctx, store.ScanFilter{Visible: store.OnlyTenants("team-b")}, store.Page{})
+	require.NoError(t, err)
+	assert.Len(t, shared, 5, "the history of an artifact is seen by every tenant that uses it")
 	none, _, err = db.Store.ListScans(ctx, store.ScanFilter{}, store.Page{})
 	require.NoError(t, err)
 	assert.Empty(t, none)
@@ -452,7 +457,7 @@ func Test_Integration_ScanTimes(t *testing.T) {
 	t.Parallel()
 	db := newTriageDB(t)
 	ctx := t.Context()
-	ref := upsert(t, db, usage("1.0.0", "img", 1))
+	ref := upsertIn(t, db, "team-a", usage("1.0.0", "img", 1))
 	selected(t, db, "app", "team-a", ref.ID)
 	now := db.Now(t).Truncate(time.Microsecond)
 	history := func() map[int64]store.Scan {

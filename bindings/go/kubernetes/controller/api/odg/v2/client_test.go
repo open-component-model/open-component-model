@@ -131,13 +131,14 @@ func TestClientAndServer(t *testing.T) {
 		fake, client, _ := serve(t)
 		repository := jsontext.Value(`{"type":"OCIRepository/v1","baseUrl":"ghcr.io","subPath":"acme/ocm"}`)
 		spec := odgv2.ScanPolicySpec{
-			Repository: repository,
-			Component:  "example.org/app",
-			Versions:   odgv2.VersionSelector{Exact: []string{"1.1.0"}},
-			Resources:  odgv2.ResourceSelector{Identities: []map[string]string{{"name": "image", "architecture": "amd64"}}},
-			Recursive:  new(false),
-			Mode:       odgv2.ScanModeSbom,
-			Interval:   "24h",
+			Repository:     repository,
+			Component:      "example.org/app",
+			Versions:       odgv2.VersionSelector{Exact: []string{"1.1.0"}},
+			Resources:      odgv2.ResourceSelector{Identities: []map[string]string{{"name": "image", "architecture": "amd64"}}},
+			Recursive:      new(false),
+			Mode:           odgv2.ScanModeSbom,
+			Interval:       "1h30m",
+			RescanInterval: "24h",
 		}
 		answer, err := client.PutScanPolicyWithResponse(t.Context(), "prod-eu-1.team-a.app", odgv2.PutScanPolicyRequest{
 			Tenant: "prod-eu-1/team-a",
@@ -277,19 +278,21 @@ func TestClientAndServer(t *testing.T) {
 	})
 }
 
-// TestScannerContractTypes: a resource and a pushed report are the generated types of
-// the scanner contract, not copies of them.
+// TestScannerContractTypes: a pushed report is the generated type of the scanner
+// contract, not a copy of it. A resource is not: the service says whose it is, which a
+// scanner is never told.
 func TestScannerContractTypes(t *testing.T) {
-	resource := servicev1.Resource{ComponentName: "example.org/app", Name: "image", Type: "ociImage", Kind: servicev1.ResourceKindResource}
-	request := odgv2.TriggerScansRequest{Resources: []servicev1.Resource{resource}, Priority: odgv2.PriorityHigh}
-	require.Equal(t, resource, request.Resources[0])
-
 	report := servicev1.ScanReport{Target: servicev1.TargetKindSbom, Results: []servicev1.PlatformResult{{Findings: []servicev1.Finding{}}}}
 	ingest := odgv2.IngestScanReportRequest{Scanner: "blackduck", Digest: "sha256:ab12", Partial: new(true), Report: report}
 	require.Equal(t, report, ingest.Report)
 
+	resource := odgv2.Resource{Tenant: "prod-eu-1/team-a", ComponentName: "example.org/app", Name: "image", Type: "ociImage", Kind: odgv2.ResourceKindResource}
 	finding := odgv2.Finding{Resource: resource}
-	require.Equal(t, "image", finding.Resource.Name)
+	require.Equal(t, "prod-eu-1/team-a", finding.Resource.Tenant)
 	tracked := odgv2.TrackedResource{Resource: resource}
 	require.Equal(t, "ociImage", tracked.Resource.Type)
+
+	selector := odgv2.UsageSelector{ComponentName: "example.org/app", Name: "image", Type: "ociImage"}
+	request := odgv2.TriggerScansRequest{Resources: []odgv2.UsageSelector{selector}, Priority: odgv2.PriorityHigh}
+	require.Nil(t, request.Resources[0].Tenant, "a selector that names no tenant means every visible one, which is not the empty tenant")
 }

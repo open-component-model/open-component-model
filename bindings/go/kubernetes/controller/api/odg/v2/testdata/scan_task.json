@@ -3,12 +3,17 @@
   "kind": "resolve",
   "scanner": "",
   "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+  "resource_id": 18,
   "resource": {
+    "tenant": "prod-eu-1/team-a",
     "component_name": "example.org/app",
     "component_version": "1.1.0",
     "name": "chart",
     "version": "1.1.0",
-    "type": "helmChart"
+    "type": "helmChart",
+    "extra_identity": {"flavour": "minimal"},
+    "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+    "kind": "resource"
   },
   "mode": "binary",
   "priority": "critical",

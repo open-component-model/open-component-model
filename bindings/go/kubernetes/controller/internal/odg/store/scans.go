@@ -125,6 +125,12 @@ type CommitScanResult struct {
 // running for Task.Owner any more, in which case nothing is committed, also when the
 // lease is lost while the report is being written: a caller's transaction stays usable
 // and holds nothing of the report.
+//
+// A report that cannot be committed because of what it says is refused before anything
+// is written, with a *ReportError (errors.As) that matches its cause: ErrFindingNotKeyed
+// for a finding without type, with data that is no object, or with data its key and
+// subjects cannot be worked out from. Committing the same report again fails the same
+// way; the task of such a report is to be failed, not released.
 func (q Queries) CommitScan(ctx context.Context, p CommitScanParams) (CommitScanResult, error) {
 	switch {
 	case p.Report == nil:
@@ -140,7 +146,14 @@ func (q Queries) CommitScan(ctx context.Context, p CommitScanParams) (CommitScan
 	}
 	observations, skipped, err := triage.Observations(p.Report)
 	if err != nil {
-		return CommitScanResult{}, fmt.Errorf("committing a scan of artifact %d by %s: %w", p.ArtifactID, p.Scanner, err)
+		return CommitScanResult{}, fmt.Errorf("committing a scan of artifact %d by %s: %w", p.ArtifactID, p.Scanner,
+			&ReportError{Err: fmt.Errorf("%w: %w", ErrFindingNotKeyed, err)})
+	}
+	input := make([]findingInput, len(observations))
+	for i := range observations {
+		if input[i], err = newFindingInput(p.ArtifactID, p.Scanner, &observations[i]); err != nil {
+			return CommitScanResult{}, fmt.Errorf("committing a scan of artifact %d by %s: %w", p.ArtifactID, p.Scanner, &ReportError{Err: err})
+		}
 	}
 	result := CommitScanResult{Observations: len(observations), Skipped: skipped}
 	actor := p.Actor
@@ -166,7 +179,7 @@ func (q Queries) CommitScan(ctx context.Context, p CommitScanParams) (CommitScan
 			}
 		}
 		if !unchanged {
-			if err := q.commitFindings(ctx, &p, observations, actor, &result); err != nil {
+			if err := q.commitFindings(ctx, &p, observations, input, actor, &result); err != nil {
 				return err
 			}
 		}
@@ -298,15 +311,10 @@ func timeOrNil(t time.Time) *time.Time {
 }
 
 // commitFindings brings the findings of the artifact in line with the report and
-// assesses what changed.
-func (q Queries) commitFindings(ctx context.Context, p *CommitScanParams, observations []triage.Observation, actor string, result *CommitScanResult) error {
-	input := make([]findingInput, len(observations))
-	for i := range observations {
-		var err error
-		if input[i], err = newFindingInput(p.ArtifactID, p.Scanner, &observations[i]); err != nil {
-			return err
-		}
-	}
+// assesses what changed. input is what is stored of the observations, in their order.
+func (q Queries) commitFindings(
+	ctx context.Context, p *CommitScanParams, observations []triage.Observation, input []findingInput, actor string, result *CommitScanResult,
+) error {
 	var types []string
 	for _, t := range p.FindingTypes {
 		types = append(types, string(t))
@@ -468,8 +476,7 @@ const pageScans = "scans"
 func (q Queries) ListScans(ctx context.Context, f ScanFilter, page Page) ([]Scan, string, error) {
 	var c conditions
 	visible := c.arg(f.Visible.arg())
-	c.sql = append(c.sql, "("+visible+"::text[] IS NULL OR EXISTS (SELECT 1 FROM resources vr WHERE vr.artifact_id = s.artifact_id AND "+
-		resourceVisible("vr.id", "vr.origin", visible)+"))")
+	c.sql = append(c.sql, "("+visible+"::text[] IS NULL OR "+usageVisible("s.artifact_id", visible)+")")
 	if f.Digest != "" {
 		c.add("s.artifact_id = (SELECT id FROM artifacts WHERE digest = ?)", f.Digest)
 	}

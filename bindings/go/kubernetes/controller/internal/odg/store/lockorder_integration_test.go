@@ -62,7 +62,7 @@ func Test_Integration_LockOrder(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
 		ref := upsert(t, db, usage("1.0.0", "img", 1))
-		selected(t, db, "app", "team-a", ref.ID)
+		selected(t, db, "app", "", ref.ID)
 		commit(t, db, *ref.ArtifactID, trivy, changing(1))
 
 		for round := range lockOrderRounds {
@@ -102,7 +102,7 @@ func Test_Integration_LockOrder(t *testing.T) {
 		res := usage("1.0.0", "img", 1)
 		ref := upsert(t, db, res)
 		other := upsert(t, db, usage("1.0.0", "other", 2))
-		selected(t, db, "app", "team-a", ref.ID, other.ID)
+		selected(t, db, "app", "", ref.ID, other.ID)
 		commit(t, db, *ref.ArtifactID, trivy, changing(1))
 		commit(t, db, *other.ArtifactID, trivy, changing(1))
 		task := store.NewTask{Kind: store.TaskMatch, Scanner: trivy, ArtifactID: *ref.ArtifactID, Priority: store.PriorityLow, Cause: store.CauseRematch}
@@ -120,7 +120,7 @@ func Test_Integration_LockOrder(t *testing.T) {
 			linking := func(name string, n int) func() error {
 				return func() error {
 					return db.Store.InTx(ctx, func(tx *store.Tx) error {
-						linked, err := tx.UpsertResource(ctx, usage("2."+strconv.Itoa(round)+".0", name, n), store.OriginPolicy, repository, nil)
+						linked, err := tx.UpsertResource(ctx, "", usage("2."+strconv.Itoa(round)+".0", name, n), store.OriginPolicy, repository, nil)
 						if err != nil {
 							return err
 						}
@@ -185,7 +185,7 @@ func Test_Integration_LockOrder(t *testing.T) {
 		// Two versions of one resource are two artifacts and one lineage: what is found
 		// in either is discovered for both.
 		v1, v2 := upsert(t, db, usage("1.0.0", "img", 1)), upsert(t, db, usage("1.1.0", "img", 2))
-		selected(t, db, "app", "team-a", v1.ID, v2.ID)
+		selected(t, db, "app", "", v1.ID, v2.ID)
 
 		for round := range lockOrderRounds {
 			early, late := "CVE-"+strconv.Itoa(1000+round), "CVE-"+strconv.Itoa(5000+round)
@@ -226,9 +226,9 @@ func Test_Integration_LockOrder(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
 		first, second := upsert(t, db, usage("1.0.0", "img", 1)), upsert(t, db, usage("1.1.0", "img", 1))
-		policy := putPolicy(t, db, "app", "team-a")
+		policy := putPolicy(t, db, "app", "")
 		setResources(t, db, "app", first.ID)
-		putPolicy(t, db, "shared", "team-b")
+		putPolicy(t, db, "shared", "")
 		setResources(t, db, "shared", first.ID, second.ID)
 		commit(t, db, *first.ArtifactID, trivy, changing(1))
 		next := db.Now(t).Add(time.Hour)
@@ -298,7 +298,7 @@ func Test_Integration_DeadlockIsRetried(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		a, b := upsert(t, db, usage("1.0.0", "a", 1)), upsert(t, db, usage("1.0.0", "b", 2))
-		selected(t, db, "app", "team-a", a.ID, b.ID)
+		selected(t, db, "app", "", a.ID, b.ID)
 
 		// Each assesses its own usage, which locks its artifact, and then commits a report
 		// for the artifact of the other: assessing twice in one transaction, in no order.
@@ -347,7 +347,7 @@ func Test_Integration_DeadlockIsRetried(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		ref := upsert(t, db, usage("1.0.0", "img", 1))
-		selected(t, db, "app", "team-a", ref.ID)
+		selected(t, db, "app", "", ref.ID)
 		claimed := claimDirty(t, db, 10)
 		require.Len(t, claimed, 1)
 

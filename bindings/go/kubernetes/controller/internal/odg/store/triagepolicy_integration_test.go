@@ -176,7 +176,7 @@ func Test_Integration_Activation(t *testing.T) {
 		resources = append(resources, first.ID, second.ID)
 		commit(t, db, *first.ArtifactID, trivy, report())
 	}
-	selected(t, db, "app", "team-a", resources...)
+	selected(t, db, "app", "", resources...)
 	clean(t, db)
 	require.Equal(t, pairs, count(t, db, `SELECT count(*) FROM assessments`))
 	day0 := today(t, db)

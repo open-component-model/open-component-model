@@ -80,7 +80,7 @@ func (w *world) track(component, name string, artifact int) int64 {
 	if artifact > 0 {
 		resource.Digest = digest(artifact)
 	}
-	ref, err := w.db.Store.UpsertResource(w.t.Context(), resource, store.OriginPolicy, jsontext.Value(`{"type":"OCIRepository/v1","baseUrl":"registry.example.org"}`), nil)
+	ref, err := w.db.Store.UpsertResource(w.t.Context(), "", resource, store.OriginPolicy, jsontext.Value(`{"type":"OCIRepository/v1","baseUrl":"registry.example.org"}`), nil)
 	require.NoError(w.t, err)
 	return ref.ID
 }

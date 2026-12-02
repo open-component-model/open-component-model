@@ -96,13 +96,13 @@ func (d document) requireShape(t *testing.T, path string, schema map[string]any,
 var minimalDocuments = map[string]string{
 	"ScanPolicySpec": `{"repository":{"type":"OCIRepository/v1","baseUrl":"ghcr.io"},"component":"example.org/app"}`,
 	"PolicySummary":  `{"resources":0,"artifacts":0,"scanned":0,"pending":0,"failed":0,"findings":[],"versions":[]}`,
-	"Finding": `{"id":1,"resource_id":2,"resource":{"name":"image","type":"ociImage"},"type":"finding/license",
+	"Finding": `{"id":1,"resource_id":2,"resource":{"tenant":"","name":"image","type":"ociImage","kind":"resource"},"type":"finding/license",
 		"datasource":"license","key":"zlib|1.3|Zlib","platforms":[],"state":"open","severity":"NONE","severity_value":0,
 		"effective_severity":"NONE","effective_severity_value":0,"discovered_at":"2026-12-01","due_date":null,
 		"rescoring_id":null,"external_assessment":null,"triage_policy":"e747d12bc278",
 		"first_seen_at":"2026-12-01T10:00:00Z","last_seen_at":"2026-12-01T10:00:00Z","resolved_at":null,"data":{}}`,
 	"ResourceReport": `{"policy_id":"app","tenant":"","origin":{},"resource_id":2,
-		"resource":{"id":2,"resource":{"name":"image","type":"ociImage"},"policies":[],
+		"resource":{"id":2,"resource":{"tenant":"","name":"image","type":"ociImage","kind":"resource"},"policies":[],
 			"last_scans":[{"scanner":"license","status":"skipped","finished_at":"2026-12-01T10:00:00Z","succeeded_at":null,"db_updated_at":null,"platforms":[]}],
 			"summary":[],"first_seen_at":"2026-12-01T10:00:00Z","last_seen_at":"2026-12-01T10:00:00Z"},
 		"tasks":[{"id":7,"kind":"resolve","scanner":"","state":"pending","attempts":0,"not_before":"2026-12-01T10:00:00Z"}],
@@ -110,7 +110,7 @@ var minimalDocuments = map[string]string{
 	"Operation": `{"id":1,"kind":"rematch_wave","subject":"trivy","state":"pending","processed":0,"total":null,
 		"actor":"system","created_at":"2026-12-01T10:00:00Z","started_at":null,"finished_at":null}`,
 	"ScanPolicy": `{"id":"app","tenant":"","origin":{},"spec":{"repository":{"type":"OCIRepository/v1","baseUrl":"ghcr.io"},"component":"example.org/app"},
-		"generation":1,"last_expanded_at":null,"summary_revision":0,
+		"generation":1,"expanded_generation":0,"last_expanded_at":null,"summary_revision":0,
 		"created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-01T10:00:00Z","deleted_at":null}`,
 	"Rescoring": `{"id":"00000000-0000-4000-8000-000000000001","tenant":"","finding_type":"finding/vulnerability",
 		"subject":{"package_name":"openssl","cve":"CVE-2024-0001"},"scope":"global","resource":{},"severity":"NONE",
@@ -193,7 +193,8 @@ func TestUnknownMembersAreRejected(t *testing.T) {
 		{"in the spec", `{"spec":{"repository":{},"component":"c","platform":"linux/amd64"}}`, &odgv2.PutScanPolicyRequest{}, `"platform"`},
 		{"in a selector", `{"spec":{"repository":{},"component":"c","versions":{"newest":1}}}`, &odgv2.PutScanPolicyRequest{}, `"newest"`},
 		{"in the origin", `{"origin":{"uid":"1"},"spec":{"repository":{},"component":"c"}}`, &odgv2.PutScanPolicyRequest{}, `"uid"`},
-		{"in a resource of the scanner contract", `{"resources":[{"name":"n","type":"t","labels":[]}]}`, &odgv2.TriggerScansRequest{}, `"labels"`},
+		{"in a selector of resources", `{"resources":[{"name":"n","type":"t","labels":[]}]}`, &odgv2.TriggerScansRequest{}, `"labels"`},
+		{"in a selector of resources of a query", `{"resources":[{"name":"n","type":"t","tenants":["a"]}]}`, &odgv2.QueryFindingsRequest{}, `"tenants"`},
 		{"in a rescoring", `{"rescorings":[{"finding_type":"t","subject":{},"scope":"global","severity":"NONE","comment":"c","user":{}}]}`, &odgv2.CreateRescoringsRequest{}, `"user"`},
 		{"in the resource of a rescoring", `{"rescorings":[{"finding_type":"t","subject":{},"scope":"single","resource":{"name":"n","labels":[]},"severity":"NONE","comment":"c"}]}`, &odgv2.CreateRescoringsRequest{}, `"labels"`},
 	}
@@ -227,14 +228,14 @@ func TestSpecHasOneNormalForm(t *testing.T) {
 	}{
 		{"the normal form", normal, normal},
 		{"empty members", `{"repository":{"type":"OCIRepository/v1","baseUrl":"ghcr.io"},"component":"example.org/app",
-			"versions":{},"resources":{"types":[],"names":[],"identities":[]},"scanners":[],"mode":"","interval":"","resolve_interval":""}`, normal},
+			"versions":{},"resources":{"types":[],"names":[],"identities":[]},"scanners":[],"mode":"","interval":"","rescan_interval":""}`, normal},
 		{"an empty list of versions", `{"repository":{"type":"OCIRepository/v1","baseUrl":"ghcr.io"},"component":"example.org/app",
 			"versions":{"exact":[],"constraint":""}}`, normal},
 		{
 			"defaults that are given stay", `{"repository":{"type":"OCIRepository/v1","baseUrl":"ghcr.io"},"component":"example.org/app",
-			"recursive":true,"suspend":false,"mode":"binary","interval":"0s","versions":{"latest":1}}`,
-			`{"component":"example.org/app","interval":"0s","mode":"binary","recursive":true,
-			"repository":{"baseUrl":"ghcr.io","type":"OCIRepository/v1"},"suspend":false,"versions":{"latest":1}}`,
+			"recursive":true,"suspend":false,"mode":"binary","rescan_interval":"0s","versions":{"latest":1}}`,
+			`{"component":"example.org/app","mode":"binary","recursive":true,
+			"repository":{"baseUrl":"ghcr.io","type":"OCIRepository/v1"},"rescan_interval":"0s","suspend":false,"versions":{"latest":1}}`,
 		},
 	}
 	for _, tt := range tests {
@@ -299,6 +300,7 @@ func TestEnums(t *testing.T) {
 		{"ExternalMeaning", func(v string) bool { return odgv2.ExternalMeaning(v).Valid() }},
 		{"ErrorCode", func(v string) bool { return odgv2.ErrorCode(v).Valid() }},
 		{"Role", func(v string) bool { return odgv2.Role(v).Valid() }},
+		{"ResourceKind", func(v string) bool { return odgv2.ResourceKind(v).Valid() }},
 	}
 
 	checked := map[string]bool{}

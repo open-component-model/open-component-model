@@ -26,9 +26,15 @@ const (
 	OriginImport = "import"
 )
 
-// Resource is a usage: one resource of one component version, and the artifact it is.
+// Resource is a usage: one resource of one component version in one tenant, and the
+// artifact it is.
 type Resource struct {
 	ID int64
+	// Tenant is the tenant the usage belongs to: the tenant of the scan policies that
+	// select it, and the empty tenant for imports and for uploads that name none. The
+	// same resource of the same component version is one usage per tenant, each with
+	// assessments of its own. It never changes.
+	Tenant string
 	// Resource is the identity of the usage. Digest is the digest of the artifact the
 	// usage is linked to, empty while it is not linked; Kind is always set.
 	scan.Resource
@@ -73,8 +79,9 @@ type TrackedResource struct {
 // PolicyResource is one active reference of a scan policy to a resource.
 type PolicyResource struct {
 	PolicyID string
-	Tenant   string
-	Origin   PolicyOrigin
+	// Tenant is the tenant of the policy, which is the tenant of the resource.
+	Tenant string
+	Origin PolicyOrigin
 
 	TrackedResource
 
@@ -85,8 +92,14 @@ type PolicyResource struct {
 
 // ResourceFilter selects resources. An empty field does not restrict.
 type ResourceFilter struct {
-	// Visible restricts the list to what the tenants may see; the zero value sees nothing.
+	// Visible restricts the list to the usages of the tenants; the zero value sees nothing.
 	Visible Tenants
+	// Tenant selects the usages of exactly this tenant, as far as visible; nil does not
+	// restrict, a pointer to "" selects the usages of the empty tenant.
+	Tenant *string
+	// IDs selects the usages with these ids; nil does not restrict, an empty list selects
+	// nothing.
+	IDs []int64
 	// PolicyID selects the resources a policy selects at present.
 	PolicyID         string
 	ComponentName    string
@@ -108,7 +121,10 @@ type ResourceFilter struct {
 // PolicyResourceFilter selects references of policies to resources.
 type PolicyResourceFilter struct {
 	// Visible restricts the list to policies of these tenants; the zero value sees nothing.
-	Visible         Tenants
+	Visible Tenants
+	// Tenant selects the references of the policies of exactly this tenant, as far as
+	// visible; nil does not restrict, a pointer to "" selects the empty tenant.
+	Tenant          *string
 	PolicyID        string
 	OriginCluster   string
 	OriginNamespace string
@@ -121,7 +137,7 @@ type ComponentVersion struct {
 	Version string
 }
 
-const resourceColumns = `r.id, r.component_name, r.component_version, r.kind, r.name, r.type, r.version,
+const resourceColumns = `r.id, r.tenant, r.component_name, r.component_version, r.kind, r.name, r.type, r.version,
 	r.extra_identity, r.labels, r.repository, r.artifact_id, COALESCE(a.digest, ''), r.origin, r.first_seen_at, r.last_seen_at`
 
 const resourceFrom = ` FROM resources r LEFT JOIN artifacts a ON a.id = r.artifact_id`
@@ -129,7 +145,7 @@ const resourceFrom = ` FROM resources r LEFT JOIN artifacts a ON a.id = r.artifa
 func scanResource(row pgx.Row) (Resource, error) {
 	var r Resource
 	var extraIdentity []byte
-	err := row.Scan(&r.ID, &r.ComponentName, &r.ComponentVersion, &r.Kind, &r.Name, &r.Type, &r.Version,
+	err := row.Scan(&r.ID, &r.Tenant, &r.ComponentName, &r.ComponentVersion, &r.Kind, &r.Name, &r.Type, &r.Version,
 		&extraIdentity, (*[]byte)(&r.Labels), (*[]byte)(&r.Repository), &r.ArtifactID, &r.Digest, &r.Origin,
 		&r.FirstSeenAt, &r.LastSeenAt)
 	if err != nil {
@@ -148,9 +164,15 @@ func scanResource(row pgx.Row) (Resource, error) {
 // row. One retry is enough: the statement only returns after the other transaction ended.
 const upsertRetries = 3
 
-// UpsertResource records that the resource exists: it inserts the row or refreshes its
-// last-seen time, and links it to the artifact of r.Digest (creating the artifact) when
-// the digest is known. A resource without digest keeps the artifact it is linked to.
+// UpsertResource records that the resource exists as a usage of the tenant: it inserts
+// the row or refreshes its last-seen time, and links it to the artifact of r.Digest
+// (creating the artifact) when the digest is known. A resource without digest keeps the
+// artifact it is linked to.
+//
+// tenant is the tenant the usage belongs to: the tenant of the scan policy for an
+// expansion, the tenant an upload names, and the empty tenant for an import. The same
+// resource in another tenant is another usage: its row, its assessments and its
+// summaries are its own, and only the artifact, with its scans and findings, is shared.
 //
 // repository and labels replace the stored values when they are given; nil keeps them.
 // A row that was uploaded or imported and is then selected by a policy becomes
@@ -159,7 +181,7 @@ const upsertRetries = 3
 //
 // A caller that upserts several resources in one transaction does so in a stable order,
 // and before it assesses (see the package documentation on locks).
-func (q Queries) UpsertResource(ctx context.Context, r scan.Resource, origin string, repository, labels jsontext.Value) (ResourceRef, error) {
+func (q Queries) UpsertResource(ctx context.Context, tenant string, r scan.Resource, origin string, repository, labels jsontext.Value) (ResourceRef, error) {
 	if !scan.ValidKind(r.Kind) {
 		return ResourceRef{}, fmt.Errorf("upserting resource %q: unknown kind %q", r.Name, r.Kind)
 	}
@@ -185,12 +207,12 @@ WITH ins AS (
 ), old AS (
 	SELECT artifact_id FROM resources
 	WHERE component_name = $1 AND component_version = $2 AND kind = $3 AND name = $4 AND type = $5
-	  AND version = $6 AND extra_identity_key = $8
+	  AND version = $6 AND extra_identity_key = $8 AND tenant = $14
 ), up AS (
 	INSERT INTO resources (component_name, component_version, kind, name, type, version, extra_identity,
-		extra_identity_key, lineage_key, labels, repository, artifact_id, origin)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10, COALESCE($11::jsonb, '[]'), $12, (SELECT id FROM art), $13)
-	ON CONFLICT (component_name, component_version, kind, name, type, version, extra_identity_key) DO UPDATE SET
+		extra_identity_key, lineage_key, labels, repository, artifact_id, origin, tenant)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10, COALESCE($11::jsonb, '[]'), $12, (SELECT id FROM art), $13, $14)
+	ON CONFLICT (component_name, component_version, kind, name, type, version, extra_identity_key, tenant) DO UPDATE SET
 		last_seen_at = now(),
 		labels = COALESCE($11::jsonb, resources.labels),
 		repository = COALESCE(EXCLUDED.repository, resources.repository),
@@ -208,7 +230,7 @@ SELECT up.id, up.artifact_id, (SELECT artifact_id FROM old), (SELECT id FROM art
 			err := q.db.QueryRow(ctx, statement,
 				r.ComponentName, r.ComponentVersion, r.EffectiveKind(), r.Name, r.Type, r.Version, extraIdentityJSON,
 				scan.NormaliseExtraIdentity(r.ExtraIdentity, false), r.Digest, r.LineageKey(),
-				[]byte(labels), []byte(repository), origin,
+				[]byte(labels), []byte(repository), origin, tenant,
 			).Scan(&ref.ID, &ref.ArtifactID, &before, &artifact)
 			if err != nil {
 				return err
@@ -309,10 +331,16 @@ SELECT (SELECT id FROM art), EXISTS (SELECT 1 FROM old), EXISTS (SELECT 1 FROM u
 // ErrNotFound: an expansion that lost the race against the deletion must not bring
 // references back.
 //
+// A policy selects usages of its own tenant only: the resources are those the expansion
+// upserted with the tenant of the policy (UpsertResource). When one of resourceIDs
+// belongs to another tenant the call changes nothing and returns an error that matches
+// ErrOtherTenant; the transaction stays usable.
+//
 // It returns the resources whose reference was started and those whose reference was
-// ended. When there are any, the summary of the policy becomes stale. The usages whose
-// reference started are to be assessed (Reassess with ResourceIDs) in the same
-// transaction: rescorings of the tenant of the policy apply to them from now on.
+// ended. When there are any, the summary of the policy becomes stale. Starting or ending
+// a reference changes no assessment: rescorings apply to a usage by its tenant, not by
+// who selects it. (A usage the expansion linked to an artifact is assessed for that
+// reason, see UpsertResource; assessing a usage whose reference started is harmless.)
 //
 // The call locks the row of the policy until the transaction ends; it is the first
 // thing that transaction does (see the package documentation on locks).
@@ -323,9 +351,12 @@ func (q Queries) SetPolicyResources(ctx context.Context, policyID string, genera
 	err = q.atomic(ctx, func(q Queries) error {
 		started, ended = nil, nil
 		// The row lock orders this call against DeletePolicy and PutPolicy.
-		var stored int64
+		var (
+			stored int64
+			tenant string
+		)
 		err := q.db.QueryRow(ctx,
-			`SELECT generation FROM scan_policies WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`, policyID).Scan(&stored)
+			`SELECT generation, tenant FROM scan_policies WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`, policyID).Scan(&stored, &tenant)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -334,6 +365,20 @@ func (q Queries) SetPolicyResources(ctx context.Context, policyID string, genera
 		}
 		if stored != generation {
 			return ErrLeaseLost
+		}
+		// The tenant of a usage never changes: the check needs no lock.
+		var (
+			foreign       int64
+			foreignTenant string
+		)
+		err = q.db.QueryRow(ctx, `
+			SELECT r.id, r.tenant FROM resources r
+			WHERE r.id = ANY($1::bigint[]) AND r.tenant <> $2 ORDER BY r.id LIMIT 1`, resourceIDs, tenant).Scan(&foreign, &foreignTenant)
+		switch {
+		case err == nil:
+			return fmt.Errorf("resource %d is of tenant %q, the policy of tenant %q: %w", foreign, foreignTenant, tenant, ErrOtherTenant)
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
 		}
 		rows, err := q.db.Query(ctx, `
 WITH ended AS (
@@ -407,21 +452,74 @@ func (q Queries) UsageFor(ctx context.Context, artifactID int64) (*Resource, err
 		ORDER BY r.last_seen_at DESC, r.id DESC LIMIT 1`, artifactID), scanResource))
 }
 
+// VisibleUsages returns, for each of the artifacts that has one, a usage the tenants
+// may see: of the visible usages of the artifact the one seen last. The result is
+// ordered by artifact id; an artifact without visible usage is left out. It is how a
+// task or a scan of an artifact gets a resource to be shown with.
+func (q Queries) VisibleUsages(ctx context.Context, artifactIDs []int64, visible Tenants) ([]Resource, error) {
+	if len(artifactIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := q.db.Query(ctx, `SELECT `+resourceColumns+`
+		FROM (SELECT DISTINCT id FROM unnest($1::bigint[]) AS wanted(id)) w
+		CROSS JOIN LATERAL (
+			SELECT u.id FROM resources u
+			WHERE u.artifact_id = w.id AND `+resourceVisible("u.tenant", "$2")+`
+			ORDER BY u.last_seen_at DESC, u.id DESC LIMIT 1
+		) seen
+		JOIN resources r ON r.id = seen.id
+		LEFT JOIN artifacts a ON a.id = r.artifact_id
+		ORDER BY r.artifact_id`, artifactIDs, visible.arg())
+	usages, err := collect(rows, err, scanResource)
+	if err != nil {
+		return nil, fmt.Errorf("reading the visible usages of artifacts: %w", err)
+	}
+	return usages, nil
+}
+
+// ArtifactTenants returns every tenant that has a usage of the artifact, sorted. It is
+// who a write to what belongs to the artifact concerns: its findings, SBOMs and tasks
+// are shared by all of them. An artifact without usage, or one that does not exist, has
+// none.
+func (q Queries) ArtifactTenants(ctx context.Context, artifactID int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, `SELECT DISTINCT r.tenant FROM resources r WHERE r.artifact_id = $1 ORDER BY 1`, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the tenants of artifact %d: %w", artifactID, err)
+	}
+	tenants, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("reading the tenants of artifact %d: %w", artifactID, err)
+	}
+	return tenants, nil
+}
+
+// tenantConditions adds what a filter says about the tenant of usages or policies: the
+// tenants that are visible, and the one tenant that is asked for.
+func tenantConditions(c *conditions, column string, visible Tenants, tenant *string) {
+	c.sql = append(c.sql, resourceVisible(column, c.arg(visible.arg())))
+	if tenant != nil {
+		c.add(column+" = ?", *tenant)
+	}
+}
+
 // ResourcesOfComponentVersions returns the visible resources of the given component
 // versions, ordered by component name, component version and id. An entry without
-// version selects every version of the component.
-func (q Queries) ResourcesOfComponentVersions(ctx context.Context, versions []ComponentVersion, visible Tenants) ([]Resource, error) {
+// version selects every version of the component. tenant narrows the result to the
+// usages of exactly that tenant; nil does not.
+func (q Queries) ResourcesOfComponentVersions(ctx context.Context, versions []ComponentVersion, tenant *string, visible Tenants) ([]Resource, error) {
 	names := make([]string, len(versions))
 	vers := make([]string, len(versions))
 	for i, cv := range versions {
 		names[i], vers[i] = cv.Name, cv.Version
 	}
-	rows, err := q.db.Query(ctx, `SELECT `+resourceColumns+resourceFrom+`
-		WHERE EXISTS (
-			SELECT 1 FROM unnest($1::text[], $2::text[]) AS cv(name, version)
+	var c conditions
+	c.sql = append(c.sql, `EXISTS (
+			SELECT 1 FROM unnest(`+c.arg(names)+`::text[], `+c.arg(vers)+`::text[]) AS cv(name, version)
 			WHERE r.component_name = cv.name AND (cv.version = '' OR r.component_version = cv.version)
-		) AND `+resourceVisible("r.id", "r.origin", "$3")+`
-		ORDER BY r.component_name, r.component_version, r.id`, names, vers, visible.arg())
+		)`)
+	tenantConditions(&c, "r.tenant", visible, tenant)
+	rows, err := q.db.Query(ctx, `SELECT `+resourceColumns+resourceFrom+c.where()+`
+		ORDER BY r.component_name, r.component_version, r.id`, c.args...)
 	return collect(rows, err, scanResource)
 }
 
@@ -431,7 +529,10 @@ const pageResources = "resources"
 // each with the policies selecting it and the scan state of its artifact.
 func (q Queries) ListResources(ctx context.Context, f ResourceFilter, page Page) ([]TrackedResource, string, error) {
 	var c conditions
-	c.sql = append(c.sql, resourceVisible("r.id", "r.origin", c.arg(f.Visible.arg())))
+	tenantConditions(&c, "r.tenant", f.Visible, f.Tenant)
+	if f.IDs != nil {
+		c.add("r.id = ANY(?::bigint[])", f.IDs)
+	}
 	if f.PolicyID != "" {
 		c.add(`EXISTS (SELECT 1 FROM policy_resources pr WHERE pr.policy_id = ? AND pr.resource_id = r.id AND pr.ended_at IS NULL)`, f.PolicyID)
 	}
@@ -472,16 +573,17 @@ func (q Queries) ListResources(ctx context.Context, f ResourceFilter, page Page)
 		resources = resources[:limit]
 		next = pageToken(pageResources, strconv.FormatInt(resources[limit-1].ID, 10))
 	}
-	tracked, err := q.track(ctx, resources, f.Visible)
+	tracked, err := q.track(ctx, resources)
 	if err != nil {
 		return nil, "", fmt.Errorf("listing resources: %w", err)
 	}
 	return tracked, next, nil
 }
 
-// track adds to resources the policies that select them, as far as visible, and the scan
-// state of their artifacts.
-func (q Queries) track(ctx context.Context, resources []Resource, visible Tenants) ([]TrackedResource, error) {
+// track adds to resources the policies that select them and the scan state of their
+// artifacts. The policies of a usage are of its tenant: whoever sees the usage sees
+// them.
+func (q Queries) track(ctx context.Context, resources []Resource) ([]TrackedResource, error) {
 	if len(resources) == 0 {
 		return nil, nil
 	}
@@ -499,8 +601,7 @@ func (q Queries) track(ctx context.Context, resources []Resource, visible Tenant
 		SELECT pr.resource_id, pr.policy_id
 		FROM policy_resources pr JOIN scan_policies p ON p.id = pr.policy_id
 		WHERE pr.resource_id = ANY($1) AND pr.ended_at IS NULL AND p.deleted_at IS NULL
-		  AND ($2::text[] IS NULL OR p.tenant = ANY($2::text[]))
-		ORDER BY pr.resource_id, pr.policy_id`, ids, visible.arg())
+		ORDER BY pr.resource_id, pr.policy_id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -595,7 +696,7 @@ func (p prefixedRow) Scan(dest ...any) error {
 func (q Queries) ListPolicyResources(ctx context.Context, f PolicyResourceFilter, page Page) ([]PolicyResource, string, error) {
 	var c conditions
 	c.sql = append(c.sql, "p.deleted_at IS NULL")
-	c.add("(?::text[] IS NULL OR p.tenant = ANY(?::text[]))", f.Visible.arg())
+	tenantConditions(&c, "p.tenant", f.Visible, f.Tenant)
 	if f.PolicyID != "" {
 		c.add("p.id = ?", f.PolicyID)
 	}
@@ -652,7 +753,7 @@ ORDER BY page.policy_id, page.resource_id`, c.args...)
 		last := refs[limit-1]
 		next = pageToken(pagePolicyResources, last.policyID, strconv.FormatInt(last.resource.ID, 10))
 	}
-	out, err := q.policyResources(ctx, refs, f.Visible)
+	out, err := q.policyResources(ctx, refs)
 	if err != nil {
 		return nil, "", fmt.Errorf("listing the resources of policies: %w", err)
 	}
@@ -661,8 +762,7 @@ ORDER BY page.policy_id, page.resource_id`, c.args...)
 
 // GetPolicyResource returns the active reference of a policy that is not deleted to a
 // resource, as far as visible: ErrNotFound when there is none or when the policy is of
-// a tenant that is not visible. Of the policies selecting the resource only the visible
-// ones are named, as in the lists.
+// a tenant that is not visible.
 func (q Queries) GetPolicyResource(ctx context.Context, policyID string, resourceID int64, visible Tenants) (*PolicyResource, error) {
 	ref, err := found(one(q.db.QueryRow(ctx, policyResourceSelect+`
 		WHERE pr.policy_id = $1 AND pr.resource_id = $2 AND pr.ended_at IS NULL AND p.deleted_at IS NULL
@@ -674,7 +774,7 @@ func (q Queries) GetPolicyResource(ctx context.Context, policyID string, resourc
 		}
 		return nil, fmt.Errorf("reading resource %d of policy %q: %w", resourceID, policyID, err)
 	}
-	out, err := q.policyResources(ctx, []policyResourceRow{*ref}, visible)
+	out, err := q.policyResources(ctx, []policyResourceRow{*ref})
 	if err != nil {
 		return nil, fmt.Errorf("reading resource %d of policy %q: %w", resourceID, policyID, err)
 	}
@@ -683,7 +783,7 @@ func (q Queries) GetPolicyResource(ctx context.Context, policyID string, resourc
 
 // policyResources completes references with the tracked state and the tasks of their
 // resources.
-func (q Queries) policyResources(ctx context.Context, refs []policyResourceRow, visible Tenants) ([]PolicyResource, error) {
+func (q Queries) policyResources(ctx context.Context, refs []policyResourceRow) ([]PolicyResource, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
@@ -697,7 +797,7 @@ func (q Queries) policyResources(ctx context.Context, refs []policyResourceRow, 
 			artifactIDs = append(artifactIDs, *ref.resource.ArtifactID)
 		}
 	}
-	tracked, err := q.track(ctx, resources, visible)
+	tracked, err := q.track(ctx, resources)
 	if err != nil {
 		return nil, err
 	}
@@ -734,39 +834,25 @@ func (q Queries) policyResources(ctx context.Context, refs []policyResourceRow, 
 	return out, nil
 }
 
-// ResourceTenants returns the tenants a resource is visible with: the tenants of the
-// policies that select it or once selected it and, for a resource that was uploaded or
-// imported, the empty tenant. Sorted. ErrNotFound when the resource does not exist.
-func (q Queries) ResourceTenants(ctx context.Context, resourceID int64) ([]string, error) {
-	var exists bool
-	var tenants []string
-	err := q.db.QueryRow(ctx, `
-		SELECT true, ARRAY(
-			SELECT DISTINCT p.tenant
-			FROM policy_resources pr JOIN scan_policies p ON p.id = pr.policy_id
-			WHERE pr.resource_id = r.id
-			UNION
-			SELECT '' WHERE r.origin <> 'policy'
-			ORDER BY 1
-		)
-		FROM resources r WHERE r.id = $1`, resourceID).Scan(&exists, &tenants)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reading the tenants of resource %d: %w", resourceID, err)
-	}
-	return tenants, nil
-}
-
 // ListTenants returns every tenant something belongs to, sorted: the tenants of the scan
-// policies, deleted ones included, and the tenants rescorings are bound to, revoked ones
-// included (a rescoring can be of a tenant no policy has; one that applies to every
-// tenant names none). A caller that knows tenants by pattern resolves the patterns
-// against this list.
+// policies, deleted ones included; the tenants of the usages (an upload can name a
+// tenant no policy has, and imports are usages of the empty tenant); and the tenants
+// rescorings are bound to, revoked ones included (a rescoring can be of a tenant that
+// has nothing else; one that applies to every tenant names none). A caller that knows
+// tenants by pattern resolves the patterns against this list.
 func (q Queries) ListTenants(ctx context.Context) ([]string, error) {
+	// The tenants of the usages are read off the index of usages by tenant with one
+	// probe per tenant (the next tenant after the one before), not by reading every row.
 	rows, err := q.db.Query(ctx, `
+		WITH RECURSIVE usage_tenants AS (
+			(SELECT r.tenant FROM resources r ORDER BY r.tenant LIMIT 1)
+			UNION ALL
+			SELECT (SELECT r.tenant FROM resources r WHERE r.tenant > t.tenant ORDER BY r.tenant LIMIT 1)
+			FROM usage_tenants t WHERE t.tenant IS NOT NULL
+		)
 		SELECT tenant FROM scan_policies
+		UNION
+		SELECT tenant FROM usage_tenants WHERE tenant IS NOT NULL
 		UNION
 		SELECT tenant FROM rescorings WHERE tenant <> ''
 		ORDER BY 1`)

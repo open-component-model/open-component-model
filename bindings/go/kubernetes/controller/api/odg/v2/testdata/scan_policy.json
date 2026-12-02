@@ -3,6 +3,7 @@
   "tenant": "prod-eu-1/team-a",
   "origin": {
     "cluster": "prod-eu-1",
+    "cluster_uid": "5b0f2a3c-7d1e-4f6a-9c2b-8e4d1a6f3b70",
     "namespace": "team-a",
     "name": "app"
   },
@@ -23,11 +24,12 @@
     "recursive": true,
     "scanners": ["trivy"],
     "mode": "binary",
-    "interval": "0s",
-    "resolve_interval": "1h",
+    "interval": "1h",
+    "rescan_interval": "0s",
     "suspend": false
   },
   "generation": 4,
+  "expanded_generation": 3,
   "last_expanded_at": "2026-12-01T10:00:00Z",
   "last_error": "listing versions of example.org/app: connection refused",
   "summary": {

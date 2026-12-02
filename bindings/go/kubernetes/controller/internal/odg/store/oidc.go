@@ -52,8 +52,10 @@ func (q Queries) TakeOIDCFlow(ctx context.Context, state string) (*OIDCFlow, err
 	return &flow, nil
 }
 
-// CreateRefreshToken stores the hash of a refresh token of a user.
-func (q Queries) CreateRefreshToken(ctx context.Context, tokenHash []byte, userID string, expiresAt time.Time) error {
+// CreateRefreshToken stores the hash of a refresh token of a user. loginAt is when the
+// login happened that the token comes from; the zero time is now. Every token the token
+// is rotated into keeps it, so that it says how old the session is.
+func (q Queries) CreateRefreshToken(ctx context.Context, tokenHash []byte, userID string, loginAt, expiresAt time.Time) error {
 	if len(tokenHash) == 0 {
 		return errors.New("storing a refresh token: the token hash is empty")
 	}
@@ -61,8 +63,9 @@ func (q Queries) CreateRefreshToken(ctx context.Context, tokenHash []byte, userI
 		return ErrNotFound
 	}
 	tag, err := q.db.Exec(ctx, `
-		INSERT INTO refresh_tokens (token_hash, user_id, expires_at)
-		SELECT $1, u.id, $3 FROM users u WHERE u.id = $2::uuid`, tokenHash, userID, expiresAt)
+		INSERT INTO refresh_tokens (token_hash, user_id, expires_at, login_at)
+		SELECT $1, u.id, $3, COALESCE($4::timestamptz, now()) FROM users u WHERE u.id = $2::uuid`,
+		tokenHash, userID, expiresAt, timeOrNil(loginAt))
 	if err != nil {
 		return fmt.Errorf("storing a refresh token: %w", err)
 	}
@@ -73,27 +76,40 @@ func (q Queries) CreateRefreshToken(ctx context.Context, tokenHash []byte, userI
 }
 
 // RotateRefreshToken exchanges a refresh token for a new one: the token with oldHash is
-// deleted, one with newHash is stored for the same user, and the user is returned.
-// ErrNotFound when oldHash is unknown, was used already, or has expired; nothing is
-// stored then.
-func (q Queries) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, expiresAt time.Time) (*User, error) {
+// deleted, one with newHash is stored for the same user and with the same login time,
+// and the user and that login time are returned: the time of the login the chain of
+// tokens started with, by which a caller bounds the age of a session whatever the
+// lifetime of a single token. ErrNotFound when oldHash is unknown, was used already, or
+// has expired; nothing is stored then.
+func (q Queries) RotateRefreshToken(ctx context.Context, oldHash, newHash []byte, expiresAt time.Time) (user *User, loginAt time.Time, err error) {
 	if len(newHash) == 0 {
-		return nil, errors.New("rotating a refresh token: the new token hash is empty")
+		return nil, time.Time{}, errors.New("rotating a refresh token: the new token hash is empty")
 	}
-	user, err := found(one(q.db.QueryRow(ctx, `
+	type rotated struct {
+		user    User
+		loginAt time.Time
+	}
+	row, err := found(one(q.db.QueryRow(ctx, `
 WITH old AS (
-	DELETE FROM refresh_tokens WHERE token_hash = $1 AND expires_at > now() RETURNING user_id
+	DELETE FROM refresh_tokens WHERE token_hash = $1 AND expires_at > now() RETURNING user_id, login_at
 ), new AS (
-	INSERT INTO refresh_tokens (token_hash, user_id, expires_at) SELECT $2, user_id, $3 FROM old RETURNING user_id
+	INSERT INTO refresh_tokens (token_hash, user_id, expires_at, login_at)
+	SELECT $2, user_id, $3, login_at FROM old RETURNING user_id, login_at
 )
-SELECT `+userColumns+` FROM users u JOIN new ON new.user_id = u.id`, oldHash, newHash, expiresAt), scanUser))
+SELECT new.login_at, `+userColumns+` FROM users u JOIN new ON new.user_id = u.id`, oldHash, newHash, expiresAt),
+		func(row pgx.Row) (rotated, error) {
+			var r rotated
+			var err error
+			r.user, err = scanUser(prefixedRow{row: row, prefix: []any{&r.loginAt}})
+			return r, err
+		}))
 	if errors.Is(err, ErrNotFound) {
-		return nil, ErrNotFound
+		return nil, time.Time{}, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("rotating a refresh token: %w", err)
+		return nil, time.Time{}, fmt.Errorf("rotating a refresh token: %w", err)
 	}
-	return user, nil
+	return &row.user, row.loginAt, nil
 }
 
 // DeleteRefreshToken deletes a refresh token (a logout). A token that does not exist is
@@ -103,4 +119,36 @@ func (q Queries) DeleteRefreshToken(ctx context.Context, tokenHash []byte) error
 		return fmt.Errorf("deleting a refresh token: %w", err)
 	}
 	return nil
+}
+
+// RevokeRefreshToken deletes a refresh token and returns the user it belonged to: a
+// logout that names who logged out. An expired token is deleted as well. ErrNotFound
+// when there is no token with that hash (it was never issued, used already or swept).
+func (q Queries) RevokeRefreshToken(ctx context.Context, tokenHash []byte) (*User, error) {
+	user, err := found(one(q.db.QueryRow(ctx, `
+WITH gone AS (
+	DELETE FROM refresh_tokens WHERE token_hash = $1 RETURNING user_id
+)
+SELECT `+userColumns+` FROM users u JOIN gone ON gone.user_id = u.id`, tokenHash), scanUser))
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("revoking a refresh token: %w", err)
+	}
+	return user, nil
+}
+
+// DeleteRefreshTokensOfUser deletes every refresh token of a user and returns how many
+// there were: every session of the user ends when its session token runs out. A user
+// that does not exist, or has no token, is not an error.
+func (q Queries) DeleteRefreshTokensOfUser(ctx context.Context, userID string) (int, error) {
+	if !isUUID(userID) {
+		return 0, nil
+	}
+	tag, err := q.db.Exec(ctx, `DELETE FROM refresh_tokens WHERE user_id = $1::uuid`, userID)
+	if err != nil {
+		return 0, fmt.Errorf("deleting the refresh tokens of user %s: %w", userID, err)
+	}
+	return int(tag.RowsAffected()), nil
 }

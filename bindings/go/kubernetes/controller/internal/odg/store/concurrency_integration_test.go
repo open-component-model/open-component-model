@@ -38,7 +38,7 @@ func Test_Integration_ConcurrentAssessing(t *testing.T) {
 		artifactIDs = append(artifactIDs, *ref.ArtifactID)
 		resourceIDs = append(resourceIDs, ref.ID)
 	}
-	selected(t, db, "app", "team-a", resourceIDs...)
+	selected(t, db, "app", "", resourceIDs...)
 	strict := strictPolicy(t)
 	_, err := db.Store.ProposeTriagePolicy(ctx, strict)
 	require.NoError(t, err)
@@ -84,7 +84,7 @@ func Test_Integration_ConcurrentAssessing(t *testing.T) {
 		run("linking", func() error {
 			for round := range rounds {
 				err := db.Store.InTx(ctx, func(tx *store.Tx) error {
-					ref, err := tx.UpsertResource(ctx, usage("2."+strconv.Itoa(round)+".0", "img-"+strconv.Itoa(i+1), i+1), store.OriginPolicy, repository, nil)
+					ref, err := tx.UpsertResource(ctx, "", usage("2."+strconv.Itoa(round)+".0", "img-"+strconv.Itoa(i+1), i+1), store.OriginPolicy, repository, nil)
 					if err != nil {
 						return err
 					}

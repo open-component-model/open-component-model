@@ -52,8 +52,11 @@ func (a *API) PutScanPolicy(w http.ResponseWriter, r *http.Request, id odgv2.Sca
 	stored, err := a.services.Policies.Put(r.Context(), principal, service.PolicyInput{
 		ID:     id,
 		Tenant: body.Tenant,
-		Origin: store.PolicyOrigin{Cluster: body.Origin.Cluster, Namespace: body.Origin.Namespace, Name: body.Origin.Name},
-		Spec:   body.Spec,
+		Origin: store.PolicyOrigin{
+			Cluster: body.Origin.Cluster, ClusterUID: body.Origin.ClusterUID,
+			Namespace: body.Origin.Namespace, Name: body.Origin.Name,
+		},
+		Spec: body.Spec,
 	})
 	if err != nil {
 		fail(w, r, err)

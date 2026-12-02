@@ -20,22 +20,29 @@ func Test_Integration_ListAssessments(t *testing.T) {
 	db := newTriageDB(t)
 	ctx := t.Context()
 
-	// Six images of two tenants, each with findings of every severity; half of them are
-	// also reported by a second scanner. Discoveries are spread over the last days, so
-	// that due dates differ.
-	var all, teamA []int64
+	// Six images, three of each of two tenants, each with findings of every severity;
+	// those of team-a are also reported by a second scanner. Discoveries are spread over
+	// the last days, so that due dates differ.
+	var all, teamA, teamB []int64
 	for n := 1; n <= 6; n++ {
-		ref := upsert(t, db, usage("1.0.0", "img-"+strconv.Itoa(n), n))
+		tenant := "team-b"
+		if n%2 == 0 {
+			tenant = "team-a"
+		}
+		ref := upsertIn(t, db, tenant, usage("1.0.0", "img-"+strconv.Itoa(n), n))
 		all = append(all, ref.ID)
 		report := reportOf(result("", vuln("openssl", "CVE-1", 9.8), vuln("zlib", "CVE-2", 7.5), vuln("curl", "CVE-3", 5.0), vuln("musl", "CVE-4", 2.0)))
 		commit(t, db, *ref.ArtifactID, trivy, report)
 		if n%2 == 0 {
 			commit(t, db, *ref.ArtifactID, grype, reportOf(result("", vuln("openssl", "CVE-1", 9.8))))
 			teamA = append(teamA, ref.ID)
+		} else {
+			teamB = append(teamB, ref.ID)
 		}
 	}
 	selected(t, db, "a", "team-a", teamA...)
-	selected(t, db, "b", "team-b", all[0], all[2], all[4])
+	selected(t, db, "b", "team-b", teamB...)
+	ofTeamA, ofNobody := "team-a", ""
 	db.Exec(t, `UPDATE finding_lineage SET first_discovered_at = first_discovered_at - (hashtext(lineage_key || subject) & 15)`)
 	_, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: all, Cause: store.AssessLink})
 	require.NoError(t, err)
@@ -117,6 +124,10 @@ func Test_Integration_ListAssessments(t *testing.T) {
 			"a tenant sees its usages":     {store.AssessmentFilter{Visible: store.OnlyTenants("team-a")}, 3*4 + 3},
 			"another tenant":               {store.AssessmentFilter{Visible: store.OnlyTenants("team-b")}, 3 * 4},
 			"no tenant: uploads only":      {store.AssessmentFilter{Visible: store.OnlyTenants("")}, 0},
+			"the usages of one tenant":     {store.AssessmentFilter{Visible: store.AllTenants(), Tenant: &ofTeamA}, 3*4 + 3},
+			"of the empty tenant":          {store.AssessmentFilter{Visible: store.AllTenants(), Tenant: &ofNobody}, 0},
+			"of a tenant that is not seen": {store.AssessmentFilter{Visible: store.OnlyTenants("team-b"), Tenant: &ofTeamA}, 0},
+			"of a tenant that is seen":     {store.AssessmentFilter{Visible: store.OnlyTenants("team-b", "team-a"), Tenant: &ofTeamA}, 3*4 + 3},
 			"a policy":                     {store.AssessmentFilter{Visible: store.AllTenants(), PolicyID: "a"}, 3*4 + 3},
 			"a policy that is not there":   {store.AssessmentFilter{Visible: store.AllTenants(), PolicyID: "nope"}, 0},
 			"a policy of another tenant":   {store.AssessmentFilter{Visible: store.OnlyTenants("team-b"), PolicyID: "a"}, 0},
@@ -204,7 +215,7 @@ func Test_Integration_ListAssessmentsAsOf(t *testing.T) {
 	db := newTriageDB(t)
 	ctx := t.Context()
 	img := usage("1.0.0", "img", 1)
-	ref := upsert(t, db, img)
+	ref := upsertIn(t, db, "team-a", img)
 	other := upsert(t, db, usage("1.0.0", "other", 2))
 	selected(t, db, "app", "team-a", ref.ID)
 	commit(t, db, *ref.ArtifactID, trivy, reportOf(result("", vuln("openssl", "CVE-1", 9.8), vuln("zlib", "CVE-2", 5.0))))
@@ -287,10 +298,10 @@ func Test_Integration_AssessmentSummaries(t *testing.T) {
 	db := newTriageDB(t)
 	ctx := t.Context()
 	img := usage("1.0.0", "img", 1)
-	first := upsert(t, db, img)
-	second := upsert(t, db, usage("1.1.0", "img", 2))
-	unresolved := upsert(t, db, usage("1.2.0", "img", 0))
-	clean := upsert(t, db, usage("1.0.0", "clean", 3))
+	first := upsertIn(t, db, "team-a", img)
+	second := upsertIn(t, db, "team-a", usage("1.1.0", "img", 2))
+	unresolved := upsertIn(t, db, "team-a", usage("1.2.0", "img", 0))
+	clean := upsertIn(t, db, "team-a", usage("1.0.0", "clean", 3))
 	selected(t, db, "app", "team-a", first.ID, second.ID, unresolved.ID, clean.ID)
 
 	commit(t, db, *first.ArtifactID, trivy, reportOf(result("", vuln("openssl", "CVE-1", 9.8), vuln("zlib", "CVE-2", 5.0), vuln("curl", "CVE-3", 5.5), vuln("musl", "CVE-4", 2.0))))
@@ -396,29 +407,40 @@ func Test_Integration_UploadedFindings(t *testing.T) {
 	// A resource nobody resolved gets an artifact that stands for it; one a policy
 	// selected keeps the artifact it is.
 	legacy := scan.Resource{ComponentName: "example.org/legacy", ComponentVersion: "0.9.0", Name: "tool", Version: "0.9.0", Type: "executable", Kind: scan.KindSource}
-	uploaded, err := db.Store.UpsertUploadResource(ctx, legacy, store.OriginUpload)
+	uploaded, err := db.Store.UpsertUploadResource(ctx, "", legacy, store.OriginUpload)
 	require.NoError(t, err)
 	require.NotNil(t, uploaded.ArtifactID)
 	assert.True(t, uploaded.ArtifactChanged)
 	stored, err := db.Store.GetResource(ctx, uploaded.ID)
 	require.NoError(t, err)
-	assert.Equal(t, store.UploadDigest(legacy), stored.Digest)
+	assert.Equal(t, store.UploadDigest("", legacy), stored.Digest)
+	assert.Empty(t, stored.Tenant)
 	assert.Regexp(t, `^upload:[0-9a-f]{64}$`, stored.Digest)
 	assert.Equal(t, store.OriginUpload, stored.Origin)
 	assert.Equal(t, scan.KindSource, stored.Kind)
-	sameAgain, err := db.Store.UpsertUploadResource(ctx, legacy, store.OriginUpload)
+	sameAgain, err := db.Store.UpsertUploadResource(ctx, "", legacy, store.OriginUpload)
 	require.NoError(t, err)
 	assert.Equal(t, uploaded.ID, sameAgain.ID)
 	assert.False(t, sameAgain.ArtifactChanged)
 	otherVersion := legacy
 	otherVersion.Version, otherVersion.ComponentVersion = "1.0.0", "1.0.0"
-	assert.NotEqual(t, store.UploadDigest(legacy), store.UploadDigest(otherVersion), "versions are part of the identity")
+	assert.NotEqual(t, store.UploadDigest("", legacy), store.UploadDigest("", otherVersion), "versions are part of the identity")
+	// The same resource uploaded for a tenant is a usage of that tenant with an artifact
+	// of its own: without a digest nothing says the two are the same content.
+	ofTenant, err := db.Store.UpsertUploadResource(ctx, "team-a", legacy, store.OriginUpload)
+	require.NoError(t, err)
+	assert.NotEqual(t, uploaded.ID, ofTenant.ID)
+	assert.NotEqual(t, *uploaded.ArtifactID, *ofTenant.ArtifactID)
+	storedForTenant, err := db.Store.GetResource(ctx, ofTenant.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "team-a", storedForTenant.Tenant)
+	assert.Equal(t, store.UploadDigest("team-a", legacy), storedForTenant.Digest)
 	scanned := upsert(t, db, usage("1.0.0", "img", 1))
-	kept, err := db.Store.UpsertUploadResource(ctx, usage("1.0.0", "img", 7), store.OriginUpload)
+	kept, err := db.Store.UpsertUploadResource(ctx, "", usage("1.0.0", "img", 7), store.OriginUpload)
 	require.NoError(t, err)
 	assert.Equal(t, scanned.ID, kept.ID)
 	assert.Equal(t, *scanned.ArtifactID, *kept.ArtifactID, "linked already: the digest of the upload is not looked at")
-	_, err = db.Store.UpsertUploadResource(ctx, legacy, store.OriginPolicy)
+	_, err = db.Store.UpsertUploadResource(ctx, "", legacy, store.OriginPolicy)
 	require.Error(t, err)
 
 	sast := func(status, severity string) store.FindingUpload {
@@ -495,7 +517,7 @@ func Test_Integration_UploadedFindings(t *testing.T) {
 	assert.False(t, refs[0].Changed)
 
 	// An import stores first and assesses everything at the end, batch by batch.
-	imported, err := db.Store.UpsertUploadResource(ctx, otherVersion, store.OriginImport)
+	imported, err := db.Store.UpsertUploadResource(ctx, "", otherVersion, store.OriginImport)
 	require.NoError(t, err)
 	old := sast("no-linter", "BLOCKER")
 	old.ArtifactID = *imported.ArtifactID
@@ -543,8 +565,8 @@ func Test_Integration_NothingIsDeleted(t *testing.T) {
 	db := newTriageDB(t)
 	ctx := t.Context()
 	img := usage("1.0.0", "img", 1)
-	first := upsert(t, db, img)
-	second := upsert(t, db, usage("1.1.0", "img", 2))
+	first := upsertIn(t, db, "team-a", img)
+	second := upsertIn(t, db, "team-a", usage("1.1.0", "img", 2))
 	selected(t, db, "app", "team-a", first.ID, second.ID)
 	for _, ref := range []store.ResourceRef{first, second} {
 		report := reportOf(result(amd64, vuln("openssl", "CVE-1", 9.8), vuln("zlib", "CVE-2", 5.0)))

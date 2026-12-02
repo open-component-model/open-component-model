@@ -7,11 +7,15 @@
   "policy_id": "prod-eu-1.team-a.app",
   "resource_id": 17,
   "resource": {
+    "tenant": "prod-eu-1/team-a",
     "component_name": "example.org/app",
     "component_version": "1.1.0",
     "name": "image",
     "version": "1.1.0",
-    "type": "ociImage"
+    "type": "ociImage",
+    "extra_identity": {"architecture": "amd64"},
+    "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+    "kind": "resource"
   },
   "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
   "finding_id": 4711,

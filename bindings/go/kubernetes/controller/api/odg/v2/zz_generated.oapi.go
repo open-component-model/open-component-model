@@ -212,6 +212,27 @@ func (e RescoringScope) Valid() bool {
 	}
 }
 
+// Defines values for ResourceKind.
+const (
+	ResourceKindResource ResourceKind = "resource"
+	ResourceKindRuntime  ResourceKind = "runtime"
+	ResourceKindSource   ResourceKind = "source"
+)
+
+// Valid indicates whether the value is a known member of the ResourceKind enum.
+func (e ResourceKind) Valid() bool {
+	switch e {
+	case ResourceKindResource:
+		return true
+	case ResourceKindRuntime:
+		return true
+	case ResourceKindSource:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Role.
 const (
 	RoleAdmin   Role = "admin"
@@ -422,9 +443,13 @@ type CreateRescoringsRequest struct {
 	Rescorings []NewRescoring `json:"rescorings"`
 }
 
-// Duration A duration as Go's `time.ParseDuration` reads it: decimal numbers, each with a unit
-// `ns`, `us`, `ms`, `s`, `m` or `h`, for example `30s`, `90m`, `24h` or `1h30m`.
-// Never negative.
+// Duration A duration: one or more decimal numbers, each directly followed by a unit `ns`,
+// `us` (or `µs`), `ms`, `s`, `m` or `h`, for example `30s`, `90m`, `24h`, `1.5h` or
+// `1h30m`. Never negative. The service accepts exactly the strings that match the
+// pattern and whose value Go's `time.ParseDuration` can hold (a little more than 290
+// years); anything else is answered 400. That is narrower than what
+// `time.ParseDuration` reads: a `0` without unit, a sign, and a number without a digit
+// before or after its point (`.5h`, `1.h`) are refused. Zero is written `0s`.
 type Duration = string
 
 // Error defines model for Error.
@@ -486,14 +511,15 @@ type Event struct {
 	// RescoringID The rescoring the event is about
 	RescoringID string `json:"rescoring_id,omitempty"`
 
-	// Resource The identity of that resource
-	Resource *externalRef0.Resource `json:"resource,omitempty"`
+	// Resource That resource
+	Resource *Resource `json:"resource,omitempty"`
 
 	// ResourceID The resource the event is about
 	ResourceID *int64 `json:"resource_id,omitempty"`
 
-	// Tenant The tenant of the scan policy or rescoring the event is about; empty for events
-	// about findings, assessments and the service as a whole
+	// Tenant The tenant the event belongs to: for an event about a resource the tenant of
+	// that resource; otherwise the tenant of the scan policy or rescoring it is about;
+	// empty for events about findings and about the service as a whole
 	Tenant string `json:"tenant"`
 }
 
@@ -589,9 +615,8 @@ type Finding struct {
 	// it that the finding was fixed.
 	ResolvedAt *time.Time `json:"resolved_at"`
 
-	// Resource A usage of the scanned content: one resource of one component version. It is context
-	// for the scanner, not something it can resolve.
-	Resource externalRef0.Resource `json:"resource"`
+	// Resource That resource; its `tenant` is the tenant whose assessment of the finding this is
+	Resource Resource `json:"resource"`
 
 	// ResourceID The id of the resource the finding is assessed in
 	ResourceID int64 `json:"resource_id"`
@@ -654,10 +679,10 @@ type IngestScanReportRequest struct {
 	// breaks these rules.
 	Report externalRef0.ScanReport `json:"report"`
 
-	// Scanner The name of the scanner; it is the datasource of the findings. For a scanner of
-	// the service configuration, the finding types it declares are the ones a report
-	// that is not `partial` resolves missing findings of; for any other name these
-	// are all findings of the datasource.
+	// Scanner The name of the scanner, which is the datasource of the findings. It must be
+	// the name of a scanner of the service configuration (400 otherwise); the finding
+	// types that scanner declares are the ones a report that is not `partial`
+	// resolves missing findings of.
 	Scanner string `json:"scanner"`
 }
 
@@ -698,7 +723,9 @@ type NewRescoring struct {
 	// up the key of the finding.
 	Subject jsontext.Value `json:"subject"`
 
-	// Tenant The tenant the rescoring belongs to. Default the empty tenant, with which it applies to every tenant.
+	// Tenant The tenant the rescoring belongs to: it applies to the resources of this tenant
+	// only. Default the empty tenant, with which it applies to the resources of every
+	// tenant.
 	Tenant string `json:"tenant,omitempty"`
 }
 
@@ -759,11 +786,26 @@ type OperationResult struct {
 type OperationState string
 
 // Origin The custom resource a scan policy is mirrored from; every member is absent for a
-// policy that was created through this API directly.
+// policy that was created through this API directly. An origin is complete or
+// absent: `cluster`, `namespace` and `name` are given together, and `cluster_uid`
+// only with them. The policy mirrored from it has the id
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`.
 type Origin struct {
-	// Cluster The stable name of the cluster (the `clusterID` of the controller)
-	Cluster   string `json:"cluster,omitempty"`
-	Name      string `json:"name,omitempty"`
+	// Cluster The stable name of the cluster (the `clusterID` of the controller): lower-case
+	// letters, digits and `-`, at most 63 characters
+	Cluster string `json:"cluster,omitempty"`
+
+	// ClusterUID What tells two clusters apart that are configured with the same `cluster`: the
+	// UID of the cluster's `kube-system` namespace. Optional. It is stored with the
+	// policy and returned; a put that names another one than the stored one is
+	// answered 409, and a put that names none keeps the stored one.
+	ClusterUID string `json:"cluster_uid,omitempty"`
+
+	// Name The name of the custom resource, a DNS subdomain. Together with cluster and
+	// namespace it must make up a valid policy id (at most 253 characters in all).
+	Name string `json:"name,omitempty"`
+
+	// Namespace The namespace of the custom resource, a DNS label
 	Namespace string `json:"namespace,omitempty"`
 }
 
@@ -807,7 +849,9 @@ type Priority string
 
 // Proposal The open findings of one resource that one rescoring would be about
 type Proposal struct {
-	// ApplicableRescorings The rescorings that apply to the group in this resource, the one that decides first
+	// ApplicableRescorings The rescorings that apply to the group in this resource, the one that decides
+	// first. They are rescorings of the tenant of the resource and of the empty
+	// tenant.
 	ApplicableRescorings []Rescoring `json:"applicable_rescorings"`
 
 	// CurrentSeverity The effective severity in force
@@ -830,9 +874,11 @@ type Proposal struct {
 	// ProposedSeverity The severity a rescoring is proposed with
 	ProposedSeverity string `json:"proposed_severity"`
 
-	// Resource A usage of the scanned content: one resource of one component version. It is context
-	// for the scanner, not something it can resolve.
-	Resource externalRef0.Resource `json:"resource"`
+	// Resource That resource
+	Resource Resource `json:"resource"`
+
+	// ResourceID The id of the resource the proposal is for
+	ResourceID int64 `json:"resource_id"`
 }
 
 // ProposalList defines model for ProposalList.
@@ -841,18 +887,33 @@ type ProposalList struct {
 	Proposals []Proposal `json:"proposals"`
 }
 
-// ProposeRescoringsRequest defines model for ProposeRescoringsRequest.
+// ProposeRescoringsRequest The resources to propose for. At least one of `resources` and `resource_ids` is required.
 type ProposeRescoringsRequest struct {
-	// Resources The resources to propose for. Each selects resources as in
-	// `QueryFindingsRequest`; one that matches several is answered 400, one that
-	// matches none has no proposals.
-	Resources []externalRef0.Resource `json:"resources"`
+	// ResourceIds The resources to propose for, by their ids; an id the principal does not see has no proposals
+	ResourceIds []int64 `json:"resource_ids,omitempty"`
+
+	// Resources The resources to propose for, by their coordinates (see `UsageSelector`). An
+	// entry that matches several resources is answered 400, one that matches none has
+	// no proposals.
+	Resources []UsageSelector `json:"resources,omitempty"`
 
 	// Types Only findings of these types; default every type the triage policy configures
 	Types []string `json:"types,omitempty"`
 }
 
-// PutScanPolicyRequest defines model for PutScanPolicyRequest.
+// PutScanPolicyRequest What a scan policy is put with. `id` (of the path), `tenant` and `origin` are tied,
+// and a request that breaks one of these rules is answered 400:
+//
+//   - An `origin` is absent, or complete: `cluster`, `namespace` and `name` are all
+//     given and valid, and `cluster_uid` is given only with them.
+//   - With an origin the id is `<cluster>.<namespace>.<name>` and the tenant is
+//     `<cluster>/<namespace>`.
+//   - A policy of a tenant other than the empty one has an id that begins with the
+//     tenant, every `/` written as `.`, followed by `.`: a policy of tenant
+//     `prod/team-a` has an id `prod.team-a.<rest>`. Such a tenant therefore consists of
+//     the characters of an id and `/`.
+//
+// A policy of the empty tenant without origin may have any valid id.
 type PutScanPolicyRequest struct {
 	// Origin Absent for a policy that is no mirror of a custom resource
 	Origin Origin `json:"origin,omitempty"`
@@ -866,10 +927,8 @@ type PutScanPolicyRequest struct {
 	Tenant string `json:"tenant,omitempty"`
 }
 
-// QueryFindingsRequest Which findings to return. A `Resource` here is a filter: it selects the resources
-// that equal it in every member it gives (`component_name`, `component_version`,
-// `name`, `version`, `type`, `extra_identity`, `kind`, `digest`); members it does not
-// give do not narrow. `name` and `type` are required.
+// QueryFindingsRequest Which findings to return. At least one of `resources`, `resource_ids`, `components`
+// and `policy_id` is required.
 type QueryFindingsRequest struct {
 	// AsOf Return the state at this instant instead of the present one
 	AsOf *time.Time `json:"as_of,omitempty"`
@@ -894,8 +953,15 @@ type QueryFindingsRequest struct {
 	// PolicyID The findings in the resources this scan policy selects at present
 	PolicyID string `json:"policy_id,omitempty"`
 
-	// Resources The findings in the resources these select
-	Resources []externalRef0.Resource `json:"resources,omitempty"`
+	// ResourceIds The findings in the resources with these ids; an id the principal does not see selects nothing
+	ResourceIds []int64 `json:"resource_ids,omitempty"`
+
+	// Resources The findings in the resources these select (see `UsageSelector`)
+	Resources []UsageSelector `json:"resources,omitempty"`
+
+	// Tenant Only findings in resources of exactly this tenant; the empty string is the
+	// empty tenant. It narrows what the other members select and is not enough alone.
+	Tenant *string `json:"tenant,omitempty"`
 
 	// Types Only findings of these types
 	Types []string `json:"types,omitempty"`
@@ -971,7 +1037,8 @@ type Rescoring struct {
 	// Subject The reduced finding the rescoring was created with (see `NewRescoring.subject`)
 	Subject jsontext.Value `json:"subject"`
 
-	// Tenant The tenant the rescoring belongs to; empty when it applies to every tenant
+	// Tenant The tenant the rescoring belongs to and to whose resources it applies; empty
+	// when it applies to the resources of every tenant
 	Tenant string `json:"tenant"`
 
 	// TriagePolicy The hash of the triage policy in force when the rescoring was made
@@ -1033,6 +1100,33 @@ type RescoringResult struct {
 // Where several rescorings apply, the most specific scope decides, then the newest.
 type RescoringScope string
 
+// Resource A usage as this API returns it: one resource of one component version, in one
+// tenant. The members other than `tenant` are those of the resource of the scanner
+// contract; a scanner is never told a tenant. The same coordinates with another
+// `tenant` are another resource, with an id and assessments of its own.
+type Resource struct {
+	ComponentName    string `json:"component_name,omitempty"`
+	ComponentVersion string `json:"component_version,omitempty"`
+
+	// Digest The digest of the artifact the usage is, as `<algorithm>:<hex>`; absent while it is not known
+	Digest string `json:"digest,omitempty"`
+
+	// ExtraIdentity The extra identity of the resource, without `name`; absent when it has none
+	ExtraIdentity map[string]string `json:"extra_identity,omitempty"`
+
+	// Kind The kind of artefact a usage is: a `resource` or a `source` of a component version,
+	// or a `runtime` artefact that no component version describes.
+	Kind ResourceKind `json:"kind"`
+	Name string       `json:"name"`
+
+	// Tenant The tenant the usage belongs to: that of the scan policies that select it, or
+	// the one an upload named. Empty for the empty tenant (imports, and uploads that
+	// named none).
+	Tenant  string `json:"tenant"`
+	Type    string `json:"type"`
+	Version string `json:"version,omitempty"`
+}
+
 // ResourceFindingSummary The open findings of one resource for one finding type and datasource
 type ResourceFindingSummary struct {
 	Datasource string `json:"datasource"`
@@ -1044,6 +1138,10 @@ type ResourceFindingSummary struct {
 	Severity string `json:"severity"`
 	Type     string `json:"type"`
 }
+
+// ResourceKind The kind of artefact a usage is: a `resource` or a `source` of a component version,
+// or a `runtime` artefact that no component version describes.
+type ResourceKind string
 
 // ResourceList defines model for ResourceList.
 type ResourceList struct {
@@ -1060,7 +1158,10 @@ type ResourceReport struct {
 	Open int `json:"open"`
 
 	// Origin The custom resource a scan policy is mirrored from; every member is absent for a
-	// policy that was created through this API directly.
+	// policy that was created through this API directly. An origin is complete or
+	// absent: `cluster`, `namespace` and `name` are given together, and `cluster_uid`
+	// only with them. The policy mirrored from it has the id
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`.
 	Origin   Origin `json:"origin"`
 	PolicyID string `json:"policy_id"`
 
@@ -1071,7 +1172,7 @@ type ResourceReport struct {
 	// Tasks The tasks of the resource's artifact and the task resolving its digest, ordered by id
 	Tasks []ReportTask `json:"tasks"`
 
-	// Tenant The tenant of the policy
+	// Tenant The tenant of the policy, which is the tenant of the resource
 	Tenant string `json:"tenant"`
 
 	// WorstSeverity The worst effective severity among them; `CLEAN` when `open` is 0
@@ -1110,7 +1211,7 @@ type ResourceSelector struct {
 }
 
 // Role A built-in role. `reader` reads; `writer` also changes scan policies, rescorings and
-// the queue and pushes reports; `admin` also activates triage policies; `scanner` only
+// the queue; `admin` also activates triage policies and pushes reports; `scanner` only
 // pushes reports and lists scanners.
 type Role string
 
@@ -1184,6 +1285,14 @@ type ScanPolicy struct {
 	// DeletedAt When the policy was deleted; null while it is not
 	DeletedAt *time.Time `json:"deleted_at"`
 
+	// ExpandedGeneration The `generation` of the spec the last finished expansion worked on, whether it
+	// succeeded or failed; 0 before the first. While it is lower than `generation`,
+	// `last_error`, `last_expanded_at` and what `summary` counts still describe an
+	// older spec. When it reaches `generation` the policy gets a new
+	// `summary_revision`; the summary of the new selection follows a few seconds
+	// later, with a revision of its own when it differs.
+	ExpandedGeneration int64 `json:"expanded_generation"`
+
 	// Generation Counts the changes of spec and origin, starting at 1
 	Generation int64  `json:"generation"`
 	ID         string `json:"id"`
@@ -1195,7 +1304,10 @@ type ScanPolicy struct {
 	LastExpandedAt *time.Time `json:"last_expanded_at"`
 
 	// Origin The custom resource a scan policy is mirrored from; every member is absent for a
-	// policy that was created through this API directly.
+	// policy that was created through this API directly. An origin is complete or
+	// absent: `cluster`, `namespace` and `name` are given together, and `cluster_uid`
+	// only with them. The policy mirrored from it has the id
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`.
 	Origin Origin `json:"origin"`
 
 	// Spec What a scan policy scans. The service stores the spec and expands it periodically
@@ -1206,11 +1318,12 @@ type ScanPolicy struct {
 	// Summary Absent until the first summary was computed
 	Summary *PolicySummary `json:"summary,omitempty"`
 
-	// SummaryRevision Orders the policies by when their `summary` or `last_error` last changed; 0
-	// before the first change (see `listScanPolicies`)
+	// SummaryRevision Orders the policies by when their `summary`, `last_error` or
+	// `expanded_generation` last changed; 0 before the first change (see
+	// `listScanPolicies`)
 	SummaryRevision int64 `json:"summary_revision"`
 
-	// Tenant The tenant the policy belongs to; it never changes
+	// Tenant The tenant the policy belongs to; it never changes. The resources it selects are of this tenant.
 	Tenant string `json:"tenant"`
 
 	// UpdatedAt When spec or origin last changed, or the policy was deleted or brought back
@@ -1230,10 +1343,9 @@ type ScanPolicySpec struct {
 	// Component The name of the component
 	Component string `json:"component"`
 
-	// Interval How often every artifact is scanned again whether or not anything announced a
-	// change. Default `0s`: the resync interval the service configures for the
-	// scanner, and without one only when the scanner refreshes its vulnerability
-	// database or announces a change.
+	// Interval How often the policy is expanded again: new versions are found, and resources
+	// that declare no digest are fetched again to see whether they changed. Default:
+	// the `resolveInterval` of the service configuration.
 	Interval Duration `json:"interval,omitempty"`
 
 	// Mode What content scans of the policy are given (default `binary`)
@@ -1247,10 +1359,11 @@ type ScanPolicySpec struct {
 	// Credentials, resolvers and transport settings are those of the service.
 	Repository jsontext.Value `json:"repository"`
 
-	// ResolveInterval How often the policy is expanded again: new versions are found, and resources
-	// that declare no digest are fetched again to see whether they changed. Default:
-	// the `resolveInterval` of the service configuration.
-	ResolveInterval Duration `json:"resolve_interval,omitempty"`
+	// RescanInterval How often every artifact is scanned again whether or not anything announced a
+	// change. Default `0s`: the resync interval the service configures for the
+	// scanner, and without one only when the scanner refreshes its vulnerability
+	// database or announces a change.
+	RescanInterval Duration `json:"rescan_interval,omitempty"`
 
 	// Resources Which resources of the covered versions are selected. Default all of them.
 	Resources ResourceSelector `json:"resources,omitempty"`
@@ -1321,8 +1434,15 @@ type ScanTask struct {
 	// Rerun The task was asked for again while it was running and runs once more afterwards
 	Rerun bool `json:"rerun"`
 
-	// Resource The resource a `resolve` task resolves; absent for other tasks
-	Resource *externalRef0.Resource `json:"resource,omitempty"`
+	// Resource A usage the task concerns, as far as the principal sees one: for a `resolve`
+	// task the resource it resolves; for a `content` or `match` task a visible
+	// resource that is the artifact (of several the one seen last). It is present for
+	// every task for which there is one. The task of an artifact several tenants use
+	// shows each of them a resource of its own.
+	Resource *Resource `json:"resource,omitempty"`
+
+	// ResourceID The id of `resource`; absent when `resource` is
+	ResourceID *int64 `json:"resource_id,omitempty"`
 
 	// Scanner The scanner the task is for; empty for a `resolve` task
 	Scanner string `json:"scanner"`
@@ -1438,11 +1558,12 @@ type TrackedResource struct {
 	// LastSeenAt When an expansion, upload or import last saw the resource
 	LastSeenAt time.Time `json:"last_seen_at"`
 
-	// Policies The ids of the visible scan policies that select the resource at present, sorted
+	// Policies The ids of the scan policies that select the resource at present, sorted. They
+	// are policies of the tenant of the resource.
 	Policies []string `json:"policies"`
 
-	// Resource The identity of the usage; `digest` is absent while the digest is not known
-	Resource externalRef0.Resource `json:"resource"`
+	// Resource The usage, with its tenant and identity; `digest` is absent while the digest is not known
+	Resource Resource `json:"resource"`
 
 	// Summary Its open findings, one entry per finding type and datasource, sorted by both
 	Summary []ResourceFindingSummary `json:"summary"`
@@ -1468,7 +1589,7 @@ type TriagePolicyList struct {
 	Policies []TriagePolicy `json:"policies"`
 }
 
-// TriggerScansRequest defines model for TriggerScansRequest.
+// TriggerScansRequest The resources to scan. At least one of `resources` and `resource_ids` is required.
 type TriggerScansRequest struct {
 	// Mode What a `content` scan that is asked for is given (default `binary`). A task
 	// that is a `content` task already keeps its mode.
@@ -1477,9 +1598,13 @@ type TriggerScansRequest struct {
 	// Priority The priority of the tasks (default `critical`)
 	Priority Priority `json:"priority,omitempty"`
 
-	// Resources The resources to scan. Each selects resources as in `QueryFindingsRequest` and
-	// must match exactly one.
-	Resources []externalRef0.Resource `json:"resources"`
+	// ResourceIds The resources to scan, by their ids; an id the principal does not see is answered 409 like a selector that matches nothing
+	ResourceIds []int64 `json:"resource_ids,omitempty"`
+
+	// Resources The resources to scan, by their coordinates (see `UsageSelector`). An entry
+	// names one resource, or several resources that are the same artifact (the same
+	// resource in several tenants).
+	Resources []UsageSelector `json:"resources,omitempty"`
 
 	// Scanners The scanners to scan with (400 for a name that is not configured). Default:
 	// every configured scanner that scans the type of the resource and reports a
@@ -1492,6 +1617,39 @@ type UpdateScanTaskRequest struct {
 	// Priority The priority of a task. Workers take the highest priority first, and every fourth
 	// task by age alone, so that low priorities are not starved.
 	Priority Priority `json:"priority"`
+}
+
+// UsageSelector Names resources by their coordinates. It selects the visible resources that equal
+// it in every member it gives; a member it does not give does not narrow, with one
+// exception: `extra_identity` is compared as a whole, so a selector without one, or
+// with an empty one, selects only resources that have no extra identity (the identity
+// rule of OCM: a resource `img` without extra identity and a resource `img` with
+// `architecture: arm64` are two resources).
+//
+// The same coordinates can exist in several tenants, as resources of their own. A
+// selector without `tenant` matches them in every tenant the principal sees; where
+// one resource is needed, `tenant` says which (or the request uses `resource_ids`).
+type UsageSelector struct {
+	ComponentName    string `json:"component_name,omitempty"`
+	ComponentVersion string `json:"component_version,omitempty"`
+
+	// Digest Only resources that are this artifact
+	Digest string `json:"digest,omitempty"`
+
+	// ExtraIdentity The extra identity of the resource, without `name`, all of it. Absent or empty:
+	// the resource has no extra identity.
+	ExtraIdentity map[string]string `json:"extra_identity,omitempty"`
+
+	// Kind Only resources of this kind; absent means any kind
+	Kind ResourceKind `json:"kind,omitempty"`
+	Name string       `json:"name"`
+
+	// Tenant Only resources of exactly this tenant; the empty string is the empty tenant.
+	// Absent: the resources of every visible tenant. A tenant the principal does not
+	// see selects nothing.
+	Tenant  *string `json:"tenant,omitempty"`
+	Type    string  `json:"type"`
+	Version string  `json:"version,omitempty"`
 }
 
 // VersionSelector Which versions of the component a scan policy covers. With `exact` exactly those
@@ -1639,6 +1797,12 @@ type ListResourceReportsParams struct {
 	// PolicyID Only the reports of this scan policy
 	PolicyID *string `form:"policy_id,omitempty" json:"policy_id,omitempty"`
 
+	// Tenant Only the reports of the policies of exactly this tenant; the empty string
+	// selects the empty tenant. A tenant the principal does not see selects nothing.
+	// It is how the reports of one namespace of a cluster are read: the tenant of the
+	// policies mirrored from it is `<cluster>/<namespace>`.
+	Tenant *string `form:"tenant,omitempty" json:"tenant,omitempty"`
+
 	// OriginCluster Only the reports of policies mirrored from this cluster (`origin.cluster`)
 	OriginCluster *string `form:"origin_cluster,omitempty" json:"origin_cluster,omitempty"`
 
@@ -1668,7 +1832,9 @@ type ListResourcesParams struct {
 	// Digest Only the resources with this artifact
 	Digest *string `form:"digest,omitempty" json:"digest,omitempty"`
 
-	// Tenant Only what is visible with exactly this tenant; the empty string selects uploads and imports
+	// Tenant Only the resources of exactly this tenant; the empty string selects the empty
+	// tenant (imports, and uploads that named no tenant). A tenant the principal does
+	// not see selects nothing.
 	Tenant *string `form:"tenant,omitempty" json:"tenant,omitempty"`
 
 	// PageSize The largest number of entries to return, 1 to 500 (default 50)
@@ -1865,12 +2031,13 @@ type ClientInterface interface {
 	// `to` when the window does not end now).
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
-	// event that names a resource is visible with that resource. An event that names an
-	// artifact and no resource (a finding that was opened, changed or resolved, what its
-	// source says about it) is visible with any visible resource that has the artifact.
-	// Every other event is visible when a pattern of the request matches the tenant it
-	// carries: that of the scan policy or rescoring it is about, and the empty tenant for
-	// what concerns the service as a whole.
+	// event that names a resource is visible with that resource, that is with the tenant
+	// of the resource, which the event carries. An event that names an artifact and no
+	// resource (a finding that was opened, changed or resolved, what its source says
+	// about it) is visible with any visible resource that has the artifact. Every other
+	// event is visible when a pattern of the request matches the tenant it carries: that
+	// of the scan policy or rescoring it is about, and the empty tenant for what concerns
+	// the service as a whole.
 	//
 	// Corresponds with GET /api/v2/events (the `ListEvents` operationId).
 	ListEvents(ctx context.Context, params *ListEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1878,8 +2045,10 @@ type ClientInterface interface {
 	// QueryFindingsWithBody Query findings with their assessment
 	//
 	// Returns findings as they are assessed in resources: one entry per finding and
-	// resource. At least one of `resources`, `components` and `policy_id` is required;
-	// several of them select what all of them select.
+	// resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+	// is required; several of them select what all of them select. `tenant` narrows what
+	// they select to the resources of one tenant: the same finding of an artifact that
+	// several tenants use is one entry per resource, and so one per tenant.
 	//
 	// Without `as_of` the present state is returned, ordered by `due_date` (findings
 	// without one last), then `effective_severity_value` descending, then `resource_id`
@@ -1892,7 +2061,8 @@ type ClientInterface interface {
 	// so is history that retention has removed.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-	// resource, component or policy the principal does not see selects nothing.
+	// resource, resource id, component, policy or tenant the principal does not see
+	// selects nothing.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1902,8 +2072,10 @@ type ClientInterface interface {
 	// QueryFindings Query findings with their assessment
 	//
 	// Returns findings as they are assessed in resources: one entry per finding and
-	// resource. At least one of `resources`, `components` and `policy_id` is required;
-	// several of them select what all of them select.
+	// resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+	// is required; several of them select what all of them select. `tenant` narrows what
+	// they select to the resources of one tenant: the same finding of an artifact that
+	// several tenants use is one entry per resource, and so one per tenant.
 	//
 	// Without `as_of` the present state is returned, ordered by `due_date` (findings
 	// without one last), then `effective_severity_value` descending, then `resource_id`
@@ -1916,7 +2088,8 @@ type ClientInterface interface {
 	// so is history that retention has removed.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-	// resource, component or policy the principal does not see selects nothing.
+	// resource, resource id, component, policy or tenant the principal does not see
+	// selects nothing.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1950,10 +2123,10 @@ type ClientInterface interface {
 	// as it is.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: rescorings whose tenant a pattern of the
-	// request matches; those of the empty tenant (they apply to every tenant) are listed
-	// for patterns that match the empty string. A rescoring that is not listed can still
-	// decide a finding the principal sees: it is then named by the finding's
-	// `rescoring_id` and returned among the `applicable_rescorings` of a proposal.
+	// request matches. Those of the empty tenant apply to the resources of every tenant:
+	// they are listed for every principal whose patterns match at least one tenant that
+	// exists, because they decide its findings. A rescoring of another tenant never
+	// decides a finding the principal sees.
 	//
 	// Corresponds with GET /api/v2/rescorings (the `ListRescorings` operationId).
 	ListRescorings(ctx context.Context, params *ListRescoringsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1968,8 +2141,8 @@ type ClientInterface interface {
 	// a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-	// needs a pattern that matches the empty string.
+	// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+	// to the resources of every tenant, needs a pattern that matches the empty string.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1986,8 +2159,8 @@ type ClientInterface interface {
 	// a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-	// needs a pattern that matches the empty string.
+	// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+	// to the resources of every tenant, needs a pattern that matches the empty string.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2004,6 +2177,12 @@ type ClientInterface interface {
 	// for a vulnerability with a CVSS vector in a resource with a risk profile, it is what
 	// the rescoring rule set of the triage policy gives; otherwise it is the severity of
 	// the scanner.
+	//
+	// Every entry of `resources` must name one resource: one that matches several is
+	// answered 400 (when it is the same resource in several tenants the message names the
+	// tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+	// matches none has no proposals. The rescorings that apply are those of the tenant of
+	// the resource and those of the empty tenant, never those of another tenant.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
 	// has no proposals.
@@ -2024,6 +2203,12 @@ type ClientInterface interface {
 	// the rescoring rule set of the triage policy gives; otherwise it is the severity of
 	// the scanner.
 	//
+	// Every entry of `resources` must name one resource: one that matches several is
+	// answered 400 (when it is the same resource in several tenants the message names the
+	// tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+	// matches none has no proposals. The rescorings that apply are those of the tenant of
+	// the resource and those of the empty tenant, never those of another tenant.
+	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
 	// has no proposals.
 	//
@@ -2040,7 +2225,8 @@ type ClientInterface interface {
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant of
 	// the rescoring (404 for a rescoring the principal does not see at all, 403 for one it
-	// sees only as a reader).
+	// sees only as a reader; a rescoring of the empty tenant is seen by every reader and
+	// revoked only with a pattern that matches the empty string).
 	//
 	// Corresponds with DELETE /api/v2/rescorings/{id} (the `RevokeRescoring` operationId).
 	RevokeRescoring(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2050,12 +2236,13 @@ type ClientInterface interface {
 	// A resource report is one resource a scan policy selects at present, with the scan
 	// state of its artifact, its tasks and a summary of its open findings. Reports are
 	// ordered by `policy_id` and `resource_id`. Deleted policies have no reports. The
-	// findings themselves are read with `queryFindings` (`policy_id` and the `resource`
-	// of the report).
+	// findings themselves are read with `queryFindings` (`resource_ids` with the
+	// `resource_id` of the report).
 	//
-	// At least one of `policy_id` and `origin_cluster` is required.
+	// At least one of `policy_id`, `tenant` and `origin_cluster` is required.
 	//
-	// Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies.
+	// Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies; the
+	// resources of a report are of the tenant of its policy.
 	//
 	// Corresponds with GET /api/v2/resource-reports (the `ListResourceReports` operationId).
 	ListResourceReports(ctx context.Context, params *ListResourceReportsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2077,7 +2264,7 @@ type ClientInterface interface {
 	// narrows the list.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: visible resources; `tenant` narrows the
-	// list to what is visible with exactly that tenant.
+	// list to the resources of exactly that tenant.
 	//
 	// Corresponds with GET /api/v2/resources (the `ListResources` operationId).
 	ListResources(ctx context.Context, params *ListResourcesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2089,7 +2276,8 @@ type ClientInterface interface {
 	// `since_revision` is how a client follows changes: it remembers the highest
 	// `summary_revision` it has seen and asks for the policies with a greater one. A
 	// revision is assigned whenever what a client shows of a policy changes (its summary,
-	// `last_error`), and revisions become visible in their order, so nothing is missed.
+	// `last_error`, `expanded_generation`), and revisions become visible in their order,
+	// so nothing is missed.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 	// request matches; `tenant` narrows the list to one tenant.
@@ -2124,11 +2312,18 @@ type ClientInterface interface {
 	//
 	// Creates the policy, or replaces the spec and origin of an existing one. The request
 	// is idempotent: putting what is stored changes nothing and schedules nothing. A
-	// change counts `generation` up and makes the policy due for expansion at once.
+	// change counts `generation` up and makes the policy due for expansion at once;
+	// `expanded_generation` follows when an expansion of the new spec has finished.
 	// Putting a deleted policy brings it back with everything that was found for it.
 	//
-	// The tenant of a policy never changes: a put with another tenant than the stored one
-	// is answered 409.
+	// The id, the tenant and the origin of a policy are tied (400 otherwise, see
+	// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+	// a tenant other than the empty one has an id that begins with the tenant.
+	//
+	// 409 when the policy exists with another tenant (the tenant of a policy never
+	// changes), and when it is stored with an `origin.cluster_uid` and the request names
+	// another one: two clusters are configured with the same cluster id.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 	// of the body (403 otherwise).
@@ -2142,11 +2337,18 @@ type ClientInterface interface {
 	//
 	// Creates the policy, or replaces the spec and origin of an existing one. The request
 	// is idempotent: putting what is stored changes nothing and schedules nothing. A
-	// change counts `generation` up and makes the policy due for expansion at once.
+	// change counts `generation` up and makes the policy due for expansion at once;
+	// `expanded_generation` follows when an expansion of the new spec has finished.
 	// Putting a deleted policy brings it back with everything that was found for it.
 	//
-	// The tenant of a policy never changes: a put with another tenant than the stored one
-	// is answered 409.
+	// The id, the tenant and the origin of a policy are tied (400 otherwise, see
+	// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+	// a tenant other than the empty one has an id that begins with the tenant.
+	//
+	// 409 when the policy exists with another tenant (the tenant of a policy never
+	// changes), and when it is stored with an `origin.cluster_uid` and the request names
+	// another one: two clusters are configured with the same cluster id.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 	// of the body (403 otherwise).
@@ -2162,7 +2364,13 @@ type ClientInterface interface {
 	// committed like the report of a scan the service asked for, as a scan of kind `push`
 	// with the findings under the datasource `scanner`. The report has the form and the
 	// rules of the scanner contract (400 otherwise); its `target` is the kind of input
-	// the scanner worked on.
+	// the scanner worked on. The history names the principal that pushed it.
+	//
+	// `scanner` must be the name of a scanner of the service configuration (400
+	// otherwise): the finding types that scanner declares are the ones the report speaks
+	// for. A report with a finding the service cannot store (no type, data that is no
+	// object or from which the key of the finding cannot be worked out) is answered 400,
+	// and nothing of it is committed.
 	//
 	// A report that is not `partial` says everything the scanner knows about the artifact:
 	// open findings of the scanner that it does not contain are resolved. A `partial`
@@ -2171,8 +2379,10 @@ type ClientInterface interface {
 	// 404 when no artifact with that digest is known: reports are accepted for artifacts
 	// of tracked resources only.
 	//
-	// Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-	// visible (404 otherwise).
+	// Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+	// findings belong to the artifact, which every tenant that uses it shares. A report
+	// is therefore accepted only from a principal whose binding of one of these roles
+	// matches every tenant (the pattern `.*`); any other principal is answered 403.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2185,7 +2395,13 @@ type ClientInterface interface {
 	// committed like the report of a scan the service asked for, as a scan of kind `push`
 	// with the findings under the datasource `scanner`. The report has the form and the
 	// rules of the scanner contract (400 otherwise); its `target` is the kind of input
-	// the scanner worked on.
+	// the scanner worked on. The history names the principal that pushed it.
+	//
+	// `scanner` must be the name of a scanner of the service configuration (400
+	// otherwise): the finding types that scanner declares are the ones the report speaks
+	// for. A report with a finding the service cannot store (no type, data that is no
+	// object or from which the key of the finding cannot be worked out) is answered 400,
+	// and nothing of it is committed.
 	//
 	// A report that is not `partial` says everything the scanner knows about the artifact:
 	// open findings of the scanner that it does not contain are resolved. A `partial`
@@ -2194,8 +2410,10 @@ type ClientInterface interface {
 	// 404 when no artifact with that digest is known: reports are accepted for artifacts
 	// of tracked resources only.
 	//
-	// Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-	// visible (404 otherwise).
+	// Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+	// findings belong to the artifact, which every tenant that uses it shares. A report
+	// is therefore accepted only from a principal whose binding of one of these roles
+	// matches every tenant (the pattern `.*`); any other principal is answered 403.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2208,18 +2426,23 @@ type ClientInterface interface {
 	// failed; a task that finished is gone, and what it did is a scan (`listScans`).
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: tasks of visible artifacts, and resolve
-	// tasks of visible resources.
+	// tasks of visible resources. The task of an artifact several tenants use is listed
+	// for each of them, with a resource of the tenant that asks (`ScanTask.resource`).
 	//
 	// Corresponds with GET /api/v2/scan-tasks (the `ListScanTasks` operationId).
 	ListScanTasks(ctx context.Context, params *ListScanTasksParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TriggerScansWithBody Ask for scans of resources
 	//
-	// Enqueues scans for the given resources with cause `trigger`. Every resource must
-	// match exactly one visible resource (400 when it matches several). For a resource
-	// whose artifact is known, one task per scanner is asked for: a `content` task when
-	// the scanner never scanned the artifact successfully, a `match` task otherwise. For
-	// a resource without digest a `resolve` task is asked for.
+	// Enqueues scans for the given resources with cause `trigger`. Every entry of
+	// `resources` must name what is to be scanned unambiguously: it matches one visible
+	// resource, or several resources that are the same artifact (the same resource in
+	// several tenants). An entry that matches resources of different artifacts, or
+	// several resources without digest, is answered 400; `tenant` in the entry, or
+	// `resource_ids`, says which is meant. For a resource whose artifact is known, one
+	// task per scanner is asked for: a `content` task when the scanner never scanned the
+	// artifact successfully, a `match` task otherwise. For a resource without digest a
+	// `resolve` task is asked for.
 	//
 	// There is one task per scanner and artifact: a request for a task that exists is
 	// merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -2229,7 +2452,8 @@ type ClientInterface interface {
 	// content can be fetched (only uploads or imports use it): such a resource is not
 	// covered by a scan policy.
 	//
-	// Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+	// Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+	// of an artifact other tenants use as well needs no more than that.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2238,11 +2462,15 @@ type ClientInterface interface {
 
 	// TriggerScans Ask for scans of resources
 	//
-	// Enqueues scans for the given resources with cause `trigger`. Every resource must
-	// match exactly one visible resource (400 when it matches several). For a resource
-	// whose artifact is known, one task per scanner is asked for: a `content` task when
-	// the scanner never scanned the artifact successfully, a `match` task otherwise. For
-	// a resource without digest a `resolve` task is asked for.
+	// Enqueues scans for the given resources with cause `trigger`. Every entry of
+	// `resources` must name what is to be scanned unambiguously: it matches one visible
+	// resource, or several resources that are the same artifact (the same resource in
+	// several tenants). An entry that matches resources of different artifacts, or
+	// several resources without digest, is answered 400; `tenant` in the entry, or
+	// `resource_ids`, says which is meant. For a resource whose artifact is known, one
+	// task per scanner is asked for: a `content` task when the scanner never scanned the
+	// artifact successfully, a `match` task otherwise. For a resource without digest a
+	// `resolve` task is asked for.
 	//
 	// There is one task per scanner and artifact: a request for a task that exists is
 	// merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -2252,7 +2480,8 @@ type ClientInterface interface {
 	// content can be fetched (only uploads or imports use it): such a resource is not
 	// covered by a scan policy.
 	//
-	// Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+	// Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+	// of an artifact other tenants use as well needs no more than that.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2281,8 +2510,10 @@ type ClientInterface interface {
 	// UpdateScanTaskWithBody Change the priority of a task
 	//
 	// Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-	// resolves, must be visible (404 for a task the principal does not see at all, 403 for
-	// one it sees only as a reader).
+	// resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+	// a resource with its artifact: the patterns of the request must match each of them
+	// (403 otherwise, also for a task the principal sees only as a reader). A resolve
+	// task belongs to the tenant of the resource it resolves.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2292,8 +2523,10 @@ type ClientInterface interface {
 	// UpdateScanTask Change the priority of a task
 	//
 	// Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-	// resolves, must be visible (404 for a task the principal does not see at all, 403 for
-	// one it sees only as a reader).
+	// resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+	// a resource with its artifact: the patterns of the request must match each of them
+	// (403 otherwise, also for a task the principal sees only as a reader). A resolve
+	// task belongs to the tenant of the resource it resolves.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2404,12 +2637,13 @@ func (c *Client) GetArtifactSbom(ctx context.Context, digest string, params *Get
 // `to` when the window does not end now).
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
-// event that names a resource is visible with that resource. An event that names an
-// artifact and no resource (a finding that was opened, changed or resolved, what its
-// source says about it) is visible with any visible resource that has the artifact.
-// Every other event is visible when a pattern of the request matches the tenant it
-// carries: that of the scan policy or rescoring it is about, and the empty tenant for
-// what concerns the service as a whole.
+// event that names a resource is visible with that resource, that is with the tenant
+// of the resource, which the event carries. An event that names an artifact and no
+// resource (a finding that was opened, changed or resolved, what its source says
+// about it) is visible with any visible resource that has the artifact. Every other
+// event is visible when a pattern of the request matches the tenant it carries: that
+// of the scan policy or rescoring it is about, and the empty tenant for what concerns
+// the service as a whole.
 //
 // Corresponds with GET /api/v2/events (the `ListEvents` operationId).
 func (c *Client) ListEvents(ctx context.Context, params *ListEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2427,8 +2661,10 @@ func (c *Client) ListEvents(ctx context.Context, params *ListEventsParams, reqEd
 // QueryFindingsWithBody Query findings with their assessment
 //
 // Returns findings as they are assessed in resources: one entry per finding and
-// resource. At least one of `resources`, `components` and `policy_id` is required;
-// several of them select what all of them select.
+// resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+// is required; several of them select what all of them select. `tenant` narrows what
+// they select to the resources of one tenant: the same finding of an artifact that
+// several tenants use is one entry per resource, and so one per tenant.
 //
 // Without `as_of` the present state is returned, ordered by `due_date` (findings
 // without one last), then `effective_severity_value` descending, then `resource_id`
@@ -2441,7 +2677,8 @@ func (c *Client) ListEvents(ctx context.Context, params *ListEventsParams, reqEd
 // so is history that retention has removed.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-// resource, component or policy the principal does not see selects nothing.
+// resource, resource id, component, policy or tenant the principal does not see
+// selects nothing.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2461,8 +2698,10 @@ func (c *Client) QueryFindingsWithBody(ctx context.Context, contentType string, 
 // QueryFindings Query findings with their assessment
 //
 // Returns findings as they are assessed in resources: one entry per finding and
-// resource. At least one of `resources`, `components` and `policy_id` is required;
-// several of them select what all of them select.
+// resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+// is required; several of them select what all of them select. `tenant` narrows what
+// they select to the resources of one tenant: the same finding of an artifact that
+// several tenants use is one entry per resource, and so one per tenant.
 //
 // Without `as_of` the present state is returned, ordered by `due_date` (findings
 // without one last), then `effective_severity_value` descending, then `resource_id`
@@ -2475,7 +2714,8 @@ func (c *Client) QueryFindingsWithBody(ctx context.Context, contentType string, 
 // so is history that retention has removed.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-// resource, component or policy the principal does not see selects nothing.
+// resource, resource id, component, policy or tenant the principal does not see
+// selects nothing.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2539,10 +2779,10 @@ func (c *Client) GetOperation(ctx context.Context, id int64, reqEditors ...Reque
 // as it is.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: rescorings whose tenant a pattern of the
-// request matches; those of the empty tenant (they apply to every tenant) are listed
-// for patterns that match the empty string. A rescoring that is not listed can still
-// decide a finding the principal sees: it is then named by the finding's
-// `rescoring_id` and returned among the `applicable_rescorings` of a proposal.
+// request matches. Those of the empty tenant apply to the resources of every tenant:
+// they are listed for every principal whose patterns match at least one tenant that
+// exists, because they decide its findings. A rescoring of another tenant never
+// decides a finding the principal sees.
 //
 // Corresponds with GET /api/v2/rescorings (the `ListRescorings` operationId).
 func (c *Client) ListRescorings(ctx context.Context, params *ListRescoringsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2567,8 +2807,8 @@ func (c *Client) ListRescorings(ctx context.Context, params *ListRescoringsParam
 // a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-// needs a pattern that matches the empty string.
+// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+// to the resources of every tenant, needs a pattern that matches the empty string.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2595,8 +2835,8 @@ func (c *Client) CreateRescoringsWithBody(ctx context.Context, contentType strin
 // a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-// needs a pattern that matches the empty string.
+// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+// to the resources of every tenant, needs a pattern that matches the empty string.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2623,6 +2863,12 @@ func (c *Client) CreateRescorings(ctx context.Context, body CreateRescoringsJSON
 // for a vulnerability with a CVSS vector in a resource with a risk profile, it is what
 // the rescoring rule set of the triage policy gives; otherwise it is the severity of
 // the scanner.
+//
+// Every entry of `resources` must name one resource: one that matches several is
+// answered 400 (when it is the same resource in several tenants the message names the
+// tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+// matches none has no proposals. The rescorings that apply are those of the tenant of
+// the resource and those of the empty tenant, never those of another tenant.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
 // has no proposals.
@@ -2653,6 +2899,12 @@ func (c *Client) ProposeRescoringsWithBody(ctx context.Context, contentType stri
 // the rescoring rule set of the triage policy gives; otherwise it is the severity of
 // the scanner.
 //
+// Every entry of `resources` must name one resource: one that matches several is
+// answered 400 (when it is the same resource in several tenants the message names the
+// tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+// matches none has no proposals. The rescorings that apply are those of the tenant of
+// the resource and those of the empty tenant, never those of another tenant.
+//
 // Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
 // has no proposals.
 //
@@ -2679,7 +2931,8 @@ func (c *Client) ProposeRescorings(ctx context.Context, body ProposeRescoringsJS
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant of
 // the rescoring (404 for a rescoring the principal does not see at all, 403 for one it
-// sees only as a reader).
+// sees only as a reader; a rescoring of the empty tenant is seen by every reader and
+// revoked only with a pattern that matches the empty string).
 //
 // Corresponds with DELETE /api/v2/rescorings/{id} (the `RevokeRescoring` operationId).
 func (c *Client) RevokeRescoring(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2699,12 +2952,13 @@ func (c *Client) RevokeRescoring(ctx context.Context, id string, reqEditors ...R
 // A resource report is one resource a scan policy selects at present, with the scan
 // state of its artifact, its tasks and a summary of its open findings. Reports are
 // ordered by `policy_id` and `resource_id`. Deleted policies have no reports. The
-// findings themselves are read with `queryFindings` (`policy_id` and the `resource`
-// of the report).
+// findings themselves are read with `queryFindings` (`resource_ids` with the
+// `resource_id` of the report).
 //
-// At least one of `policy_id` and `origin_cluster` is required.
+// At least one of `policy_id`, `tenant` and `origin_cluster` is required.
 //
-// Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies.
+// Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies; the
+// resources of a report are of the tenant of its policy.
 //
 // Corresponds with GET /api/v2/resource-reports (the `ListResourceReports` operationId).
 func (c *Client) ListResourceReports(ctx context.Context, params *ListResourceReportsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2746,7 +3000,7 @@ func (c *Client) GetResourceReport(ctx context.Context, policyID string, resourc
 // narrows the list.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: visible resources; `tenant` narrows the
-// list to what is visible with exactly that tenant.
+// list to the resources of exactly that tenant.
 //
 // Corresponds with GET /api/v2/resources (the `ListResources` operationId).
 func (c *Client) ListResources(ctx context.Context, params *ListResourcesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2768,7 +3022,8 @@ func (c *Client) ListResources(ctx context.Context, params *ListResourcesParams,
 // `since_revision` is how a client follows changes: it remembers the highest
 // `summary_revision` it has seen and asks for the policies with a greater one. A
 // revision is assigned whenever what a client shows of a policy changes (its summary,
-// `last_error`), and revisions become visible in their order, so nothing is missed.
+// `last_error`, `expanded_generation`), and revisions become visible in their order,
+// so nothing is missed.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 // request matches; `tenant` narrows the list to one tenant.
@@ -2833,11 +3088,18 @@ func (c *Client) GetScanPolicy(ctx context.Context, id ScanPolicyID, reqEditors 
 //
 // Creates the policy, or replaces the spec and origin of an existing one. The request
 // is idempotent: putting what is stored changes nothing and schedules nothing. A
-// change counts `generation` up and makes the policy due for expansion at once.
+// change counts `generation` up and makes the policy due for expansion at once;
+// `expanded_generation` follows when an expansion of the new spec has finished.
 // Putting a deleted policy brings it back with everything that was found for it.
 //
-// The tenant of a policy never changes: a put with another tenant than the stored one
-// is answered 409.
+// The id, the tenant and the origin of a policy are tied (400 otherwise, see
+// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+// a tenant other than the empty one has an id that begins with the tenant.
+//
+// 409 when the policy exists with another tenant (the tenant of a policy never
+// changes), and when it is stored with an `origin.cluster_uid` and the request names
+// another one: two clusters are configured with the same cluster id.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 // of the body (403 otherwise).
@@ -2861,11 +3123,18 @@ func (c *Client) PutScanPolicyWithBody(ctx context.Context, id ScanPolicyID, con
 //
 // Creates the policy, or replaces the spec and origin of an existing one. The request
 // is idempotent: putting what is stored changes nothing and schedules nothing. A
-// change counts `generation` up and makes the policy due for expansion at once.
+// change counts `generation` up and makes the policy due for expansion at once;
+// `expanded_generation` follows when an expansion of the new spec has finished.
 // Putting a deleted policy brings it back with everything that was found for it.
 //
-// The tenant of a policy never changes: a put with another tenant than the stored one
-// is answered 409.
+// The id, the tenant and the origin of a policy are tied (400 otherwise, see
+// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+// a tenant other than the empty one has an id that begins with the tenant.
+//
+// 409 when the policy exists with another tenant (the tenant of a policy never
+// changes), and when it is stored with an `origin.cluster_uid` and the request names
+// another one: two clusters are configured with the same cluster id.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 // of the body (403 otherwise).
@@ -2891,7 +3160,13 @@ func (c *Client) PutScanPolicy(ctx context.Context, id ScanPolicyID, body PutSca
 // committed like the report of a scan the service asked for, as a scan of kind `push`
 // with the findings under the datasource `scanner`. The report has the form and the
 // rules of the scanner contract (400 otherwise); its `target` is the kind of input
-// the scanner worked on.
+// the scanner worked on. The history names the principal that pushed it.
+//
+// `scanner` must be the name of a scanner of the service configuration (400
+// otherwise): the finding types that scanner declares are the ones the report speaks
+// for. A report with a finding the service cannot store (no type, data that is no
+// object or from which the key of the finding cannot be worked out) is answered 400,
+// and nothing of it is committed.
 //
 // A report that is not `partial` says everything the scanner knows about the artifact:
 // open findings of the scanner that it does not contain are resolved. A `partial`
@@ -2900,8 +3175,10 @@ func (c *Client) PutScanPolicy(ctx context.Context, id ScanPolicyID, body PutSca
 // 404 when no artifact with that digest is known: reports are accepted for artifacts
 // of tracked resources only.
 //
-// Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-// visible (404 otherwise).
+// Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+// findings belong to the artifact, which every tenant that uses it shares. A report
+// is therefore accepted only from a principal whose binding of one of these roles
+// matches every tenant (the pattern `.*`); any other principal is answered 403.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2924,7 +3201,13 @@ func (c *Client) IngestScanReportWithBody(ctx context.Context, contentType strin
 // committed like the report of a scan the service asked for, as a scan of kind `push`
 // with the findings under the datasource `scanner`. The report has the form and the
 // rules of the scanner contract (400 otherwise); its `target` is the kind of input
-// the scanner worked on.
+// the scanner worked on. The history names the principal that pushed it.
+//
+// `scanner` must be the name of a scanner of the service configuration (400
+// otherwise): the finding types that scanner declares are the ones the report speaks
+// for. A report with a finding the service cannot store (no type, data that is no
+// object or from which the key of the finding cannot be worked out) is answered 400,
+// and nothing of it is committed.
 //
 // A report that is not `partial` says everything the scanner knows about the artifact:
 // open findings of the scanner that it does not contain are resolved. A `partial`
@@ -2933,8 +3216,10 @@ func (c *Client) IngestScanReportWithBody(ctx context.Context, contentType strin
 // 404 when no artifact with that digest is known: reports are accepted for artifacts
 // of tracked resources only.
 //
-// Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-// visible (404 otherwise).
+// Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+// findings belong to the artifact, which every tenant that uses it shares. A report
+// is therefore accepted only from a principal whose binding of one of these roles
+// matches every tenant (the pattern `.*`); any other principal is answered 403.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2957,7 +3242,8 @@ func (c *Client) IngestScanReport(ctx context.Context, body IngestScanReportJSON
 // failed; a task that finished is gone, and what it did is a scan (`listScans`).
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: tasks of visible artifacts, and resolve
-// tasks of visible resources.
+// tasks of visible resources. The task of an artifact several tenants use is listed
+// for each of them, with a resource of the tenant that asks (`ScanTask.resource`).
 //
 // Corresponds with GET /api/v2/scan-tasks (the `ListScanTasks` operationId).
 func (c *Client) ListScanTasks(ctx context.Context, params *ListScanTasksParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2974,11 +3260,15 @@ func (c *Client) ListScanTasks(ctx context.Context, params *ListScanTasksParams,
 
 // TriggerScansWithBody Ask for scans of resources
 //
-// Enqueues scans for the given resources with cause `trigger`. Every resource must
-// match exactly one visible resource (400 when it matches several). For a resource
-// whose artifact is known, one task per scanner is asked for: a `content` task when
-// the scanner never scanned the artifact successfully, a `match` task otherwise. For
-// a resource without digest a `resolve` task is asked for.
+// Enqueues scans for the given resources with cause `trigger`. Every entry of
+// `resources` must name what is to be scanned unambiguously: it matches one visible
+// resource, or several resources that are the same artifact (the same resource in
+// several tenants). An entry that matches resources of different artifacts, or
+// several resources without digest, is answered 400; `tenant` in the entry, or
+// `resource_ids`, says which is meant. For a resource whose artifact is known, one
+// task per scanner is asked for: a `content` task when the scanner never scanned the
+// artifact successfully, a `match` task otherwise. For a resource without digest a
+// `resolve` task is asked for.
 //
 // There is one task per scanner and artifact: a request for a task that exists is
 // merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -2988,7 +3278,8 @@ func (c *Client) ListScanTasks(ctx context.Context, params *ListScanTasksParams,
 // content can be fetched (only uploads or imports use it): such a resource is not
 // covered by a scan policy.
 //
-// Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+// Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+// of an artifact other tenants use as well needs no more than that.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3007,11 +3298,15 @@ func (c *Client) TriggerScansWithBody(ctx context.Context, contentType string, b
 
 // TriggerScans Ask for scans of resources
 //
-// Enqueues scans for the given resources with cause `trigger`. Every resource must
-// match exactly one visible resource (400 when it matches several). For a resource
-// whose artifact is known, one task per scanner is asked for: a `content` task when
-// the scanner never scanned the artifact successfully, a `match` task otherwise. For
-// a resource without digest a `resolve` task is asked for.
+// Enqueues scans for the given resources with cause `trigger`. Every entry of
+// `resources` must name what is to be scanned unambiguously: it matches one visible
+// resource, or several resources that are the same artifact (the same resource in
+// several tenants). An entry that matches resources of different artifacts, or
+// several resources without digest, is answered 400; `tenant` in the entry, or
+// `resource_ids`, says which is meant. For a resource whose artifact is known, one
+// task per scanner is asked for: a `content` task when the scanner never scanned the
+// artifact successfully, a `match` task otherwise. For a resource without digest a
+// `resolve` task is asked for.
 //
 // There is one task per scanner and artifact: a request for a task that exists is
 // merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -3021,7 +3316,8 @@ func (c *Client) TriggerScansWithBody(ctx context.Context, contentType string, b
 // content can be fetched (only uploads or imports use it): such a resource is not
 // covered by a scan policy.
 //
-// Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+// Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+// of an artifact other tenants use as well needs no more than that.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3080,8 +3376,10 @@ func (c *Client) GetScanTask(ctx context.Context, id ScanTaskID, reqEditors ...R
 // UpdateScanTaskWithBody Change the priority of a task
 //
 // Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-// resolves, must be visible (404 for a task the principal does not see at all, 403 for
-// one it sees only as a reader).
+// resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+// a resource with its artifact: the patterns of the request must match each of them
+// (403 otherwise, also for a task the principal sees only as a reader). A resolve
+// task belongs to the tenant of the resource it resolves.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3101,8 +3399,10 @@ func (c *Client) UpdateScanTaskWithBody(ctx context.Context, id ScanTaskID, cont
 // UpdateScanTask Change the priority of a task
 //
 // Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-// resolves, must be visible (404 for a task the principal does not see at all, 403 for
-// one it sees only as a reader).
+// resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+// a resource with its artifact: the patterns of the request must match each of them
+// (403 otherwise, also for a task the principal sees only as a reader). A resolve
+// task belongs to the tenant of the resource it resolves.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3887,6 +4187,18 @@ func NewListResourceReportsRequest(server string, params *ListResourceReportsPar
 		if params.PolicyID != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "policy_id", *params.PolicyID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Tenant != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tenant", *params.Tenant, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -5002,12 +5314,13 @@ type ClientWithResponsesInterface interface {
 	// `to` when the window does not end now).
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
-	// event that names a resource is visible with that resource. An event that names an
-	// artifact and no resource (a finding that was opened, changed or resolved, what its
-	// source says about it) is visible with any visible resource that has the artifact.
-	// Every other event is visible when a pattern of the request matches the tenant it
-	// carries: that of the scan policy or rescoring it is about, and the empty tenant for
-	// what concerns the service as a whole.
+	// event that names a resource is visible with that resource, that is with the tenant
+	// of the resource, which the event carries. An event that names an artifact and no
+	// resource (a finding that was opened, changed or resolved, what its source says
+	// about it) is visible with any visible resource that has the artifact. Every other
+	// event is visible when a pattern of the request matches the tenant it carries: that
+	// of the scan policy or rescoring it is about, and the empty tenant for what concerns
+	// the service as a whole.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5017,8 +5330,10 @@ type ClientWithResponsesInterface interface {
 	// QueryFindingsWithBodyWithResponse Query findings with their assessment
 	//
 	// Returns findings as they are assessed in resources: one entry per finding and
-	// resource. At least one of `resources`, `components` and `policy_id` is required;
-	// several of them select what all of them select.
+	// resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+	// is required; several of them select what all of them select. `tenant` narrows what
+	// they select to the resources of one tenant: the same finding of an artifact that
+	// several tenants use is one entry per resource, and so one per tenant.
 	//
 	// Without `as_of` the present state is returned, ordered by `due_date` (findings
 	// without one last), then `effective_severity_value` descending, then `resource_id`
@@ -5031,7 +5346,8 @@ type ClientWithResponsesInterface interface {
 	// so is history that retention has removed.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-	// resource, component or policy the principal does not see selects nothing.
+	// resource, resource id, component, policy or tenant the principal does not see
+	// selects nothing.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5041,8 +5357,10 @@ type ClientWithResponsesInterface interface {
 	// QueryFindingsWithResponse Query findings with their assessment
 	//
 	// Returns findings as they are assessed in resources: one entry per finding and
-	// resource. At least one of `resources`, `components` and `policy_id` is required;
-	// several of them select what all of them select.
+	// resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+	// is required; several of them select what all of them select. `tenant` narrows what
+	// they select to the resources of one tenant: the same finding of an artifact that
+	// several tenants use is one entry per resource, and so one per tenant.
 	//
 	// Without `as_of` the present state is returned, ordered by `due_date` (findings
 	// without one last), then `effective_severity_value` descending, then `resource_id`
@@ -5055,7 +5373,8 @@ type ClientWithResponsesInterface interface {
 	// so is history that retention has removed.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-	// resource, component or policy the principal does not see selects nothing.
+	// resource, resource id, component, policy or tenant the principal does not see
+	// selects nothing.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5093,10 +5412,10 @@ type ClientWithResponsesInterface interface {
 	// as it is.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: rescorings whose tenant a pattern of the
-	// request matches; those of the empty tenant (they apply to every tenant) are listed
-	// for patterns that match the empty string. A rescoring that is not listed can still
-	// decide a finding the principal sees: it is then named by the finding's
-	// `rescoring_id` and returned among the `applicable_rescorings` of a proposal.
+	// request matches. Those of the empty tenant apply to the resources of every tenant:
+	// they are listed for every principal whose patterns match at least one tenant that
+	// exists, because they decide its findings. A rescoring of another tenant never
+	// decides a finding the principal sees.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5113,8 +5432,8 @@ type ClientWithResponsesInterface interface {
 	// a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-	// needs a pattern that matches the empty string.
+	// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+	// to the resources of every tenant, needs a pattern that matches the empty string.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5131,8 +5450,8 @@ type ClientWithResponsesInterface interface {
 	// a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-	// needs a pattern that matches the empty string.
+	// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+	// to the resources of every tenant, needs a pattern that matches the empty string.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5149,6 +5468,12 @@ type ClientWithResponsesInterface interface {
 	// for a vulnerability with a CVSS vector in a resource with a risk profile, it is what
 	// the rescoring rule set of the triage policy gives; otherwise it is the severity of
 	// the scanner.
+	//
+	// Every entry of `resources` must name one resource: one that matches several is
+	// answered 400 (when it is the same resource in several tenants the message names the
+	// tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+	// matches none has no proposals. The rescorings that apply are those of the tenant of
+	// the resource and those of the empty tenant, never those of another tenant.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
 	// has no proposals.
@@ -5169,6 +5494,12 @@ type ClientWithResponsesInterface interface {
 	// the rescoring rule set of the triage policy gives; otherwise it is the severity of
 	// the scanner.
 	//
+	// Every entry of `resources` must name one resource: one that matches several is
+	// answered 400 (when it is the same resource in several tenants the message names the
+	// tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+	// matches none has no proposals. The rescorings that apply are those of the tenant of
+	// the resource and those of the empty tenant, never those of another tenant.
+	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
 	// has no proposals.
 	//
@@ -5185,7 +5516,8 @@ type ClientWithResponsesInterface interface {
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant of
 	// the rescoring (404 for a rescoring the principal does not see at all, 403 for one it
-	// sees only as a reader).
+	// sees only as a reader; a rescoring of the empty tenant is seen by every reader and
+	// revoked only with a pattern that matches the empty string).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5197,12 +5529,13 @@ type ClientWithResponsesInterface interface {
 	// A resource report is one resource a scan policy selects at present, with the scan
 	// state of its artifact, its tasks and a summary of its open findings. Reports are
 	// ordered by `policy_id` and `resource_id`. Deleted policies have no reports. The
-	// findings themselves are read with `queryFindings` (`policy_id` and the `resource`
-	// of the report).
+	// findings themselves are read with `queryFindings` (`resource_ids` with the
+	// `resource_id` of the report).
 	//
-	// At least one of `policy_id` and `origin_cluster` is required.
+	// At least one of `policy_id`, `tenant` and `origin_cluster` is required.
 	//
-	// Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies.
+	// Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies; the
+	// resources of a report are of the tenant of its policy.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5228,7 +5561,7 @@ type ClientWithResponsesInterface interface {
 	// narrows the list.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: visible resources; `tenant` narrows the
-	// list to what is visible with exactly that tenant.
+	// list to the resources of exactly that tenant.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5242,7 +5575,8 @@ type ClientWithResponsesInterface interface {
 	// `since_revision` is how a client follows changes: it remembers the highest
 	// `summary_revision` it has seen and asks for the policies with a greater one. A
 	// revision is assigned whenever what a client shows of a policy changes (its summary,
-	// `last_error`), and revisions become visible in their order, so nothing is missed.
+	// `last_error`, `expanded_generation`), and revisions become visible in their order,
+	// so nothing is missed.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 	// request matches; `tenant` narrows the list to one tenant.
@@ -5283,11 +5617,18 @@ type ClientWithResponsesInterface interface {
 	//
 	// Creates the policy, or replaces the spec and origin of an existing one. The request
 	// is idempotent: putting what is stored changes nothing and schedules nothing. A
-	// change counts `generation` up and makes the policy due for expansion at once.
+	// change counts `generation` up and makes the policy due for expansion at once;
+	// `expanded_generation` follows when an expansion of the new spec has finished.
 	// Putting a deleted policy brings it back with everything that was found for it.
 	//
-	// The tenant of a policy never changes: a put with another tenant than the stored one
-	// is answered 409.
+	// The id, the tenant and the origin of a policy are tied (400 otherwise, see
+	// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+	// a tenant other than the empty one has an id that begins with the tenant.
+	//
+	// 409 when the policy exists with another tenant (the tenant of a policy never
+	// changes), and when it is stored with an `origin.cluster_uid` and the request names
+	// another one: two clusters are configured with the same cluster id.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 	// of the body (403 otherwise).
@@ -5301,11 +5642,18 @@ type ClientWithResponsesInterface interface {
 	//
 	// Creates the policy, or replaces the spec and origin of an existing one. The request
 	// is idempotent: putting what is stored changes nothing and schedules nothing. A
-	// change counts `generation` up and makes the policy due for expansion at once.
+	// change counts `generation` up and makes the policy due for expansion at once;
+	// `expanded_generation` follows when an expansion of the new spec has finished.
 	// Putting a deleted policy brings it back with everything that was found for it.
 	//
-	// The tenant of a policy never changes: a put with another tenant than the stored one
-	// is answered 409.
+	// The id, the tenant and the origin of a policy are tied (400 otherwise, see
+	// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+	// a tenant other than the empty one has an id that begins with the tenant.
+	//
+	// 409 when the policy exists with another tenant (the tenant of a policy never
+	// changes), and when it is stored with an `origin.cluster_uid` and the request names
+	// another one: two clusters are configured with the same cluster id.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 	// of the body (403 otherwise).
@@ -5321,7 +5669,13 @@ type ClientWithResponsesInterface interface {
 	// committed like the report of a scan the service asked for, as a scan of kind `push`
 	// with the findings under the datasource `scanner`. The report has the form and the
 	// rules of the scanner contract (400 otherwise); its `target` is the kind of input
-	// the scanner worked on.
+	// the scanner worked on. The history names the principal that pushed it.
+	//
+	// `scanner` must be the name of a scanner of the service configuration (400
+	// otherwise): the finding types that scanner declares are the ones the report speaks
+	// for. A report with a finding the service cannot store (no type, data that is no
+	// object or from which the key of the finding cannot be worked out) is answered 400,
+	// and nothing of it is committed.
 	//
 	// A report that is not `partial` says everything the scanner knows about the artifact:
 	// open findings of the scanner that it does not contain are resolved. A `partial`
@@ -5330,8 +5684,10 @@ type ClientWithResponsesInterface interface {
 	// 404 when no artifact with that digest is known: reports are accepted for artifacts
 	// of tracked resources only.
 	//
-	// Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-	// visible (404 otherwise).
+	// Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+	// findings belong to the artifact, which every tenant that uses it shares. A report
+	// is therefore accepted only from a principal whose binding of one of these roles
+	// matches every tenant (the pattern `.*`); any other principal is answered 403.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5344,7 +5700,13 @@ type ClientWithResponsesInterface interface {
 	// committed like the report of a scan the service asked for, as a scan of kind `push`
 	// with the findings under the datasource `scanner`. The report has the form and the
 	// rules of the scanner contract (400 otherwise); its `target` is the kind of input
-	// the scanner worked on.
+	// the scanner worked on. The history names the principal that pushed it.
+	//
+	// `scanner` must be the name of a scanner of the service configuration (400
+	// otherwise): the finding types that scanner declares are the ones the report speaks
+	// for. A report with a finding the service cannot store (no type, data that is no
+	// object or from which the key of the finding cannot be worked out) is answered 400,
+	// and nothing of it is committed.
 	//
 	// A report that is not `partial` says everything the scanner knows about the artifact:
 	// open findings of the scanner that it does not contain are resolved. A `partial`
@@ -5353,8 +5715,10 @@ type ClientWithResponsesInterface interface {
 	// 404 when no artifact with that digest is known: reports are accepted for artifacts
 	// of tracked resources only.
 	//
-	// Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-	// visible (404 otherwise).
+	// Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+	// findings belong to the artifact, which every tenant that uses it shares. A report
+	// is therefore accepted only from a principal whose binding of one of these roles
+	// matches every tenant (the pattern `.*`); any other principal is answered 403.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5367,7 +5731,8 @@ type ClientWithResponsesInterface interface {
 	// failed; a task that finished is gone, and what it did is a scan (`listScans`).
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: tasks of visible artifacts, and resolve
-	// tasks of visible resources.
+	// tasks of visible resources. The task of an artifact several tenants use is listed
+	// for each of them, with a resource of the tenant that asks (`ScanTask.resource`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5376,11 +5741,15 @@ type ClientWithResponsesInterface interface {
 
 	// TriggerScansWithBodyWithResponse Ask for scans of resources
 	//
-	// Enqueues scans for the given resources with cause `trigger`. Every resource must
-	// match exactly one visible resource (400 when it matches several). For a resource
-	// whose artifact is known, one task per scanner is asked for: a `content` task when
-	// the scanner never scanned the artifact successfully, a `match` task otherwise. For
-	// a resource without digest a `resolve` task is asked for.
+	// Enqueues scans for the given resources with cause `trigger`. Every entry of
+	// `resources` must name what is to be scanned unambiguously: it matches one visible
+	// resource, or several resources that are the same artifact (the same resource in
+	// several tenants). An entry that matches resources of different artifacts, or
+	// several resources without digest, is answered 400; `tenant` in the entry, or
+	// `resource_ids`, says which is meant. For a resource whose artifact is known, one
+	// task per scanner is asked for: a `content` task when the scanner never scanned the
+	// artifact successfully, a `match` task otherwise. For a resource without digest a
+	// `resolve` task is asked for.
 	//
 	// There is one task per scanner and artifact: a request for a task that exists is
 	// merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -5390,7 +5759,8 @@ type ClientWithResponsesInterface interface {
 	// content can be fetched (only uploads or imports use it): such a resource is not
 	// covered by a scan policy.
 	//
-	// Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+	// Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+	// of an artifact other tenants use as well needs no more than that.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5399,11 +5769,15 @@ type ClientWithResponsesInterface interface {
 
 	// TriggerScansWithResponse Ask for scans of resources
 	//
-	// Enqueues scans for the given resources with cause `trigger`. Every resource must
-	// match exactly one visible resource (400 when it matches several). For a resource
-	// whose artifact is known, one task per scanner is asked for: a `content` task when
-	// the scanner never scanned the artifact successfully, a `match` task otherwise. For
-	// a resource without digest a `resolve` task is asked for.
+	// Enqueues scans for the given resources with cause `trigger`. Every entry of
+	// `resources` must name what is to be scanned unambiguously: it matches one visible
+	// resource, or several resources that are the same artifact (the same resource in
+	// several tenants). An entry that matches resources of different artifacts, or
+	// several resources without digest, is answered 400; `tenant` in the entry, or
+	// `resource_ids`, says which is meant. For a resource whose artifact is known, one
+	// task per scanner is asked for: a `content` task when the scanner never scanned the
+	// artifact successfully, a `match` task otherwise. For a resource without digest a
+	// `resolve` task is asked for.
 	//
 	// There is one task per scanner and artifact: a request for a task that exists is
 	// merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -5413,7 +5787,8 @@ type ClientWithResponsesInterface interface {
 	// content can be fetched (only uploads or imports use it): such a resource is not
 	// covered by a scan policy.
 	//
-	// Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+	// Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+	// of an artifact other tenants use as well needs no more than that.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5446,8 +5821,10 @@ type ClientWithResponsesInterface interface {
 	// UpdateScanTaskWithBodyWithResponse Change the priority of a task
 	//
 	// Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-	// resolves, must be visible (404 for a task the principal does not see at all, 403 for
-	// one it sees only as a reader).
+	// resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+	// a resource with its artifact: the patterns of the request must match each of them
+	// (403 otherwise, also for a task the principal sees only as a reader). A resolve
+	// task belongs to the tenant of the resource it resolves.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5457,8 +5834,10 @@ type ClientWithResponsesInterface interface {
 	// UpdateScanTaskWithResponse Change the priority of a task
 	//
 	// Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-	// resolves, must be visible (404 for a task the principal does not see at all, 403 for
-	// one it sees only as a reader).
+	// resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+	// a resource with its artifact: the patterns of the request must match each of them
+	// (403 otherwise, also for a task the principal sees only as a reader). A resolve
+	// task belongs to the tenant of the resource it resolves.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -7503,12 +7882,13 @@ func (c *ClientWithResponses) GetArtifactSbomWithResponse(ctx context.Context, d
 // `to` when the window does not end now).
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
-// event that names a resource is visible with that resource. An event that names an
-// artifact and no resource (a finding that was opened, changed or resolved, what its
-// source says about it) is visible with any visible resource that has the artifact.
-// Every other event is visible when a pattern of the request matches the tenant it
-// carries: that of the scan policy or rescoring it is about, and the empty tenant for
-// what concerns the service as a whole.
+// event that names a resource is visible with that resource, that is with the tenant
+// of the resource, which the event carries. An event that names an artifact and no
+// resource (a finding that was opened, changed or resolved, what its source says
+// about it) is visible with any visible resource that has the artifact. Every other
+// event is visible when a pattern of the request matches the tenant it carries: that
+// of the scan policy or rescoring it is about, and the empty tenant for what concerns
+// the service as a whole.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -7524,8 +7904,10 @@ func (c *ClientWithResponses) ListEventsWithResponse(ctx context.Context, params
 // QueryFindingsWithBodyWithResponse Query findings with their assessment
 //
 // Returns findings as they are assessed in resources: one entry per finding and
-// resource. At least one of `resources`, `components` and `policy_id` is required;
-// several of them select what all of them select.
+// resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+// is required; several of them select what all of them select. `tenant` narrows what
+// they select to the resources of one tenant: the same finding of an artifact that
+// several tenants use is one entry per resource, and so one per tenant.
 //
 // Without `as_of` the present state is returned, ordered by `due_date` (findings
 // without one last), then `effective_severity_value` descending, then `resource_id`
@@ -7538,7 +7920,8 @@ func (c *ClientWithResponses) ListEventsWithResponse(ctx context.Context, params
 // so is history that retention has removed.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-// resource, component or policy the principal does not see selects nothing.
+// resource, resource id, component, policy or tenant the principal does not see
+// selects nothing.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7554,8 +7937,10 @@ func (c *ClientWithResponses) QueryFindingsWithBodyWithResponse(ctx context.Cont
 // QueryFindingsWithResponse Query findings with their assessment
 //
 // Returns findings as they are assessed in resources: one entry per finding and
-// resource. At least one of `resources`, `components` and `policy_id` is required;
-// several of them select what all of them select.
+// resource. At least one of `resources`, `resource_ids`, `components` and `policy_id`
+// is required; several of them select what all of them select. `tenant` narrows what
+// they select to the resources of one tenant: the same finding of an artifact that
+// several tenants use is one entry per resource, and so one per tenant.
 //
 // Without `as_of` the present state is returned, ordered by `due_date` (findings
 // without one last), then `effective_severity_value` descending, then `resource_id`
@@ -7568,7 +7953,8 @@ func (c *ClientWithResponses) QueryFindingsWithBodyWithResponse(ctx context.Cont
 // so is history that retention has removed.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
-// resource, component or policy the principal does not see selects nothing.
+// resource, resource id, component, policy or tenant the principal does not see
+// selects nothing.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7624,10 +8010,10 @@ func (c *ClientWithResponses) GetOperationWithResponse(ctx context.Context, id i
 // as it is.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: rescorings whose tenant a pattern of the
-// request matches; those of the empty tenant (they apply to every tenant) are listed
-// for patterns that match the empty string. A rescoring that is not listed can still
-// decide a finding the principal sees: it is then named by the finding's
-// `rescoring_id` and returned among the `applicable_rescorings` of a proposal.
+// request matches. Those of the empty tenant apply to the resources of every tenant:
+// they are listed for every principal whose patterns match at least one tenant that
+// exists, because they decide its findings. A rescoring of another tenant never
+// decides a finding the principal sees.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -7650,8 +8036,8 @@ func (c *ClientWithResponses) ListRescoringsWithResponse(ctx context.Context, pa
 // a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-// needs a pattern that matches the empty string.
+// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+// to the resources of every tenant, needs a pattern that matches the empty string.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7674,8 +8060,8 @@ func (c *ClientWithResponses) CreateRescoringsWithBodyWithResponse(ctx context.C
 // a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
-// needs a pattern that matches the empty string.
+// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
+// to the resources of every tenant, needs a pattern that matches the empty string.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7698,6 +8084,12 @@ func (c *ClientWithResponses) CreateRescoringsWithResponse(ctx context.Context, 
 // for a vulnerability with a CVSS vector in a resource with a risk profile, it is what
 // the rescoring rule set of the triage policy gives; otherwise it is the severity of
 // the scanner.
+//
+// Every entry of `resources` must name one resource: one that matches several is
+// answered 400 (when it is the same resource in several tenants the message names the
+// tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+// matches none has no proposals. The rescorings that apply are those of the tenant of
+// the resource and those of the empty tenant, never those of another tenant.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
 // has no proposals.
@@ -7724,6 +8116,12 @@ func (c *ClientWithResponses) ProposeRescoringsWithBodyWithResponse(ctx context.
 // the rescoring rule set of the triage policy gives; otherwise it is the severity of
 // the scanner.
 //
+// Every entry of `resources` must name one resource: one that matches several is
+// answered 400 (when it is the same resource in several tenants the message names the
+// tenants; `tenant` in the entry, or `resource_ids`, says which is meant), one that
+// matches none has no proposals. The rescorings that apply are those of the tenant of
+// the resource and those of the empty tenant, never those of another tenant.
+//
 // Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
 // has no proposals.
 //
@@ -7746,7 +8144,8 @@ func (c *ClientWithResponses) ProposeRescoringsWithResponse(ctx context.Context,
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant of
 // the rescoring (404 for a rescoring the principal does not see at all, 403 for one it
-// sees only as a reader).
+// sees only as a reader; a rescoring of the empty tenant is seen by every reader and
+// revoked only with a pattern that matches the empty string).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -7764,12 +8163,13 @@ func (c *ClientWithResponses) RevokeRescoringWithResponse(ctx context.Context, i
 // A resource report is one resource a scan policy selects at present, with the scan
 // state of its artifact, its tasks and a summary of its open findings. Reports are
 // ordered by `policy_id` and `resource_id`. Deleted policies have no reports. The
-// findings themselves are read with `queryFindings` (`policy_id` and the `resource`
-// of the report).
+// findings themselves are read with `queryFindings` (`resource_ids` with the
+// `resource_id` of the report).
 //
-// At least one of `policy_id` and `origin_cluster` is required.
+// At least one of `policy_id`, `tenant` and `origin_cluster` is required.
 //
-// Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies.
+// Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies; the
+// resources of a report are of the tenant of its policy.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -7807,7 +8207,7 @@ func (c *ClientWithResponses) GetResourceReportWithResponse(ctx context.Context,
 // narrows the list.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: visible resources; `tenant` narrows the
-// list to what is visible with exactly that tenant.
+// list to the resources of exactly that tenant.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -7827,7 +8227,8 @@ func (c *ClientWithResponses) ListResourcesWithResponse(ctx context.Context, par
 // `since_revision` is how a client follows changes: it remembers the highest
 // `summary_revision` it has seen and asks for the policies with a greater one. A
 // revision is assigned whenever what a client shows of a policy changes (its summary,
-// `last_error`), and revisions become visible in their order, so nothing is missed.
+// `last_error`, `expanded_generation`), and revisions become visible in their order,
+// so nothing is missed.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 // request matches; `tenant` narrows the list to one tenant.
@@ -7886,11 +8287,18 @@ func (c *ClientWithResponses) GetScanPolicyWithResponse(ctx context.Context, id 
 //
 // Creates the policy, or replaces the spec and origin of an existing one. The request
 // is idempotent: putting what is stored changes nothing and schedules nothing. A
-// change counts `generation` up and makes the policy due for expansion at once.
+// change counts `generation` up and makes the policy due for expansion at once;
+// `expanded_generation` follows when an expansion of the new spec has finished.
 // Putting a deleted policy brings it back with everything that was found for it.
 //
-// The tenant of a policy never changes: a put with another tenant than the stored one
-// is answered 409.
+// The id, the tenant and the origin of a policy are tied (400 otherwise, see
+// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+// a tenant other than the empty one has an id that begins with the tenant.
+//
+// 409 when the policy exists with another tenant (the tenant of a policy never
+// changes), and when it is stored with an `origin.cluster_uid` and the request names
+// another one: two clusters are configured with the same cluster id.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 // of the body (403 otherwise).
@@ -7910,11 +8318,18 @@ func (c *ClientWithResponses) PutScanPolicyWithBodyWithResponse(ctx context.Cont
 //
 // Creates the policy, or replaces the spec and origin of an existing one. The request
 // is idempotent: putting what is stored changes nothing and schedules nothing. A
-// change counts `generation` up and makes the policy due for expansion at once.
+// change counts `generation` up and makes the policy due for expansion at once;
+// `expanded_generation` follows when an expansion of the new spec has finished.
 // Putting a deleted policy brings it back with everything that was found for it.
 //
-// The tenant of a policy never changes: a put with another tenant than the stored one
-// is answered 409.
+// The id, the tenant and the origin of a policy are tied (400 otherwise, see
+// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
+// a tenant other than the empty one has an id that begins with the tenant.
+//
+// 409 when the policy exists with another tenant (the tenant of a policy never
+// changes), and when it is stored with an `origin.cluster_uid` and the request names
+// another one: two clusters are configured with the same cluster id.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 // of the body (403 otherwise).
@@ -7936,7 +8351,13 @@ func (c *ClientWithResponses) PutScanPolicyWithResponse(ctx context.Context, id 
 // committed like the report of a scan the service asked for, as a scan of kind `push`
 // with the findings under the datasource `scanner`. The report has the form and the
 // rules of the scanner contract (400 otherwise); its `target` is the kind of input
-// the scanner worked on.
+// the scanner worked on. The history names the principal that pushed it.
+//
+// `scanner` must be the name of a scanner of the service configuration (400
+// otherwise): the finding types that scanner declares are the ones the report speaks
+// for. A report with a finding the service cannot store (no type, data that is no
+// object or from which the key of the finding cannot be worked out) is answered 400,
+// and nothing of it is committed.
 //
 // A report that is not `partial` says everything the scanner knows about the artifact:
 // open findings of the scanner that it does not contain are resolved. A `partial`
@@ -7945,8 +8366,10 @@ func (c *ClientWithResponses) PutScanPolicyWithResponse(ctx context.Context, id 
 // 404 when no artifact with that digest is known: reports are accepted for artifacts
 // of tracked resources only.
 //
-// Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-// visible (404 otherwise).
+// Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+// findings belong to the artifact, which every tenant that uses it shares. A report
+// is therefore accepted only from a principal whose binding of one of these roles
+// matches every tenant (the pattern `.*`); any other principal is answered 403.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7965,7 +8388,13 @@ func (c *ClientWithResponses) IngestScanReportWithBodyWithResponse(ctx context.C
 // committed like the report of a scan the service asked for, as a scan of kind `push`
 // with the findings under the datasource `scanner`. The report has the form and the
 // rules of the scanner contract (400 otherwise); its `target` is the kind of input
-// the scanner worked on.
+// the scanner worked on. The history names the principal that pushed it.
+//
+// `scanner` must be the name of a scanner of the service configuration (400
+// otherwise): the finding types that scanner declares are the ones the report speaks
+// for. A report with a finding the service cannot store (no type, data that is no
+// object or from which the key of the finding cannot be worked out) is answered 400,
+// and nothing of it is committed.
 //
 // A report that is not `partial` says everything the scanner knows about the artifact:
 // open findings of the scanner that it does not contain are resolved. A `partial`
@@ -7974,8 +8403,10 @@ func (c *ClientWithResponses) IngestScanReportWithBodyWithResponse(ctx context.C
 // 404 when no artifact with that digest is known: reports are accepted for artifacts
 // of tracked resources only.
 //
-// Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
-// visible (404 otherwise).
+// Roles: `scanner`, `admin`. Tenancy: findings, SBOMs and what a source says about
+// findings belong to the artifact, which every tenant that uses it shares. A report
+// is therefore accepted only from a principal whose binding of one of these roles
+// matches every tenant (the pattern `.*`); any other principal is answered 403.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7994,7 +8425,8 @@ func (c *ClientWithResponses) IngestScanReportWithResponse(ctx context.Context, 
 // failed; a task that finished is gone, and what it did is a scan (`listScans`).
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: tasks of visible artifacts, and resolve
-// tasks of visible resources.
+// tasks of visible resources. The task of an artifact several tenants use is listed
+// for each of them, with a resource of the tenant that asks (`ScanTask.resource`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8009,11 +8441,15 @@ func (c *ClientWithResponses) ListScanTasksWithResponse(ctx context.Context, par
 
 // TriggerScansWithBodyWithResponse Ask for scans of resources
 //
-// Enqueues scans for the given resources with cause `trigger`. Every resource must
-// match exactly one visible resource (400 when it matches several). For a resource
-// whose artifact is known, one task per scanner is asked for: a `content` task when
-// the scanner never scanned the artifact successfully, a `match` task otherwise. For
-// a resource without digest a `resolve` task is asked for.
+// Enqueues scans for the given resources with cause `trigger`. Every entry of
+// `resources` must name what is to be scanned unambiguously: it matches one visible
+// resource, or several resources that are the same artifact (the same resource in
+// several tenants). An entry that matches resources of different artifacts, or
+// several resources without digest, is answered 400; `tenant` in the entry, or
+// `resource_ids`, says which is meant. For a resource whose artifact is known, one
+// task per scanner is asked for: a `content` task when the scanner never scanned the
+// artifact successfully, a `match` task otherwise. For a resource without digest a
+// `resolve` task is asked for.
 //
 // There is one task per scanner and artifact: a request for a task that exists is
 // merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -8023,7 +8459,8 @@ func (c *ClientWithResponses) ListScanTasksWithResponse(ctx context.Context, par
 // content can be fetched (only uploads or imports use it): such a resource is not
 // covered by a scan policy.
 //
-// Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+// Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+// of an artifact other tenants use as well needs no more than that.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8038,11 +8475,15 @@ func (c *ClientWithResponses) TriggerScansWithBodyWithResponse(ctx context.Conte
 
 // TriggerScansWithResponse Ask for scans of resources
 //
-// Enqueues scans for the given resources with cause `trigger`. Every resource must
-// match exactly one visible resource (400 when it matches several). For a resource
-// whose artifact is known, one task per scanner is asked for: a `content` task when
-// the scanner never scanned the artifact successfully, a `match` task otherwise. For
-// a resource without digest a `resolve` task is asked for.
+// Enqueues scans for the given resources with cause `trigger`. Every entry of
+// `resources` must name what is to be scanned unambiguously: it matches one visible
+// resource, or several resources that are the same artifact (the same resource in
+// several tenants). An entry that matches resources of different artifacts, or
+// several resources without digest, is answered 400; `tenant` in the entry, or
+// `resource_ids`, says which is meant. For a resource whose artifact is known, one
+// task per scanner is asked for: a `content` task when the scanner never scanned the
+// artifact successfully, a `match` task otherwise. For a resource without digest a
+// `resolve` task is asked for.
 //
 // There is one task per scanner and artifact: a request for a task that exists is
 // merged into it (the higher priority wins, a failed task becomes pending again), and
@@ -8052,7 +8493,8 @@ func (c *ClientWithResponses) TriggerScansWithBodyWithResponse(ctx context.Conte
 // content can be fetched (only uploads or imports use it): such a resource is not
 // covered by a scan policy.
 //
-// Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+// Roles: `writer`, `admin`. Tenancy: the resources must be visible. Asking for a scan
+// of an artifact other tenants use as well needs no more than that.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8103,8 +8545,10 @@ func (c *ClientWithResponses) GetScanTaskWithResponse(ctx context.Context, id Sc
 // UpdateScanTaskWithBodyWithResponse Change the priority of a task
 //
 // Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-// resolves, must be visible (404 for a task the principal does not see at all, 403 for
-// one it sees only as a reader).
+// resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+// a resource with its artifact: the patterns of the request must match each of them
+// (403 otherwise, also for a task the principal sees only as a reader). A resolve
+// task belongs to the tenant of the resource it resolves.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8120,8 +8564,10 @@ func (c *ClientWithResponses) UpdateScanTaskWithBodyWithResponse(ctx context.Con
 // UpdateScanTaskWithResponse Change the priority of a task
 //
 // Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
-// resolves, must be visible (404 for a task the principal does not see at all, 403 for
-// one it sees only as a reader).
+// resolves, must be visible (404 otherwise). A task belongs to every tenant that has
+// a resource with its artifact: the patterns of the request must match each of them
+// (403 otherwise, also for a task the principal sees only as a reader). A resolve
+// task belongs to the tenant of the resource it resolves.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -10345,6 +10791,19 @@ func (siw *ServerInterfaceWrapper) ListResourceReports(w http.ResponseWriter, r 
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "policy_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "policy_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "tenant" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "tenant", r.URL.Query(), &params.Tenant, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "tenant"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tenant", Err: err})
 		}
 		return
 	}

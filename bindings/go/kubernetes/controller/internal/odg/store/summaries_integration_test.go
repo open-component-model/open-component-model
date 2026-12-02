@@ -140,11 +140,15 @@ func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 			policies := []triage.Policy{strictPolicy(t), withSAST}
 			inForce(t, db, withSAST)
 
-			// Six usages of three resources in two components, and two policies of two
-			// tenants that select some of them.
+			// Six usages of three resources in two components: four of team-a, one of
+			// team-b and one of the empty tenant. Three more are the same resources as the
+			// first three, used by team-b: other usages of the same artifacts, each with
+			// assessments and summaries of its own. One policy per tenant selects some of
+			// its usages.
 			var (
-				usages []scan.Resource
-				refs   []store.ResourceRef
+				usages  []scan.Resource
+				tenants []string
+				refs    []store.ResourceRef
 			)
 			for i := range 6 {
 				u := usage([]string{"1.0.0", "1.1.0"}[i%2], "img-"+strconv.Itoa(i/2), 1+d.roll(artifacts))
@@ -152,10 +156,19 @@ func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 					u.ComponentName = "example.org/other"
 				}
 				usages = append(usages, u)
-				refs = append(refs, upsert(t, db, u))
+				tenants = append(tenants, []string{"team-a", "team-a", "team-a", "team-b", "team-a", ""}[i])
 			}
+			for i := range 3 {
+				usages = append(usages, usages[i])
+				tenants = append(tenants, "team-b")
+			}
+			for i, u := range usages {
+				refs = append(refs, upsertIn(t, db, tenants[i], u))
+			}
+			require.Equal(t, *refs[0].ArtifactID, *refs[6].ArtifactID, "two tenants, one artifact")
+			require.NotEqual(t, refs[0].ID, refs[6].ID, "and two usages")
 			selected(t, db, "one", "team-a", refs[0].ID, refs[1].ID, refs[4].ID)
-			selected(t, db, "two", "team-b", refs[2].ID)
+			selected(t, db, "two", "team-b", refs[3].ID, refs[6].ID)
 			artifactIDs := make([]int64, artifacts)
 			for n := range artifactIDs {
 				artifactIDs[n] = storetest.Value[int64](t, db,
@@ -246,16 +259,17 @@ func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 					u, n := d.roll(len(usages)), d.roll(artifacts)
 					did = fmt.Sprintf("usage %d becoming artifact %d", u, n+1)
 					usages[u].Digest = digest(n + 1)
-					ref := upsert(t, db, usages[u])
+					ref := upsertIn(t, db, tenants[u], usages[u])
 					if ref.ArtifactChanged {
 						_, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{ref.ID}, Cause: store.AssessLink})
 						require.NoError(t, err)
 					}
 				default:
 					policy := []string{"one", "two"}[d.roll(2)]
+					tenant := map[string]string{"one": "team-a", "two": "team-b"}[policy]
 					var selection []int64
-					for _, ref := range refs {
-						if d.roll(2) == 0 {
+					for i, ref := range refs {
+						if tenants[i] == tenant && d.roll(2) == 0 {
 							selection = append(selection, ref.ID)
 						}
 					}
@@ -266,6 +280,12 @@ func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 					}
 				}
 				requireSummaries(t, db, fmt.Sprintf("step %d: %s", step, did))
+				// Whatever happened: no usage is decided by a rescoring of another tenant.
+				require.Zero(t, count(t, db, `
+					SELECT count(*) FROM assessments a
+					JOIN resources r ON r.id = a.resource_id
+					JOIN rescorings rs ON rs.id = a.rescoring_id
+					WHERE rs.tenant <> '' AND rs.tenant <> r.tenant`), "step %d: %s", step, did)
 			}
 
 			// The sequence had something to keep: summaries of both finding types, rows
@@ -287,7 +307,7 @@ func Test_Integration_ResourceSummaries(t *testing.T) {
 		ctx := t.Context()
 		img := usage("1.0.0", "img", 1)
 		ref := upsert(t, db, img)
-		selected(t, db, "app", "team-a", ref.ID)
+		selected(t, db, "app", "", ref.ID)
 		summary := func() []store.SummaryRow {
 			rows, err := db.Store.SummaryRows(ctx, []int64{ref.ID})
 			require.NoError(t, err)

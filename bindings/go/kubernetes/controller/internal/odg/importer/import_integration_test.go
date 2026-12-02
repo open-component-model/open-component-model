@@ -613,13 +613,13 @@ func Test_Integration_ImportIntoWhatIsThere(t *testing.T) {
 		ComponentName: "example.org/app", ComponentVersion: "1.2.0", Name: "image", Version: "1.2.0", Type: "ociImage",
 		ExtraIdentity: map[string]string{"os": "linux"}, Digest: "sha256:" + strings.Repeat("ab", 32),
 	}
-	known, err := db.Store.UpsertResource(ctx, resource, store.OriginPolicy, nil, nil)
+	known, err := db.Store.UpsertResource(ctx, "", resource, store.OriginPolicy, nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, known.ArtifactID)
 	// A second usage of the same content.
 	other := resource
 	other.ComponentVersion, other.Version = "1.3.0", "1.3.0"
-	_, err = db.Store.UpsertResource(ctx, other, store.OriginPolicy, nil, nil)
+	_, err = db.Store.UpsertResource(ctx, "", other, store.OriginPolicy, nil, nil)
 	require.NoError(t, err)
 
 	legacy.Insert(t,

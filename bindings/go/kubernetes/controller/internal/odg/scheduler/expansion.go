@@ -152,12 +152,13 @@ func (s *Scheduler) finishExpansion(ctx context.Context, policy *store.Policy, w
 	}
 }
 
-// nextExpansion returns how long a policy waits for its next expansion: its resolve
-// interval, or that of the service, moved by up to ten percent either way. The shift is
-// derived from the id of the policy, so that policies that were put together do not
-// stay due together, and one policy keeps its rhythm.
+// nextExpansion returns how long a policy waits for its next expansion: the interval of
+// its spec, or the resolve interval of the service, moved by up to ten percent either
+// way. The shift is derived from the id of the policy, so that policies that were put
+// together do not stay due together, and one policy keeps its rhythm. How often its
+// artifacts are scanned again (the rescan interval of the spec) plays no part in it.
 func (s *Scheduler) nextExpansion(policyID string, spec plan.Spec) time.Duration {
-	interval := spec.ResolveInterval
+	interval := spec.Interval
 	if interval <= 0 {
 		interval = s.resolveInterval
 	}
@@ -227,7 +228,7 @@ func (s *Scheduler) expandPolicy(ctx context.Context, policy *store.Policy, spec
 		if err != nil {
 			return err
 		}
-		if err := s.record(ctx, spec, batch); err != nil {
+		if err := s.record(ctx, policy.Tenant, spec, batch); err != nil {
 			return err
 		}
 		usages = append(usages, batch...)
@@ -371,11 +372,11 @@ func selects(selector odgv2.ResourceSelector, res *descriptor.Resource) bool {
 	})
 }
 
-// record records the selected resources of one covered version, in one transaction:
-// each is inserted or refreshed and linked to the artifact its descriptor names, and
-// those that were linked to another artifact than before are assessed, because the
-// findings of that artifact concern them from now on.
-func (s *Scheduler) record(ctx context.Context, spec plan.Spec, batch []*usage) error {
+// record records the selected resources of one covered version as usages of the tenant
+// of the policy, in one transaction: each is inserted or refreshed and linked to the
+// artifact its descriptor names, and those that were linked to another artifact than
+// before are assessed, because the findings of that artifact concern them from now on.
+func (s *Scheduler) record(ctx context.Context, tenant string, spec plan.Spec, batch []*usage) error {
 	if len(batch) == 0 {
 		return nil
 	}
@@ -383,7 +384,7 @@ func (s *Scheduler) record(ctx context.Context, spec plan.Spec, batch []*usage) 
 		// The function may run again: nothing is kept from an earlier run.
 		var linked []int64
 		for _, u := range batch {
-			ref, err := tx.UpsertResource(ctx, u.resource, store.OriginPolicy, spec.Repository, u.labels)
+			ref, err := tx.UpsertResource(ctx, tenant, u.resource, store.OriginPolicy, spec.Repository, u.labels)
 			if err != nil {
 				return err
 			}

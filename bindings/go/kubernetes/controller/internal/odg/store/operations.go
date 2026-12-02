@@ -198,6 +198,34 @@ RETURNING `+operationColumns, kindNames(kinds), owner, lease), scanOperation)
 	return operation, nil
 }
 
+// ClaimOperationBySubject is ClaimOperation for the one operation of a kind and subject:
+// it takes the active operation of that kind and subject when it is pending, or running
+// with an expired lease, and returns it running and leased to owner; nil when there is
+// none to take (no active one, or one that another runner holds). It is how a runner
+// that works on one thing, such as the import of one source, takes its own operation
+// and no other of the kind.
+func (q Queries) ClaimOperationBySubject(ctx context.Context, kind OperationKind, subject, owner string, lease time.Duration) (*Operation, error) {
+	if owner == "" {
+		return nil, errors.New("claiming an operation: the owner is empty")
+	}
+	// At most one operation of a kind and subject is active (operations_active_idx).
+	operation, err := one(q.db.QueryRow(ctx, `
+UPDATE operations o SET state = 'running', lease_owner = $3, lease_expires_at = now() + $4::interval,
+	started_at = COALESCE(o.started_at, now())
+WHERE o.id = (
+	SELECT id FROM operations
+	WHERE kind = $1 AND subject = $2 AND (state = 'pending' OR (state = 'running' AND lease_expires_at < now()))
+	ORDER BY id
+	LIMIT 1
+	FOR UPDATE SKIP LOCKED
+)
+RETURNING `+operationColumns, string(kind), subject, owner, lease), scanOperation)
+	if err != nil {
+		return nil, fmt.Errorf("claiming the %s operation for %q: %w", kind, subject, err)
+	}
+	return operation, nil
+}
+
 // AdvanceOperation records the progress of a running operation and extends its lease.
 // Called in the transaction of a batch, it makes the batch and the position after it one
 // change: a runner that resumes from the cursor repeats nothing and skips nothing.

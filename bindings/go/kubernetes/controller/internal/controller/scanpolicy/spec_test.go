@@ -86,15 +86,17 @@ func TestSpecForComponent(t *testing.T) {
 				ResolveInterval: &metav1.Duration{Duration: 90 * time.Minute},
 				Suspend:         true,
 			},
+			// The API calls the interval of expansions `interval` and that of rescans
+			// `rescan_interval`; the custom resource calls them resolveInterval and interval.
 			want: odgv2.ScanPolicySpec{
-				Versions:        odgv2.VersionSelector{Constraint: ">=1.0.0", Latest: new(3), ReleasedAfter: new(releasedAfter.UTC())},
-				Resources:       odgv2.ResourceSelector{Types: []string{"ociImage"}, Names: []string{"web", "worker"}},
-				Recursive:       new(false),
-				Scanners:        []string{"trivy", "grype"},
-				Mode:            odgv2.ScanModeSbomWithBinaryFallback,
-				Interval:        "24h0m0s",
-				ResolveInterval: "1h30m0s",
-				Suspend:         new(true),
+				Versions:       odgv2.VersionSelector{Constraint: ">=1.0.0", Latest: new(3), ReleasedAfter: new(releasedAfter.UTC())},
+				Resources:      odgv2.ResourceSelector{Types: []string{"ociImage"}, Names: []string{"web", "worker"}},
+				Recursive:      new(false),
+				Scanners:       []string{"trivy", "grype"},
+				Mode:           odgv2.ScanModeSbomWithBinaryFallback,
+				Interval:       "1h30m0s",
+				RescanInterval: "24h0m0s",
+				Suspend:        new(true),
 			},
 		},
 		{

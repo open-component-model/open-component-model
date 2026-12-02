@@ -21,7 +21,7 @@
   "recursive": false,
   "scanners": ["trivy", "grype"],
   "mode": "sbom_with_binary_fallback",
-  "interval": "24h",
-  "resolve_interval": "1h30m",
+  "interval": "1h30m",
+  "rescan_interval": "24h",
   "suspend": true
 }

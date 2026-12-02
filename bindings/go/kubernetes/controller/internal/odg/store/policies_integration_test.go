@@ -216,7 +216,7 @@ func Test_Integration_DeletePolicy(t *testing.T) {
 	db := storetest.New(t)
 	ctx := t.Context()
 	putPolicy(t, db, "p", "team-a")
-	a, b := upsert(t, db, usage("1.0.0", "a", 1)), upsert(t, db, usage("1.0.0", "b", 2))
+	a, b := upsertIn(t, db, "team-a", usage("1.0.0", "a", 1)), upsertIn(t, db, "team-a", usage("1.0.0", "b", 2))
 	setResources(t, db, "p", a.ID, b.ID)
 
 	ended, err := db.Store.DeletePolicy(ctx, "p")
@@ -556,14 +556,23 @@ func Test_Integration_ListPolicies(t *testing.T) {
 	})
 
 	t.Run("the policies that select a resource", func(t *testing.T) {
-		r := upsert(t, db, usage("1.0.0", "image", 1))
+		// Two policies of one tenant share the usage they both select.
+		r := upsertIn(t, db, "prod/a", usage("1.0.0", "image", 1))
 		setResources(t, db, "prod.a.one", r.ID)
-		setResources(t, db, "dev.a.one", r.ID)
-		assert.ElementsMatch(t, []string{"dev.a.one", "prod.a.one"}, list(t, store.PolicyFilter{Visible: all, ResourceID: r.ID}))
+		setResources(t, db, "prod.a.two", r.ID)
+		assert.ElementsMatch(t, []string{"prod.a.one", "prod.a.two"}, list(t, store.PolicyFilter{Visible: all, ResourceID: r.ID}))
 
 		tenants, err := db.Store.ListTenants(ctx)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"", "dev/a", "prod/a", "prod/b"}, tenants)
+	})
+
+	t.Run("by tenant", func(t *testing.T) {
+		prodA, nobody, unknown := "prod/a", "", "prod/z"
+		assert.Equal(t, []string{"prod.a.two", "prod.a.one"}, list(t, store.PolicyFilter{Visible: all, Tenant: &prodA}))
+		assert.Equal(t, []string{"api-made"}, list(t, store.PolicyFilter{Visible: all, Tenant: &nobody}))
+		assert.Empty(t, list(t, store.PolicyFilter{Visible: all, Tenant: &unknown}))
+		assert.Empty(t, list(t, store.PolicyFilter{Visible: store.OnlyTenants("prod/b"), Tenant: &prodA}))
 	})
 }
 

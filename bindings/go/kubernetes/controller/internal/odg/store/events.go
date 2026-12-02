@@ -51,7 +51,10 @@ type Event struct {
 	At   time.Time
 	Kind string
 	// Actor is a user id, "scanner/<name>" or ActorSystem.
-	Actor  string
+	Actor string
+	// Tenant is the tenant the event belongs to: for an event with a ResourceID the
+	// tenant of that usage, which the store sets whatever is given here; otherwise the
+	// tenant of the policy or rescoring it is about, and empty for the service as a whole.
 	Tenant string
 
 	ArtifactID  *int64
@@ -68,20 +71,19 @@ type Event struct {
 // EventFilter selects events. An empty field does not restrict.
 type EventFilter struct {
 	// Visible restricts the list to the events the tenants may see; the zero value sees
-	// nothing. What decides is what an event is about, in this order:
+	// nothing. What decides is what an event is about:
 	//
-	//   - an event that names a resource (the assessment of a finding in a usage) is
-	//     visible with the resource: with the tenants whose policies select it or once
-	//     selected it, and with the empty tenant when it was uploaded or imported;
 	//   - an event that names an artifact and no resource (a finding that was opened,
 	//     changed or resolved, what its source says about it) is visible with every
-	//     tenant that sees a usage of the artifact;
-	//   - every other event is visible with the tenant it carries: that of the policy
-	//     or rescoring it is about, and the empty tenant for what concerns the service
-	//     as a whole (operations, the triage policy in force, logins).
+	//     tenant that has a usage of the artifact;
+	//   - every other event is visible with the tenant it carries: for an event that
+	//     names a resource (the assessment of a finding in a usage) the tenant of that
+	//     usage, otherwise that of the policy or rescoring it is about, and the empty
+	//     tenant for what concerns the service as a whole (operations, the triage
+	//     policy in force, logins).
 	//
-	// The tenant an event of the first two kinds carries is not looked at. A principal
-	// that sees the empty tenant therefore does not see the history of the findings and
+	// The tenant an event of the first kind carries is not looked at. A principal that
+	// sees the empty tenant therefore does not see the history of the findings and
 	// assessments of other tenants, and a principal of one tenant sees the history of
 	// the findings of its own resources.
 	Visible Tenants
@@ -134,10 +136,13 @@ func (q Queries) AppendEvents(ctx context.Context, events []Event) error {
 		rescoringID[i], policyID[i] = nullIfEmpty(e.RescoringID), nullIfEmpty(e.PolicyID)
 		data[i] = string(jsonOr(e.Data, "{}"))
 	}
+	// An event that names a resource carries the tenant of that usage, whatever the
+	// caller gave: its visibility is read off the event alone.
 	_, err := q.db.Exec(ctx, `
 INSERT INTO events (at, kind, actor, tenant, artifact_id, resource_id, finding_id, scan_id, rescoring_id, policy_id, data)
-SELECT COALESCE(e.at, now()), e.kind, e.actor, e.tenant, e.artifact_id, e.resource_id, e.finding_id, e.scan_id,
-       e.rescoring_id::uuid, e.policy_id, e.data::jsonb
+SELECT COALESCE(e.at, now()), e.kind, e.actor,
+       COALESCE((SELECT r.tenant FROM resources r WHERE r.id = e.resource_id), e.tenant),
+       e.artifact_id, e.resource_id, e.finding_id, e.scan_id, e.rescoring_id::uuid, e.policy_id, e.data::jsonb
 FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::bigint[], $7::bigint[],
             $8::bigint[], $9::text[], $10::text[], $11::text[])
      AS e(at, kind, actor, tenant, artifact_id, resource_id, finding_id, scan_id, rescoring_id, policy_id, data)`,
@@ -163,10 +168,7 @@ func (q Queries) ListEvents(ctx context.Context, f EventFilter, page Page) ([]Ev
 	if !f.Visible.all {
 		visible := c.arg(f.Visible.arg())
 		c.sql = append(c.sql, `CASE
-			WHEN e.resource_id IS NOT NULL THEN EXISTS (
-				SELECT 1 FROM resources vr WHERE vr.id = e.resource_id AND `+resourceVisible("vr.id", "vr.origin", visible)+`)
-			WHEN e.artifact_id IS NOT NULL THEN EXISTS (
-				SELECT 1 FROM resources vr WHERE vr.artifact_id = e.artifact_id AND `+resourceVisible("vr.id", "vr.origin", visible)+`)
+			WHEN e.resource_id IS NULL AND e.artifact_id IS NOT NULL THEN `+usageVisible("e.artifact_id", visible)+`
 			ELSE e.tenant = ANY(`+visible+`::text[]) END`)
 	}
 	if len(f.Kinds) > 0 {

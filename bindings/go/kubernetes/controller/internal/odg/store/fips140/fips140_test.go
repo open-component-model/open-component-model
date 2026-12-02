@@ -52,7 +52,7 @@ func Test_Integration_StoreWithScramInStrictFIPSMode(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, user.ID, 36, "gen_random_uuid() of the server")
 
-	ref, err := db.Store.UpsertResource(ctx, scan.Resource{
+	ref, err := db.Store.UpsertResource(ctx, "", scan.Resource{
 		ComponentName: "example.org/app", ComponentVersion: "1.0.0", Name: "image", Version: "1.0.0", Type: "ociImage",
 		Digest: "sha256:4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
 	}, store.OriginPolicy, jsontext.Value(`{"type":"OCIRegistry"}`), nil)

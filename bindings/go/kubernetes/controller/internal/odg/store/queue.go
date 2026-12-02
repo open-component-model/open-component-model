@@ -655,12 +655,13 @@ const pageTasks = "tasks"
 // ListTasks returns one page of the tasks matching the filter, ordered by id.
 func (q Queries) ListTasks(ctx context.Context, f TaskFilter, page Page) ([]Task, string, error) {
 	var c conditions
-	// A task is visible with the resources it is about: those that are its artifact, or
-	// the one it resolves. Two conditions, so that each can use its index.
+	// A task is visible with the usages it is about: those of its artifact, whatever
+	// their tenant, or the one it resolves. Two conditions, so that each can use its
+	// index.
 	visible := c.arg(f.Visible.arg())
 	c.sql = append(c.sql, "("+visible+"::text[] IS NULL"+
-		" OR EXISTS (SELECT 1 FROM resources vr WHERE vr.artifact_id = t.artifact_id AND "+resourceVisible("vr.id", "vr.origin", visible)+")"+
-		" OR EXISTS (SELECT 1 FROM resources vr WHERE vr.id = t.resource_id AND "+resourceVisible("vr.id", "vr.origin", visible)+"))")
+		" OR "+usageVisible("t.artifact_id", visible)+
+		" OR EXISTS (SELECT 1 FROM resources vr WHERE vr.id = t.resource_id AND vr.tenant = ANY("+visible+"::text[])))")
 	if f.Scanner != "" {
 		c.add("t.scanner = ?", f.Scanner)
 	}

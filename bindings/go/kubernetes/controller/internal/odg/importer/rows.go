@@ -402,7 +402,7 @@ func identity(r scan.Resource) string {
 func upsertResources(ctx context.Context, q store.Queries, resources map[string]scan.Resource) (map[string]store.ResourceRef, error) {
 	refs := make(map[string]store.ResourceRef, len(resources))
 	for _, key := range slices.Sorted(maps.Keys(resources)) {
-		ref, err := q.UpsertUploadResource(ctx, resources[key], store.OriginImport)
+		ref, err := q.UpsertUploadResource(ctx, "", resources[key], store.OriginImport)
 		if err != nil {
 			return nil, err
 		}

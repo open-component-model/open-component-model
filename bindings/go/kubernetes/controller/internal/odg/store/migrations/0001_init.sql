@@ -7,6 +7,9 @@
 --     oidc_flows and refresh_tokens; retention drops whole monthly partitions of scans and events.
 --   * The scan unit is the artifact digest. Findings are facts about an artifact; triage
 --     (rescorings, assessments) is about a usage (resources).
+--   * A usage belongs to exactly one tenant: the same resource of the same component version
+--     that policies of two tenants select is two rows of resources, each with its own
+--     assessments. What belongs to the artifact (scans, SBOMs, findings, tasks) is shared.
 --   * Every assessment stores the triage policy hash it was made under and its due date.
 --
 -- Every index names the statement it serves.
@@ -52,8 +55,9 @@ CREATE TABLE artifact_scans (                            -- current scan state p
   PRIMARY KEY (artifact_id, scanner)                     -- ArtifactScans, EnqueueMatchForScanner (keyset on artifact_id), TrackedDigests
 );
 CREATE INDEX artifact_scans_succeeded_idx ON artifact_scans (scanner, last_succeeded_at);   -- StaleScans: the artifacts a scanner never scanned successfully or last did long ago
-CREATE TABLE resources (                                 -- a usage: one resource of one component version
+CREATE TABLE resources (                                 -- a usage: one resource of one component version, in one tenant
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  tenant TEXT NOT NULL DEFAULT '',                       -- the tenant the usage belongs to: that of the policies selecting it; '' for imports, and for uploads that name none. Never changes.
   component_name TEXT NOT NULL,
   component_version TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL DEFAULT 'resource' CHECK (kind IN ('resource','source','runtime')),  -- non-resource kinds only from legacy uploads and imports
@@ -69,10 +73,12 @@ CREATE TABLE resources (                                 -- a usage: one resourc
   origin TEXT NOT NULL CHECK (origin IN ('policy','upload','import')),
   first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (component_name, component_version, kind, name, type, version, extra_identity_key)  -- UpsertResource; ListResources and ResourcesOfComponentVersions by component
+  -- The tenant is part of the key and comes last: lookups by component (any tenant, or the visible ones) use the leading columns.
+  UNIQUE (component_name, component_version, kind, name, type, version, extra_identity_key, tenant)  -- UpsertResource; ListResources and ResourcesOfComponentVersions by component
 );
-CREATE INDEX resources_artifact_idx ON resources (artifact_id, id);   -- usages of an artifact, in order: UsageFor, MarkArtifactDirty, tracked-artifact checks, Reassess pairs
+CREATE INDEX resources_artifact_idx ON resources (artifact_id, id);   -- usages of an artifact, in order: UsageFor, VisibleUsages, ArtifactTenants, MarkArtifactDirty, tracked-artifact checks, Reassess pairs, visibility of what belongs to an artifact
 CREATE INDEX resources_lineage_idx ON resources (lineage_key);    -- ListResources by lineage (legacy artefact ids), discovery dates
+CREATE INDEX resources_tenant_idx ON resources (tenant, id);      -- the usages of a tenant in the order of the list (ListResources by tenant or for a principal of few tenants); ListTenants (one probe per tenant)
 
 CREATE SEQUENCE scan_policy_revision;
 CREATE TABLE scan_policies (                             -- what to scan; API objects
@@ -81,6 +87,7 @@ CREATE TABLE scan_policies (                             -- what to scan; API ob
   spec JSONB NOT NULL,
   origin JSONB NOT NULL DEFAULT '{}',                    -- {cluster, namespace, name} when mirrored from a custom resource
   generation BIGINT NOT NULL DEFAULT 1,
+  expanded_generation BIGINT NOT NULL DEFAULT 0,         -- the generation of the spec the last finished expansion used (FinishExpansion); 0 before the first
   next_expand_at TIMESTAMPTZ NOT NULL DEFAULT now(),     -- an expansion in progress holds it in the future as its lease
   last_expanded_at TIMESTAMPTZ,
   last_error TEXT,
@@ -95,12 +102,13 @@ CREATE TABLE scan_policies (                             -- what to scan; API ob
 CREATE INDEX scan_policies_due_idx ON scan_policies (next_expand_at) WHERE deleted_at IS NULL;                   -- ClaimDuePolicy, ExpansionLag
 CREATE INDEX scan_policies_revision_idx ON scan_policies (summary_revision);                                    -- ListPolicies (order and since_revision)
 CREATE INDEX scan_policies_origin_idx ON scan_policies ((origin->>'cluster'), (origin->>'namespace')) WHERE deleted_at IS NULL;  -- ListPolicies and ListPolicyResources by origin
-CREATE TABLE policy_resources (                          -- which policy selects which usage; ended, never deleted
+CREATE INDEX scan_policies_tenant_idx ON scan_policies (tenant, id) WHERE deleted_at IS NULL;                   -- ListPolicyResources and ListPolicies by tenant
+CREATE TABLE policy_resources (                          -- which policy selects which usage (always one of its own tenant); ended, never deleted
   policy_id TEXT NOT NULL REFERENCES scan_policies(id),
   resource_id BIGINT NOT NULL REFERENCES resources(id),
   started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   ended_at TIMESTAMPTZ,
-  PRIMARY KEY (policy_id, resource_id, started_at)       -- tenant visibility (active or ended reference of a policy to a resource)
+  PRIMARY KEY (policy_id, resource_id, started_at)       -- the history of what a policy selected
 );
 CREATE UNIQUE INDEX policy_resources_active_idx ON policy_resources (policy_id, resource_id) WHERE ended_at IS NULL;  -- SetPolicyResources, ListResources by policy, ListPolicyResources
 CREATE INDEX policy_resources_resource_idx ON policy_resources (resource_id) WHERE ended_at IS NULL;                 -- MarkDirty, tracked-artifact checks, policies of a resource
@@ -211,10 +219,12 @@ CREATE TABLE users (
   UNIQUE (issuer, subject)                               -- UpsertUser
 );
 CREATE TABLE refresh_tokens (
-  token_hash BYTEA PRIMARY KEY,                          -- RotateRefreshToken, DeleteRefreshToken
+  token_hash BYTEA PRIMARY KEY,                          -- RotateRefreshToken, RevokeRefreshToken, DeleteRefreshToken
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at TIMESTAMPTZ NOT NULL
+  expires_at TIMESTAMPTZ NOT NULL,
+  login_at TIMESTAMPTZ NOT NULL                          -- the login the chain of tokens started with; a rotation copies it to the successor (the age of the session)
 );
+CREATE INDEX refresh_tokens_user_idx ON refresh_tokens (user_id);   -- DeleteRefreshTokensOfUser, and the cascade when a user is removed
 CREATE TABLE oidc_flows (
   state TEXT PRIMARY KEY,                                -- TakeOIDCFlow
   provider TEXT NOT NULL,
@@ -225,7 +235,7 @@ CREATE TABLE oidc_flows (
 );
 CREATE TABLE rescorings (                                -- triage decisions; revoked, never deleted
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  tenant TEXT NOT NULL DEFAULT '',                       -- '' applies to every tenant
+  tenant TEXT NOT NULL DEFAULT '',                       -- the usages it applies to are those of this tenant; '' applies to the usages of every tenant
   finding_type TEXT NOT NULL,
   subject_key TEXT NOT NULL,                             -- Subject.Keys[0]
   subject_ids TEXT[] NOT NULL,
@@ -299,7 +309,7 @@ CREATE TABLE events (                                    -- append-only history 
   at TIMESTAMPTZ NOT NULL DEFAULT now(),
   kind TEXT NOT NULL,
   actor TEXT NOT NULL DEFAULT '',                        -- user id, 'scanner/<name>', 'system'
-  tenant TEXT NOT NULL DEFAULT '',
+  tenant TEXT NOT NULL DEFAULT '',                       -- of an event that names a resource: the tenant of that usage (AppendEvents and the assessment sees to it); otherwise the tenant of the policy or rescoring it is about, '' for the service as a whole
   artifact_id BIGINT, resource_id BIGINT, finding_id BIGINT, rescoring_id UUID, policy_id TEXT, scan_id BIGINT,
   data JSONB NOT NULL DEFAULT '{}',
   PRIMARY KEY (id, at)

@@ -25,7 +25,7 @@ func TestDecode(t *testing.T) {
 		assert.False(t, spec.Suspended)
 		assert.Equal(t, scan.ModeBinary, spec.Mode, "the default mode is the content")
 		assert.Zero(t, spec.Interval)
-		assert.Zero(t, spec.ResolveInterval)
+		assert.Zero(t, spec.RescanInterval)
 		assert.Empty(t, spec.Scanners)
 	})
 
@@ -38,16 +38,16 @@ func TestDecode(t *testing.T) {
 			"recursive": false,
 			"scanners": ["trivy", "license"],
 			"mode": "sbom_with_binary_fallback",
-			"interval": "24h",
-			"resolve_interval": "90m",
+			"interval": "90m",
+			"rescan_interval": "24h",
 			"suspend": true
 		}`))
 		require.NoError(t, err)
 		assert.False(t, spec.Recursive)
 		assert.True(t, spec.Suspended)
 		assert.Equal(t, scan.ModeSBOMWithBinaryFallback, spec.Mode)
-		assert.Equal(t, 24*time.Hour, spec.Interval)
-		assert.Equal(t, 90*time.Minute, spec.ResolveInterval)
+		assert.Equal(t, 90*time.Minute, spec.Interval, "interval is how often the policy is expanded")
+		assert.Equal(t, 24*time.Hour, spec.RescanInterval, "rescan_interval is how often its artifacts are scanned again")
 		assert.Equal(t, []string{"trivy", "license"}, spec.Scanners)
 		assert.Equal(t, ">=1.0.0", spec.Versions.Constraint)
 		require.NotNil(t, spec.Versions.Latest)
@@ -65,8 +65,8 @@ func TestDecode(t *testing.T) {
 		"no component":           {`{"repository": {"type": "oci"}}`, "component is empty"},
 		"no repository":          {`{"component": "example.org/app"}`, "repository is empty"},
 		"an unknown mode":        {`{"repository": {}, "component": "c", "mode": "fast"}`, `mode: unknown scan mode "fast"`},
-		"an unreadable interval": {`{"repository": {}, "component": "c", "interval": "daily"}`, "interval:"},
-		"a negative interval":    {`{"repository": {}, "component": "c", "resolve_interval": "-1h"}`, "resolve_interval: -1h is negative"},
+		"an unreadable interval": {`{"repository": {}, "component": "c", "rescan_interval": "daily"}`, "rescan_interval:"},
+		"a negative interval":    {`{"repository": {}, "component": "c", "interval": "-1h"}`, "interval: -1h is negative"},
 		"no version at all":      {`{"repository": {}, "component": "c", "versions": {"latest": 0}}`, "versions.latest is 0"},
 	} {
 		t.Run("a spec with "+name+" is refused", func(t *testing.T) {
@@ -167,7 +167,9 @@ func TestArtifactTasks(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg := &registry{selected: tc.selected, resync: tc.resync}
-			spec := plan.Spec{Mode: scan.ModeSBOM, Interval: tc.interval, Scanners: []string{"asked"}}
+			// The interval at which the policy is expanded is none of the business of a scan:
+			// it is set to a value under which every case would be due, and changes nothing.
+			spec := plan.Spec{Mode: scan.ModeSBOM, RescanInterval: tc.interval, Interval: time.Minute, Scanners: []string{"asked"}}
 			tasks, err := plan.ArtifactTasks(reg, triage.Policy{}, spec, resource, artifact, tc.states, now, store.CauseExpansion)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, tasks)

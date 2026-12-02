@@ -103,7 +103,7 @@ func (s Findings) Query(ctx context.Context, p auth.Principal, q FindingQuery, p
 		narrow(ids)
 	}
 	if len(q.Components) > 0 {
-		resources, err := s.store.ResourcesOfComponentVersions(ctx, q.Components, visible)
+		resources, err := s.store.ResourcesOfComponentVersions(ctx, q.Components, nil, visible)
 		if err != nil {
 			return nil, "", err
 		}
@@ -262,7 +262,7 @@ func (s Findings) Summary(ctx context.Context, p auth.Principal, versions []stor
 	if len(versions) == 0 {
 		return []ResourceSummary{}, nil
 	}
-	resources, err := s.store.ResourcesOfComponentVersions(ctx, versions, visible)
+	resources, err := s.store.ResourcesOfComponentVersions(ctx, versions, nil, visible)
 	if err != nil {
 		return nil, err
 	}

@@ -590,7 +590,7 @@ func Test_Integration_APITenancy(t *testing.T) {
 	w := startAPIWorld(t)
 	ctx := t.Context()
 	// An upload belongs to no tenant.
-	upload, err := w.store.UpsertUploadResource(ctx, apiResource("example.org/uploaded", "1.0.0", "img", "1.0.0", 0), store.OriginUpload)
+	upload, err := w.store.UpsertUploadResource(ctx, "", apiResource("example.org/uploaded", "1.0.0", "img", "1.0.0", 0), store.OriginUpload)
 	require.NoError(t, err)
 	_, _, err = w.store.UpsertFindings(ctx, []store.FindingUpload{{
 		ArtifactID: *upload.ArtifactID, Datasource: "bdba", Type: scan.FindingTypeVulnerability,
@@ -635,10 +635,12 @@ func Test_Integration_APITenancy(t *testing.T) {
 		require.Len(t, policies, 1)
 		assert.Equal(t, apiPolicyB, policies[0].ID)
 
-		// Rescorings of the empty tenant apply to every tenant and are listed for those
-		// who see the empty tenant.
+		// Rescorings of the empty tenant apply to every tenant, so that everybody who
+		// sees a tenant sees them: they decide about findings of that tenant.
 		assert.Len(t, apiDecoded[odgv2.RescoringList](t, w.do("everything", http.MethodGet, "/api/v2/rescorings", "").Body).Rescorings, 3)
-		assert.Len(t, apiDecoded[odgv2.RescoringList](t, w.do("mixed", http.MethodGet, "/api/v2/rescorings", "").Body).Rescorings, 2)
+		assert.Len(t, apiDecoded[odgv2.RescoringList](t, w.do("mixed", http.MethodGet, "/api/v2/rescorings", "").Body).Rescorings, 3)
+		assert.Len(t, apiDecoded[odgv2.RescoringList](t, w.do("reader-a", http.MethodGet, "/api/v2/rescorings", "").Body).Rescorings, 2,
+			"those of its tenant and of the empty tenant, none of another tenant")
 
 		// A principal that sees every tenant need not bound the history.
 		assert.Equal(t, http.StatusOK, w.do("everything", http.MethodGet, "/api/v2/events", "").Status)

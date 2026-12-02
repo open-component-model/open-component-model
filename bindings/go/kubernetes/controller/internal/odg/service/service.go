@@ -194,24 +194,19 @@ func (c *core) artifactVisible(ctx context.Context, digest string, visible store
 	return len(resources) > 0, err
 }
 
-// resourceVisible reports whether the scope covers a tenant the resource is visible with.
+// resourceVisible reports whether the scope covers the tenant of the resource.
 func (c *core) resourceVisible(ctx context.Context, resourceID int64, scope auth.Scope) (bool, error) {
 	if scope.All() {
 		return true, nil
 	}
-	tenants, err := c.store.ResourceTenants(ctx, resourceID)
+	resource, err := c.store.GetResource(ctx, resourceID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	for _, tenant := range tenants {
-		if scope.Matches(tenant) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return scope.Matches(resource.Tenant), nil
 }
 
 // badToken turns the error of a list about a page token it did not issue into the error

@@ -85,8 +85,10 @@ type NewRescoring struct {
 
 // RescoringFilter selects rescorings. An empty field does not restrict.
 type RescoringFilter struct {
-	// Visible restricts the list to rescorings of these tenants; the empty name stands
-	// for those that apply to every tenant. The zero value sees nothing.
+	// Visible restricts the list to rescorings of these tenants. A rescoring of the
+	// empty tenant applies to the usages of every tenant and decides their findings: it
+	// is listed whenever at least one tenant is visible, whichever. The zero value, and
+	// a value that names no tenant, sees nothing.
 	Visible      Tenants
 	FindingTypes []scan.FindingType
 	// ComponentName selects the rescorings bound to that component.
@@ -342,7 +344,7 @@ const pageRescorings = "rescorings"
 // ListRescorings returns one page of the rescorings matching the filter, newest first.
 func (q Queries) ListRescorings(ctx context.Context, f RescoringFilter, page Page) ([]Rescoring, string, error) {
 	var c conditions
-	c.add("(?::text[] IS NULL OR rs.tenant = ANY(?::text[]))", f.Visible.arg())
+	c.add("(?::text[] IS NULL OR rs.tenant = ANY(?::text[]) OR (rs.tenant = '' AND cardinality(?::text[]) > 0))", f.Visible.arg())
 	if len(f.FindingTypes) > 0 {
 		c.add("rs.finding_type = ANY(?::text[])", f.FindingTypes)
 	}
@@ -383,9 +385,11 @@ func (q Queries) ListRescorings(ctx context.Context, f RescoringFilter, page Pag
 const candidateSearchByIndex = 64
 
 // candidateRescorings returns the rescorings that are not revoked, are for one of the
-// finding types and share an id with ids, with what triage decides on: selector,
-// evidence and author are left out. It is the search every assessment starts from;
-// which of the candidates apply to a finding in a usage decides triage.
+// finding types, share an id with ids and belong to one of the tenants, with what triage
+// decides on: selector, evidence and author are left out. It is the search every
+// assessment starts from; which of the candidates apply to a finding in a usage decides
+// triage. tenants are the empty tenant, whose rescorings apply to every usage, and the
+// tenants of the usages that are assessed.
 //
 // The ids of a single finding or a small report are looked up in the index of the
 // rescorings' ids, so that a small change does not read every rescoring. For the
@@ -393,7 +397,7 @@ const candidateSearchByIndex = 64
 // batch instead, as one set with another (compared byte by byte, which is what makes
 // sorting or hashing them cheap): the cost grows with the number of rescorings and of
 // ids, not with their product, as an overlap test per rescoring would.
-func (q Queries) candidateRescorings(ctx context.Context, types, ids []string) ([]Rescoring, error) {
+func (q Queries) candidateRescorings(ctx context.Context, types, ids, tenants []string) ([]Rescoring, error) {
 	if len(types) == 0 || len(ids) == 0 {
 		return nil, nil
 	}
@@ -406,8 +410,8 @@ func (q Queries) candidateRescorings(ctx context.Context, types, ids []string) (
 			WHERE other.revoked_at IS NULL)`
 	}
 	rows, err := q.db.Query(ctx, `SELECT `+candidateColumns+` FROM rescorings rs
-		WHERE rs.revoked_at IS NULL AND rs.finding_type = ANY($1::text[]) AND `+shared+`
-		ORDER BY rs.created_at, rs.id`, types, ids)
+		WHERE rs.revoked_at IS NULL AND rs.finding_type = ANY($1::text[]) AND rs.tenant = ANY($3::text[]) AND `+shared+`
+		ORDER BY rs.created_at, rs.id`, types, ids, tenants)
 	rescorings, err := collect(rows, err, scanRescoring)
 	if err != nil {
 		return nil, fmt.Errorf("reading candidate rescorings: %w", err)
@@ -417,18 +421,15 @@ func (q Queries) candidateRescorings(ctx context.Context, types, ids []string) (
 
 // ApplicableRescorings returns, for every open finding of a usage that has any, the
 // rescorings that apply to it there, in the order of triage.ApplicableRescorings: the
-// first is the one its assessment follows. types restricts the findings; none means
-// every type. The findings are ordered by id. ErrNotFound when the resource does not
-// exist.
+// first is the one its assessment follows. They are rescorings of the tenant of the
+// usage and of the empty tenant, never those of another tenant. types restricts the
+// findings; none means every type. The findings are ordered by id. ErrNotFound when the
+// resource does not exist.
 func (q Queries) ApplicableRescorings(ctx context.Context, resourceID int64, types []scan.FindingType) ([]FindingRescorings, error) {
 	var out []FindingRescorings
 	err := q.atomic(ctx, func(q Queries) error {
 		out = nil
 		resource, err := q.GetResource(ctx, resourceID)
-		if err != nil {
-			return err
-		}
-		tenants, err := q.ResourceTenants(ctx, resourceID)
 		if err != nil {
 			return err
 		}
@@ -481,18 +482,17 @@ func (q Queries) ApplicableRescorings(ctx context.Context, resourceID int64, typ
 		if err != nil {
 			return err
 		}
-		stored, err := q.candidateRescorings(ctx, allTypes, allIDs)
+		tenants := []string{""}
+		if resource.Tenant != "" {
+			tenants = append(tenants, resource.Tenant)
+		}
+		stored, err := q.candidateRescorings(ctx, allTypes, allIDs, tenants)
 		if err != nil {
 			return err
 		}
-		// Rescorings of a tenant count where a policy of that tenant selects the usage.
 		candidates := make([]triage.Rescoring, 0, len(stored))
 		for i := range stored {
-			r := &stored[i]
-			if r.Tenant != "" && !slices.Contains(tenants, r.Tenant) {
-				continue
-			}
-			candidates = append(candidates, r.Rescoring)
+			candidates = append(candidates, stored[i].Rescoring)
 		}
 		if len(candidates) == 0 {
 			return nil

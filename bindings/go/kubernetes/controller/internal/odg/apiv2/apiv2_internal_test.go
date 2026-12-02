@@ -23,7 +23,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/plugins"
 	"ocm.software/open-component-model/bindings/go/scan"
-	servicev1 "ocm.software/open-component-model/bindings/go/scan/service/v1"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
@@ -267,7 +266,7 @@ func TestRequiredArraysAndObjectsAreNeverNull(t *testing.T) {
 
 	policy, err := toPolicy(&store.Policy{ID: "app", Spec: []byte(`{"repository":{"type":"oci"},"component":"c"}`), Summary: []byte(`{}`), CreatedAt: at, UpdatedAt: at})
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"id":"app","tenant":"","origin":{},"spec":{"repository":{"type":"oci"},"component":"c"},"generation":0,"last_expanded_at":null,
+	assert.JSONEq(t, `{"id":"app","tenant":"","origin":{},"spec":{"repository":{"type":"oci"},"component":"c"},"generation":0,"expanded_generation":0,"last_expanded_at":null,
 		"summary_revision":0,"created_at":"2026-11-30T12:00:00Z","updated_at":"2026-11-30T12:00:00Z","deleted_at":null}`, marshalled(t, policy))
 
 	summarised, err := toPolicy(&store.Policy{
@@ -284,8 +283,8 @@ func TestRequiredArraysAndObjectsAreNeverNull(t *testing.T) {
 	_, err = toPolicy(&store.Policy{ID: "app", Spec: []byte(`[]`)})
 	require.ErrorContains(t, err, `the stored spec of scan policy "app"`)
 
-	tracked := marshalled(t, toTracked(&store.TrackedResource{Resource: store.Resource{ID: 7, Resource: scan.Resource{Name: "img", Type: "ociImage", Kind: "resource"}}}))
-	assert.JSONEq(t, `{"id":7,"resource":{"name":"img","type":"ociImage","kind":"resource"},"policies":[],"last_scans":[],"summary":[],
+	tracked := marshalled(t, toTracked(&store.TrackedResource{Resource: store.Resource{ID: 7, Tenant: "prod/team-a", Resource: scan.Resource{Name: "img", Type: "ociImage", Kind: "resource"}}}))
+	assert.JSONEq(t, `{"id":7,"resource":{"tenant":"prod/team-a","name":"img","type":"ociImage","kind":"resource"},"policies":[],"last_scans":[],"summary":[],
 		"first_seen_at":"0001-01-01T00:00:00Z","last_seen_at":"0001-01-01T00:00:00Z"}`, tracked)
 
 	state := marshalled(t, toScanState(&store.ArtifactScan{Scanner: "trivy", Status: store.ScanFailed, FinishedAt: at}))
@@ -295,7 +294,7 @@ func TestRequiredArraysAndObjectsAreNeverNull(t *testing.T) {
 		ResourceID: 7, Resource: scan.Resource{Name: "img", Type: "ociImage"}, State: store.AssessmentOpen, DiscoveredAt: at,
 		Finding: store.Finding{ID: 3, Type: scan.FindingTypeVulnerability, Datasource: "trivy", Key: "k", FirstSeenAt: at, LastSeenAt: at},
 	}}))
-	assert.JSONEq(t, `{"id":3,"resource_id":7,"resource":{"name":"img","type":"ociImage"},"type":"finding/vulnerability","datasource":"trivy","key":"k",
+	assert.JSONEq(t, `{"id":3,"resource_id":7,"resource":{"tenant":"","name":"img","type":"ociImage","kind":"resource"},"type":"finding/vulnerability","datasource":"trivy","key":"k",
 		"platforms":[],"state":"open","severity":"","severity_value":0,"effective_severity":"","effective_severity_value":0,"discovered_at":"2026-11-30",
 		"due_date":null,"rescoring_id":null,"external_assessment":null,"triage_policy":"","first_seen_at":"2026-11-30T12:00:00Z",
 		"last_seen_at":"2026-11-30T12:00:00Z","resolved_at":null,"data":{}}`, finding)
@@ -376,12 +375,21 @@ func TestWhatAScannerShows(t *testing.T) {
 	assert.Equal(t, &at, feed.DBUpdatedAt)
 }
 
+// TestResourcesRoundTrip: a resource the service returned selects itself when a client
+// sends its coordinates back, and says whose it is.
 func TestResourcesRoundTrip(t *testing.T) {
 	resource := scan.Resource{
 		ComponentName: "example.org/app", ComponentVersion: "1.0.0", Name: "img", Version: "1.2.3", Type: "ociImage",
 		ExtraIdentity: map[string]string{"architecture": "amd64"}, Digest: "sha256:00", Kind: scan.KindSource,
 	}
-	assert.Equal(t, resource, fromResource(toResource(resource)))
+	returned := toResource("prod/team-a", resource)
+	assert.Equal(t, "prod/team-a", returned.Tenant)
+	selector := odgv2.UsageSelector{
+		ComponentName: returned.ComponentName, ComponentVersion: returned.ComponentVersion, Name: returned.Name,
+		Version: returned.Version, Type: returned.Type, ExtraIdentity: returned.ExtraIdentity, Digest: returned.Digest, Kind: returned.Kind,
+	}
+	assert.Equal(t, resource, fromSelector(selector))
 	assert.Equal(t, []scan.Resource{resource, {Name: "base", Type: "blob"}},
-		fromResources([]servicev1.Resource{toResource(resource), {Name: "base", Type: "blob"}}))
+		fromSelectors([]odgv2.UsageSelector{selector, {Name: "base", Type: "blob"}}))
+	assert.Equal(t, odgv2.ResourceKindResource, toResource("", scan.Resource{Name: "base", Type: "blob"}).Kind, "a returned resource always says its kind")
 }

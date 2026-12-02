@@ -505,17 +505,24 @@ func Test_Integration_TaskReads(t *testing.T) {
 	t.Parallel()
 	db := storetest.New(t)
 
-	// Two tenants: policy a selects image-1 and image-2, policy b selects image-3.
+	// Two tenants: policy a selects image-1 and image-2, policy b selects image-3 and a
+	// chart without digest. Team b also uses the artifact of image-1, under another name.
 	putPolicy(t, db, "a", "team-a")
 	putPolicy(t, db, "b", "team-b")
 	var refs []store.ResourceRef
 	for n := 1; n <= 3; n++ {
-		refs = append(refs, upsert(t, db, usage("1.0.0", fmt.Sprintf("image-%d", n), n)))
+		tenant := "team-a"
+		if n == 3 {
+			tenant = "team-b"
+		}
+		refs = append(refs, upsertIn(t, db, tenant, usage("1.0.0", fmt.Sprintf("image-%d", n), n)))
 	}
 	setResources(t, db, "a", refs[0].ID, refs[1].ID)
 	setResources(t, db, "b", refs[2].ID)
-	chart := upsert(t, db, usage("1.0.0", "chart", 0))
-	setResources(t, db, "b", refs[2].ID, chart.ID)
+	chart := upsertIn(t, db, "team-b", usage("1.0.0", "chart", 0))
+	shared := upsertIn(t, db, "team-b", usage("1.0.0", "mirror-of-image-1", 1))
+	require.Equal(t, *refs[0].ArtifactID, *shared.ArtifactID)
+	setResources(t, db, "b", refs[2].ID, chart.ID, shared.ID)
 
 	content1 := enqueue(t, db, store.NewTask{Kind: store.TaskContent, Scanner: trivy, ArtifactID: *refs[0].ArtifactID, Priority: store.PriorityHigh})
 	match2 := enqueue(t, db, store.NewTask{Kind: store.TaskMatch, Scanner: trivy, ArtifactID: *refs[1].ArtifactID, Priority: store.PriorityLow})
@@ -552,10 +559,12 @@ func Test_Integration_TaskReads(t *testing.T) {
 		assert.Empty(t, list(t, store.TaskFilter{Visible: all, Digest: "sha256:unknown"}))
 	})
 
-	t.Run("a tenant sees the tasks of its resources, and the zero value nothing", func(t *testing.T) {
+	t.Run("a tenant sees the tasks of the artifacts it uses and of its resources, and the zero value nothing", func(t *testing.T) {
 		assert.Equal(t, []int64{content1.ID, match2.ID}, list(t, store.TaskFilter{Visible: store.OnlyTenants("team-a")}))
-		assert.Equal(t, []int64{grype3.ID, resolve.ID}, list(t, store.TaskFilter{Visible: store.OnlyTenants("team-b")}))
+		assert.Equal(t, []int64{content1.ID, grype3.ID, resolve.ID}, list(t, store.TaskFilter{Visible: store.OnlyTenants("team-b")}),
+			"the task of an artifact two tenants use is seen by both")
 		assert.Empty(t, list(t, store.TaskFilter{Visible: store.OnlyTenants("team-c")}))
+		assert.Empty(t, list(t, store.TaskFilter{Visible: store.OnlyTenants("")}))
 		assert.Empty(t, list(t, store.TaskFilter{}))
 	})
 

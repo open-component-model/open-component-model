@@ -3,6 +3,7 @@
   "tenant": "prod-eu-1/team-a",
   "origin": {
     "cluster": "prod-eu-1",
+    "cluster_uid": "5b0f2a3c-7d1e-4f6a-9c2b-8e4d1a6f3b70",
     "namespace": "team-a",
     "name": "app"
   },
@@ -10,12 +11,15 @@
   "resource": {
     "id": 17,
     "resource": {
+      "tenant": "prod-eu-1/team-a",
       "component_name": "example.org/app",
       "component_version": "1.1.0",
       "name": "image",
       "version": "1.1.0",
       "type": "ociImage",
-      "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+      "extra_identity": {"architecture": "amd64"},
+      "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+      "kind": "resource"
     },
     "policies": ["prod-eu-1.team-a.app"],
     "last_scans": [

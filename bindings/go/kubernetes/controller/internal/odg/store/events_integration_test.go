@@ -25,14 +25,14 @@ func Test_Integration_EventVisibility(t *testing.T) {
 	// Team a has an image of its own (artifact 1), team b has one (artifact 2), and both
 	// use the same base image (artifact 3).
 	resA, baseResA := image("example.org/a", "image", 1), image("example.org/a", "base", 3)
-	imageA, baseA := upsert(t, db, resA), upsert(t, db, baseResA)
-	imageB, baseB := upsert(t, db, image("example.org/b", "image", 2)), upsert(t, db, image("example.org/b", "base", 3))
+	imageA, baseA := upsertIn(t, db, "team-a", resA), upsertIn(t, db, "team-a", baseResA)
+	imageB, baseB := upsertIn(t, db, "team-b", image("example.org/b", "image", 2)), upsertIn(t, db, "team-b", image("example.org/b", "base", 3))
 	require.Equal(t, *baseA.ArtifactID, *baseB.ArtifactID)
 	selected(t, db, "a.app", "team-a", imageA.ID, baseA.ID)
 	selected(t, db, "b.app", "team-b", imageB.ID, baseB.ID)
 	// Findings are uploaded for a resource no policy selects: it belongs to no tenant.
 	legacy := scan.Resource{ComponentName: "example.org/legacy", ComponentVersion: "1.0.0", Name: "tool", Version: "1.0.0", Type: "blob"}
-	uploaded, err := db.Store.UpsertUploadResource(ctx, legacy, store.OriginUpload)
+	uploaded, err := db.Store.UpsertUploadResource(ctx, "", legacy, store.OriginUpload)
 	require.NoError(t, err)
 
 	// What happens: scans open findings (events about artifacts) and assess them (events
@@ -113,6 +113,7 @@ func Test_Integration_EventVisibility(t *testing.T) {
 		for _, e := range every(t, store.EventFilter{Visible: teamB}) {
 			if e.ResourceID != nil {
 				assert.Contains(t, []int64{imageB.ID, baseB.ID}, *e.ResourceID, "an event about another tenant's usage")
+				assert.Equal(t, "team-b", e.Tenant, "an event about a usage carries the tenant of the usage")
 			}
 			if e.ArtifactID != nil {
 				assert.Contains(t, []int64{*imageB.ArtifactID, *baseB.ArtifactID}, *e.ArtifactID, "an event about another tenant's artifact")
@@ -188,5 +189,25 @@ func Test_Integration_EventVisibility(t *testing.T) {
 		setResources(t, db, "b.app", baseB.ID)
 		assert.Equal(t, 2, kinds(t, store.EventFilter{Visible: teamB})[store.EventFindingOpened])
 		assert.Equal(t, 2, kinds(t, store.EventFilter{Visible: teamB})[store.EventAssessmentChanged])
+	})
+
+	t.Run("an event that names a usage gets the tenant of the usage, whatever it is given", func(t *testing.T) {
+		require.NoError(t, db.Store.AppendEvents(ctx, []store.Event{
+			{Kind: store.EventMetadataPut, Actor: "user-b", ResourceID: &imageB.ID},
+			{Kind: store.EventMetadataPut, Actor: "user-x", Tenant: "team-a", ResourceID: &imageB.ID},
+			{Kind: store.EventMetadataPut, Actor: "user-u", Tenant: "team-a", ResourceID: &uploaded.ID},
+		}))
+		put := []string{store.EventMetadataPut}
+		ofB := every(t, store.EventFilter{Visible: teamB, Kinds: put})
+		require.Len(t, ofB, 2)
+		for _, e := range ofB {
+			assert.Equal(t, "team-b", e.Tenant)
+			assert.Equal(t, imageB.ID, *e.ResourceID)
+		}
+		assert.Empty(t, every(t, store.EventFilter{Visible: teamA, Kinds: put}), "naming another tenant does not show the event to it")
+		ofNobody := every(t, store.EventFilter{Visible: nobody, Kinds: put})
+		require.Len(t, ofNobody, 1)
+		assert.Empty(t, ofNobody[0].Tenant)
+		assert.Equal(t, "user-u", ofNobody[0].Actor)
 	})
 }

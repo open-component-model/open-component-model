@@ -285,7 +285,7 @@ func (e *apiEnv) expand(policyID, labels string, resources ...scan.Resource) []i
 	}
 	ids := make([]int64, 0, len(resources))
 	for _, resource := range resources {
-		ref, err := e.store.UpsertResource(ctx, resource, store.OriginPolicy, jsontext.Value(apiRepository), jsontext.Value(labels))
+		ref, err := e.store.UpsertResource(ctx, policy.Tenant, resource, store.OriginPolicy, jsontext.Value(apiRepository), jsontext.Value(labels))
 		require.NoError(e.t, err)
 		ids = append(ids, ref.ID)
 	}

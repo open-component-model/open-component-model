@@ -31,7 +31,7 @@ func (a *API) QueryFindings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := service.FindingQuery{
-		Resources:        fromResources(body.Resources),
+		Resources:        fromSelectors(body.Resources),
 		Components:       make([]store.ComponentVersion, len(body.Components)),
 		PolicyID:         body.PolicyID,
 		Types:            texts[scan.FindingType](body.Types),
@@ -68,7 +68,7 @@ func (a *API) ProposeRescorings(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, maxBody, &body) {
 		return
 	}
-	proposals, err := a.services.Rescorings.Propose(r.Context(), principal, fromResources(body.Resources), texts[scan.FindingType](body.Types))
+	proposals, err := a.services.Rescorings.Propose(r.Context(), principal, fromSelectors(body.Resources), texts[scan.FindingType](body.Types))
 	if err != nil {
 		fail(w, r, err)
 		return
