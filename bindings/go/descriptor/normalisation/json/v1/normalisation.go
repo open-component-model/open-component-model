@@ -57,7 +57,7 @@ func (algo) Normalise(cd *descruntime.Descriptor) ([]byte, error) {
 // form), and number and string spelling (Go's encoding/json: float64 numbers,
 // HTML characters and U+2028/U+2029 escaped). algorithms.Verify uses it as a
 // fallback when the cc-utils digest does not match, but only if
-// OCMv1Applicable accepts the descriptor: every number must survive the
+// OCMv1Applicable accepts the descriptor: every signed number must survive the
 // float64 round trip exactly, otherwise two different numbers could share one
 // OCM v1 form and a cc-utils signature would stop being exact.
 func NormaliseOCMv1(cd *descruntime.Descriptor) ([]byte, error) {
@@ -69,9 +69,9 @@ func NormaliseOCMv1(cd *descruntime.Descriptor) ([]byte, error) {
 var ErrInexactNumber = errors.New("descriptor contains a number the OCM v1 variant of " + Algorithm + " cannot represent exactly")
 
 // OCMv1Applicable reports whether the OCM v1 variant can serialise the
-// descriptor without losing information. It walks every number token (labels,
-// extraIdentity, the provider object, everything under component) and requires
-// that the token is the shortest spelling of its own float64, compared by value
+// descriptor without losing information. It walks only what the OCM v1 variant
+// signs (unsigned labels and sources are dropped, so they cannot collide) and
+// requires that every number token is the shortest spelling of its own float64, compared by value
 // (1e-05 and 0.00001 are equal). It rejects, for example, 9007199254740993 and
 // 0.10000000000000001, which OCM v1 would round to a neighbouring number; the
 // returned error wraps ErrInexactNumber. It also rejects, with
@@ -97,10 +97,7 @@ func OCMv1Applicable(cd *descruntime.Descriptor) error {
 			}
 		}
 	}
-	if err := checkExactNumbers(m); err != nil {
-		return err
-	}
-	if err := checkNoObjectsInArrays(m); err != nil {
+	if err := checkSignedValues(m); err != nil {
 		return err
 	}
 	return checkUnambiguousProvider(cd)
@@ -110,13 +107,19 @@ func OCMv1Applicable(cd *descruntime.Descriptor) error {
 // holds an object inside an array.
 var ErrAmbiguousArrayObjects = errors.New("the OCM v1 variant of " + Algorithm + " rewrites objects inside arrays, and the result is also the cc-utils form of a descriptor holding the rewritten arrays")
 
-// checkNoObjectsInArrays rejects a descriptor with an object inside an array of
-// a signed value (a label value, a digest). OCM v1 rewrites
-// [{"b":1,"a":2}] to [[{"a":2},{"b":1}]], which is also how cc-utils serialises
-// a descriptor holding [[{"a":2},{"b":1}]], so accepting the fallback would let
-// a cc-utils-signed value change shape. The element lists (resources,
-// componentReferences, labels) are structure, not values, and are walked into.
-func checkNoObjectsInArrays(m map[string]any) error {
+// checkSignedValues walks the values the OCM v1 variant keeps (meta, the
+// component without sources and repositoryContexts, signing labels only) and
+// rejects an inexact number (ErrInexactNumber) or an object inside an array
+// (ErrAmbiguousArrayObjects). OCM v1 rewrites [{"b":1,"a":2}] to
+// [[{"a":2},{"b":1}]], which is also how cc-utils serialises a descriptor
+// holding [[{"a":2},{"b":1}]], so accepting the fallback would let a
+// cc-utils-signed value change shape. Dropped values never reach the bytes and
+// cannot collide. The element lists (resources, componentReferences, labels)
+// are structure, not values, and are walked into.
+func checkSignedValues(m map[string]any) error {
+	if err := checkValue("meta", m["meta"], false); err != nil {
+		return err
+	}
 	comp, ok := m["component"].(map[string]any)
 	if !ok {
 		return nil
@@ -181,6 +184,9 @@ func checkLabels(path string, v any) error {
 		if !ok {
 			return checkValue(path, l, false)
 		}
+		if sig := label["signing"]; sig != true && sig != "true" {
+			continue
+		}
 		for k, lv := range label {
 			if err := checkValue(path+"."+k, lv, false); err != nil {
 				return err
@@ -206,6 +212,10 @@ func checkValue(path string, v any, inArray bool) error {
 			if err := checkValue(path, e, true); err != nil {
 				return err
 			}
+		}
+	case jsonstd.Number:
+		if !float64Exact(string(t)) {
+			return fmt.Errorf("%w: %s: %s", ErrInexactNumber, path, t)
 		}
 	}
 	return nil
@@ -252,28 +262,6 @@ func checkUnambiguousProvider(cd *descruntime.Descriptor) error {
 		}
 		if string(ocm) == string(cc) {
 			return ErrAmbiguousProviderLabels
-		}
-	}
-	return nil
-}
-
-func checkExactNumbers(v any) error {
-	switch t := v.(type) {
-	case map[string]any:
-		for _, e := range t {
-			if err := checkExactNumbers(e); err != nil {
-				return err
-			}
-		}
-	case []any:
-		for _, e := range t {
-			if err := checkExactNumbers(e); err != nil {
-				return err
-			}
-		}
-	case jsonstd.Number:
-		if !float64Exact(string(t)) {
-			return fmt.Errorf("%w: %s", ErrInexactNumber, t)
 		}
 	}
 	return nil

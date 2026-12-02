@@ -171,8 +171,7 @@ func GetPinnedComponentVersion(ctx context.Context, repo ComponentVersionReposit
 // verifyNormalizedPin verifies desc against the normalized pin. It verifies like signature
 // verification, through algorithms.Verify: a legacy jsonNormalisation/v3 pin is checked against the
 // bytes OCM v1 computed it over (null-valued entries such as a signed label with value: null kept),
-// and, failing that, against jsonNormalisation/v4alpha2, so a pin taken from a v1 signature or
-// component reference verifies as it does in transfer.
+// so a pin taken from a v1 signature or component reference verifies as it does in transfer.
 func verifyNormalizedPin(ctx context.Context, desc *descriptor.Descriptor, pin *descriptor.Digest) error {
 	component, version := desc.Component.Name, desc.Component.Version
 	if err := algorithms.Verify(desc, *pin); err != nil {

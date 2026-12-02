@@ -140,7 +140,7 @@ func Digest(desc *descruntime.Descriptor, normalisationAlgorithm, hashAlgorithm 
 // A digest recorded as jsonNormalisation/v1 is verified as cc-utils computes it
 // first and, failing that, as the OCM v1 CLI computes it (see
 // jsonv1.NormaliseOCMv1), so signatures of both tools verify. The OCM v1
-// fallback runs only when every number in the descriptor survives a float64
+// fallback runs only when every number it signs survives a float64
 // round trip exactly (jsonv1.OCMv1Applicable): OCM v1 maps different numbers
 // such as 2^53 and 2^53+1 to the same bytes, so trying it otherwise would let
 // a changed number pass a cc-utils signature. An OCM v1 signature over such a

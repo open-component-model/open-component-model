@@ -27,12 +27,12 @@ func verifyReferences(ctx context.Context, logger *slog.Logger, root *descruntim
 func verifyReferencesOf(ctx context.Context, logger *slog.Logger, parent *descruntime.Descriptor, resolve descriptorResolver, visited map[string]struct{}, parentKey string) error {
 	for _, ref := range parent.Component.References {
 		key := ref.Component + ":" + ref.Version
+		if ref.Digest.Value == "" {
+			return fmt.Errorf("component reference %s[%s] of %s carries no digest, so the referenced component version cannot be verified", ref.Name, key, parentKey)
+		}
 		child, err := resolve(ctx, ref.Component, ref.Version)
 		if err != nil {
 			return fmt.Errorf("failed resolving component reference %s[%s] of %s: %w", ref.Name, key, parentKey, err)
-		}
-		if ref.Digest.Value == "" {
-			return fmt.Errorf("component reference %s[%s] of %s carries no digest, so the referenced component version cannot be verified", ref.Name, key, parentKey)
 		}
 		if err := signing.VerifyDigestMatchesDescriptor(ctx, child, descruntime.Signature{Name: ref.Name, Digest: ref.Digest}, logger); err != nil {
 			if errors.Is(err, algorithms.ErrDigestMismatch) {

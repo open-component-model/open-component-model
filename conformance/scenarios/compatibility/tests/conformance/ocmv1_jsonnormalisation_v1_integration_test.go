@@ -16,8 +16,9 @@ const ocmv1LegacyNormalisation = "jsonNormalisation/v1"
 // creates with jsonNormalisation/v1. Its digest differs from the cc-utils one
 // for the Helm chart type and for labels with decimal numbers or HTML
 // characters, so OCM v2 verifies these through the OCM v1 variant; the source
-// reference must not stop that. A signed label holding objects inside an array
-// is refused with a re-sign hint.
+// reference must not stop that, and neither must unsigned labels, which no
+// variant signs. A signed label holding objects inside an array is refused
+// with a re-sign hint.
 func Test_Integration_OCMv1JSONNormalisationV1Signature(t *testing.T) {
 	v1Config := newCompatibilityConfig(t)
 
@@ -50,6 +51,7 @@ configurations:
 	}{
 		{name: "ocmv1-variant", label: `[{name: number, value: 0.00001, signing: true}, {name: html, value: "a<b>&c", signing: true}]`},
 		{name: "objects-in-array", label: `[{name: list, value: [{b: 1, a: 2}], signing: true}]`, wantErr: "rewrites objects inside arrays"},
+		{name: "unsigned-labels", label: `[{name: number, value: 0.00001, signing: true}, {name: list, value: [{b: 1, a: 2}]}, {name: big, value: 9007199254740993}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)

@@ -73,8 +73,8 @@ func TestVerifyReferences(t *testing.T) {
 			ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "b", Version: "1.0.0"}},
 			Component:   "acme.org/base",
 		})
-		err := verifyReferences(t.Context(), logger, noDigest, mapResolver(base))
-		require.ErrorContains(t, err, "carries no digest")
+		require.ErrorContains(t, verifyReferences(t.Context(), logger, noDigest, mapResolver(base)), "carries no digest")
+		require.ErrorContains(t, verifyReferences(t.Context(), logger, noDigest, mapResolver()), "carries no digest", "checked before the lookup")
 	})
 	t.Run("unsupported hash algorithm", func(t *testing.T) {
 		ref := refTo(t, base)

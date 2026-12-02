@@ -64,8 +64,8 @@
 // verification fails with a digest mismatch that names the OCM v1 variant and
 // recommends re-signing.
 //
-// The fallback runs only when every number in the descriptor survives a
-// float64 round trip exactly (OCMv1Applicable: each number token must equal,
+// The fallback runs only when every number the OCM v1 variant signs survives
+// a float64 round trip exactly (OCMv1Applicable: each number token must equal,
 // by value, the shortest spelling of its float64, so 0.00001 and 2^53 pass but
 // 2^53+1 and 0.10000000000000001 do not). OCM v1 maps different numbers such
 // as 2^53 and 2^53+1 to the same bytes; trying the fallback for them would let

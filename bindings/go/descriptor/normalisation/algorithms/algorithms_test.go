@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -631,4 +632,54 @@ func TestVerifyJSONNormalisationV1FallbackRejectsReshapedArray(t *testing.T) {
 	err := algorithms.Verify(tampered, digest)
 	r.ErrorIs(err, algorithms.ErrDigestMismatch)
 	r.ErrorIs(err, jsonnormv1.ErrAmbiguousArrayObjects)
+}
+
+const droppedValuesYAML = `meta:
+  schemaVersion: v2
+component:
+  name: acme.org/dropped
+  version: 1.0.0
+  provider: acme
+  repositoryContexts: []
+  componentReferences: []
+  labels: [%s]
+  sources:
+  - {name: src, version: 1.0.0, type: git, access: {type: none}, labels: [%s]}
+  resources:
+  - {name: chart, version: 1.0.0, type: helmChart, relation: external, access: {type: none}, labels: [%s]}
+`
+
+// TestVerifyJSONNormalisationV1FallbackIgnoresDroppedValues: values that
+// neither variant normalises (unsigned labels, sources) cannot collide, so
+// they must not keep a valid OCM v1 signature from verifying. The helmChart
+// resource type makes the cc-utils digest differ, so the fallback is needed.
+func TestVerifyJSONNormalisationV1FallbackIgnoresDroppedValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, component, source, resource string
+		wantErr                           error
+	}{
+		{name: "unsigned component label with object in array", component: `{name: u, value: [{"a": 1}]}`},
+		{name: "unsigned resource label with object in array", resource: `{name: u, value: [{"a": 1}]}`},
+		{name: "unsigned component label with inexact number", component: `{name: u, value: 9007199254740993}`},
+		{name: "source label with inexact number", source: `{name: u, value: 9007199254740993, signing: true}`},
+		{name: "signed component label with inexact number", component: `{name: u, value: 9007199254740993, signing: true}`, wantErr: jsonnormv1.ErrInexactNumber},
+		{name: "signed resource label with object in array", resource: `{name: u, value: [{"a": 1}], signing: true}`, wantErr: jsonnormv1.ErrAmbiguousArrayObjects},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			var v2desc v2.Descriptor
+			r.NoError(yaml.Unmarshal([]byte(fmt.Sprintf(droppedValuesYAML, tc.component, tc.source, tc.resource)), &v2desc))
+			desc, err := descruntime.ConvertFromV2(&v2desc)
+			r.NoError(err)
+			digest := jsonV1DigestOf(t, desc, jsonnormv1.NormaliseOCMv1)
+			r.NotEqual(digest.Value, jsonV1DigestOf(t, desc, ccUtilsNormalise).Value, "must reach the OCM v1 fallback")
+
+			err = algorithms.Verify(desc, digest)
+			if tc.wantErr == nil {
+				r.NoError(err)
+				return
+			}
+			r.ErrorIs(err, tc.wantErr)
+		})
+	}
 }

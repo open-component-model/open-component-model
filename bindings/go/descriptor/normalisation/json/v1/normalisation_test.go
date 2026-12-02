@@ -106,7 +106,7 @@ meta:
 component:
   name: acme.org/numbers
   version: 1.0.0
-  provider: '{"name":"acme","labels":[{"name":"p","value":%s}]}'
+  provider: '{"name":"acme","labels":[{"name":"p","value":%s,"signing":true}]}'
   repositoryContexts: []
   componentReferences: []
   sources: []
@@ -124,7 +124,7 @@ component:
     labels:
     - {name: r, value: {nested: [%s]}, signing: true}
   labels:
-  - {name: c, value: %s}
+  - {name: c, value: %s, signing: true}
 `
 	descriptor := func(t *testing.T, provider, resource, component string) *descruntime.Descriptor {
 		t.Helper()
