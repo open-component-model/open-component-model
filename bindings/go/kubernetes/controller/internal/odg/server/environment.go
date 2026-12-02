@@ -8,16 +8,15 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
 
-	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocmconfig"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocmplugins"
 	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 	identityv1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	ocicachev1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/config/cache/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
@@ -162,26 +161,15 @@ func owner() (string, error) {
 	return host + "/" + hex.EncodeToString(suffix), nil
 }
 
-// tempDir creates the directory of this process in the tempFolder of filesystem.config,
-// which defaults to the temporary directory of the system and has to exist. Closing the
-// environment removes the directory again, and nothing outside the tempFolder.
+// tempDir creates the temporary directory of this process. Closing the environment
+// removes it again.
 func (e *Environment) tempDir() error {
-	filesystem, err := filesystemv1alpha1.LookupConfig(e.Config)
+	dir, remove, err := ocmconfig.TempDir(e.Config, Name)
 	if err != nil {
 		return err
 	}
-	parent, err := os.OpenRoot(*filesystem.TempFolder)
-	if err != nil {
-		return fmt.Errorf("temporary directory: %w", err)
-	}
-	dir, err := os.MkdirTemp(parent.Name(), Name+"-")
-	if err != nil {
-		return errors.Join(fmt.Errorf("temporary directory: %w", err), parent.Close())
-	}
 	e.TempDir = dir
-	e.closers = append(e.closers, func() error {
-		return errors.Join(parent.RemoveAll(filepath.Base(dir)), parent.Close())
-	})
+	e.closers = append(e.closers, remove)
 	return nil
 }
 
@@ -192,11 +180,12 @@ func (e *Environment) plugins(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	blobCache, err := setup.NewBlobCache(e.TempDir, cacheConfig)
+	blobCache, err := ocmplugins.NewBlobCache(e.TempDir, cacheConfig)
 	if err != nil {
 		return fmt.Errorf("oci blob cache: %w", err)
 	}
-	plugins, err := setup.NewPluginManager(ctx, e.Config, slog.Default(), setup.WithTempDir(e.TempDir), setup.WithBlobCache(blobCache))
+	plugins, err := ocmplugins.NewPluginManager(ctx, e.Config, slog.Default(),
+		ocmplugins.WithTempDir(e.TempDir), ocmplugins.WithBlobCache(blobCache), ocmplugins.WithUserAgent(UserAgent))
 	if err != nil {
 		return err
 	}
@@ -213,6 +202,6 @@ func (e *Environment) plugins(ctx context.Context) error {
 	if err := plugins.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(identityv1.Provider{}); err != nil {
 		return fmt.Errorf("register credential types: %w", err)
 	}
-	e.Credentials, err = setup.NewCredentialGraph(ctx, e.Config, setup.CredentialGraphOptions{PluginManager: plugins})
+	e.Credentials, err = ocmplugins.NewCredentialGraph(ctx, e.Config, plugins)
 	return err
 }

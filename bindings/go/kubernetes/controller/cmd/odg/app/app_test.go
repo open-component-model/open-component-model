@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -133,4 +134,23 @@ func TestLaterConfigurationFilesWin(t *testing.T) {
 	second := configFile(t, "  - type: odg.config.ocm.software/v1alpha1\n    roles: [worker]\n")
 	_, err := run(t, "--ocm-config", first, "--ocm-config", second, "migrate")
 	require.ErrorContains(t, err, `unknown role "worker"`)
+}
+
+// kubernetesModules is the import path prefix of the Kubernetes modules. It is put
+// together here so that a search of the sources for imports of them finds none.
+const kubernetesModules = "k8s" + ".io/"
+
+// TestKubernetesFree pins that the odg binary (the main package one directory up, with
+// every part of the service this package registers) links no Kubernetes package: the
+// service uses no Kubernetes API, and a package of the controller imported on its way
+// would add several hundred packages and tens of megabytes to it.
+func TestKubernetesFree(t *testing.T) {
+	output, err := exec.CommandContext(t.Context(), "go", "list", "-deps", "..").Output()
+	require.NoError(t, err)
+	for dependency := range strings.Lines(string(output)) {
+		dependency = strings.TrimSpace(dependency)
+		// sigs.k8s.io/yaml, the YAML decoder of the configuration scheme, is no part of Kubernetes.
+		require.False(t, strings.HasPrefix(dependency, kubernetesModules), "the odg binary links %s", dependency)
+		require.NotContains(t, dependency, "controller-runtime", "the odg binary links %s", dependency)
+	}
 }

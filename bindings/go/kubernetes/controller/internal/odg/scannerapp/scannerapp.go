@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime/debug"
 	"syscall"
 	"time"
@@ -170,7 +169,7 @@ func run(ctx context.Context, o Options, args []string, listening func(net.Addr)
 	traced := *client
 	traced.Transport = telemetry.Transport(client.Transport)
 
-	tempDir, removeTempDir, err := tempDir(cfg, o.Name)
+	tempDir, removeTempDir, err := ocmconfig.TempDir(cfg, o.Name)
 	if err != nil {
 		return err
 	}
@@ -311,27 +310,6 @@ func loadConfig(paths []string, driverTypes []ocmruntime.Type) (*genericv1.Confi
 		allowed = append(allowed, ocmruntime.NewVersionedType(common.name, common.version), ocmruntime.NewUnversionedType(common.name))
 	}
 	return ocmconfig.FilterConfig(cfg, allowed)
-}
-
-// tempDir creates the directory of this process in the tempFolder of filesystem.config,
-// which defaults to the temporary directory of the system and has to exist. remove
-// removes the directory again, and nothing outside the tempFolder.
-func tempDir(cfg *genericv1.Config, name string) (dir string, remove func() error, err error) {
-	filesystem, err := filesystemv1alpha1.LookupConfig(cfg)
-	if err != nil {
-		return "", nil, err
-	}
-	parent, err := os.OpenRoot(*filesystem.TempFolder)
-	if err != nil {
-		return "", nil, fmt.Errorf("temporary directory: %w", err)
-	}
-	dir, err = os.MkdirTemp(parent.Name(), name+"-")
-	if err != nil {
-		return "", nil, errors.Join(fmt.Errorf("temporary directory: %w", err), parent.Close())
-	}
-	return dir, func() error {
-		return errors.Join(parent.RemoveAll(filepath.Base(dir)), parent.Close())
-	}, nil
 }
 
 // version returns the configured version, or the one the binary was built with.

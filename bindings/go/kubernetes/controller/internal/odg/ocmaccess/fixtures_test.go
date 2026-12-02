@@ -24,8 +24,8 @@ import (
 	"ocm.software/open-component-model/bindings/go/ctf"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocmplugins"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/oci"
 	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
 	"ocm.software/open-component-model/bindings/go/repository"
@@ -55,9 +55,9 @@ func configuration(t *testing.T, entries ...string) *genericv1.Config {
 // and the credential graph of a process.
 func newClient(t *testing.T, cfg *genericv1.Config) *ocmaccess.Client {
 	t.Helper()
-	plugins, err := setup.NewPluginManager(t.Context(), cfg, slog.Default(), setup.WithTempDir(t.TempDir()))
+	plugins, err := ocmplugins.NewPluginManager(t.Context(), cfg, slog.Default(), ocmplugins.WithTempDir(t.TempDir()))
 	require.NoError(t, err)
-	graph, err := setup.NewCredentialGraph(t.Context(), cfg, setup.CredentialGraphOptions{PluginManager: plugins})
+	graph, err := ocmplugins.NewCredentialGraph(t.Context(), cfg, plugins)
 	require.NoError(t, err)
 	client, err := ocmaccess.New(ocmaccess.Options{Config: cfg, Plugins: plugins, Credentials: graph})
 	require.NoError(t, err)

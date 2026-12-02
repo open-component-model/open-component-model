@@ -19,7 +19,7 @@ import (
 	versioningv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/discovery"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/discovery/componentgraph"
 	ocirepository "ocm.software/open-component-model/bindings/go/oci/spec/repository"
 	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
@@ -247,7 +247,7 @@ func (c *Client) Closure(ctx context.Context, repositorySpecification []byte, co
 	if err != nil {
 		return nil, err
 	}
-	graph, err := discovery.Traverse(ctx, discovery.ComponentKey{Name: component, Version: version}, resolver)
+	graph, err := componentgraph.Traverse(ctx, componentgraph.ComponentKey{Name: component, Version: version}, resolver)
 	if err != nil {
 		return nil, fmt.Errorf("closure of component version %s:%s: %w", component, version, err)
 	}

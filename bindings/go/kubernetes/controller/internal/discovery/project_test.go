@@ -10,6 +10,7 @@ import (
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/discovery/componentgraph"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -18,7 +19,7 @@ func filterForResources(t *testing.T, spec *v1alpha1.DiscoverySpec, descriptors 
 	r := require.New(t)
 	q, err := Compile(t.Context(), spec)
 	r.NoError(err)
-	f, err := q.Filter(t.Context(), Graph{Descriptors: descriptors})
+	f, err := q.Filter(t.Context(), componentgraph.Graph{Descriptors: descriptors})
 	r.NoError(err)
 	return f
 }
@@ -28,7 +29,7 @@ func projectForSpec(t *testing.T, spec *v1alpha1.DiscoverySpec, descriptors ...*
 	r := require.New(t)
 	q, err := Compile(t.Context(), spec)
 	r.NoError(err)
-	f, err := q.Filter(t.Context(), Graph{Descriptors: descriptors})
+	f, err := q.Filter(t.Context(), componentgraph.Graph{Descriptors: descriptors})
 	r.NoError(err)
 	p, err := q.Project(t.Context(), f)
 	r.NoError(err)
@@ -181,7 +182,7 @@ func TestProjectEmptyStageDoesNotFabricate(t *testing.T) {
 	d := newDescriptor("d", "1.0.0")
 	q, err := Compile(t.Context(), spec)
 	r.NoError(err)
-	f, err := q.Filter(t.Context(), Graph{Descriptors: []*descriptor.Descriptor{d}})
+	f, err := q.Filter(t.Context(), componentgraph.Graph{Descriptors: []*descriptor.Descriptor{d}})
 	r.NoError(err)
 	p, err := q.Project(t.Context(), f)
 	r.NoError(err)
@@ -239,8 +240,8 @@ func TestProjectEmptySelectorStagesKeepStagesDistinct(t *testing.T) {
 	r := require.New(t)
 	root := newDescriptor("root", "1.0.0", withReferences(newReference("to-child", "child", "1.0.0")))
 	child := newDescriptor("child", "1.0.0")
-	graph := func() Graph {
-		return Graph{Descriptors: []*descriptor.Descriptor{root, child}}
+	graph := func() componentgraph.Graph {
+		return componentgraph.Graph{Descriptors: []*descriptor.Descriptor{root, child}}
 	}
 
 	q, err := Compile(t.Context(), &v1alpha1.DiscoverySpec{
@@ -304,7 +305,7 @@ func TestProjectSerializationFailureNotClassified(t *testing.T) {
 			r := require.New(t)
 			q, err := Compile(t.Context(), tc.spec)
 			r.NoError(err)
-			f, err := q.Filter(t.Context(), Graph{Descriptors: []*descriptor.Descriptor{bad}})
+			f, err := q.Filter(t.Context(), componentgraph.Graph{Descriptors: []*descriptor.Descriptor{bad}})
 			r.NoError(err, "conversion is not performed during filtering")
 
 			_, err = q.Project(t.Context(), f)
@@ -334,7 +335,7 @@ func TestProjectSelectingBadResourceAwayPermitsProjection(t *testing.T) {
 		ResourceSelector: &v1alpha1.Selector{MatchIdentity: map[string]string{"name": "keep"}},
 	})
 	r.NoError(err)
-	f, err := q.Filter(t.Context(), Graph{Descriptors: []*descriptor.Descriptor{d}})
+	f, err := q.Filter(t.Context(), componentgraph.Graph{Descriptors: []*descriptor.Descriptor{d}})
 	r.NoError(err)
 	p, err := q.Project(t.Context(), f)
 	r.NoError(err)
@@ -343,7 +344,7 @@ func TestProjectSelectingBadResourceAwayPermitsProjection(t *testing.T) {
 	// Retaining the malformed resource fails projection with component context.
 	q, err = Compile(t.Context(), &v1alpha1.DiscoverySpec{})
 	r.NoError(err)
-	f, err = q.Filter(t.Context(), Graph{Descriptors: []*descriptor.Descriptor{d}})
+	f, err = q.Filter(t.Context(), componentgraph.Graph{Descriptors: []*descriptor.Descriptor{d}})
 	r.NoError(err)
 	_, err = q.Project(t.Context(), f)
 	r.Error(err)
@@ -437,7 +438,7 @@ func TestProjectConsistencyAcrossModes(t *testing.T) {
 
 	q, err := Compile(t.Context(), specs["raw"])
 	r.NoError(err)
-	f, err := q.Filter(t.Context(), Graph{Descriptors: []*descriptor.Descriptor{d}})
+	f, err := q.Filter(t.Context(), componentgraph.Graph{Descriptors: []*descriptor.Descriptor{d}})
 	r.NoError(err)
 	r.Len(f.Descriptors[0].Component.Resources, 1)
 	r.Equal("keep", f.Descriptors[0].Component.Resources[0].Name)
@@ -445,7 +446,7 @@ func TestProjectConsistencyAcrossModes(t *testing.T) {
 	for name, spec := range specs {
 		qq, err := Compile(t.Context(), spec)
 		r.NoError(err)
-		ff, err := qq.Filter(t.Context(), Graph{Descriptors: []*descriptor.Descriptor{d}})
+		ff, err := qq.Filter(t.Context(), componentgraph.Graph{Descriptors: []*descriptor.Descriptor{d}})
 		r.NoError(err)
 		p, err := qq.Project(t.Context(), ff)
 		r.NoError(err, name)
@@ -500,7 +501,7 @@ func TestFilterCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = q.Filter(ctx, Graph{Descriptors: []*descriptor.Descriptor{d}})
+	_, err = q.Filter(ctx, componentgraph.Graph{Descriptors: []*descriptor.Descriptor{d}})
 	r.Error(err)
 	r.ErrorIs(err, context.Canceled)
 }
@@ -529,7 +530,7 @@ func TestProjectUnknownExtractMode(t *testing.T) {
 	r.NoError(err)
 	q.extract.mode = extractMode(99)
 
-	f, err := q.Filter(t.Context(), Graph{Descriptors: []*descriptor.Descriptor{newDescriptor("c", "1.0.0")}})
+	f, err := q.Filter(t.Context(), componentgraph.Graph{Descriptors: []*descriptor.Descriptor{newDescriptor("c", "1.0.0")}})
 	r.NoError(err)
 
 	p, err := q.Project(t.Context(), f)

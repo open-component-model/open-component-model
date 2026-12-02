@@ -6,23 +6,8 @@ import (
 	"strings"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/discovery/componentgraph"
 )
-
-// ComponentKey identifies a component by name and version.
-type ComponentKey struct {
-	Name    string
-	Version string
-}
-
-func (k ComponentKey) String() string {
-	return k.Name + ":" + k.Version
-}
-
-// Graph is a fully resolved transitive component graph.
-type Graph struct {
-	// Descriptors contains the resolved descriptors, including the root.
-	Descriptors []*descriptor.Descriptor
-}
 
 // Filtered is the selector-filtered view of a Graph, sorted lexicographically
 // by (component.name, component.version).
@@ -51,17 +36,17 @@ type Filtered struct {
 // An empty stage is not an error: Filter returns a Filtered with no
 // descriptors and the stage that emptied it. Selector compilation or
 // evaluation failures are returned as *SelectorError.
-func (q *Query) Filter(ctx context.Context, graph Graph) (*Filtered, error) {
+func (q *Query) Filter(ctx context.Context, graph componentgraph.Graph) (*Filtered, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
 
-	byKey := make(map[ComponentKey]*descriptor.Descriptor, len(graph.Descriptors))
+	byKey := make(map[componentgraph.ComponentKey]*descriptor.Descriptor, len(graph.Descriptors))
 	for _, d := range graph.Descriptors {
 		if d == nil {
 			continue
 		}
-		key := ComponentKey{Name: d.Component.Name, Version: d.Component.Version}
+		key := componentgraph.ComponentKey{Name: d.Component.Name, Version: d.Component.Version}
 		if _, exists := byKey[key]; !exists {
 			byKey[key] = d
 		}
@@ -108,7 +93,7 @@ func (q *Query) Filter(ctx context.Context, graph Graph) (*Filtered, error) {
 // descriptors survive, including the root. Otherwise exactly the targets with at
 // least one matching incoming reference survive; the root is only kept when it is
 // such a target itself.
-func (q *Query) filterReferences(ctx context.Context, byKey map[ComponentKey]*descriptor.Descriptor) ([]*descriptor.Descriptor, error) {
+func (q *Query) filterReferences(ctx context.Context, byKey map[componentgraph.ComponentKey]*descriptor.Descriptor) ([]*descriptor.Descriptor, error) {
 	if q.references == nil {
 		all := make([]*descriptor.Descriptor, 0, len(byKey))
 		for _, d := range byKey {
@@ -117,7 +102,7 @@ func (q *Query) filterReferences(ctx context.Context, byKey map[ComponentKey]*de
 		return all, nil
 	}
 
-	targets := make(map[ComponentKey]struct{})
+	targets := make(map[componentgraph.ComponentKey]struct{})
 	for _, d := range byKey {
 		if err := checkContext(ctx); err != nil {
 			return nil, err
@@ -129,7 +114,7 @@ func (q *Query) filterReferences(ctx context.Context, byKey map[ComponentKey]*de
 				return nil, err
 			}
 			if match {
-				targets[ComponentKey{Name: ref.Component, Version: ref.Version}] = struct{}{}
+				targets[componentgraph.ComponentKey{Name: ref.Component, Version: ref.Version}] = struct{}{}
 			}
 		}
 	}

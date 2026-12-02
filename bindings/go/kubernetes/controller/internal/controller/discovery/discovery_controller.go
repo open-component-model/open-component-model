@@ -23,6 +23,7 @@ import (
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	internaldiscovery "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/discovery"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/discovery/componentgraph"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/event"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
@@ -250,8 +251,8 @@ func (r *Reconciler) reconcile(ctx context.Context, discovery *v1alpha1.Discover
 		return ctrl.Result{}, fmt.Errorf("failed to create repository resolver: %w", err)
 	}
 
-	graph, err := internaldiscovery.Traverse(ctx,
-		internaldiscovery.ComponentKey{Name: info.Component, Version: info.Version},
+	graph, err := componentgraph.Traverse(ctx,
+		componentgraph.ComponentKey{Name: info.Component, Version: info.Version},
 		resolver)
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, discovery, v1alpha1.ResolutionFailedReason, err.Error())

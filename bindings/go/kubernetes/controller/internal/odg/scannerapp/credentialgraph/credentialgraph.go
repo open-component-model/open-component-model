@@ -2,10 +2,10 @@
 // token, for example) the credential graph of its OCM configuration.
 //
 // It is a package of its own because of what it links: the credential graph is built by
-// ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup,
-// which brings the plugin set of the controller, Kubernetes packages included, into
-// every binary that imports it. A scanner binary without secrets (Trivy) does not
-// import this package and stays free of them.
+// ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocmplugins,
+// the package of the built-in OCM plugins. It is free of Kubernetes, but a scanner
+// binary without secrets (Trivy) has no use for it; such a binary does not import this
+// package.
 package credentialgraph
 
 import (
@@ -14,7 +14,7 @@ import (
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocmplugins"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/credentialtyperepository"
 )
@@ -36,5 +36,5 @@ func New(ctx context.Context, cfg *genericv1.Config, identityTypes ...credential
 			return nil, fmt.Errorf("register credential types: %w", err)
 		}
 	}
-	return setup.NewCredentialGraph(ctx, cfg, setup.CredentialGraphOptions{PluginManager: plugins})
+	return ocmplugins.NewCredentialGraph(ctx, cfg, plugins)
 }
