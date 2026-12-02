@@ -236,6 +236,27 @@ func TestErrorTextIsBounded(t *testing.T) {
 	assert.True(t, strings.HasSuffix(long, "…"))
 }
 
+func TestNotScannedError(t *testing.T) {
+	reason := func(n int) string {
+		return "location not allowed for the tenant: resource \"img-" + string(rune('a'+n)) + "\" of example.org/app:1.0.0 is read from registry.example/secret"
+	}
+	one := &notScannedError{selected: 3, reasons: []string{reason(0)}}
+	assert.Equal(t, "1 of 3 selected resources are not scanned: "+reason(0), one.Error())
+
+	many := &notScannedError{selected: 40}
+	for n := range maxRefusalsNamed + 4 {
+		many.reasons = append(many.reasons, reason(n))
+	}
+	text := many.Error()
+	assert.True(t, strings.HasPrefix(text, "9 of 40 selected resources are not scanned: "+reason(0)+"; "+reason(1)))
+	assert.Contains(t, text, reason(maxRefusalsNamed-1))
+	assert.NotContains(t, text, reason(maxRefusalsNamed), "only the first few are named")
+	assert.True(t, strings.HasSuffix(text, "; and 4 more"))
+
+	var left *notScannedError
+	require.ErrorAs(t, error(many), &left)
+}
+
 func TestWaveDatabase(t *testing.T) {
 	at := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
 	cursor, err := json.Marshal(waveCursor{DBUpdatedAt: at}, ocmruntime.JSONOptions)
@@ -322,6 +343,26 @@ func TestSummarise(t *testing.T) {
 			}},
 			{Component: "example.org/base", Version: "3.1.0", Resources: 1, Worst: []odgv2.FindingSummary{}},
 		}, summary.Versions)
+	})
+
+	t.Run("a resource nothing is going to scan counts as failed", func(t *testing.T) {
+		summary := Summarise(&store.PolicySummaryData{Usages: []store.PolicyUsage{
+			// Linked and scanned.
+			{ResourceID: 1, ComponentName: "example.org/app", ComponentVersion: "1.0.0", ArtifactID: id(10), ScansSucceeded: 1},
+			// Not linked, and no task finds out its digest: its tenant may not read it.
+			{ResourceID: 2, ComponentName: "example.org/app", ComponentVersion: "1.0.0"},
+			// Not linked yet: the task that finds out its digest is in the queue.
+			{ResourceID: 3, ComponentName: "example.org/app", ComponentVersion: "1.0.0", TasksPending: 1},
+			{ResourceID: 4, ComponentName: "example.org/app", ComponentVersion: "1.0.0", TasksRunning: 1},
+			// Not linked: the task that was to find out its digest failed, which counts once.
+			{ResourceID: 5, ComponentName: "example.org/app", ComponentVersion: "1.0.0", TasksFailed: 1},
+			// Linked and never scanned, with nothing in the queue: a scan that was skipped.
+			{ResourceID: 6, ComponentName: "example.org/app", ComponentVersion: "1.0.0", ArtifactID: id(11), ScansSkipped: 1},
+		}})
+		assert.Equal(t, 6, summary.Resources)
+		assert.Equal(t, 1, summary.Scanned)
+		assert.Equal(t, 2, summary.Pending)
+		assert.Equal(t, 2, summary.Failed, "the one without link and task, and the one whose task failed")
 	})
 
 	t.Run("the component versions that were seen last are listed, in the order of their names", func(t *testing.T) {

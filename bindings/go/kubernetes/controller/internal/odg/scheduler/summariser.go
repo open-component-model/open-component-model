@@ -106,8 +106,11 @@ func (t tallies) summaries() []odgv2.FindingSummary {
 //
 // Every count is a count of resources: a resource is scanned, pending or failed as its
 // store.PolicyUsage says, and an open finding of an artifact counts once for every
-// resource that is the artifact. The finding entries are never nil, so that they are
-// written as arrays.
+// resource that is the artifact. A resource that is no artifact and has no task that
+// would find out which one it is counts as failed as well: nothing is going to scan it.
+// That is what an expansion leaves of a resource whose content the tenant of the policy
+// may not read (the error of the expansion says so). The finding entries are never nil,
+// so that they are written as arrays.
 func Summarise(data *store.PolicySummaryData) odgv2.PolicySummary {
 	summary := odgv2.PolicySummary{Resources: len(data.Usages)}
 
@@ -133,7 +136,7 @@ func Summarise(data *store.PolicySummaryData) odgv2.PolicySummary {
 		if u.Pending() {
 			summary.Pending++
 		}
-		if u.Failed() {
+		if u.Failed() || unreachable(u) {
 			summary.Failed++
 		}
 		if u.LastScanAt != nil && (summary.LastScanAt == nil || u.LastScanAt.After(*summary.LastScanAt)) {
@@ -189,4 +192,10 @@ func Summarise(data *store.PolicySummaryData) odgv2.PolicySummary {
 		})
 	}
 	return summary
+}
+
+// unreachable reports whether nothing is going to scan a usage: it is linked to no
+// artifact, and no task finds out its digest or has failed doing so.
+func unreachable(u *store.PolicyUsage) bool {
+	return u.ArtifactID == nil && u.TasksPending+u.TasksRunning+u.TasksFailed == 0
 }

@@ -9,9 +9,15 @@
 //     is due, reads the component versions it covers from their repository, records the
 //     resources it selects and enqueues what they need (a task to find out a digest, a
 //     first scan, a scan that is due again). A policy is claimed for a lease, so two
-//     processes never expand it at the same time.
+//     processes never expand it at the same time. The resources become usages of the
+//     tenant of the policy, and everything is read as that tenant may read it: a
+//     resource whose content is outside the repositories its tenant is allowed is
+//     recorded and not linked to its artifact, gets no task and counts as failed in the
+//     summary, and the error of the policy names it.
 //   - The re-match trigger notices that a scanner refreshed its vulnerability database
-//     and starts a wave: a match task for every artifact the scanner has scanned. The
+//     and starts a wave: a match task for every artifact the scanner has scanned. A
+//     refreshed database that was recorded and never got its wave, because the process
+//     that noticed it died, gets it from whichever process finds it that way. The
 //     wave is an operation whose progress is tracked until its tasks are done or the
 //     next wave supersedes it.
 //   - The change-feed trigger asks the scanners that have one which artifacts changed

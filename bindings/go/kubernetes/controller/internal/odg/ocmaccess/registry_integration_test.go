@@ -12,6 +12,8 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/registry"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
+	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 	ociaccessv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
@@ -160,5 +162,54 @@ func Test_Integration_Registry(t *testing.T) {
 		require.Error(t, err)
 		_, err = source.SBOMs(ctx, &missing.Component.Resources[0])
 		require.Error(t, err, "a registry that cannot say whether there is an SBOM is a failure, not \"no SBOM\"")
+	})
+
+	t.Run("a tenant reads what its repositories allow", func(t *testing.T) {
+		access := allowed(t,
+			odgv1alpha1.Tenant{Pattern: "team-a", Repositories: []string{address + "/components", address + "/images/covered"}},
+			odgv1alpha1.Tenant{Pattern: "team-b", Repositories: []string{address + "/images"}},
+		)
+		reader := client.For(access, "team-a")
+		require.NoError(t, reader.CheckRepository(specification))
+		versions, err := reader.Versions(ctx, specification, app)
+		require.NoError(t, err)
+		require.Equal(t, []string{"1.0.0", "0.9.0"}, versions)
+		closure, err := reader.Closure(ctx, specification, app, "1.0.0")
+		require.NoError(t, err)
+		require.Len(t, closure, 2)
+
+		own, err := reader.Source(ctx, specification, closure[0])
+		require.NoError(t, err)
+		content, err := own.Download(ctx, resource(t, desc, "manifest"))
+		require.NoError(t, err)
+		require.Equal(t, "kind: ConfigMap", read(t, content))
+		content, err = own.Download(ctx, resource(t, desc, "covered"))
+		require.NoError(t, err)
+		require.Equal(t, []string{"linux/amd64", "linux/arm64"}, platformsOf(t, content))
+		sboms, err := own.SBOMs(ctx, resource(t, desc, "covered"))
+		require.NoError(t, err)
+		require.Len(t, sboms, 2)
+
+		// The image next to it is not one of its repositories.
+		require.ErrorIs(t, reader.CheckResource(ctx, specification, desc, resource(t, desc, "bare")), ocmaccess.ErrNotAllowed)
+		_, err = own.Download(ctx, resource(t, desc, "bare"))
+		require.ErrorIs(t, err, ocmaccess.ErrNotAllowed)
+		require.ErrorContains(t, err, address+"/images/bare")
+		_, err = own.SBOMs(ctx, resource(t, desc, "partial"))
+		require.ErrorIs(t, err, ocmaccess.ErrNotAllowed)
+
+		// A tenant that may read the images and not the component repository gets
+		// nothing of the descriptors, also not those the client has read for others.
+		other := client.For(access, "team-b")
+		require.ErrorIs(t, other.CheckRepository(specification), ocmaccess.ErrNotAllowed)
+		_, err = other.Versions(ctx, specification, app)
+		require.ErrorIs(t, err, ocmaccess.ErrNotAllowed)
+		_, err = other.Descriptor(ctx, specification, app, "1.0.0")
+		require.ErrorIs(t, err, ocmaccess.ErrNotAllowed)
+		_, err = other.Closure(ctx, specification, app, "1.0.0")
+		require.ErrorIs(t, err, ocmaccess.ErrNotAllowed)
+		// What it may read, it may read: the image, wherever its descriptor is from.
+		require.NoError(t, other.CheckResource(ctx, specification, desc, resource(t, desc, "bare")))
+		require.ErrorIs(t, other.CheckResource(ctx, specification, desc, resource(t, desc, "manifest")), ocmaccess.ErrNotAllowed)
 	})
 }

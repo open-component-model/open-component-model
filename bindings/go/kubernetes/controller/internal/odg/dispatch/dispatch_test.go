@@ -20,6 +20,8 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/service"
@@ -69,9 +71,42 @@ func TestClassify(t *testing.T) {
 		"the scan did not finish in time":              {fmt.Errorf("the scan did not finish: %w", context.DeadlineExceeded), retry},
 		"the content could not be read":                {fmt.Errorf("send scan request: %w: registry down", service.ErrContent), retry},
 		"anything else":                                {errors.New("descriptor not found"), retry},
+		"a report the store refuses for what it says": {
+			fmt.Errorf("committing the report: %w", &store.ReportError{Err: fmt.Errorf("%w: finding 3", store.ErrFindingNotKeyed)}), permanent,
+		},
+		"a commit that failed for another reason": {fmt.Errorf("committing the report: %w", errors.New("connection reset")), retry},
+		"no usage whose tenant may read where the content is": {
+			fmt.Errorf("%w: resource \"img\" is read from registry.example/secret", ocmaccess.ErrNotAllowed), skipped,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, classify(tc.err))
+		})
+	}
+}
+
+func TestBusyDelay(t *testing.T) {
+	asks := func(retryAfter time.Duration) error {
+		return fmt.Errorf("send scan request: %w", &service.Error{Status: http.StatusTooManyRequests, Code: "busy", RetryAfter: retryAfter})
+	}
+	const own = 30 * time.Second
+	for name, tc := range map[string]struct {
+		err  error
+		own  time.Duration
+		want time.Duration
+	}{
+		"a scanner of the contract asks for half a minute":    {asks(30 * time.Second), own, own},
+		"the same with a dispatcher on short waits":           {asks(30 * time.Second), 100 * time.Millisecond, 100 * time.Millisecond},
+		"a scanner that asks for less is asked no sooner":     {asks(time.Second), own, own},
+		"a scanner that asks for nothing":                     {asks(0), own, own},
+		"a scanner that asks for longer is given the time":    {asks(2 * time.Minute), own, 2 * time.Minute},
+		"also by a dispatcher on short waits":                 {asks(31 * time.Second), 100 * time.Millisecond, 31 * time.Second},
+		"but not more than ten minutes":                       {asks(6 * time.Hour), own, 10 * time.Minute},
+		"a scanner that did not answer names no time":         {fmt.Errorf("%w: connection refused", service.ErrNoAnswer), own, own},
+		"a scanner in the process that is busy names no time": {fmt.Errorf("%w: later", scan.ErrBusy), own, own},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, busyDelay(tc.own, tc.err))
 		})
 	}
 }

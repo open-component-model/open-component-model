@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -80,6 +81,39 @@ func rtTrack(t *testing.T, db *storetest.DB, id string, resources ...int64) {
 	}), "")
 	_, _, err := db.Store.SetPolicyResources(t.Context(), id, policy.Generation, resources)
 	require.NoError(t, err)
+}
+
+// rtTrackScanned puts the given number of artifacts into the store that the scanner of
+// the queue tests has scanned once, with one finding each, and that a policy follows:
+// what a re-match wave reaches.
+func rtTrackScanned(t *testing.T, db *storetest.DB, count int) {
+	t.Helper()
+	var resources []int64
+	for n := range count {
+		artifact := rtStoreArtifact(t, db, rtQueueScanner, n+1)
+		resources = append(resources, artifact.resource)
+		_, err := db.Store.CommitScan(t.Context(), store.CommitScanParams{
+			ArtifactID: artifact.artifact, Scanner: rtQueueScanner, Kind: store.ScanKindContent,
+			Report: &scan.Report{Target: scan.TargetKindFile, Results: []scan.PlatformResult{{
+				Vulnerabilities: []scan.VulnerabilityFinding{rtCritical(rtCVE)},
+			}}},
+			FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+		})
+		require.NoError(t, err)
+	}
+	rtTrack(t, db, "tracked", resources...)
+}
+
+// rtWaves returns the re-match waves of the scanner of the queue tests, oldest first.
+func rtWaves(c *assert.CollectT, db *storetest.DB) []store.Operation {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	operations, _, err := db.Store.ListOperations(ctx, store.OperationFilter{
+		Kinds: []store.OperationKind{store.OperationRematchWave}, Subject: rtQueueScanner,
+	}, store.Page{})
+	require.NoError(c, err)
+	slices.Reverse(operations)
+	return operations
 }
 
 // rtDispatcherOnly runs a process with the dispatcher role and the stub scanner.
@@ -269,6 +303,72 @@ func Test_Integration_Queue(t *testing.T) {
 		assert.Equal(t, "succeeded", storetest.Value[string](t, db, `SELECT last_status FROM artifact_scans WHERE artifact_id = $1`, artifact.artifact))
 	})
 
+	t.Run("a report the store refuses for what it says fails the task at once", func(t *testing.T) {
+		db := storetest.New(t)
+		scanner := rtNewStub(t, rtQueueScanner)
+		// A licence finding that does not say which licence: the contract has nothing
+		// against it, and the store cannot key it.
+		scanner.change(func(s *rtStub) {
+			s.capabilities.FindingTypes = append(s.capabilities.FindingTypes, scan.FindingTypeLicense)
+			s.findings = rtEverywhere(rtCVE)
+			s.other = func(scan.Request, string) []scan.Finding {
+				return []scan.Finding{{Type: scan.FindingTypeLicense, Data: []byte(`{"package_name":"openssl","package_version":"1.1.1","severity":"BLOCKER"}`)}}
+			}
+		})
+		artifact := rtStoreArtifact(t, db, rtQueueScanner, 1)
+		task := rtMatch(t, db, rtQueueScanner, artifact.artifact, store.PriorityLow)
+
+		running := rtDispatcherOnly(t, db, scanner, 1, entry{"maxAttempts": 3})
+		eventually(t, func(c *assert.CollectT) {
+			current, err := db.Store.GetTask(t.Context(), task.ID)
+			require.NoError(c, err)
+			assert.Equal(c, store.TaskFailed, current.State)
+		}, "the task did not end as failed")
+
+		failed, err := db.Store.GetTask(t.Context(), task.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, failed.Attempts, "the scanner would say the same again: it is not asked again")
+		assert.Contains(t, failed.LastError, "the report is refused")
+		assert.Len(t, scanner.seen(), 1)
+		assert.Equal(t, 1, rtCount(t, db, `SELECT count(*) FROM scans`))
+		assert.Equal(t, 1, rtCount(t, db, `SELECT count(*) FROM scans WHERE status = 'failed' AND error LIKE '%the report is refused%'`))
+		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM findings`), "nothing of the report was stored")
+		retried, _ := running.rtMetric("ocm_system_ocm_k8s_toolkit_scan_task_releases_total", "scanner", rtQueueScanner, "reason", "error")
+		assert.Zero(t, retried)
+	})
+
+	t.Run("a scanner that asks for more than half a minute is given the time, up to ten minutes", func(t *testing.T) {
+		db := storetest.New(t)
+		patient := rtNewOut(t, "patient", 2*time.Minute)
+		greedy := rtNewOut(t, "greedy", 6*time.Hour)
+		tasks := map[string]*store.Task{
+			"patient": rtMatch(t, db, "patient", rtStoreArtifact(t, db, "patient", 1).artifact, store.PriorityLow),
+			"greedy":  rtMatch(t, db, "greedy", rtStoreArtifact(t, db, "greedy", 2).artifact, store.PriorityLow),
+		}
+
+		// The dispatcher's own delay is a tenth of a second: what delays the tasks is
+		// what their scanners asked for.
+		rtStartScanning(t, db, rtQuickScheduler, rtQuickDispatcher, []string{"dispatcher"},
+			rtScanEntry(nil, rtScannerEntry("patient", patient.URL, nil), rtScannerEntry("greedy", greedy.URL, nil)))
+		for name, bounds := range map[string][2]float64{"patient": {100, 125}, "greedy": {580, 605}} {
+			eventually(t, func(c *assert.CollectT) {
+				current, err := db.Store.GetTask(t.Context(), tasks[name].ID)
+				require.NoError(c, err)
+				assert.Equal(c, store.TaskPending, current.State)
+				assert.Contains(c, current.LastError, "429")
+			}, "the task of the scanner "+name+" was not given back")
+			current, err := db.Store.GetTask(t.Context(), tasks[name].ID)
+			require.NoError(t, err)
+			assert.Zero(t, current.Attempts, "a scanner that is out costs no attempt")
+			delay := storetest.Value[float64](t, db, `SELECT extract(epoch FROM not_before - now())::float8 FROM scan_tasks WHERE id = $1`, current.ID)
+			assert.Greater(t, delay, bounds[0], name)
+			assert.Less(t, delay, bounds[1], name)
+		}
+		assert.Equal(t, 1, patient.asked(), "and it is not asked again before")
+		assert.Equal(t, 1, greedy.asked())
+		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scans`))
+	})
+
 	t.Run("a task of low priority is not starved: every fourth claim of a worker takes the oldest", func(t *testing.T) {
 		db := storetest.New(t)
 		scanner := rtNewStub(t, rtQueueScanner)
@@ -371,30 +471,9 @@ func Test_Integration_Queue(t *testing.T) {
 		scanner := rtNewStub(t, rtQueueScanner)
 		scanner.change(func(s *rtStub) { s.findings = rtEverywhere(rtCVE) })
 		rtBuiltinPolicy(t, db)
-		var resources []int64
-		for n := range 3 {
-			artifact := rtStoreArtifact(t, db, rtQueueScanner, n+1)
-			resources = append(resources, artifact.resource)
-			// The scanner has scanned the artifact once: what a wave reaches.
-			_, err := db.Store.CommitScan(t.Context(), store.CommitScanParams{
-				ArtifactID: artifact.artifact, Scanner: rtQueueScanner, Kind: store.ScanKindContent,
-				Report: &scan.Report{Target: scan.TargetKindFile, Results: []scan.PlatformResult{{
-					Vulnerabilities: []scan.VulnerabilityFinding{rtCritical(rtCVE)},
-				}}},
-				FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
-			})
-			require.NoError(t, err)
-		}
-		rtTrack(t, db, "tracked", resources...)
+		rtTrackScanned(t, db, 3)
 		findingEvents := rtCount(t, db, `SELECT count(*) FROM events WHERE kind LIKE 'finding.%'`)
-		waves := func(c *assert.CollectT) []store.Operation {
-			operations, _, err := db.Store.ListOperations(t.Context(), store.OperationFilter{
-				Kinds: []store.OperationKind{store.OperationRematchWave}, Subject: rtQueueScanner,
-			}, store.Page{})
-			require.NoError(c, err)
-			slices.Reverse(operations) // oldest first
-			return operations
-		}
+		waves := func(c *assert.CollectT) []store.Operation { return rtWaves(c, db) }
 
 		// Only a scheduler: nothing works the queue off.
 		scanner.refresh(time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC))
@@ -456,6 +535,66 @@ func Test_Integration_Queue(t *testing.T) {
 	})
 }
 
+// Test_Integration_WaveRecovery pins that a refreshed vulnerability database is not lost
+// with the scheduler that noticed it. Recording the time of the database is what elects
+// the process that starts the wave; one that dies after it recorded the time and before
+// it enqueued the wave leaves a time that is no news to anybody. The schedulers that
+// run afterwards find the time without a wave and start it, once between them.
+func Test_Integration_WaveRecovery(t *testing.T) {
+	db := storetest.New(t)
+	scanner := rtNewStub(t, rtQueueScanner)
+	scanner.change(func(s *rtStub) { s.findings = rtEverywhere(rtCVE) })
+	rtBuiltinPolicy(t, db)
+	rtTrackScanned(t, db, 3)
+
+	// What the scheduler that died left behind: the time of the database is recorded,
+	// and nothing else happened.
+	refreshed := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)
+	scanner.refresh(refreshed)
+	news, err := db.Store.AdvanceScannerDB(t.Context(), rtQueueScanner, refreshed)
+	require.NoError(t, err)
+	require.True(t, news)
+	require.Zero(t, rtCount(t, db, `SELECT count(*) FROM scan_tasks`))
+	require.Zero(t, rtCount(t, db, `SELECT count(*) FROM operations WHERE kind = 'rematch_wave'`))
+
+	// Two schedulers take over. To both the database of the scanner is the one that is
+	// recorded: neither is elected by it.
+	recovering := rtQuickScheduler
+	recovering.WaveRecovery = 300 * time.Millisecond
+	for range 2 {
+		rtStartScanning(t, db, recovering, rtQuickDispatcher, []string{"scheduler"},
+			rtScanEntry(nil, rtScannerEntry(rtQueueScanner, scanner.URL, nil)))
+	}
+	eventually(t, func(c *assert.CollectT) {
+		started := rtWaves(c, db)
+		require.Len(c, started, 1)
+		assert.Equal(c, store.OperationRunning, started[0].State)
+		require.NotNil(c, started[0].Total)
+		assert.EqualValues(c, 3, *started[0].Total, "whichever of them enqueued the tasks, the wave counts them")
+		assert.JSONEq(c, `{"db_updated_at":"2026-11-01T06:00:00Z"}`, string(started[0].Cursor))
+	}, "the wave of the recorded database was not started")
+	assert.Equal(t, 3, rtCount(t, db, `SELECT count(*) FROM scan_tasks WHERE kind = 'match' AND cause = 'rematch' AND trace_link`))
+
+	// The wave is an ordinary one: a dispatcher works it off, and it completes.
+	rtDispatcherOnly(t, db, scanner, 2, nil)
+	eventually(t, func(c *assert.CollectT) {
+		started := rtWaves(c, db)
+		require.Len(c, started, 1)
+		assert.Equal(c, store.OperationSucceeded, started[0].State)
+		assert.EqualValues(c, 3, started[0].Processed)
+	}, "the recovered wave did not complete")
+	rtQueueIsEmpty(t, db)
+	assert.Len(t, scanner.seen(), 3, "every artifact was matched once")
+
+	// The time has its wave now: nobody starts another one for it, however long it is
+	// looked at.
+	require.Never(t, func() bool {
+		waves, err := rtCountRows(db, `SELECT count(*) FROM operations WHERE kind = 'rematch_wave'`)
+		return err != nil || waves != 1
+	}, 4*recovering.WaveRecovery, 50*time.Millisecond, "a second wave was started for the same database")
+	assert.Len(t, scanner.seen(), 3)
+}
+
 // rtHeld is a scanner whose scans do not end by themselves: one ends when whoever asked
 // for it gives up, or when the test is over.
 type rtHeld struct {
@@ -502,6 +641,71 @@ func (h *rtHeld) await(t *testing.T, events <-chan struct{}, otherwise string) {
 	case <-time.After(wait):
 		require.FailNow(t, otherwise)
 	}
+}
+
+// rtOut is a scanner service that cannot take scans for a while, and says for how long.
+type rtOut struct {
+	t          *testing.T
+	name       string
+	retryAfter time.Duration
+	URL        string
+
+	mu      sync.Mutex
+	created int
+}
+
+var _ servicev1.ServerInterface = (*rtOut)(nil)
+
+func rtNewOut(t *testing.T, name string, retryAfter time.Duration) *rtOut {
+	t.Helper()
+	o := &rtOut{t: t, name: name, retryAfter: retryAfter}
+	served := httptest.NewServer(servicev1.Handler(o))
+	t.Cleanup(served.Close)
+	o.URL = served.URL
+	return o
+}
+
+// asked returns how often the scanner was asked to scan.
+func (o *rtOut) asked() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.created
+}
+
+func (o *rtOut) answer(w http.ResponseWriter, status int, body any) {
+	raw, err := json.Marshal(body, ocmruntime.JSONOptions)
+	if err != nil {
+		o.t.Errorf("encoding the answer of the scanner: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func (o *rtOut) GetCapabilities(w http.ResponseWriter, _ *http.Request) {
+	o.answer(w, http.StatusOK, servicev1.Capabilities{
+		Name: o.name, Version: "1.0.0", FindingTypes: []string{string(scan.FindingTypeVulnerability)},
+	})
+}
+
+func (o *rtOut) GetChanges(w http.ResponseWriter, _ *http.Request, _ servicev1.GetChangesParams) {
+	o.answer(w, http.StatusNotFound, servicev1.Error{Error: servicev1.ErrorDetail{Code: "not_found", Message: "no change feed"}})
+}
+
+func (o *rtOut) CreateScan(w http.ResponseWriter, r *http.Request) {
+	// The upload is read to its end before the answer, as the contract asks.
+	_, _ = io.Copy(io.Discard, r.Body)
+	o.mu.Lock()
+	o.created++
+	o.mu.Unlock()
+	w.Header().Set("Retry-After", strconv.Itoa(int(o.retryAfter.Seconds())))
+	o.answer(w, http.StatusTooManyRequests, servicev1.Error{Error: servicev1.ErrorDetail{Code: "busy", Message: "out for maintenance"}})
+}
+
+func (o *rtOut) GetScan(w http.ResponseWriter, _ *http.Request, _ string) {
+	o.answer(w, http.StatusNotFound, servicev1.Error{Error: servicev1.ErrorDetail{Code: "not_found", Message: "no such scan"}})
 }
 
 // rtLater is a scanner service that works on its own time: it accepts a scan, says twice

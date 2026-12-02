@@ -158,6 +158,55 @@ func Test_Integration_Scanners(t *testing.T) {
 	})
 }
 
+// Test_Integration_SBOMWait pins that a scanner that reads the SBOMs of another one is
+// never told "there is no SBOM and none is coming" in the moment the other scanner
+// commits them: whether SBOMs are stored and whether the scanner that takes them still
+// has the artifact in its queue are two reads, and the commit of that scanner changes
+// both at once. Many artifacts and a dependent scanner that asks without a pause make
+// the moment come up.
+func Test_Integration_SBOMWait(t *testing.T) {
+	db := storetest.New(t)
+	registry := rtStartRegistry(t)
+	const artifacts = 60
+	published := rtNewPublisher(t, registry).component(rtAppComponent, "1.0.0")
+	for n := range artifacts {
+		published.blob("img-"+strconv.Itoa(n), "the image "+strconv.Itoa(n)+" of 1.0.0", true)
+	}
+	published.publish()
+
+	trivy := rtNewStub(t, "trivy")
+	// A scan takes a moment, as a real one does: the inventories arrive one by one
+	// while the other scanner keeps asking for them.
+	trivy.change(func(s *rtStub) {
+		s.refuse = func(scan.Request, int) error {
+			time.Sleep(3 * time.Millisecond)
+			return nil
+		}
+	})
+	grype := rtNewStub(t, "grype")
+	impatient := rtQuickDispatcher
+	impatient.SBOMWait = time.Millisecond
+	impatient.IdleMin, impatient.IdleMax = time.Millisecond, 2*time.Millisecond
+	rtStartScanning(t, db, rtQuickScheduler, impatient, []string{"scheduler", "dispatcher"},
+		rtScanEntry(entry{"hostRateLimit": entry{"requestsPerSecond": 1000, "burst": 1000}},
+			rtScannerEntry("trivy", trivy.URL, entry{"concurrency": 2}),
+			rtScannerEntry("grype", grype.URL, entry{"sbomFrom": "trivy", "concurrency": 8})),
+		rtPlainHTTPEntry(registry.address))
+
+	rtPutPolicy(t, db, "app", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, nil), "")
+	eventually(t, func(c *assert.CollectT) {
+		done, err := rtCountRows(db, `SELECT count(*) FROM artifact_scans WHERE scanner = 'grype'`)
+		require.NoError(c, err)
+		assert.Equal(c, artifacts, done)
+	}, "the scanner that reads the sboms did not get to every artifact")
+	rtQueueIsEmpty(t, db)
+
+	assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scans WHERE status <> 'succeeded'`),
+		"no scan is skipped for want of an sbom that was being committed")
+	assert.Equal(t, artifacts, rtCount(t, db, `SELECT count(*) FROM artifact_scans WHERE scanner = 'grype' AND last_status = 'succeeded'`))
+	assert.Len(t, grype.seen(), artifacts, "and every artifact was read from its sbom once")
+}
+
 // rtFeed is a scanner whose source changes without being asked: it announces the digests
 // a test tells it to, to whoever reads its change rtFeed.
 type rtFeed struct {

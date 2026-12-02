@@ -21,6 +21,10 @@ import (
 // desc is the descriptor of the component version, as Descriptor or Closure returned it
 // for the same repository specification; the resources passed to the source are
 // resources of desc.
+//
+// The source of a client that reads for a tenant (see For) asks about the access of a
+// resource before it downloads it or looks for its SBOMs, and about every repository it
+// reads on the way.
 func (c *Client) Source(ctx context.Context, repositorySpecification []byte, desc *descriptor.Descriptor) (scan.Source, error) {
 	if desc == nil {
 		return nil, errors.New("ocm access: a descriptor is required")
@@ -29,7 +33,7 @@ func (c *Client) Source(ctx context.Context, repositorySpecification []byte, des
 	if err != nil {
 		return nil, err
 	}
-	return &source{client: c, resolver: resolver, descriptor: desc}, nil
+	return &source{client: c, resolver: c.guarded(resolver), descriptor: desc}, nil
 }
 
 // source reads the resources of one component version.
@@ -45,6 +49,9 @@ var _ scan.Source = (*source)(nil)
 // or the resource plugin of its access type hands it out. It is accessed with the
 // credentials the credential graph has for it, anonymously without any.
 func (s *source) Download(ctx context.Context, res *descriptor.Resource) (blob.ReadOnlyBlob, error) {
+	if err := s.client.permitResource(ctx, s.resolver, s.descriptor, res); err != nil {
+		return nil, err
+	}
 	return download.Resource(ctx, s.resolver, s.descriptor, res, s.client.credentials, s.client.plugins)
 }
 
@@ -52,6 +59,10 @@ func (s *source) Download(ctx context.Context, res *descriptor.Resource) (blob.R
 // it: none when nothing is attached, an error matching
 // repository.ErrIncompleteSBOMCoverage when only some platforms are covered.
 func (s *source) SBOMs(ctx context.Context, res *descriptor.Resource) ([]repository.SBOM, error) {
+	// SBOMs that are attached to an image are read from where the image is.
+	if err := s.client.permitResource(ctx, s.resolver, s.descriptor, res); err != nil {
+		return nil, err
+	}
 	local, err := localSBOMDiscoverer(ctx, s.resolver, s.descriptor)
 	if err != nil {
 		return nil, err

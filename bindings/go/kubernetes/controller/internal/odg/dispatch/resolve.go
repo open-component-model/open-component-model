@@ -26,6 +26,11 @@ const digestPrefix = "sha256:"
 // the artifact of that digest and enqueues the scans the artifact needs. A resource
 // whose content changed is linked to another artifact than before, which is how a
 // change of such a resource is noticed at all.
+//
+// Everything is read as the tenant of the resource may read it. A resource whose
+// content is somewhere its tenant is not allowed is not linked, whatever its descriptor
+// declares by now: the error matches ocmaccess.ErrNotAllowed, and the task fails with
+// it.
 func (d *Dispatcher) resolve(r *run) error {
 	task := r.task
 	if task.ResourceID == nil {
@@ -44,10 +49,14 @@ func (d *Dispatcher) resolve(r *run) error {
 		return d.resolved(r, nil, "", "")
 	}
 
+	ocm := d.ocm.For(d.access, resource.Tenant)
+	if err := ocm.CheckRepository(resource.Repository); err != nil {
+		return err
+	}
 	if err := d.takeToken(r, resource.Repository); err != nil {
 		return err
 	}
-	desc, err := d.ocm.Descriptor(r.ctx, resource.Repository, resource.ComponentName, resource.ComponentVersion)
+	desc, err := ocm.Descriptor(r.ctx, resource.Repository, resource.ComponentName, resource.ComponentVersion)
 	if err != nil {
 		return err
 	}
@@ -55,10 +64,13 @@ func (d *Dispatcher) resolve(r *run) error {
 	if err != nil {
 		return err
 	}
+	if err := ocm.CheckResource(r.ctx, resource.Repository, desc, res); err != nil {
+		return err
+	}
 	// A descriptor that declares a digest by now needs no download.
 	digest, mediaType := scan.DigestString(res.Digest), ""
 	if digest == "" {
-		source, err := d.ocm.Source(r.ctx, resource.Repository, desc)
+		source, err := ocm.Source(r.ctx, resource.Repository, desc)
 		if err != nil {
 			return err
 		}

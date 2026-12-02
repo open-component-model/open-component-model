@@ -17,7 +17,12 @@
 //     queue and the attempt does not count;
 //   - the scan failed: a failed scan is recorded and the task goes back with a growing
 //     delay, or stays failed after the last attempt, or at once when another attempt
-//     cannot end differently.
+//     cannot end differently (a report the store refuses for what it says, for one).
+//
+// The content of an artifact is fetched through one of its usages, and only through one
+// whose tenant may read where the content is (ocmaccess.Client.For): without such a
+// usage the scan is skipped with that reason, and a resource whose digest was to be
+// found out is not linked.
 //
 // A worker that loses its lease (it stalled, and the task was given to another worker)
 // stops and writes nothing: the store checks the lease with every write as well.

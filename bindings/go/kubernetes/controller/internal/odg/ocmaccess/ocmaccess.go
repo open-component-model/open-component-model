@@ -66,7 +66,17 @@ type Options struct {
 }
 
 // Client reads OCM repositories. It is safe for concurrent use.
+//
+// The client New returns reads whatever it is asked for. [Client.For] returns the same
+// client as a tenant may use it: it refuses what the tenant is not allowed to read.
 type Client struct {
+	*shared
+	// reader is who the client reads for, nil for a client that is not restricted.
+	reader *reader
+}
+
+// shared is what every view of a client works with: the configuration and the caches.
+type shared struct {
 	config      *genericv1.Config
 	plugins     *manager.PluginManager
 	credentials credentials.Resolver
@@ -106,14 +116,14 @@ func New(o Options) (*Client, error) {
 	if _, _, err := resolvers.ExtractResolvers(o.Config, ocirepository.Scheme); err != nil {
 		return nil, fmt.Errorf("ocm access: %w", err)
 	}
-	return &Client{
+	return &Client{shared: &shared{
 		config:      o.Config,
 		plugins:     o.Plugins,
 		credentials: o.Credentials,
 		versions:    versions,
 		resolvers:   expirable.NewLRU[repositoryKey, resolvers.ComponentVersionRepositoryResolver](ResolverCacheSize, nil, ResolverCacheTTL),
 		descriptors: expirable.NewLRU[descriptorKey, *descriptor.Descriptor](DescriptorCacheSize, nil, DescriptorCacheTTL),
-	}, nil
+	}}, nil
 }
 
 // parse reads a repository specification. The key of equal specifications is equal,
@@ -170,6 +180,9 @@ func (c *Client) Versions(ctx context.Context, repositorySpecification []byte, c
 	if err != nil {
 		return nil, err
 	}
+	if err := c.permitComponent(ctx, resolver, component, ""); err != nil {
+		return nil, err
+	}
 	repo, err := resolver.GetComponentVersionRepositoryForComponent(ctx, component, "")
 	if err != nil {
 		return nil, fmt.Errorf("component %s: %w", component, err)
@@ -191,6 +204,11 @@ func (c *Client) Versions(ctx context.Context, repositorySpecification []byte, c
 func (c *Client) Descriptor(ctx context.Context, repositorySpecification []byte, component, version string) (*descriptor.Descriptor, error) {
 	resolver, repositoryKey, err := c.resolver(ctx, repositorySpecification)
 	if err != nil {
+		return nil, err
+	}
+	// Before the cache is asked: a descriptor another tenant had read is there for
+	// everybody.
+	if err := c.permitComponent(ctx, resolver, component, version); err != nil {
 		return nil, err
 	}
 	key := descriptorKey{repository: repositoryKey, component: component, version: version}
@@ -247,7 +265,8 @@ func (c *Client) Closure(ctx context.Context, repositorySpecification []byte, co
 	if err != nil {
 		return nil, err
 	}
-	graph, err := componentgraph.Traverse(ctx, componentgraph.ComponentKey{Name: component, Version: version}, resolver)
+	// Every component version on the way is asked about before it is read.
+	graph, err := componentgraph.Traverse(ctx, componentgraph.ComponentKey{Name: component, Version: version}, c.guarded(resolver))
 	if err != nil {
 		return nil, fmt.Errorf("closure of component version %s:%s: %w", component, version, err)
 	}

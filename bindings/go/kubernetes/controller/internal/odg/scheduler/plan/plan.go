@@ -36,6 +36,11 @@ const (
 	PriorityResync = store.PriorityLow
 )
 
+// DefaultRetryInterval is how long an artifact a scanner has never scanned successfully
+// waits after a scan of it was skipped or failed, before a content scan is asked for
+// again, when neither the policy nor the scanner names an interval for scanning again.
+const DefaultRetryInterval = 24 * time.Hour
+
 // Spec is the spec of a scan policy as the service works with it: what the API stored,
 // with every default applied and every duration parsed.
 type Spec struct {
@@ -135,8 +140,17 @@ type Scanners interface {
 //
 //   - a content task for every scanner that scans the resource and has never scanned
 //     the artifact successfully (store.ArtifactScan.SucceededAt), with the mode of the
-//     policy and the given cause. Asking for it again is what brings a failed task of
-//     that scanner back.
+//     policy and the given cause. When the scanner has no scan of the artifact at all,
+//     it is asked for at once. When its last scan was skipped (the scanner does not
+//     scan such an artifact, there was nothing to give it) or failed, it is asked for
+//     again only once the interval for scanning again has passed since that scan
+//     finished: the rescan interval of the policy, or the resync interval of the
+//     scanner, or DefaultRetryInterval. It is asked for sooner when the scanner whose
+//     SBOMs it reads (sbomFrom) has scanned the artifact successfully since: what it
+//     was skipped for want of is there now. Asking again is what brings a failed task
+//     of the scanner back; until then it stays failed, and a skipped scan stays the
+//     last word. (A task that is still being retried is in the queue, and needs nobody
+//     to ask for it.)
 //   - a match task with the cause "resync" for every scanner whose last success is
 //     longer ago than the interval of the policy or, without one, the resync interval
 //     of the scanner. Without either interval the scanner is only asked again when it
@@ -156,28 +170,41 @@ func ArtifactTasks(
 	selected = slices.Clone(selected)
 	slices.Sort(selected)
 
-	var tasks []store.NewTask
-	for _, name := range selected {
-		var succeededAt *time.Time
+	stateOf := func(scanner string) *store.ArtifactScan {
 		for i := range states {
-			if states[i].ArtifactID == artifactID && states[i].Scanner == name {
-				succeededAt = states[i].SucceededAt
-				break
+			if states[i].ArtifactID == artifactID && states[i].Scanner == scanner {
+				return &states[i]
 			}
 		}
-		if succeededAt == nil {
+		return nil
+	}
+	var tasks []store.NewTask
+	for _, name := range selected {
+		state := stateOf(name)
+		settings, _ := reg.Get(name)
+		interval := spec.RescanInterval
+		if interval == 0 {
+			interval = settings.ResyncInterval
+		}
+		if state == nil || state.SucceededAt == nil {
+			if state != nil && state.Status != store.ScanSucceeded {
+				retry := interval
+				if retry <= 0 {
+					retry = DefaultRetryInterval
+				}
+				source := stateOf(settings.SBOMFrom)
+				supplied := settings.SBOMFrom != "" && source != nil && source.SucceededAt != nil && source.SucceededAt.After(state.FinishedAt)
+				if state.FinishedAt.Add(retry).After(now) && !supplied {
+					continue
+				}
+			}
 			tasks = append(tasks, store.NewTask{
 				Kind: store.TaskContent, Scanner: name, ArtifactID: artifactID, Mode: spec.Mode,
 				Priority: PriorityContent, Cause: contentCause,
 			})
 			continue
 		}
-		interval := spec.RescanInterval
-		if interval == 0 {
-			if scanner, ok := reg.Get(name); ok {
-				interval = scanner.ResyncInterval
-			}
-		}
+		succeededAt := state.SucceededAt
 		if interval > 0 && !succeededAt.Add(interval).After(now) {
 			tasks = append(tasks, store.NewTask{
 				Kind: store.TaskMatch, Scanner: name, ArtifactID: artifactID,

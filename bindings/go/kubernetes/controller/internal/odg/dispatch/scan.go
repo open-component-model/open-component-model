@@ -10,6 +10,7 @@ import (
 	"time"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -94,7 +95,7 @@ func (d *Dispatcher) poll(r *run, scanner scanners.Scanner) error {
 // A scanner that reads SBOMs only is given the SBOMs that are stored for the artifact,
 // those attached to it or those of the scanner its configuration names; it needs neither
 // the content nor a registry. A match task of any other scanner is given the SBOMs the
-// scanner stored with its content scan. A content task has the usage resolved and
+// scanner stored with its content scan. A content task has a usage resolved and
 // prepared (scan.Prepare), which downloads the content unless the mode and the attached
 // SBOMs make that unnecessary.
 func (d *Dispatcher) request(r *run, scanner scanners.Scanner) (scan.Request, error) {
@@ -116,7 +117,7 @@ func (d *Dispatcher) request(r *run, scanner scanners.Scanner) (scan.Request, er
 			err = errNeedsContent
 		}
 	default:
-		target, err = d.content(r, usage)
+		usage, target, err = d.content(r, usage)
 	}
 	if err != nil {
 		return scan.Request{}, err
@@ -128,35 +129,42 @@ func (d *Dispatcher) request(r *run, scanner scanners.Scanner) (scan.Request, er
 // storedSBOMs returns the sbom target made of the SBOMs that are stored for the
 // artifact of the task, from the first of the sources that has any.
 //
-// Without any the error is errSourcePending when waitFor names a scanner that has not
-// scanned the artifact yet (its content scan will store them), and errNoSBOM otherwise.
+// Without any the error is errSourcePending when waitFor names a scanner that still has
+// the artifact in its queue (its content scan will store them), and errNoSBOM otherwise.
 func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (scan.Target, error) {
-	artifact := *r.task.ArtifactID
 	named := make([]string, 0, len(sources))
 	for _, source := range sources {
 		if source != "" {
 			named = append(named, source)
 		}
 	}
-	stored, err := d.store.SBOMParts(r.ctx, artifact, named...)
+	stored, err := d.store.SBOMParts(r.ctx, *r.task.ArtifactID, named...)
 	if err != nil {
 		return scan.Target{}, err
 	}
-	if len(stored) == 0 {
-		if waitFor != "" {
-			// The scanner that takes the inventory still has the artifact in its queue:
-			// its scan will store the SBOMs, or end without any.
-			open, _, err := d.store.ListTasks(r.ctx, store.TaskFilter{
-				Visible: store.AllTenants(), Scanner: waitFor, Digest: r.task.Digest,
-				States: []store.TaskState{store.TaskPending, store.TaskRunning, store.TaskWaiting},
-			}, store.Page{Size: 1})
-			if err != nil {
-				return scan.Target{}, err
-			}
-			if len(open) > 0 {
-				return scan.Target{}, fmt.Errorf("%w: %q", errSourcePending, waitFor)
-			}
+	if len(stored) == 0 && waitFor != "" {
+		// The scanner that takes the inventory still has the artifact in its queue:
+		// its scan will store the SBOMs, or end without any.
+		open, _, err := d.store.ListTasks(r.ctx, store.TaskFilter{
+			Visible: store.AllTenants(), Scanner: waitFor, Digest: r.task.Digest,
+			States: []store.TaskState{store.TaskPending, store.TaskRunning, store.TaskWaiting},
+		}, store.Page{Size: 1})
+		if err != nil {
+			return scan.Target{}, err
 		}
+		if len(open) > 0 {
+			return scan.Target{}, fmt.Errorf("%w: %q", errSourcePending, waitFor)
+		}
+		// The two questions were asked one after the other, and the commit of that
+		// scanner answers both differently at once: it stores the SBOMs and ends the
+		// task. "No SBOM" from before the commit and "no task" from after it do not add
+		// up to "none is coming". Asked again now that the task is known to be gone,
+		// the SBOMs of a scan that has just been committed are there.
+		if stored, err = d.store.SBOMParts(r.ctx, *r.task.ArtifactID, named...); err != nil {
+			return scan.Target{}, err
+		}
+	}
+	if len(stored) == 0 {
 		return scan.Target{}, fmt.Errorf("%w for artifact %s", errNoSBOM, r.task.Digest)
 	}
 	target := scan.Target{Kind: scan.TargetKindSBOM, Parts: make([]scan.Part, 0, len(stored))}
@@ -170,21 +178,67 @@ func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (sca
 	return target, nil
 }
 
-// content prepares the content of the artifact as the usage names it: the registry host
-// of the usage is asked for a token, the resource is looked up in the descriptor of its
-// component version, and scan.Prepare decides what the scanner is given. What is
-// downloaded is spooled to the temporary directory of the process, and removed when the
-// work on the task ends.
-func (d *Dispatcher) content(r *run, usage *store.Resource) (scan.Target, error) {
+// content prepares the content of the artifact of the task through one of its usages,
+// and returns that usage with the target.
+//
+// An artifact is what several usages are, of one tenant or of several, and each names a
+// place its content can be fetched from. The content is fetched only through a usage
+// whose tenant may read that place (see ocmaccess.Client.For): the usage that was seen
+// last when its tenant may, else the first of the others whose tenant may. That is
+// asked again here although an expansion links a resource only when its tenant may read
+// it: what tenants are allowed can change, and a task can be asked for by other means.
+// When no usage is left the error matches ocmaccess.ErrNotAllowed, and nothing was
+// fetched.
+func (d *Dispatcher) content(r *run, latest *store.Resource) (*store.Resource, scan.Target, error) {
+	target, refused := d.contentOf(r, latest)
+	if !errors.Is(refused, ocmaccess.ErrNotAllowed) {
+		return latest, target, refused
+	}
+	page := store.Page{Size: store.MaxPageSize}
+	for {
+		usages, next, err := d.store.ListResources(r.ctx, store.ResourceFilter{Visible: store.AllTenants(), Digest: r.task.Digest}, page)
+		if err != nil {
+			return nil, scan.Target{}, err
+		}
+		for i := range usages {
+			usage := &usages[i].Resource
+			if usage.ID == latest.ID || len(usage.Repository) == 0 {
+				continue
+			}
+			target, err := d.contentOf(r, usage)
+			if !errors.Is(err, ocmaccess.ErrNotAllowed) {
+				return usage, target, err
+			}
+		}
+		if next == "" {
+			return nil, scan.Target{}, refused
+		}
+		page.Token = next
+	}
+}
+
+// contentOf prepares the content of the artifact as one usage names it, read as the
+// tenant of that usage may read: the resource is looked up in the descriptor of its
+// component version, the registry host of the usage is asked for a token, and
+// scan.Prepare decides what the scanner is given. What is downloaded is spooled to the
+// temporary directory of the process, and removed when the work on the task ends.
+func (d *Dispatcher) contentOf(r *run, usage *store.Resource) (scan.Target, error) {
+	ocm := d.ocm.For(d.access, usage.Tenant)
+	if err := ocm.CheckRepository(usage.Repository); err != nil {
+		return scan.Target{}, err
+	}
 	if err := d.takeToken(r, usage.Repository); err != nil {
 		return scan.Target{}, err
 	}
-	desc, err := d.ocm.Descriptor(r.ctx, usage.Repository, usage.ComponentName, usage.ComponentVersion)
+	desc, err := ocm.Descriptor(r.ctx, usage.Repository, usage.ComponentName, usage.ComponentVersion)
 	if err != nil {
 		return scan.Target{}, err
 	}
 	res, err := findResource(desc, usage.Resource)
 	if err != nil {
+		return scan.Target{}, err
+	}
+	if err := ocm.CheckResource(r.ctx, usage.Repository, desc, res); err != nil {
 		return scan.Target{}, err
 	}
 	// The descriptor is read again: when it names another digest than the one the task
@@ -193,7 +247,7 @@ func (d *Dispatcher) content(r *run, usage *store.Resource) (scan.Target, error)
 		return scan.Target{}, fmt.Errorf("resource %q of %s:%s is declared with digest %s, the task is about %s: the next expansion of its policy links it anew",
 			res.Name, usage.ComponentName, usage.ComponentVersion, declared, r.task.Digest)
 	}
-	source, err := d.ocm.Source(r.ctx, usage.Repository, desc)
+	source, err := ocm.Source(r.ctx, usage.Repository, desc)
 	if err != nil {
 		return scan.Target{}, err
 	}
@@ -213,14 +267,14 @@ func (d *Dispatcher) content(r *run, usage *store.Resource) (scan.Target, error)
 	return target, nil
 }
 
-// takeToken takes a download token of the registry host of a repository. A repository
-// that is no registry needs none.
+// takeToken takes a download token of the registry host of a repository, once for the
+// work on a task. A repository that is no registry needs none.
 func (d *Dispatcher) takeToken(r *run, repository []byte) error {
 	host, err := d.ocm.Host(repository)
 	if err != nil {
 		return err
 	}
-	if host == "" {
+	if host == "" || r.tokens[host] {
 		return nil
 	}
 	granted, err := d.store.TakeToken(r.ctx, "registry/"+host, d.rateLimit.RequestsPerSecond, float64(d.rateLimit.Burst))
@@ -231,6 +285,10 @@ func (d *Dispatcher) takeToken(r *run, repository []byte) error {
 		d.metrics.denied(r.ctx, host)
 		return fmt.Errorf("%w: %s", errRateLimited, host)
 	}
+	if r.tokens == nil {
+		r.tokens = make(map[string]bool)
+	}
+	r.tokens[host] = true
 	return nil
 }
 

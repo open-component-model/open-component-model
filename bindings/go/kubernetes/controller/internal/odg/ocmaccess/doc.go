@@ -23,6 +23,20 @@
 // Repositories and resources are accessed with the credentials the credential graph has
 // for them, and anonymously when it has none.
 //
+// # Tenants
+//
+// The configuration of the service can restrict tenants to repositories
+// (odg.config.ocm.software, tenants). [Client.For] returns the client as one tenant may
+// use it: before a request is sent, and before something is handed out from a cache,
+// it asks whether the tenant may read the place, and refuses with [ErrNotAllowed]. The
+// place of a repository or of the access of a resource is its location (Location of
+// the configuration package),
+// and [LocationOf] is the one conversion to it: the registry and repository of an OCI
+// reference, the host and path of a URL, and for content that is stored with a
+// component version the repository that component version is read from
+// ([Client.ResourceLocation]). What has no location, an archive or an access type that
+// names no host, is read by tenants without restriction only.
+//
 // # Caches
 //
 // Resolvers are kept for 30 minutes (100 repositories) and descriptors for 10 minutes

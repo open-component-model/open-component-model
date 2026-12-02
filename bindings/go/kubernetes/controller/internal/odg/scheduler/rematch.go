@@ -93,9 +93,14 @@ func (s *Scheduler) startWave(ctx context.Context, scanner string, updated time.
 	})
 	switch {
 	case errors.Is(err, store.ErrOperationActive):
-		// Another process recorded a wave for this scanner in the same moment. The tasks
-		// are enqueued either way, and its wave counts them.
-		slog.InfoContext(ctx, "a re-match wave of the scanner is recorded already", "scanner", scanner)
+		// Another process recorded a wave for this scanner in the same moment, which
+		// happens when several of them find a database time without a wave (see
+		// recoverWave). The tasks are enqueued either way; those this process enqueued
+		// are added to what the recorded wave counts.
+		slog.InfoContext(ctx, "a re-match wave of the scanner is recorded already", "scanner", scanner, "tasks", enqueued)
+		if err := s.addToWave(ctx, scanner, updated, enqueued); err != nil {
+			return failed(err)
+		}
 	case err != nil:
 		return failed(err)
 	default:
@@ -127,6 +132,33 @@ func (s *Scheduler) supersedeWaves(ctx context.Context, scanner string, updated 
 			return err
 		default:
 			s.waveEnded(ctx, operation, telemetry.OutcomeSuperseded)
+		}
+	}
+	return nil
+}
+
+// addToWave adds tasks to the total of the running wave of a scanner for the
+// vulnerability database of the given time, which another process recorded.
+func (s *Scheduler) addToWave(ctx context.Context, scanner string, updated time.Time, tasks int64) error {
+	if tasks == 0 {
+		return nil
+	}
+	running, err := s.runningWaves(ctx, scanner)
+	if err != nil {
+		return err
+	}
+	for i := range running {
+		operation := &running[i]
+		if started, ok := waveDatabase(operation); !ok || started.Sub(updated).Abs() > waveTolerance {
+			continue
+		}
+		total := tasks
+		if operation.Total != nil {
+			total += *operation.Total
+		}
+		err := s.store.AdvanceOperation(ctx, operation.ID, "", store.OperationProgress{Processed: operation.Processed, Total: &total}, 0)
+		if err != nil && !errors.Is(err, store.ErrLeaseLost) {
+			return err
 		}
 	}
 	return nil

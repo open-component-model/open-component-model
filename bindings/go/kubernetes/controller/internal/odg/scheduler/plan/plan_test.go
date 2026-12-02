@@ -81,6 +81,8 @@ type registry struct {
 	selected []string
 	err      error
 	resync   map[string]time.Duration
+	// sbomFrom names, per scanner, the scanner whose SBOMs it reads.
+	sbomFrom map[string]string
 	// asked records the scanners the policy asked for.
 	asked []string
 }
@@ -91,7 +93,7 @@ func (r *registry) Select(_ scan.Resource, _ triage.Policy, requested []string) 
 }
 
 func (r *registry) Get(name string) (scanners.Scanner, bool) {
-	return scanners.Scanner{Name: name, ResyncInterval: r.resync[name]}, true
+	return scanners.Scanner{Name: name, ResyncInterval: r.resync[name], SBOMFrom: r.sbomFrom[name]}, true
 }
 
 func TestArtifactTasks(t *testing.T) {
@@ -115,6 +117,7 @@ func TestArtifactTasks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		selected []string
 		resync   map[string]time.Duration
+		sbomFrom map[string]string
 		interval time.Duration
 		states   []store.ArtifactScan
 		want     []store.NewTask
@@ -123,10 +126,65 @@ func TestArtifactTasks(t *testing.T) {
 			selected: []string{"trivy"},
 			want:     []store.NewTask{content("trivy")},
 		},
-		"a scan that failed or was skipped is no success: the content is asked for again": {
+		"a scan that failed is no success, but the content is not asked for again right away": {
 			selected: []string{"trivy"},
-			states:   []store.ArtifactScan{{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed}},
-			want:     []store.NewTask{content("trivy")},
+			states:   []store.ArtifactScan{{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(23 * time.Hour)}},
+		},
+		"nor after a scan that was skipped": {
+			selected: []string{"trivy"},
+			states:   []store.ArtifactScan{{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanSkipped, FinishedAt: *ago(time.Minute)}},
+		},
+		"a day after a scan failed or was skipped the content is asked for again": {
+			selected: []string{"grype", "trivy"},
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "grype", Status: store.ScanSkipped, FinishedAt: *ago(24 * time.Hour)},
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(25 * time.Hour)},
+			},
+			want: []store.NewTask{content("grype"), content("trivy")},
+		},
+		"the resync interval of the scanner says when instead": {
+			selected: []string{"blackduck", "trivy"},
+			resync:   map[string]time.Duration{"blackduck": time.Hour, "trivy": 48 * time.Hour},
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "blackduck", Status: store.ScanSkipped, FinishedAt: *ago(2 * time.Hour)},
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(25 * time.Hour)},
+			},
+			want: []store.NewTask{content("blackduck")},
+		},
+		"and the rescan interval of the policy before that": {
+			selected: []string{"blackduck", "trivy"},
+			resync:   map[string]time.Duration{"blackduck": time.Hour},
+			interval: 6 * time.Hour,
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "blackduck", Status: store.ScanSkipped, FinishedAt: *ago(2 * time.Hour)},
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(7 * time.Hour)},
+			},
+			want: []store.NewTask{content("trivy")},
+		},
+		"a scan that failed after one that succeeded is the business of the next wave or resync": {
+			selected: []string{"trivy"},
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(48 * time.Hour), SucceededAt: ago(72 * time.Hour)},
+			},
+		},
+		"a scanner that was skipped for want of the SBOMs of another is asked again once that one has scanned": {
+			selected: []string{"grype", "license"},
+			sbomFrom: map[string]string{"grype": "trivy", "license": "trivy"},
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "grype", Status: store.ScanSkipped, FinishedAt: *ago(2 * time.Hour)},
+				// Skipped after the other scanner had scanned: for another reason.
+				{ArtifactID: artifact, Scanner: "license", Status: store.ScanSkipped, FinishedAt: *ago(30 * time.Minute)},
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanSucceeded, FinishedAt: *ago(time.Hour), SucceededAt: ago(time.Hour)},
+			},
+			want: []store.NewTask{content("grype")},
+		},
+		"and not while that one has not": {
+			selected: []string{"grype"},
+			sbomFrom: map[string]string{"grype": "trivy"},
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "grype", Status: store.ScanSkipped, FinishedAt: *ago(2 * time.Hour)},
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(time.Hour)},
+			},
 		},
 		"the state of another artifact or scanner does not count": {
 			selected: []string{"trivy"},
@@ -166,7 +224,7 @@ func TestArtifactTasks(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			reg := &registry{selected: tc.selected, resync: tc.resync}
+			reg := &registry{selected: tc.selected, resync: tc.resync, sbomFrom: tc.sbomFrom}
 			// The interval at which the policy is expanded is none of the business of a scan:
 			// it is set to a value under which every case would be due, and changes nothing.
 			spec := plan.Spec{Mode: scan.ModeSBOM, RescanInterval: tc.interval, Interval: time.Minute, Scanners: []string{"asked"}}

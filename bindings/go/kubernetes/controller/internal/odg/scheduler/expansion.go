@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -18,6 +19,7 @@ import (
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scheduler/plan"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
@@ -30,9 +32,33 @@ import (
 // clients.
 const maxErrorText = 4096
 
+// maxRefusalsNamed is the number of resources the error of an expansion names that are
+// not scanned; the others are counted.
+const maxRefusalsNamed = 5
+
 // errOutdated says that the policy an expansion works on was put again or deleted while
 // it ran: what the expansion worked out is that of a spec nobody wants any more.
 var errOutdated = errors.New("the policy changed while it was expanded")
+
+// notScannedError is the error of an expansion that did all of its work and left
+// resources out: the policy selects them, and its tenant may not read where their
+// content is. Everything else the policy selects is recorded and scanned; the error is
+// what tells the owner of the policy why these resources are not.
+type notScannedError struct {
+	// selected is the number of resources the policy selects.
+	selected int
+	// reasons says, per resource that is left out, why.
+	reasons []string
+}
+
+func (e *notScannedError) Error() string {
+	named := e.reasons[:min(len(e.reasons), maxRefusalsNamed)]
+	text := fmt.Sprintf("%d of %d selected resources are not scanned: %s", len(e.reasons), e.selected, strings.Join(named, "; "))
+	if more := len(e.reasons) - len(named); more > 0 {
+		text += fmt.Sprintf("; and %d more", more)
+	}
+	return text
+}
 
 // expansionWorker expands the policies that are due, one after the other, until ctx is
 // done.
@@ -80,6 +106,7 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 
 	finishCtx, cancel := finishing(ctx)
 	defer cancel()
+	var left *notScannedError
 	switch {
 	case errors.Is(err, errOutdated):
 		// The policy is due at once (it was put again) or gone (it was deleted): there
@@ -91,6 +118,13 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 		if err := s.store.ExtendExpansion(finishCtx, policy.ID, policy.Generation, 0); err != nil && !errors.Is(err, store.ErrLeaseLost) {
 			slog.WarnContext(ctx, "the claim of a policy could not be given back", "policy", policy.ID, "error", err.Error())
 		}
+	case errors.As(err, &left):
+		// The expansion is complete, and the policy is due again as after any other; its
+		// error is the place the service has for saying what it did not scan and why.
+		slog.WarnContext(ctx, "a policy selects resources its tenant may not read; they are not scanned", "policy", policy.ID,
+			"tenant", policy.Tenant, "resources", len(left.reasons), "error", err.Error())
+		s.finishExpansion(finishCtx, policy, s.nextExpansion(policy.ID, spec), errorText(err))
+		s.metrics.expansions.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.AttrOutcome, telemetry.OutcomeError)))
 	case err != nil:
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -108,6 +142,10 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 // park holds a suspended policy for as long as it would otherwise wait for its next
 // expansion: it is kept with everything that was found and is not expanded. Putting the
 // policy again makes it due at once.
+//
+// Nothing is recorded for it: a suspended policy has no expansion that finished, so the
+// generation it was last expanded at stays that of the last spec that was expanded
+// before it was suspended (0 when there was none), below its generation.
 func (s *Scheduler) park(ctx context.Context, policy *store.Policy, spec plan.Spec) {
 	err := s.store.ExtendExpansion(ctx, policy.ID, policy.Generation, s.nextExpansion(policy.ID, spec))
 	if err != nil && !errors.Is(err, store.ErrLeaseLost) && ctx.Err() == nil {
@@ -144,6 +182,8 @@ func (s *Scheduler) holdClaim(ctx context.Context, policy *store.Policy, stop co
 }
 
 // finishExpansion records the end of an expansion: the policy is due again after wait.
+// The generation the policy was claimed with is passed on: it is the generation of the
+// spec the expansion worked on, which the store keeps as the expanded generation.
 func (s *Scheduler) finishExpansion(ctx context.Context, policy *store.Policy, wait time.Duration, errText string) {
 	err := s.store.FinishExpansion(ctx, policy.ID, policy.Generation, time.Now().Add(wait), errText)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -197,8 +237,15 @@ func errorText(err error) string {
 // usage is a resource a policy selects, between its descriptor and the queue.
 type usage struct {
 	resource scan.Resource
+	// desc and res are the descriptor the resource was found in and the resource there.
+	desc *descriptor.Descriptor
+	res  *descriptor.Resource
 	// labels are the labels of the resource in its descriptor, as JSON.
 	labels []byte
+	// refused says why the tenant of the policy may not read the content of the
+	// resource, empty when it may. A refused usage is recorded without the digest of its
+	// descriptor, so that it is not linked to the artifact, and gets no task.
+	refused string
 	// ref is the row of the resource, once it is recorded.
 	ref store.ResourceRef
 }
@@ -207,20 +254,33 @@ type usage struct {
 // covered component versions, records their selected resources version by version, and
 // then, in one transaction, makes them the resources of the policy and enqueues their
 // tasks.
+//
+// Everything is read as the tenant of the policy may read it. A repository the tenant
+// is not allowed, that of the policy or one a component version of the closure is read
+// from, ends the expansion before a request is sent there. A resource whose content is
+// somewhere the tenant is not allowed is recorded as a usage, because the policy selects
+// it, but is not linked to its artifact: the link is what gives a tenant the findings
+// and the SBOMs of an artifact, whoever had it scanned. Such an expansion is complete,
+// and ends with a notScannedError that names the resources.
 func (s *Scheduler) expandPolicy(ctx context.Context, policy *store.Policy, spec plan.Spec) error {
 	triagePolicy, err := s.triagePolicy(ctx)
 	if err != nil {
 		return fmt.Errorf("reading the triage policy in force: %w", err)
 	}
-	versions, err := s.coveredVersions(ctx, spec)
+	ocm := s.ocm.For(s.access, policy.Tenant)
+	if err := ocm.CheckRepository(spec.Repository); err != nil {
+		return err
+	}
+	versions, err := s.coveredVersions(ctx, ocm, spec)
 	if err != nil {
 		return err
 	}
 
 	var usages []*usage
+	var refused []string
 	seen := make(map[string]bool)
 	for _, version := range versions {
-		descriptors, err := s.descriptors(ctx, spec, version)
+		descriptors, err := s.descriptors(ctx, ocm, spec, version)
 		if err != nil {
 			return err
 		}
@@ -228,17 +288,42 @@ func (s *Scheduler) expandPolicy(ctx context.Context, policy *store.Policy, spec
 		if err != nil {
 			return err
 		}
+		for _, u := range batch {
+			err := ocm.CheckResource(ctx, spec.Repository, u.desc, u.res)
+			switch {
+			case errors.Is(err, ocmaccess.ErrNotAllowed):
+				u.refused = err.Error()
+				u.resource.Digest = ""
+				refused = append(refused, u.refused)
+			case err != nil:
+				return err
+			}
+		}
 		if err := s.record(ctx, policy.Tenant, spec, batch); err != nil {
 			return err
 		}
 		usages = append(usages, batch...)
 	}
-	return s.schedule(ctx, policy, spec, triagePolicy, usages)
+	if err := s.schedule(ctx, policy, spec, triagePolicy, usages); err != nil {
+		return err
+	}
+	for _, u := range usages {
+		if u.refused != "" && u.ref.ArtifactID != nil {
+			// The store keeps the link of a usage that is recorded without digest, and
+			// offers nothing that takes a link back.
+			slog.WarnContext(ctx, "a resource the tenant may not read any more is still linked to the artifact it was linked to before",
+				"policy", policy.ID, "tenant", policy.Tenant, "resource", u.ref.ID, "artifact", *u.ref.ArtifactID, "reason", u.refused)
+		}
+	}
+	if len(refused) > 0 {
+		return &notScannedError{selected: len(usages), reasons: refused}
+	}
+	return nil
 }
 
 // coveredVersions returns the versions of the component the policy covers, newest
 // first.
-func (s *Scheduler) coveredVersions(ctx context.Context, spec plan.Spec) ([]string, error) {
+func (s *Scheduler) coveredVersions(ctx context.Context, ocm *ocmaccess.Client, spec plan.Spec) ([]string, error) {
 	selector := spec.Versions
 	var versions []string
 	if len(selector.Exact) > 0 {
@@ -248,7 +333,7 @@ func (s *Scheduler) coveredVersions(ctx context.Context, spec plan.Spec) ([]stri
 			}
 		}
 	} else {
-		listed, err := s.ocm.Versions(ctx, spec.Repository, spec.Component)
+		listed, err := ocm.Versions(ctx, spec.Repository, spec.Component)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +348,7 @@ func (s *Scheduler) coveredVersions(ctx context.Context, spec plan.Spec) ([]stri
 
 	released := make([]string, 0, len(versions))
 	for _, version := range versions {
-		desc, err := s.ocm.Descriptor(ctx, spec.Repository, spec.Component, version)
+		desc, err := ocm.Descriptor(ctx, spec.Repository, spec.Component, version)
 		if err != nil {
 			return nil, err
 		}
@@ -297,11 +382,11 @@ func createdBefore(desc *descriptor.Descriptor, t time.Time) bool {
 
 // descriptors returns the descriptors a covered version stands for: its own and, for a
 // recursive policy, those of every component version it references.
-func (s *Scheduler) descriptors(ctx context.Context, spec plan.Spec, version string) ([]*descriptor.Descriptor, error) {
+func (s *Scheduler) descriptors(ctx context.Context, ocm *ocmaccess.Client, spec plan.Spec, version string) ([]*descriptor.Descriptor, error) {
 	if spec.Recursive {
-		return s.ocm.Closure(ctx, spec.Repository, spec.Component, version)
+		return ocm.Closure(ctx, spec.Repository, spec.Component, version)
 	}
-	desc, err := s.ocm.Descriptor(ctx, spec.Repository, spec.Component, version)
+	desc, err := ocm.Descriptor(ctx, spec.Repository, spec.Component, version)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +418,7 @@ func selectResources(selector odgv2.ResourceSelector, descriptors []*descriptor.
 			if err != nil {
 				return nil, fmt.Errorf("labels of resource %q of %s:%s: %w", res.Name, desc.Component.Name, desc.Component.Version, err)
 			}
-			selected = append(selected, &usage{resource: resource, labels: raw})
+			selected = append(selected, &usage{resource: resource, desc: desc, res: res, labels: raw})
 		}
 	}
 	slices.SortFunc(selected, func(a, b *usage) int { return cmp.Compare(identityKey(a.resource), identityKey(b.resource)) })
@@ -472,6 +557,11 @@ func (s *Scheduler) tasks(spec plan.Spec, triagePolicy triage.Policy, usages []*
 
 	var resolve, artifact []store.NewTask
 	for _, u := range usages {
+		if u.refused != "" {
+			// Nothing is fetched for a usage whose content the tenant may not read, and
+			// nothing is scanned because of it.
+			continue
+		}
 		if u.ref.ArtifactID == nil {
 			if !resolving[u.ref.ID] {
 				resolving[u.ref.ID] = true

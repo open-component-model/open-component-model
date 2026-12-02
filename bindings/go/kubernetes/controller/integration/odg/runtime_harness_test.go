@@ -133,10 +133,33 @@ func rtPlainHTTPEntry(hosts ...string) entry {
 // rtStartScanning runs a service with the given roles and waits until it is ready.
 func rtStartScanning(t *testing.T, db *storetest.DB, s scheduler.Options, d dispatch.Options, roles []string, entries ...entry) *service {
 	t.Helper()
-	all := append(serviceEntries(t, db.Config, roles...), entries...)
-	started := startService(t, rtComponents(s, d), configFile(t, all...))
+	return rtStartScanningFor(t, db, s, d, roles, nil, entries...)
+}
+
+// rtStartScanningFor runs a service whose configuration restricts tenants to
+// repositories (the tenants of its odg.config.ocm.software), and waits until it is ready.
+func rtStartScanningFor(t *testing.T, db *storetest.DB, s scheduler.Options, d dispatch.Options, roles []string, tenants []entry, entries ...entry) *service {
+	t.Helper()
+	all := serviceEntries(t, db.Config, roles...)
+	if tenants != nil {
+		for _, configured := range all {
+			if configured["type"] == "odg.config.ocm.software/v1alpha1" {
+				configured["tenants"] = tenants
+			}
+		}
+	}
+	started := startService(t, rtComponents(s, d), configFile(t, append(all, entries...)...))
 	started.waitReady()
 	return started
+}
+
+// rtTenantEntry is one entry of the tenants of an odg.config.ocm.software: the tenants a
+// pattern matches may read the given repositories, and nothing else.
+func rtTenantEntry(pattern string, repositories ...string) entry {
+	if repositories == nil {
+		repositories = []string{}
+	}
+	return entry{"pattern": pattern, "repositories": repositories}
 }
 
 // rtMetric returns the value of a rtMetric of the service with the given labels, as it is
@@ -183,6 +206,8 @@ type rtStub struct {
 	platforms []string
 	// findings returns the vulnerabilities to report for a platform of a request.
 	findings func(req scan.Request, platform string) []scan.VulnerabilityFinding
+	// other returns the findings of other types to report for a platform of a request.
+	other func(req scan.Request, platform string) []scan.Finding
 	// refuse, when it returns an error, is the answer to a request; n counts the
 	// requests from 1.
 	refuse func(req scan.Request, n int) error
@@ -225,7 +250,7 @@ func (s *rtStub) Scan(_ context.Context, req scan.Request) (*scan.Report, error)
 	s.mu.Lock()
 	s.requests = append(s.requests, seen)
 	n := len(s.requests)
-	capabilities, layout, findings, refuse, inventory := s.capabilities, s.platforms, s.findings, s.refuse, s.inventory
+	capabilities, layout, findings, other, refuse, inventory := s.capabilities, s.platforms, s.findings, s.other, s.refuse, s.inventory
 	s.mu.Unlock()
 	if refuse != nil {
 		if err := refuse(req, n); err != nil {
@@ -255,6 +280,9 @@ func (s *rtStub) Scan(_ context.Context, req scan.Request) (*scan.Report, error)
 		result := scan.PlatformResult{Platform: platform}
 		if findings != nil {
 			result.Vulnerabilities = findings(req, platform)
+		}
+		if other != nil {
+			result.Other = other(req, platform)
 		}
 		if inventory && req.Target.Kind != scan.TargetKindSBOM {
 			result.SBOM = &scan.SBOM{Format: scan.SBOMFormatCycloneDX, Document: rtInventoryOf(req.Resource, platform)}
@@ -422,8 +450,30 @@ type rtPublisher struct {
 // rtNewPublisher returns a publisher for the component repository of a registry.
 func rtNewPublisher(t *testing.T, c *rtRegistry) *rtPublisher {
 	t.Helper()
-	document := fmt.Sprintf("type: generic.config.ocm.software/v1\nconfigurations:\n"+
-		"  - type: http.config.ocm.software/v1alpha1\n    hosts:\n      %q:\n        plainHTTP: true\n", c.address)
+	return rtNewPublisherOf(t, c.specification(), c.address)
+}
+
+// rtNewArchivePublisher returns a publisher for a component repository in a directory
+// (an archive in the common transport format), and the specification a scan policy
+// names that repository with.
+func rtNewArchivePublisher(t *testing.T) (*rtPublisher, []byte) {
+	t.Helper()
+	path := t.TempDir()
+	writing := fmt.Appendf(nil, `{"type":"CommonTransportFormat/v1","filePath":%q,"accessMode":"readwrite"}`, path)
+	return rtNewPublisherOf(t, writing), fmt.Appendf(nil, `{"type":"CommonTransportFormat/v1","filePath":%q}`, path)
+}
+
+// rtNewPublisherOf returns a publisher for the repository with a specification; hosts
+// are the registries it reaches without TLS.
+func rtNewPublisherOf(t *testing.T, specification []byte, hosts ...string) *rtPublisher {
+	t.Helper()
+	document := "type: generic.config.ocm.software/v1\nconfigurations:\n"
+	if len(hosts) > 0 {
+		document += "  - type: http.config.ocm.software/v1alpha1\n    hosts:\n"
+		for _, host := range hosts {
+			document += fmt.Sprintf("      %q:\n        plainHTTP: true\n", host)
+		}
+	}
 	var cfg genericv1.Config
 	require.NoError(t, genericv1.Scheme.Decode(strings.NewReader(document), &cfg))
 	plugins, err := ocmplugins.NewPluginManager(t.Context(), &cfg, slog.New(slog.DiscardHandler), ocmplugins.WithTempDir(t.TempDir()))
@@ -432,7 +482,7 @@ func rtNewPublisher(t *testing.T, c *rtRegistry) *rtPublisher {
 	require.NoError(t, err)
 	client, err := ocmaccess.New(ocmaccess.Options{Config: &cfg, Plugins: plugins, Credentials: graph})
 	require.NoError(t, err)
-	return &rtPublisher{t: t, client: client, specification: c.specification()}
+	return &rtPublisher{t: t, client: client, specification: specification}
 }
 
 // rtVersion is a component rtVersion a test publishes.

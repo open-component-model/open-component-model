@@ -13,6 +13,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/server"
+	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	scanv1alpha1 "ocm.software/open-component-model/bindings/go/scan/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/triage"
@@ -27,8 +28,12 @@ const (
 	// DefaultBusyDelay is how long a task waits after its scanner could not take it
 	// (busy, not ready, not reachable). The attempt is not counted, and the delay keeps
 	// a scanner that is down from being asked in a loop. It is the Retry-After the
-	// scanners of the contract answer with.
+	// scanners of the contract answer with; a scanner that asks for more is given what
+	// it asks for, up to MaxBusyDelay.
 	DefaultBusyDelay = 30 * time.Second
+	// MaxBusyDelay is the longest a task waits because its scanner asked for it with
+	// Retry-After.
+	MaxBusyDelay = 10 * time.Minute
 	// DefaultRateLimitDelay is how long a task waits after the registry host of its
 	// content had no token left.
 	DefaultRateLimitDelay = time.Second
@@ -112,6 +117,9 @@ type Dispatcher struct {
 	store    *store.Store
 	scanners *scanners.Registry
 	ocm      *ocmaccess.Client
+	// access is which repositories the tenants of the service may read, nil when none is
+	// restricted. Content is fetched through a usage as its tenant may read.
+	access *odgv1alpha1.Access
 	// triagePolicy returns the triage policy in force.
 	triagePolicy func(ctx context.Context) (triage.Policy, error)
 	owner        string
@@ -134,15 +142,20 @@ func newDispatcher(rt *server.Runtime, o Options) (*Dispatcher, error) {
 	switch {
 	case rt == nil || rt.Environment == nil || rt.Store == nil:
 		return nil, errors.New("the runtime has no database")
-	case rt.Scanners == nil || rt.OCM == nil || rt.Scan == nil:
+	case rt.Scanners == nil || rt.OCM == nil || rt.Scan == nil || rt.ODG == nil:
 		return nil, errors.New("the runtime is incomplete")
 	case rt.TempDir == "":
 		return nil, errors.New("the runtime has no temporary directory")
+	}
+	access, err := odgv1alpha1.CompileAccess(rt.ODG.Tenants)
+	if err != nil {
+		return nil, err
 	}
 	d := &Dispatcher{
 		store:          rt.Store,
 		scanners:       rt.Scanners,
 		ocm:            rt.OCM,
+		access:         access,
 		triagePolicy:   rt.TriagePolicy,
 		owner:          rt.Owner,
 		tempDir:        rt.TempDir,
@@ -152,7 +165,6 @@ func newDispatcher(rt *server.Runtime, o Options) (*Dispatcher, error) {
 		rateLimit:      *rt.Scan.HostRateLimit,
 		o:              o.withDefaults(),
 	}
-	var err error
 	if d.metrics, err = newMetrics(d); err != nil {
 		return nil, err
 	}

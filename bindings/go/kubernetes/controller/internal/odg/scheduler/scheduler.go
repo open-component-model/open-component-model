@@ -12,6 +12,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/server"
+	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 	"ocm.software/open-component-model/bindings/go/triage"
@@ -144,6 +145,9 @@ type Scheduler struct {
 	store    *store.Store
 	scanners *scanners.Registry
 	ocm      *ocmaccess.Client
+	// access is which repositories the tenants of the service may read, nil when none is
+	// restricted. A policy is expanded as its tenant may read.
+	access *odgv1alpha1.Access
 	// versioning compares and filters the versions of components the way the process is
 	// configured to.
 	versioning *versioning.Registry
@@ -177,10 +181,15 @@ func newScheduler(rt *server.Runtime, o Options) (*Scheduler, error) {
 	if err != nil {
 		return nil, err
 	}
+	access, err := odgv1alpha1.CompileAccess(rt.ODG.Tenants)
+	if err != nil {
+		return nil, err
+	}
 	s := &Scheduler{
 		store:           rt.Store,
 		scanners:        rt.Scanners,
 		ocm:             rt.OCM,
+		access:          access,
 		versioning:      versions,
 		triagePolicy:    rt.TriagePolicy,
 		owner:           rt.Owner,

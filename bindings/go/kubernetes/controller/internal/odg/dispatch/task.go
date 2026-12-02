@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -57,7 +58,12 @@ const (
 // when the HTTP client gave up, and is safe to repeat either way.
 func classify(err error) disposition {
 	var answer *service.Error
+	var refused *store.ReportError
 	switch {
+	case errors.As(err, &refused):
+		// The store refuses the report for what it says. The scanner would say the same
+		// about the same artifact again, and the store would refuse it again.
+		return permanent
 	case errors.Is(err, service.ErrNoAnswer), errors.Is(err, scan.ErrBusy), errors.Is(err, scan.ErrNotReady):
 		return busy
 	case errors.As(err, &answer):
@@ -69,7 +75,10 @@ func classify(err error) disposition {
 		default:
 			return retry
 		}
-	case errors.Is(err, scan.ErrSkipped), errors.Is(err, scan.ErrUnsupported), errors.Is(err, errNoSBOM), errors.Is(err, errNoUsage):
+	case errors.Is(err, scan.ErrSkipped), errors.Is(err, scan.ErrUnsupported), errors.Is(err, errNoSBOM), errors.Is(err, errNoUsage),
+		errors.Is(err, ocmaccess.ErrNotAllowed):
+		// Also an artifact none of whose usages may be read by its tenant: there is
+		// nothing the service may give the scanner.
 		return skipped
 	case errors.Is(err, scan.ErrSBOMNotAvailable), errors.Is(err, scan.ErrInvalidScanPolicy):
 		return permanent
@@ -78,6 +87,19 @@ func classify(err error) disposition {
 		// not finish in time.
 		return retry
 	}
+}
+
+// busyDelay returns how long a task waits after its scanner could not take it: the
+// delay of the dispatcher, or what the scanner asks for with Retry-After when that is
+// longer than DefaultBusyDelay, up to MaxBusyDelay. The scanners of the contract ask for
+// DefaultBusyDelay, which leaves the delay the dispatcher's own; a scanner that knows
+// it is out for longer is not asked again every half minute.
+func busyDelay(own time.Duration, err error) time.Duration {
+	var answer *service.Error
+	if errors.As(err, &answer) && answer.RetryAfter > DefaultBusyDelay {
+		return min(answer.RetryAfter, MaxBusyDelay)
+	}
+	return own
 }
 
 // run is a task while a worker works on it.
@@ -96,6 +118,8 @@ type run struct {
 	target scan.TargetKind
 	// cleanup removes what the work spooled to disk.
 	cleanup func()
+	// tokens are the registry hosts a download token was taken of for this work.
+	tokens map[string]bool
 }
 
 // lost reports whether the lease of the task is lost.
@@ -222,12 +246,15 @@ func (d *Dispatcher) settle(r *run, err error) error {
 		settled = d.release(ctx, r, d.o.SBOMWait, false, telemetry.ReasonBusy, err.Error())
 	case errors.Is(err, errNeedsContent):
 		settled = d.upgrade(ctx, r)
+	case errors.Is(err, ocmaccess.ErrNotAllowed) && task.Kind == store.TaskResolve:
+		// The tenant of the resource may not read where its content is: the resource is
+		// not linked to an artifact, and the task, which has no scan to record, keeps the
+		// reason.
+		settled = d.fail(ctx, r, err, false)
 	default:
 		switch classify(err) {
 		case busy:
-			// The delay is the dispatcher's own, whatever the scanner asks for: the
-			// scanners of this contract ask for the same half minute.
-			settled = d.release(ctx, r, d.o.BusyDelay, false, telemetry.ReasonBusy, err.Error())
+			settled = d.release(ctx, r, busyDelay(d.o.BusyDelay, err), false, telemetry.ReasonBusy, err.Error())
 		case skipped:
 			settled = d.skip(ctx, r, err.Error())
 		case permanent:
