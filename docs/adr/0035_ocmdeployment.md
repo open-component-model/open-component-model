@@ -53,7 +53,7 @@ Justification:
 * The CR reads like the engine object the user would write, with an inline OCM source. Native delivery
   fields remain typed and validated at admission, unlike option 4's `template`; there is no separate
   engine-neutral vocabulary for them as in option 3.
-* The OCM value-add runs in one reconcile loop on library calls (resolution, verification, download),
+* The OCM value-add runs in one reconcile loop on library calls (resolution and verification),
   so one deployment has one status. Option 4 spread it over N child CRs, each with its own readiness that
   the deployment had to aggregate.
 * One CR replaces a hand-written definition per chart (option 1), with plain Kubernetes types instead of
@@ -72,9 +72,19 @@ Three namespaced CRs, distinguished from each other and the native objects by th
 | `flux.delivery.ocm.software` | `Kustomization` | `kustomize.toolkit.fluxcd.io/v1` `Kustomization` and `source.toolkit.fluxcd.io/v1` `OCIRepository` | Inline `source` instead of `sourceRef` |
 | `argocd.delivery.ocm.software` | `Application` | `argoproj.io/v1alpha1` `Application` | OCM coordinates in `source.repoURL` and semver selection in `source.targetRevision` |
 
-Every other field of `HelmReleaseSpec` or `KustomizationSpec` is part of the CR's spec, with Flux's own Go
-types, and is copied to the rendered object unchanged; the controller only merges localization into
-`values` (Helm) or `images` (Kustomize).
+Each CR keeps its native kind, but its resource names carry the engine as a prefix: `fluxhelmreleases`,
+`fluxkustomizations`, and `argocdapplications` (singular without the `s`), so its CRD is, for example,
+`fluxhelmreleases.flux.delivery.ocm.software`. `kubectl` resolves a name like `helmreleases` by resource name,
+not by API group, and an OCM CRD has the same API priority as the native one: with the default names,
+`kubectl get helmreleases` could return the OCM resources instead of Flux's for every user of the cluster. An
+integration for another engine with the same native kind uses that engine's prefix.
+
+Apart from the source (below), every field of `HelmReleaseSpec` or `KustomizationSpec` is part of the CR's
+spec, with Flux's own Go types, and is copied to the rendered object unchanged; the controller only merges
+localization into `values` (Helm) or `images` (Kustomize). Because these are Flux's types, admission validates
+them and `kubectl explain` documents them. A unit test fails when the vendored Flux API has a field the mirror
+lacks. The vendored API is the supported floor (Flux 2.10.0); a field from a newer Flux release is unknown to
+the CRD until OCM bumps the dependency.
 
 `HelmRelease.chart` mirrors Flux's `HelmChartTemplate` (Flux 2.10) with `kind: OCIRepository`, from which
 helm-controller itself generates the chart's `OCIRepository`:
@@ -90,7 +100,8 @@ helm-controller itself generates the chart's `OCIRepository`:
 `Kustomization.source` has the same shape: `kind` (only `OCIRepository`) and a `spec` of the same type as
 `chart.spec`, with the default resource `kustomization`.
 
-The source's `spec.interval` is also the interval at which the controller looks for new component versions.
+The source's `spec.interval`, defaulting to the CR's `spec.interval` as Flux does for a chart template, is
+also the interval at which the controller looks for new component versions.
 
 ```yaml
 apiVersion: flux.delivery.ocm.software/v1alpha1
@@ -119,16 +130,6 @@ spec:
   values:
     replicaCount: 2
 ```
-
-Typing:
-
-* **Top level: Flux Go types.** The spec mirrors Flux's `HelmReleaseSpec` or `KustomizationSpec` field by
-  field, with Flux's types, so admission validates them and `kubectl explain` documents them. A unit test
-  fails when the vendored Flux API has a field the mirror lacks. The vendored Flux API is the supported
-  floor (Flux 2.10.0); a field from a newer Flux release is unknown to the CRD until OCM bumps the
-  dependency.
-* **The source spec: Flux Go types** as well. Both CRs share one type that mirrors `OCIRepositorySpec`, with
-  the OCM `url` and `ref` in place of Flux's.
 
 Status carries the `Ready` and `SourceVerified` conditions plus `observedGeneration`, the resolved
 component version, the deploy resource (identity, digest), the rendered source (kind,
@@ -168,8 +169,8 @@ location is known only after OCM resolution. Both CRs support only `OCIRepositor
 
 | CR and `kind` | Deploy resource access | The controller renders | Flux creates | Pinned to the verified content |
 | --- | --- | --- | --- | --- |
-| `HelmRelease`, `OCIRepository` | `OCIImage/v1`, `Helm/v1` with `oci://`, `LocalBlob` stored as an OCI manifest | `HelmRelease` with `spec.chart.spec.url` and `ref.digest` (a `Helm/v1` chart without a manifest digest: `ref.tag`) | `OCIRepository` | yes, by manifest digest |
-| `Kustomization`, `OCIRepository` | `OCIImage/v1`, `LocalBlob` stored as an OCI manifest | `OCIRepository`, `Kustomization` | nothing | yes, by manifest digest |
+| `HelmRelease`, `OCIRepository` | `OCIImage/v1`, `Helm/v1` with `oci://`, `LocalBlob` stored as an OCI manifest | `HelmRelease` with `spec.chart.spec.url` and `ref.digest` (a `Helm/v1` chart without a manifest digest: `ref.tag`) | `OCIRepository` | by manifest digest; a `Helm/v1` chart without one only by tag (`NotPinned`) |
+| `Kustomization`, `OCIRepository` | `OCIImage/v1`, `LocalBlob` stored as an OCI manifest | `OCIRepository`, `Kustomization` | nothing | by manifest digest |
 
 * Only content the selected engine can pull as an OCI artifact is deployed. HTTP Helm repositories, Git,
   S3, and plain local blobs are rejected with `UnsupportedConfiguration`.
@@ -194,16 +195,17 @@ through image pull secrets. OCM configuration is not copied into Argo repository
 
 ### Localization
 
-#### The localization label
+Images are localized from labels in the signed component version. Each label records which image a resource
+is, by its reference before transfer. At deploy time, the controller looks up each labelled image's location
+after transfer and writes it where the deployment sets the image:
 
-`ocm add cv --localize-hints` writes an `ocm.software/localization` label on every resource of type
-`ociImage`, taken from its image reference; hand-written labels always win. An image added by value, such
-as an OCI layout added through an input, has no such reference: it is stored as a `LocalBlob` whose access
-records only its digest and media type, not the name the chart uses for it. Neither the CLI nor the
-controller can then tell which values entry it belongs to, so the CLI warns and the label has to be written
-by hand. The label records *which* image a resource is, as its pre-transfer coordinates, and optionally
-*where* it is set in the component's Helm charts (`helmValues`). Transfer rewrites `access`, which is not
-signed; the label keeps the original coordinates.
+* Kustomize needs nothing more: its `images` transformer rewrites an image by name wherever the manifests use
+  it.
+* Helm charts set images in their values, at paths and under keys that differ from chart to chart. For Helm,
+  `ocm add cv --localize-hints` also records at build time where each chart sets each image (`helmValues`),
+  and the controller writes to exactly those places. It never reads the chart.
+
+#### The localization label
 
 ```yaml
 labels:
@@ -218,89 +220,152 @@ labels:
       tag: 6.9.1
       digest: sha256:262578...   # omitted with --skip-reference-digest-processing
     helmValues:                  # optional: where the image is set in the component's charts
-    - chart: {name: chart}       # identity of a chart resource in the same component version
+    - chart: {name: chart}       # a chart resource in the same component version, version ignored
       path: image                # values path of the image block, or of a reference string
       keys:                      # coordinate role to key name under path; absent for a reference string
         repository: repository
         tag: tag
 ```
 
-A hand-written label and one the CLI writes are the same label; nothing records which it was. Its value
-stays minimal: `type`, `matchKey`, and the optional `helmValues`. `helmValues` is additive within label
-version `v1`; a controller that does not know it ignores it and walks the chart. Both must set
-`signing: true`, so localization metadata participates in signing normalization; omitted or false markers
-are rejected with `UnsupportedConfiguration`, as are unknown label versions. The marker does not require a
-component signature: unsigned component versions remain deployable when the configured verification
-permits them. When a signature is verified, the localization label is part of the authenticated descriptor.
+* `matchKey` is the image's reference before transfer. Transfer rewrites the resource's `access`, which is not
+  signed; the label keeps the original coordinates.
+* `helmValues` lists where the image is set in the Helm charts of the same component version. Each entry names
+  the `chart` by `name` and any `extraIdentity` (matched like the deploy resource, ignoring `version`), a
+  values `path`, and the `keys` under it. Absent, `null`, or empty means the image is set in no Helm chart.
+  * `path` uses dot-separated keys, `[n]` for a list index, and `["key"]` (a quoted string) for a key that
+    does not start with a letter or `_` or contains characters other than letters, digits, `_`, and `-`:
+    `image`, `postgresql.image`, `workers[0]`, `["my.key"].image`. An empty path is the values root. This is
+    the form `appliedLocalizations[].path` reports.
+  * `keys` maps the coordinate roles `registry`, `repository`, `tag`, and `digest` to key names under `path`,
+    for example `{repository: image, tag: tag}` for a block that names its repository `image`. Without `keys`,
+    `path` holds a reference string. The roles are recorded because without the chart the controller cannot
+    tell these shapes apart.
 
-Labelled images are searched in the component version that holds the deploy resource. A label matches an
-image reference on registry and repository only (Docker Hub short names normalized), so a chart-side tag
-bump still matches. The substitute is the image resource's current access in that descriptor (the
-post-transfer location) and its digest, falling back to `matchKey.digest`; access and descriptor digests
-that disagree are rejected.
+Every label must set `signing: true`, so that a verified component signature covers it. Omitted or false
+markers and unknown label versions are rejected with `UnsupportedConfiguration`. Unsigned component versions
+remain deployable when the configured verification permits them.
 
-#### Where images are set in Helm charts
+The CLI writes the label on every resource of type `ociImage`, from its image reference. Users can also write
+labels in the constructor. A hand-written label is kept as written, and nothing records which kind a label is.
+Hand-written labels cover the special cases, such as an image added by value: it is stored as a `LocalBlob`
+without a reference, so the CLI does not know the name that the manifests or the chart use for it.
 
-Each `helmValues` entry names a chart resource by identity, a values `path`, and the `keys` that hold the
-image's coordinates under that path:
-
-* `path` uses dot-separated keys, `[n]` for a list index, and `["key"]` (a quoted string) for a key that
-  does not start with a letter or `_` or contains characters other than letters, digits, `_`, and `-`:
-  `image`, `postgresql.image`, `workers[0]`, `["my.key"].image`. An empty path is the values root. This is
-  the form `appliedLocalizations[].path` reports.
-* `keys` maps the coordinate roles `registry`, `repository`, `tag`, and `digest` to the key names under
-  `path`, for example `{repository: image, tag: tag}` for a block that names its repository `image`.
-  Without `keys`, `path` holds a reference string.
-
-`ocm add cv --localize-hints` walks every Helm chart of the component version (detected as in Source) with
-the Helm walk below; a chart added by reference is fetched with the credentials of the build. It records
-each image reference it finds in the label of the image resource with the same registry and repository. It
-writes `helmValues` on every label it creates, an empty list for an image no chart sets, and only if it
-walked every Helm chart; if it cannot fetch one, for example offline, it writes `helmValues` on none. It
-does not change hand-written labels.
-
-A label with `helmValues`, including an empty list, states where its image is set in every chart of the
-component version; a label without it (or with `null`) states nothing. Signing normalization keeps an empty
-list distinct from a missing field, so the statement is signed. If every localization label in the
-component version carries `helmValues`, the controller writes the post-transfer locations to exactly the
-entries that name the deployed chart, without downloading the chart. If any label lacks it, such as a
-hand-written label, one from another tool, or one written before `helmValues` existed, the controller
-downloads the chart (digest-cached, size-capped by a controller flag) and walks it. Deciding over all
-labels together, not per label, keeps a single label without `helmValues` from hiding an image that only
-the walk would find. A hand-written `helmValues` is taken as complete: a place it omits is not localized.
-
-The keys are recorded because without the chart the controller cannot tell an image block's shape (a
-separate `registry`, `image` instead of `repository`, a declared digest slot) from a reference string.
-Recorded entries describe the chart as built: they change when the chart's values layout changes, they are
-signed with the label, and they cannot contain a path that only deploy-time values create, such as an
-`import-values` export of a subchart that `spec.values` enables. Such an image is set in `spec.values`.
-
-#### Helm walk
-
-The CLI at construction and the controller at deploy time walk the default values of the chart and of
-every vendored subchart, recursively. A subchart's effective defaults are its own `values.yaml` overlaid
-with the parent's section under the subchart's alias (or name), as Helm computes them. An image found there
-is localized under that path (`postgresql.image`, nested `a.b.image`), which Helm hands to the subchart.
-Helm's `import-values` processing adds parent image paths before discovery, respecting conditions and
-tags evaluated from `spec.values` (at construction, from the chart's defaults). Disabled subchart paths
-remain discoverable, but their exports are never imported into parent paths. A declared `digest: null`
-slot remains available for a digest-only localization. An image reference is a map with
-`repository`/`image` and optional `registry`, `tag`, `digest`, or a scalar OCI string that names a registry
-or namespace (contains `/`) or is the value of an `image` key. A bare word or a `host:port` value
-elsewhere, such as `username: postgres` or `redisHost: redis:6379`, would otherwise read as a Docker Hub
-image.
-
-A reference whose chart value has no place for a digest gets the tag, a warning Event, and
-`appliedLocalizations[].digestPinned: false`. If several labels match one reference and relocate to
-different locations, the controller cannot choose: `Ready=False`, `UnsupportedConfiguration`, unless the
-user's spec replaces that image.
+At deploy time, the labels of the component version that holds the deploy resource apply. An image's location
+after transfer is the image resource's current access in that descriptor and its digest, falling back to
+`matchKey.digest`; access and descriptor digests that disagree are rejected.
 
 #### Kustomize
 
-One `images` entry per labelled image (`name` to `newName` plus `newTag` and `digest`). The controller does
-not read the manifests and Kustomize matches names literally, so a Docker Hub image gets one entry per
-common spelling (`nginx`, `library/nginx`, `docker.io/nginx`, `docker.io/library/nginx`); entries that match
-nothing are no-ops. `helmValues` does not apply.
+The controller turns every label into one `images` entry: `name` is the label's registry and repository, and
+`newName`, `newTag`, and `digest` are the image's location after transfer. It does not read the manifests, and
+Kustomize matches names literally, so a Docker Hub image gets one entry per common spelling (`nginx`,
+`library/nginx`, `docker.io/nginx`, `docker.io/library/nginx`); entries that match nothing are no-ops. Where
+the entries go and how they interact with patches is in Merge order. The CLI writes only the label for
+Kustomize. Checking that every image in the manifests has a label would mean rendering the kustomization at
+build time (`kustomize build`, possibly with remote bases); this ADR leaves that out.
+
+#### Helm at build time
+
+`ocm add cv --localize-hints` walks the default values of every Helm chart of the component version (detected
+as in Source). A chart added by reference is fetched with the build's credentials. Each image reference found
+is matched to the image resource whose label has the same registry and repository in `matchKey` (Docker Hub
+short names normalized), so a different default tag in the chart still matches. If several resources match,
+the one whose tag (and digest, if the reference has one) equals the reference's wins. The CLI adds a
+`helmValues` entry to that resource's label, recording only keys that the chart's values declare. Hand-written
+labels are not changed, but checked.
+
+The walk includes every vendored subchart, recursively. A subchart's effective defaults are its own
+`values.yaml` overlaid with the parent's section under the subchart's alias (or name), as Helm computes them.
+An image found there is recorded under that path (`postgresql.image`, nested `a.b.image`), which Helm hands to
+the subchart. Helm's `import-values` processing adds parent image paths before the walk, respecting conditions
+and tags evaluated from the chart's defaults. Paths of subcharts disabled by default are still recorded, so
+enabling one in `spec.values` localizes it, but their exports are never imported into parent paths. A declared
+`digest: null` slot is recorded under the `digest` role. An image reference is a map with `repository`/`image`
+and optional `registry`, `tag`, `digest`, or a scalar OCI string that names a registry or namespace (contains
+`/`) or is the value of an `image` key. A bare word or a `host:port` value elsewhere, such as
+`username: postgres` or `redisHost: redis:6379`, would otherwise read as a Docker Hub image.
+
+The build fails if:
+
+* a chart added by reference cannot be fetched, because its images would otherwise silently stay unlocalized;
+  an offline build omits the flag or writes the labels by hand;
+* a hand-written entry's `chart` names no Helm chart of the component version.
+
+It warns about:
+
+* a chart image reference that matches no image resource, or several without one exact match (it is then
+  recorded in none);
+* a place a chart sets that the image's hand-written label does not list;
+* a hand-written entry whose `path` is not in the chart's default values, whose `keys` name keys that are not
+  there, whose shape (map or string) does not fit, or whose value does not match the label's `matchKey`. A
+  path that only deploy-time values create can still be valid.
+
+Without `--localize-hints`, the CLI writes no labels, fetches no charts, and checks nothing.
+
+Entries describe the chart as built. Generated entries follow a changed values layout when the component is
+rebuilt; hand-written entries must be updated by hand. A path that only deploy-time values create, such as an
+`import-values` export of a subchart that `spec.values` enables, cannot be recorded; such an image is set in
+`spec.values`.
+
+The CLI reads `values.yaml`, not `values.schema.json`:
+
+* Matching needs the image reference the chart deploys by default. Helm takes default values only from
+  `values.yaml` and uses the schema only to validate the merged values, so a schema holds no reference to
+  match; a `default` in it is never deployed.
+* A schema marks no value as an image, and it states which values the chart accepts, not which values its
+  templates read. A `digest` key that only the schema declares could be accepted and ignored, and the image
+  reported as pinned while it is not.
+* A chart need not have a schema, so `values.yaml` has to be read anyway.
+
+#### Helm at deploy time
+
+The controller takes the `helmValues` entries whose `chart` matches the deployed chart and writes the image's
+location under `path`, into the keys that `keys` names and no others:
+
+| Role in `keys` | Value written |
+| --- | --- |
+| `registry` | The registry host; the repository key then gets the repository without the host. |
+| `repository` (or the key it names, such as `image`) | The repository with its host, unless `registry` is set; with `:tag` appended if `keys` has no `tag`. |
+| `tag` | The tag, or `null` if the location has none. |
+| `digest` | The digest, or `null` if none is known. |
+| no `keys` | The reference string `repository:tag@digest`. |
+
+The result is merged below the user's `spec.values` (see Merge order) and written to the native object. Helm
+then overlays the chart's defaults itself, so keys the controller does not write, such as `pullPolicy`, keep
+their defaults.
+
+An image block whose `keys` have no `digest` gets the tag, a warning Event, and
+`appliedLocalizations[].digestPinned: false`; a reference string gets tag and digest. An image whose location
+has only a digest cannot be written to an entry without a `digest` role: `Ready=False`,
+`UnsupportedConfiguration`. If entries of several labels name the same chart and path and relocate to
+different locations, the controller cannot choose: `Ready=False`, `UnsupportedConfiguration`, unless the
+user's spec replaces that image.
+
+The controller cannot check an entry: a path or key the chart does not use has no effect, or fails the chart's
+schema validation. Because only declared keys are written, a schema rejects no unknown key, but it can still
+reject a relocated value, for example through a `pattern` on `repository`.
+
+For the label above, after transfer the image's access is
+`registry.example.com/mirror/stefanprodan/podinfo:6.9.1`. For the `HelmRelease` from the API example, the
+native `HelmRelease` gets these values, and the OCM `HelmRelease` reports the localization:
+
+```yaml
+# native HelmRelease
+spec:
+  values:
+    replicaCount: 2           # from the CR's spec.values
+    image:                    # from the label's helmValues entry
+      repository: registry.example.com/mirror/stefanprodan/podinfo
+      tag: 6.9.1
+---
+# OCM HelmRelease
+status:
+  appliedLocalizations:
+  - path: image
+    matchKey: ghcr.io/stefanprodan/podinfo
+    applied: registry.example.com/mirror/stefanprodan/podinfo:6.9.1
+    digestPinned: false       # the chart's image block has no digest key; a warning Event says so
+```
 
 #### Relation to ocm-kit
 
@@ -309,21 +374,20 @@ its images go, and the deployer fills in their locations after transfer. ocm-kit
 chart as a resource (labelled `opendefense.cloud/helm/values-for`) that refers to images by resource name
 and is rendered with their current access. `helmValues` keeps that mapping as data in the image's signed
 label, matched by the image's original coordinates, generated from the chart by the CLI and still writable
-by hand, and applied by the controller, which falls back to walking the chart. A template can compose
-values freely, for example a `global.*` registry string; `helmValues` writes only image coordinates, so such
-values are set in `spec.values`.
+by hand, and applied by the controller. A template can compose values freely, for example a `global.*`
+registry string; `helmValues` writes only image coordinates, so such values are set in `spec.values`.
 
 ### Merge order
 
-* **Helm**: the localized coordinates go into `spec.values` below the user's `spec.values`; chart
-  defaults are used for discovery, not copied into inline values. Maps deep-merge, arrays replace. The
-  coordinates of a localized image block are atomic at every path, including the root: user values that
-  set `repository` or `image` replace them all (the escape hatch for a wrong match), clearing stale
-  coordinates and localization status, while values that set only `registry`, `tag`, or `digest` are
-  rejected with `UnsupportedConfiguration`, because they cannot apply coherently to a relocated image.
-  Other keys, such as `pullPolicy`, merge normally. Flux merges `valuesFrom` below `spec.values` (except
-  entries with `targetPath`), so an image set through `valuesFrom` is overridden by the localization;
-  overrides of localized images belong in `spec.values`.
+* **Helm**: the localized coordinates go into `spec.values` below the user's `spec.values`; chart defaults are
+  not copied into inline values. Maps deep-merge, arrays replace. The coordinates of a localized image block
+  are atomic at every path, including the root: user values that set the key of the `repository` role replace
+  them all (the escape hatch for a wrong match), clearing stale coordinates and localization status, while
+  values that set only the keys of the `registry`, `tag`, or `digest` roles are rejected with
+  `UnsupportedConfiguration`, because they cannot apply coherently to a relocated image. Other keys, such as
+  `pullPolicy`, merge normally. Flux merges `valuesFrom` below `spec.values` (except entries with
+  `targetPath`), so an image set through `valuesFrom` is overridden by the localization; overrides of
+  localized images belong in `spec.values`.
 * **Kustomize**: localization goes into `spec.images`. A user `images` entry with the same `name`
   replaces the localized entry; it is the only way to change a localized image. Kustomize runs its
   `images` transformer after all patches, so localization would silently rewrite a patched image: a
@@ -343,24 +407,23 @@ localizations remain, because the controller cannot inspect their contents witho
 ### Reconcile flow
 
 Every reconcile runs all steps. Invalid-specification failures stall until the CR changes;
-source, content, and external-configuration failures are `NotReady` and rechecked at the configured
-positive Flux source interval or Argo CR `interval`. Native readiness is polled while awaiting the engine.
+source, content, and external-configuration failures are `NotReady` and rechecked at the source
+interval or Argo CR `interval`. Native readiness is polled while awaiting the engine.
 
-1. Load the OCM configuration from the inline source.
+1. Load the OCM configuration from the inline source; a reference outside the CR's namespace is an
+   invalid specification.
 2. Select the newest component version matching its semver constraint, fetch the descriptor, and verify
    it against the signatures configured in `ocmConfig`. Follow `referencePath`, checking each referenced
    descriptor against its reference digest.
 3. Select the deploy resource by identity and, with `verificationPolicy: Always`, verify its content
    digest.
-4. Helm: if every localization label carries `helmValues`, take the entries that name the chart;
-   otherwise download the chart and discover image references. Kustomize: collect all labelled images.
+4. Helm: take the `helmValues` entries that name the chart. Kustomize: collect all labelled images.
 5. Merge localization into the engine's values or images.
 6. Render the engine object and any separately managed source, and apply them with server-side apply.
 7. Roll native readiness and applied-source identity into `Ready`.
 
 Unlike the `Repository`, `Component`, and `Resource` controllers, nothing is cached in intermediate
-objects: every reconcile resolves the descriptor again. A chart download, needed only when a label lacks
-`helmValues`, is cached by digest.
+objects: every reconcile resolves the descriptor again.
 
 ### Identity, deletion, and status
 
@@ -452,6 +515,7 @@ is healthy. Without auto-sync, the OCM object waits for native manual sync rathe
 * Pro: one status per deployment; no intermediate OCM objects.
 * Pro: the OCM-backed `HelmRelease` manages only the native `HelmRelease`; Flux owns its chart source.
 * Pro: Argo's native project, synchronization and deletion behavior is preserved.
+* Pro: the controller never parses charts; image paths come from the signed descriptor.
 * Con: a field from a newer engine API needs an OCM dependency bump and CRD regeneration.
 * Con: one CR deploys one resource; a component with several charts needs one CR per chart, each
   resolving and verifying the component version on its own.
@@ -459,12 +523,11 @@ is healthy. Without auto-sync, the OCM object waits for native manual sync rathe
   Users supply configuration through the CR or native engine mechanisms: Flux's `valuesFrom`, or
   files inside the selected Argo artifact (`helm.valueFiles`, `helm.fileParameters`, and supported
   Kustomize file patches), subject to the localization rules above.
-* Con: only images exposed in chart values or as labels for Kustomize are localized. Images hard-coded in
-  templates, or composed from values the walker does not resolve (for example a `global.*` registry that
-  a template prefers over the image block), are not.
+* Con: images are localized only where the component says so. Helm images need `helmValues`, generated by
+  `--localize-hints` or written by hand and kept in step with the chart; a component built without them gets
+  no Helm localization. Images hard-coded in templates, composed from other values (for example a `global.*`
+  registry that a template prefers over the image block), or set on paths that only deploy-time values create,
+  are not localized.
 * Con: only pullable OCI sources are deployed; no HTTP Helm repositories, Git, S3, plain local blobs,
   multi-source Applications or custom Argo generators are supported.
 * Con: `Kustomization` still renders its `OCIRepository`, since a `Kustomization` has no source template.
-* Con: image paths are found two ways, recorded by the CLI or walked by the controller, and both must
-  apply the same rules; recorded `helmValues` miss images that only deploy-time values bring into play.
-* Con: recorded `helmValues` must be regenerated (`--localize-hints`) when a chart's values layout changes.
