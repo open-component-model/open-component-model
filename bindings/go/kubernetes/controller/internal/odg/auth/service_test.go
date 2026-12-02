@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
+	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth/authtest"
@@ -65,22 +67,25 @@ func TestAuthBrowserLogin(t *testing.T) {
 	query := atProvider.Query()
 	assert.Equal(t, "code", query.Get("response_type"))
 	assert.Equal(t, client, query.Get("client_id"))
-	assert.Equal(t, h.URL+"/auth/oidc/callback", query.Get("redirect_uri"))
+	assert.Equal(t, h.URL+"/auth/oidc/callback/corp", query.Get("redirect_uri"), "the callback is the one of this provider")
 	assert.Equal(t, "openid email profile", query.Get("scope"))
-	assert.Equal(t, state.Value, query.Get("state"))
 	assert.Equal(t, "S256", query.Get("code_challenge_method"))
 	assert.Len(t, query.Get("code_challenge"), 43)
 	assert.Len(t, query.Get("state"), 43, "32 random bytes")
 	assert.Len(t, query.Get("nonce"), 43, "32 random bytes")
 	assert.NotEqual(t, query.Get("state"), query.Get("nonce"))
-	flows, users, tokens, events := h.storage.counts()
-	assert.Equal(t, []int{1, 0, 0}, []int{flows, users, tokens})
+	assert.NotContains(t, state.Value, query.Get("state"), "the cookie holds the login sealed, not the state in the clear")
+	assert.Less(t, len(state.Value), 1024)
+	recorded, users, tokens, events := h.storage.counts()
+	assert.Equal(t, []int{0, 0, 0}, []int{recorded, users, tokens}, "nothing is stored for a login that is under way")
 	assert.Empty(t, events)
-	sensitive = append(sensitive, query.Get("state"), query.Get("nonce"))
+	sensitive = append(sensitive, query.Get("state"), query.Get("nonce"), state.Value)
 
 	// The provider sends the browser back; the service redeems the code.
 	callback := browser.get(atProvider.String()).location(t)
+	assert.Equal(t, "/auth/oidc/callback/corp", callback.Path)
 	sensitive = append(sensitive, callback.Query().Get("code"))
+	loggedInAt := h.now.Now()
 	finished := browser.get(callback.String())
 	assert.Equal(t, home, finished.location(t).String())
 	assert.Equal(t, "no-store", finished.Header.Get("Cache-Control"))
@@ -89,7 +94,7 @@ func TestAuthBrowserLogin(t *testing.T) {
 	redeemed := h.idp.LastTokenRequest()
 	assert.Equal(t, "authorization_code", redeemed.Get("grant_type"))
 	assert.Equal(t, callback.Query().Get("code"), redeemed.Get("code"))
-	assert.Equal(t, h.URL+"/auth/oidc/callback", redeemed.Get("redirect_uri"))
+	assert.Equal(t, h.URL+"/auth/oidc/callback/corp", redeemed.Get("redirect_uri"))
 	assert.Equal(t, query.Get("code_challenge"), oauth2.S256ChallengeFromVerifier(redeemed.Get("code_verifier")),
 		"the verifier of the challenge is sent with the code")
 	assert.Empty(t, redeemed.Get("client_secret"), "the secret is in the Authorization header, where the provider expects it")
@@ -99,13 +104,12 @@ func TestAuthBrowserLogin(t *testing.T) {
 	session := finished.cookie(t, auth.CookieSession)
 	assertCookie(t, session, "/", http.SameSiteStrictMode, 5*time.Minute)
 	refresh := finished.cookie(t, auth.CookieRefresh)
-	assertCookie(t, refresh, "/auth", http.SameSiteStrictMode, 183*24*time.Hour)
-	assert.Len(t, refresh.Value, 43, "32 random bytes")
+	assertCookie(t, refresh, "/auth", http.SameSiteStrictMode, 24*time.Hour)
 	assert.Negative(t, finished.cookie(t, auth.CookieState).MaxAge, "the state of the login is forgotten")
 	sensitive = append(sensitive, session.Value, refresh.Value)
 
-	flows, users, tokens, events = h.storage.counts()
-	assert.Equal(t, []int{0, 1, 1}, []int{flows, users, tokens})
+	recorded, users, tokens, events = h.storage.counts()
+	assert.Equal(t, []int{1, 1, 1}, []int{recorded, users, tokens}, "the login is stored, and that it was finished")
 	assert.Equal(t, []string{store.EventAuthLogin}, events)
 	alice := h.storage.user(t, "alice")
 	assert.Equal(t, h.idp.Issuer(), alice.Issuer)
@@ -137,15 +141,20 @@ func TestAuthBrowserLogin(t *testing.T) {
 	assert.Equal(t, "read-all", info.Permissions[0].Name)
 	assert.Equal(t, []store.RoleGrant{{Role: "reader", Tenants: []string{"a/.*"}}}, info.Bindings)
 
-	// The dashboard renews the session; the refresh token is replaced.
+	// The dashboard renews the session; the refresh token is replaced. The answer says
+	// when the session token expires and when the session itself ends.
 	h.now.Advance(4 * time.Minute)
 	renewed := browser.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...)
 	require.Equal(t, http.StatusOK, renewed.Status, "%s", renewed.Body)
-	assert.Equal(t, auth.SessionInfo{Version: "v2", Expiry: h.now.Now().Add(5 * time.Minute).Unix()}, decode[auth.SessionInfo](t, renewed))
+	assert.Equal(t, auth.SessionInfo{
+		Version: "v2", Expiry: h.now.Now().Add(5 * time.Minute).Unix(), SessionExpiry: loggedInAt.Add(24 * time.Hour).Unix(),
+	}, decode[auth.SessionInfo](t, renewed))
+	assert.JSONEq(t, `{"version":"v2","exp":`+strconv.FormatInt(h.now.Now().Add(5*time.Minute).Unix(), 10)+
+		`,"session_exp":`+strconv.FormatInt(loggedInAt.Add(24*time.Hour).Unix(), 10)+`}`, renewed.Body)
 	assert.NotEqual(t, session.Value, renewed.cookie(t, auth.CookieSession).Value)
 	assert.NotEqual(t, refresh.Value, renewed.cookie(t, auth.CookieRefresh).Value)
 	assertCookie(t, renewed.cookie(t, auth.CookieSession), "/", http.SameSiteStrictMode, 5*time.Minute)
-	assertCookie(t, renewed.cookie(t, auth.CookieRefresh), "/auth", http.SameSiteStrictMode, 183*24*time.Hour)
+	assertCookie(t, renewed.cookie(t, auth.CookieRefresh), "/auth", http.SameSiteStrictMode, 24*time.Hour-4*time.Minute)
 	sensitive = append(sensitive, renewed.cookie(t, auth.CookieSession).Value, renewed.cookie(t, auth.CookieRefresh).Value)
 	h.now.Advance(4 * time.Minute)
 	require.Equal(t, http.StatusOK, browser.get("/api/v2/resources").Status, "the new session outlives the first one")
@@ -157,8 +166,8 @@ func TestAuthBrowserLogin(t *testing.T) {
 	assert.Negative(t, out.cookie(t, auth.CookieRefresh).MaxAge)
 	assert.Equal(t, "/auth", out.cookie(t, auth.CookieRefresh).Path, "a cookie is removed under the path it was set with")
 	assert.Empty(t, browser.cookies("/auth/refresh"))
-	flows, users, tokens, events = h.storage.counts()
-	assert.Equal(t, []int{0, 1, 0}, []int{flows, users, tokens})
+	recorded, users, tokens, events = h.storage.counts()
+	assert.Equal(t, []int{1, 1, 0}, []int{recorded, users, tokens})
 	assert.Equal(t, []string{store.EventAuthLogin, store.EventAuthLogout}, events)
 	require.Equal(t, http.StatusUnauthorized, browser.get("/api/v2/resources").Status)
 	require.Equal(t, http.StatusUnauthorized, browser.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...).Status)
@@ -190,17 +199,16 @@ func TestAuthPublicClient(t *testing.T) {
 }
 
 // TestAuthLoginCallbackRefusals: a login is finished only by the browser that started
-// it, once, in time, with a code the provider accepts and an ID token that is what it
-// has to be. Nothing else leaves a session behind.
+// it, at the callback of the provider it was started with, in time, with a code the
+// provider accepts and an ID token that is what it has to be. Nothing else leaves a
+// session behind, and nothing is stored for any of it.
 func TestAuthLoginCallbackRefusals(t *testing.T) {
 	claims := func(change func(c map[string]any)) func(c map[string]any) { return change }
 	for name, tt := range map[string]struct {
 		// prepare runs before the login is started.
 		prepare func(h *harness)
 		// tamper changes the callback and the browser before the callback is called.
-		tamper func(h *harness, b *agent, callback *url.URL)
-		// wantFlow says that the login is still there to be finished afterwards.
-		wantFlow   bool
+		tamper     func(h *harness, b *agent, callback *url.URL)
 		wantStatus int
 		wantBody   string
 	}{
@@ -210,7 +218,7 @@ func TestAuthLoginCallbackRefusals(t *testing.T) {
 				query.Set("state", strings.Repeat("A", 43))
 				callback.RawQuery = query.Encode()
 			},
-			wantFlow: true, wantStatus: http.StatusBadRequest, wantBody: "not started in this browser",
+			wantStatus: http.StatusBadRequest, wantBody: "not started in this browser",
 		},
 		"no state": {
 			tamper: func(_ *harness, _ *agent, callback *url.URL) {
@@ -218,7 +226,7 @@ func TestAuthLoginCallbackRefusals(t *testing.T) {
 				query.Del("state")
 				callback.RawQuery = query.Encode()
 			},
-			wantFlow: true, wantStatus: http.StatusBadRequest, wantBody: "carries no state",
+			wantStatus: http.StatusBadRequest, wantBody: "carries no state",
 		},
 		"a state as long as it gets": {
 			tamper: func(_ *harness, _ *agent, callback *url.URL) {
@@ -226,24 +234,78 @@ func TestAuthLoginCallbackRefusals(t *testing.T) {
 				query.Set("state", strings.Repeat("A", 4096))
 				callback.RawQuery = query.Encode()
 			},
-			wantFlow: true, wantStatus: http.StatusBadRequest, wantBody: "carries no state",
+			wantStatus: http.StatusBadRequest, wantBody: "carries no state",
 		},
 		"another browser": {
 			tamper: func(h *harness, b *agent, _ *url.URL) {
 				// The victim of a forged login has no cookie with the state of the attacker.
 				*b = *h.browser()
 			},
-			wantFlow: true, wantStatus: http.StatusBadRequest, wantBody: "not started in this browser",
+			wantStatus: http.StatusBadRequest, wantBody: "not started in this browser",
 		},
 		"a browser with the cookie of another login": {
 			tamper: func(_ *harness, b *agent, _ *url.URL) {
 				b.setCookie("/auth/oidc", auth.CookieState, strings.Repeat("B", 43))
 			},
-			wantFlow: true, wantStatus: http.StatusBadRequest, wantBody: "not started in this browser",
+			wantStatus: http.StatusBadRequest, wantBody: "not started in this browser",
+		},
+		"a cookie somebody changed": {
+			tamper: func(_ *harness, b *agent, _ *url.URL) {
+				sealed := []byte(b.cookies("/auth/oidc/callback/corp")[auth.CookieState])
+				// Another character in the middle is another byte of what was sealed.
+				sealed[len(sealed)/2] ^= 1
+				b.setCookie("/auth/oidc", auth.CookieState, string(sealed))
+			},
+			wantStatus: http.StatusBadRequest, wantBody: "not started in this browser",
+		},
+		"the cookie of a service with other keys": {
+			tamper: func(h *harness, b *agent, callback *url.URL) {
+				// Whoever can make a browser hold a cookie cannot make one this service
+				// takes for its own: the login of a stranger with the same state.
+				stranger := sessionKeyHarness(h.t, 3)
+				other := stranger.browser()
+				other.start("")
+				b.setCookie("/auth/oidc", auth.CookieState, other.cookies("/auth/oidc/callback/corp")[auth.CookieState])
+			},
+			wantStatus: http.StatusBadRequest, wantBody: "not started in this browser",
 		},
 		"too late": {
 			tamper:     func(h *harness, _ *agent, _ *url.URL) { h.now.Advance(auth.FlowLifetime) },
 			wantStatus: http.StatusBadRequest, wantBody: "has expired or was finished already",
+		},
+		"the callback of no provider": {
+			tamper:     func(_ *harness, _ *agent, callback *url.URL) { callback.Path = "/auth/oidc/callback/other" },
+			wantStatus: http.StatusNotFound, wantBody: "no such identity provider",
+		},
+		"an answer that names another issuer": {
+			tamper: func(_ *harness, _ *agent, callback *url.URL) {
+				query := callback.Query()
+				query.Set("iss", "https://idp.example.org")
+				callback.RawQuery = query.Encode()
+			},
+			wantStatus: http.StatusBadRequest, wantBody: "does not come from the identity provider it was started with",
+		},
+		"an answer that names two issuers": {
+			tamper: func(h *harness, _ *agent, callback *url.URL) {
+				query := callback.Query()
+				query["iss"] = []string{h.idp.Issuer(), "https://idp.example.org"}
+				callback.RawQuery = query.Encode()
+			},
+			wantStatus: http.StatusBadRequest, wantBody: "does not come from the identity provider it was started with",
+		},
+		"an answer without issuer from a provider that says it names itself": {
+			prepare:    func(h *harness) { h.idp.NameIssuer("", true) },
+			wantStatus: http.StatusBadRequest, wantBody: "does not come from the identity provider it was started with",
+		},
+		"an error that names another issuer": {
+			tamper: func(_ *harness, _ *agent, callback *url.URL) {
+				query := callback.Query()
+				query.Del("code")
+				query.Set("error", "access_denied")
+				query.Set("iss", "https://idp.example.org")
+				callback.RawQuery = query.Encode()
+			},
+			wantStatus: http.StatusBadRequest, wantBody: "does not come from the identity provider it was started with",
 		},
 		"the provider refused": {
 			tamper: func(_ *harness, _ *agent, callback *url.URL) {
@@ -362,9 +424,11 @@ func TestAuthLoginCallbackRefusals(t *testing.T) {
 			assert.Equal(t, "no-store", refused.Header.Get("Cache-Control"))
 			assert.False(t, refused.sets(auth.CookieSession))
 			assert.False(t, refused.sets(auth.CookieRefresh))
+			assert.Negative(t, refused.cookie(t, auth.CookieState).MaxAge, "a callback is what a login gets once: the browser forgets it")
+			assert.NotContains(t, browser.cookies("/auth/oidc/callback/corp"), auth.CookieState)
 
-			flows, users, tokens, events := h.storage.counts()
-			assert.Equal(t, tt.wantFlow, flows == 1, "whether the login is still under way")
+			recorded, users, tokens, events := h.storage.counts()
+			assert.Zero(t, recorded, "nothing is stored for a login nobody finished")
 			assert.Zero(t, users, "nobody is stored who did not log in")
 			assert.Zero(t, tokens)
 			assert.Empty(t, events)
@@ -373,28 +437,77 @@ func TestAuthLoginCallbackRefusals(t *testing.T) {
 	}
 }
 
-// TestAuthLoginIsFinishedOnce: the callback of a login works once. A second call with
-// the same address, by the same browser, finds nothing to finish.
+// TestAuthLoginIsFinishedOnce: the callback of a login works once.
 func TestAuthLoginIsFinishedOnce(t *testing.T) {
 	h := newHarness(t)
 	browser := h.browser()
 	h.idp.SetUser("alice", nil)
 	callback := browser.start("")
-	state := browser.cookies("/auth/oidc/callback")[auth.CookieState]
+	state := browser.cookies("/auth/oidc/callback/corp")[auth.CookieState]
 	require.NotEmpty(t, state)
 
 	require.Equal(t, http.StatusFound, browser.get(callback.String()).Status)
-	assert.NotContains(t, browser.cookies("/auth/oidc/callback"), auth.CookieState, "the browser forgot the state")
+	assert.NotContains(t, browser.cookies("/auth/oidc/callback/corp"), auth.CookieState, "the browser forgot the login")
+	assert.Equal(t, http.StatusBadRequest, browser.get(callback.String()).Status, "the same address again, by the same browser, finds nothing to finish")
+	assert.Equal(t, 1, h.idp.Requests(authtest.PathToken))
 
-	// Somebody who saw the address and has the cookie replays it.
+	// Somebody who saw the address and has a copy of the cookie replays it. The
+	// provider redeems a code once.
 	browser.setCookie("/auth/oidc", auth.CookieState, state)
 	replayed := browser.get(callback.String())
-	require.Equal(t, http.StatusBadRequest, replayed.Status)
-	assert.Contains(t, replayed.Body, "has expired or was finished already")
-	assert.Equal(t, 1, h.idp.Requests(authtest.PathToken), "the code is not presented to the provider a second time")
+	require.Equal(t, http.StatusUnauthorized, replayed.Status)
+	assert.Contains(t, replayed.Body, "did not confirm who you are")
+	assert.False(t, replayed.sets(auth.CookieSession))
+
+	// A provider that redeems a code a second time is not what keeps a login from
+	// being finished twice: the service remembers that it was.
+	h.idp.KeepCodes(true)
+	thief := h.browser()
+	again := thief.start("")
+	copied := thief.cookies("/auth/oidc/callback/corp")[auth.CookieState]
+	require.Equal(t, http.StatusFound, thief.get(again.String()).Status)
 	_, users, tokens, events := h.storage.counts()
-	assert.Equal(t, []int{1, 1}, []int{users, tokens})
-	assert.Len(t, events, 1)
+	require.Equal(t, []int{1, 2}, []int{users, tokens})
+	require.Len(t, events, 2)
+
+	thief.setCookie("/auth/oidc", auth.CookieState, copied)
+	twice := thief.get(again.String())
+	require.Equal(t, http.StatusBadRequest, twice.Status, "%s", twice.Body)
+	assert.Contains(t, twice.Body, "has expired or was finished already")
+	assert.False(t, twice.sets(auth.CookieSession))
+	assert.False(t, twice.sets(auth.CookieRefresh))
+	assert.Contains(t, h.logs.String(), "it was finished before, and the provider redeemed its code again")
+	recorded, users, tokens, events := h.storage.counts()
+	assert.Equal(t, []int{2, 1, 2}, []int{recorded, users, tokens}, "the second callback stored nothing")
+	assert.Len(t, events, 2)
+
+	// Once the callback is too old to be accepted, that it was finished need not be
+	// remembered any more.
+	h.now.Advance(auth.FlowLifetime)
+	thief.setCookie("/auth/oidc", auth.CookieState, copied)
+	late := thief.get(again.String())
+	require.Equal(t, http.StatusBadRequest, late.Status)
+	assert.Contains(t, late.Body, "has expired or was finished already")
+}
+
+// TestAuthLoginNamesItsIssuer: a provider that says it names itself in its answers
+// (RFC 9207) is logged in with when it does.
+func TestAuthLoginNamesItsIssuer(t *testing.T) {
+	h := newHarness(t)
+	h.idp.NameIssuer(h.idp.Issuer(), true)
+	browser := h.browser()
+	h.idp.SetUser("alice", nil)
+	callback := browser.start("")
+	require.Equal(t, h.idp.Issuer(), callback.Query().Get("iss"))
+	require.Equal(t, http.StatusFound, browser.get(callback.String()).Status)
+	require.Equal(t, http.StatusOK, browser.get("/api/v2/resources").Status)
+
+	// A provider that names itself without having announced it is held to the name.
+	quiet := newHarness(t)
+	quiet.idp.NameIssuer(quiet.idp.Issuer(), false)
+	require.Equal(t, http.StatusFound, quiet.browser().login("alice", "").Status)
+	quiet.idp.NameIssuer("https://idp.example.org", false)
+	require.Equal(t, http.StatusBadRequest, quiet.browser().login("alice", "").Status)
 }
 
 // TestAuthLoginRedirect: after a login the browser goes where the login was started
@@ -468,7 +581,9 @@ func TestAuthMachineClient(t *testing.T) {
 		browserless := h.browser() // the odg-client keeps cookies, and is no browser
 		logged := browserless.do(http.MethodPost, auth.PathAuth, "", bearer(h.token("bob"))...)
 		require.Equal(t, http.StatusOK, logged.Status, "%s", logged.Body)
-		assert.Equal(t, auth.SessionInfo{Version: "v2", Expiry: h.now.Now().Add(5 * time.Minute).Unix()}, decode[auth.SessionInfo](t, logged))
+		expires := h.now.Now().Add(5 * time.Minute).Unix()
+		assert.Equal(t, auth.SessionInfo{Version: "v2", Expiry: expires, SessionExpiry: expires}, decode[auth.SessionInfo](t, logged),
+			"the session of a client ends with its token: nothing renews it")
 		session := logged.cookie(t, auth.CookieSession)
 		assertCookie(t, session, "/", http.SameSiteStrictMode, 5*time.Minute)
 		assert.False(t, logged.sets(auth.CookieRefresh), "a machine client presents its token again; it gets nothing that lives long")
@@ -529,6 +644,10 @@ func TestAuthBearerRefusals(t *testing.T) {
 		wantStatus int
 		wantBody   string
 	}{
+		"the ID token of a login": {bearer(h.idp.Token(claims(func(c map[string]any) { c["nonce"] = strings.Repeat("N", 43) }))), 401, "not valid"},
+		"the ID token of a login, as one for other clients as well": {
+			bearer(h.idp.Token(claims(func(c map[string]any) { c["nonce"] = "n"; c["aud"] = []string{client, "somebody-else"} }))), 401, "not valid",
+		},
 		"another audience":          {bearer(h.idp.Token(claims(func(c map[string]any) { c["aud"] = "somebody-else" }))), 401, "not valid"},
 		"no audience":               {bearer(h.idp.Token(claims(func(c map[string]any) { delete(c, "aud") }))), 401, "not valid"},
 		"expired":                   {bearer(h.idp.Token(claims(func(c map[string]any) { c["exp"] = h.now.Now().Add(-time.Second).Unix() }))), 401, "has expired"},
@@ -632,7 +751,8 @@ func TestAuthSessionExpiresAfterFiveMinutes(t *testing.T) {
 	require.Equal(t, http.StatusOK, browser.get("/api/v2/resources").Status)
 }
 
-// TestAuthRefresh: a refresh token is used once.
+// TestAuthRefresh: a refresh token is exchanged once, and says nothing to anybody but
+// the service.
 func TestAuthRefresh(t *testing.T) {
 	h := newHarness(t)
 	browser := h.browser()
@@ -641,10 +761,10 @@ func TestAuthRefresh(t *testing.T) {
 	refresh := func(a *agent, header ...string) answer {
 		return a.do(http.MethodPost, auth.PathRefresh, "", header...)
 	}
-	stolen := func(value string) *agent {
-		thief := h.browser()
-		thief.setCookie("/auth", auth.CookieRefresh, value)
-		return thief
+	holding := func(value string) *agent {
+		holder := h.browser()
+		holder.setCookie("/auth", auth.CookieRefresh, value)
+		return holder
 	}
 
 	renewed := refresh(browser, h.sameOrigin()...)
@@ -654,42 +774,243 @@ func TestAuthRefresh(t *testing.T) {
 	_, _, tokens, _ := h.storage.counts()
 	assert.Equal(t, 1, tokens, "the old token is gone, not kept beside the new one")
 
-	// The token that was used is worth nothing, whoever presents it; the answer tells
-	// the browser to forget what it holds.
-	replayed := refresh(stolen(first), h.sameOrigin()...)
-	require.Equal(t, http.StatusUnauthorized, replayed.Status)
-	assert.Contains(t, replayed.Body, "the session has ended")
-	assert.Negative(t, replayed.cookie(t, auth.CookieSession).MaxAge)
-	assert.Negative(t, replayed.cookie(t, auth.CookieRefresh).MaxAge)
-	assert.Contains(t, h.logs.String(), "a refresh token was presented that is unknown, expired or was used already")
-	assert.NotContains(t, h.logs.String(), first)
-
-	// The successor the first request got stays valid.
-	require.Equal(t, http.StatusOK, refresh(browser, h.sameOrigin()...).Status)
-
+	// What is no refresh token of this service gets no session, and is logged where
+	// nobody is flooded by it.
 	for name, value := range map[string]string{
-		"made up":       strings.Repeat("A", 43),
-		"too short":     "AAAA",
-		"no base64":     strings.Repeat("!", 43),
-		"a session":     finished.cookie(t, auth.CookieSession).Value,
-		"padded base64": strings.Repeat("A", 43) + "=",
+		"made up":             strings.Repeat("A", 43),
+		"made up, longer":     strings.Repeat("A", len(first)),
+		"too short":           "AAAA",
+		"no base64":           strings.Repeat("!", 43),
+		"a session":           finished.cookie(t, auth.CookieSession).Value,
+		"padded base64":       first + "=",
+		"a token cut short":   first[:len(first)-4],
+		"a token with a tail": first + "AAAA",
+		"the cookie of a login": func() string {
+			other := h.browser()
+			other.start("")
+			return other.cookies("/auth/oidc/callback/corp")[auth.CookieState]
+		}(),
+		"as long as it gets": strings.Repeat("A", 8192),
 	} {
 		t.Run(name, func(t *testing.T) {
-			refused := refresh(stolen(value), h.sameOrigin()...)
+			refused := refresh(holding(value), h.sameOrigin()...)
 			require.Equal(t, http.StatusUnauthorized, refused.Status)
+			assert.Contains(t, refused.Body, "there is no session to renew")
 			assert.False(t, refused.sets(auth.CookieSession) && refused.cookie(t, auth.CookieSession).MaxAge > 0)
 		})
 	}
 	nothing := refresh(h.script())
 	require.Equal(t, http.StatusUnauthorized, nothing.Status)
 	assert.Contains(t, nothing.Body, "there is no session to renew")
+	assert.Contains(t, h.logs.String(), `level=DEBUG msg="a session was not renewed: the request holds no refresh token of this service"`)
+	assert.NotContains(t, h.logs.String(), "level=WARN", "what anybody can send does not fill the log")
+	assert.Empty(t, h.storage.ended(), "and ends nobody's session")
 
-	// A refresh token lives 183 days from its last use.
-	h.now.Advance(auth.RefreshLifetime - time.Second)
+	// The session of the user was not touched by any of it.
 	require.Equal(t, http.StatusOK, refresh(browser, h.sameOrigin()...).Status)
-	h.now.Advance(auth.RefreshLifetime)
-	require.Equal(t, http.StatusUnauthorized, refresh(browser, h.sameOrigin()...).Status)
-	assert.Equal(t, 183*24*time.Hour, auth.RefreshLifetime)
+	assert.NotContains(t, h.logs.String(), first)
+	assert.NotContains(t, h.logs.String(), second)
+}
+
+// TestAuthRefreshRace: two requests of one browser that renew the session at the same
+// time (two tabs) leave the browser with a session, whichever answer arrives last.
+func TestAuthRefreshRace(t *testing.T) {
+	h := newHarness(t)
+	browser := h.browser()
+	first := browser.login("alice", "").cookie(t, auth.CookieRefresh).Value
+	refresh := func(a *agent) answer {
+		return a.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...)
+	}
+
+	// Both tabs send the token the browser holds. One request exchanges it …
+	won := refresh(browser)
+	require.Equal(t, http.StatusOK, won.Status)
+	successor := won.cookie(t, auth.CookieRefresh).Value
+
+	// … the other one comes a moment later with the same token. It is told that the
+	// session was renewed, and its answer touches no cookie: the browser keeps what
+	// the first answer set, also when this answer is the one that arrives last.
+	h.now.Advance(auth.RefreshRaceGrace - time.Second)
+	other := h.browser()
+	other.setCookie("/auth", auth.CookieRefresh, first)
+	lost := refresh(other)
+	require.Equal(t, http.StatusConflict, lost.Status, "%s", lost.Body)
+	assert.Contains(t, lost.Body, "renewed by another request")
+	assert.Empty(t, lost.Cookies, "the answer of the request that lost sets no cookie and removes none")
+	assert.Equal(t, successor, browser.cookies("/auth/refresh")[auth.CookieRefresh])
+	assert.Empty(t, h.storage.ended(), "nobody's session is ended")
+	assert.Contains(t, h.logs.String(), `level=DEBUG msg="a session was not renewed twice`)
+	assert.NotContains(t, h.logs.String(), "level=WARN")
+
+	// The browser goes on with the session of the request that won.
+	require.Equal(t, http.StatusOK, browser.get("/api/v2/resources").Status)
+	require.Equal(t, http.StatusOK, refresh(browser).Status)
+}
+
+// TestAuthRefreshTokenReuse: a refresh token that was exchanged and is presented
+// again is in the hands of somebody who does not hold its successor. Whoever of the
+// two is the thief, every session of the user ends.
+func TestAuthRefreshTokenReuse(t *testing.T) {
+	refresh := func(h *harness, a *agent) answer {
+		a.h.t.Helper()
+		return a.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...)
+	}
+	holding := func(h *harness, value string) *agent {
+		holder := h.browser()
+		holder.setCookie("/auth", auth.CookieRefresh, value)
+		return holder
+	}
+
+	t.Run("the thief comes after the user", func(t *testing.T) {
+		h := newHarness(t)
+		laptop, phone, bob := h.browser(), h.browser(), h.browser()
+		stolen := laptop.login("alice", "").cookie(t, auth.CookieRefresh).Value
+		require.Equal(t, http.StatusFound, phone.login("alice", "").Status)
+		require.Equal(t, http.StatusFound, bob.login("bob", "").Status)
+		require.Equal(t, http.StatusOK, refresh(h, laptop).Status)
+
+		h.now.Advance(auth.RefreshRaceGrace)
+		reused := refresh(h, holding(h, stolen))
+		require.Equal(t, http.StatusUnauthorized, reused.Status, "%s", reused.Body)
+		assert.Contains(t, reused.Body, "the session has ended")
+		assert.Negative(t, reused.cookie(t, auth.CookieSession).MaxAge)
+		assert.Negative(t, reused.cookie(t, auth.CookieRefresh).MaxAge)
+
+		// Every session of alice is over, in whichever browser, and the history says why.
+		alice := h.storage.user(t, "alice")
+		assert.Equal(t, []string{auth.CauseTokenReuse}, h.storage.ended())
+		h.storage.mu.Lock()
+		last := h.storage.events[len(h.storage.events)-1]
+		h.storage.mu.Unlock()
+		assert.Equal(t, store.EventAuthLogout, last.Kind)
+		assert.Equal(t, alice.ID, last.Actor)
+		assert.Contains(t, h.logs.String(), "level=WARN")
+		assert.Contains(t, h.logs.String(), "had been exchanged before")
+		assert.Contains(t, h.logs.String(), "user="+alice.ID)
+		assert.NotContains(t, h.logs.String(), stolen)
+		for _, device := range []*agent{laptop, phone} {
+			ended := refresh(h, device)
+			require.Equal(t, http.StatusUnauthorized, ended.Status)
+			assert.Contains(t, ended.Body, "the session has ended")
+		}
+		assert.Equal(t, []string{auth.CauseTokenReuse}, h.storage.ended(), "a token of a session that was ended is not a reused one: nothing is ended twice")
+
+		// Nobody else is touched, and alice logs in again.
+		require.Equal(t, http.StatusOK, refresh(h, bob).Status)
+		require.Equal(t, http.StatusFound, laptop.login("alice", "").Status)
+		require.Equal(t, http.StatusOK, refresh(h, laptop).Status)
+		require.Equal(t, http.StatusUnauthorized, refresh(h, holding(h, stolen)).Status)
+		require.Equal(t, http.StatusOK, refresh(h, laptop).Status, "what was stolen from a session that is over ends no session that began later")
+	})
+
+	t.Run("the thief comes before the user", func(t *testing.T) {
+		h := newHarness(t)
+		laptop := h.browser()
+		stolen := laptop.login("alice", "").cookie(t, auth.CookieRefresh).Value
+		thief := holding(h, stolen)
+		require.Equal(t, http.StatusOK, refresh(h, thief).Status, "the thief has a session of alice")
+
+		// The browser of alice still holds the token the thief exchanged.
+		h.now.Advance(5 * time.Minute)
+		require.Equal(t, http.StatusUnauthorized, refresh(h, laptop).Status)
+		assert.Equal(t, []string{auth.CauseTokenReuse}, h.storage.ended())
+		require.Equal(t, http.StatusUnauthorized, refresh(h, thief).Status, "the session the thief got is over as well")
+		_, _, tokens, _ := h.storage.counts()
+		assert.Zero(t, tokens)
+	})
+
+	t.Run("more than one request at once is no race", func(t *testing.T) {
+		h := newHarness(t)
+		laptop := h.browser()
+		first := laptop.login("alice", "").cookie(t, auth.CookieRefresh).Value
+		require.Equal(t, http.StatusOK, refresh(h, laptop).Status)
+		require.Equal(t, http.StatusConflict, refresh(h, holding(h, first)).Status)
+		require.Equal(t, http.StatusUnauthorized, refresh(h, holding(h, first)).Status)
+		assert.Equal(t, []string{auth.CauseTokenReuse}, h.storage.ended())
+		require.Equal(t, http.StatusUnauthorized, refresh(h, laptop).Status)
+	})
+}
+
+// TestAuthSessionEnds: a session of a browser ends auth.sessionMaxAge after its login
+// with the provider, however often it was renewed in between.
+func TestAuthSessionEnds(t *testing.T) {
+	const maxAge = 2 * time.Hour
+	h := newHarness(t, withConfig(func(cfg *odgv1alpha1.Config) {
+		cfg.Auth.SessionMaxAge = typesv1.NewDuration(maxAge)
+	}))
+	refresh := func(a *agent) answer {
+		return a.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...)
+	}
+	browser := h.browser()
+	loggedInAt := h.now.Now()
+	finished := browser.login("alice", "")
+	assertCookie(t, finished.cookie(t, auth.CookieRefresh), "/auth", http.SameSiteStrictMode, maxAge)
+	end := loggedInAt.Add(maxAge).Unix()
+
+	// Renewing it every few minutes does not move its end.
+	for h.now.Now().Before(loggedInAt.Add(maxAge - 10*time.Minute)) {
+		h.now.Advance(4 * time.Minute)
+		renewed := refresh(browser)
+		require.Equal(t, http.StatusOK, renewed.Status, "%s after %s", renewed.Body, h.now.Now().Sub(loggedInAt))
+		info := decode[auth.SessionInfo](t, renewed)
+		require.Equal(t, end, info.SessionExpiry)
+		require.Equal(t, h.now.Now().Add(5*time.Minute).Unix(), info.Expiry)
+		require.Equal(t, int(loggedInAt.Add(maxAge).Sub(h.now.Now()).Seconds()), renewed.cookie(t, auth.CookieRefresh).MaxAge,
+			"the browser keeps the refresh token as long as the session has left")
+	}
+
+	// Near the end the session token is cut to what is left of the session …
+	h.now.Advance(loggedInAt.Add(maxAge - 2*time.Minute).Sub(h.now.Now()))
+	last := refresh(browser)
+	require.Equal(t, http.StatusOK, last.Status)
+	assert.Equal(t, auth.SessionInfo{Version: "v2", Expiry: end, SessionExpiry: end}, decode[auth.SessionInfo](t, last))
+	assert.Equal(t, 120, last.cookie(t, auth.CookieSession).MaxAge)
+	assert.Equal(t, 120, last.cookie(t, auth.CookieRefresh).MaxAge)
+	h.now.Advance(2*time.Minute - time.Second)
+	require.Equal(t, http.StatusOK, browser.get("/api/v2/resources").Status)
+
+	// … and then it is over: no request is served, and nothing renews it.
+	h.now.Advance(time.Second)
+	kept := h.browser()
+	kept.setCookie("/", auth.CookieSession, last.cookie(t, auth.CookieSession).Value)
+	kept.setCookie("/auth", auth.CookieRefresh, last.cookie(t, auth.CookieRefresh).Value)
+	require.Equal(t, http.StatusUnauthorized, kept.get("/api/v2/resources").Status)
+	over := refresh(kept)
+	require.Equal(t, http.StatusUnauthorized, over.Status)
+	assert.Contains(t, over.Body, "the session has ended: log in again")
+	assert.Negative(t, over.cookie(t, auth.CookieSession).MaxAge)
+	assert.Negative(t, over.cookie(t, auth.CookieRefresh).MaxAge)
+	assert.Empty(t, h.storage.ended(), "a session that reached its age is not one somebody ended")
+	assert.NotContains(t, h.logs.String(), "level=WARN")
+
+	// The user logs in again, which asks the provider again, and has a session of the
+	// full age.
+	again := browser.login("alice", "")
+	require.Equal(t, http.StatusFound, again.Status)
+	assert.Equal(t, int(maxAge.Seconds()), again.cookie(t, auth.CookieRefresh).MaxAge)
+	require.Equal(t, http.StatusOK, refresh(browser).Status)
+	assert.Equal(t, 24*time.Hour, odgv1alpha1.DefaultSessionMaxAge)
+	assert.LessOrEqual(t, odgv1alpha1.MaxSessionMaxAge, auth.RefreshLifetime)
+}
+
+// TestAuthLoginsAreApart: a new login of a user leaves the other sessions of the user
+// alone.
+func TestAuthLoginsAreApart(t *testing.T) {
+	h := newHarness(t)
+	refresh := func(a *agent) answer {
+		return a.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...)
+	}
+	laptop, phone := h.browser(), h.browser()
+	require.Equal(t, http.StatusFound, laptop.login("alice", "").Status)
+	h.now.Advance(time.Hour)
+	require.Equal(t, http.StatusFound, phone.login("alice", "").Status)
+	_, users, tokens, _ := h.storage.counts()
+	assert.Equal(t, []int{1, 2}, []int{users, tokens})
+
+	first := decode[auth.SessionInfo](t, refresh(laptop))
+	second := decode[auth.SessionInfo](t, refresh(phone))
+	assert.Equal(t, time.Hour, time.Unix(second.SessionExpiry, 0).Sub(time.Unix(first.SessionExpiry, 0)), "each session ends by its own login")
+	assert.Empty(t, h.storage.ended())
 }
 
 // TestAuthRolesFollowTheConfiguration: what a user may do is what the role bindings of
@@ -733,45 +1054,85 @@ func TestAuthRolesFollowTheConfiguration(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, bob.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...).Status)
 }
 
+// TestAuthLogout: a logout ends every session of the user, in whichever browser, and
+// nobody else's.
 func TestAuthLogout(t *testing.T) {
 	h := newHarness(t)
-	browser := h.browser()
-	finished := browser.login("alice", "")
+	refresh := func(a *agent) answer {
+		return a.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...)
+	}
+	laptop, phone, bob := h.browser(), h.browser(), h.browser()
+	finished := laptop.login("alice", "")
 	session := finished.cookie(t, auth.CookieSession).Value
-	refresh := finished.cookie(t, auth.CookieRefresh).Value
+	token := finished.cookie(t, auth.CookieRefresh).Value
+	require.Equal(t, http.StatusFound, phone.login("alice", "").Status)
+	require.Equal(t, http.StatusFound, bob.login("bob", "").Status)
+	require.Equal(t, http.StatusOK, refresh(phone).Status)
 
 	// The session token has expired and the browser dropped it: the refresh token
 	// still says who logs out.
 	h.now.Advance(time.Hour)
 	onlyRefresh := h.browser()
-	onlyRefresh.setCookie("/auth", auth.CookieRefresh, refresh)
+	onlyRefresh.setCookie("/auth", auth.CookieRefresh, token)
 	out := onlyRefresh.get(auth.PathLogout)
 	require.Equal(t, http.StatusOK, out.Status)
 	assert.Empty(t, out.Body)
+	assert.Negative(t, out.cookie(t, auth.CookieSession).MaxAge)
+	assert.Negative(t, out.cookie(t, auth.CookieRefresh).MaxAge)
 	_, _, tokens, events := h.storage.counts()
-	assert.Zero(t, tokens)
-	assert.Equal(t, []string{store.EventAuthLogin, store.EventAuthLogout}, events)
+	assert.Equal(t, 1, tokens, "what is left is the session of bob")
+	assert.Equal(t, []string{store.EventAuthLogin, store.EventAuthLogin, store.EventAuthLogin, store.EventAuthLogout}, events)
+	assert.Equal(t, []string{auth.CauseLogout}, h.storage.ended())
+	alice := h.storage.user(t, "alice")
 	h.storage.mu.Lock()
-	assert.Equal(t, h.storage.users[0].ID, h.storage.events[1].Actor, "the history says who logged out")
+	assert.Equal(t, alice.ID, h.storage.events[3].Actor, "the history says who logged out")
 	h.storage.mu.Unlock()
-	assert.NotContains(t, h.logs.String(), refresh)
+	assert.Contains(t, h.logs.String(), "a user logged out: every session of the user was ended")
+	assert.NotContains(t, h.logs.String(), token)
 	assert.NotContains(t, h.logs.String(), session)
 
-	// The refresh token is gone for everybody who kept a copy.
-	require.Equal(t, http.StatusUnauthorized, browser.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...).Status)
+	// Every session of alice is over: the one she logged out of, for everybody who
+	// kept a copy of its token, and the one on her phone. Neither is taken for a token
+	// in the wrong hands.
+	for _, device := range []*agent{laptop, phone} {
+		ended := refresh(device)
+		require.Equal(t, http.StatusUnauthorized, ended.Status)
+		assert.Contains(t, ended.Body, "the session has ended")
+	}
+	assert.Equal(t, []string{auth.CauseLogout}, h.storage.ended())
+	require.Equal(t, http.StatusOK, refresh(bob).Status, "nobody else is logged out")
 
-	// Logging out without anything, or with something that is nothing, works and
-	// records nothing.
-	for _, a := range []*agent{h.script(), onlyRefresh} {
+	// Logging out without anything, or with something that is nothing, works, ends
+	// nobody's session and records nothing.
+	garbage := h.browser()
+	garbage.setCookie("/auth", auth.CookieRefresh, "garbage")
+	for _, a := range []*agent{h.script(), onlyRefresh, garbage} {
 		again := a.get(auth.PathLogout)
 		require.Equal(t, http.StatusOK, again.Status)
 		assert.Negative(t, again.cookie(t, auth.CookieSession).MaxAge)
 	}
-	garbage := h.browser()
-	garbage.setCookie("/auth", auth.CookieRefresh, "garbage")
-	require.Equal(t, http.StatusOK, garbage.get(auth.PathLogout).Status)
-	_, _, _, events = h.storage.counts()
-	assert.Len(t, events, 2)
+	_, _, tokens, events = h.storage.counts()
+	assert.Equal(t, 1, tokens)
+	assert.Len(t, events, 4)
+
+	// A browser whose refresh token is gone logs its user out by its session.
+	require.Equal(t, http.StatusFound, laptop.login("alice", "").Status)
+	require.Equal(t, http.StatusFound, phone.login("alice", "").Status)
+	onlySession := h.browser()
+	onlySession.setCookie("/", auth.CookieSession, laptop.cookies("/")[auth.CookieSession])
+	require.Equal(t, http.StatusOK, onlySession.get(auth.PathLogout).Status)
+	assert.Equal(t, []string{auth.CauseLogout, auth.CauseLogout}, h.storage.ended())
+	require.Equal(t, http.StatusUnauthorized, refresh(phone).Status)
+	require.Equal(t, http.StatusOK, refresh(bob).Status)
+
+	// A session token that has expired says nothing any more.
+	require.Equal(t, http.StatusFound, phone.login("alice", "").Status)
+	expired := h.browser()
+	expired.setCookie("/", auth.CookieSession, phone.cookies("/")[auth.CookieSession])
+	h.now.Advance(auth.SessionLifetime)
+	require.Equal(t, http.StatusOK, expired.get(auth.PathLogout).Status)
+	assert.Len(t, h.storage.ended(), 2)
+	require.Equal(t, http.StatusOK, refresh(phone).Status)
 }
 
 // sessionKeyHarness returns a service whose session keys are the given keys of the
@@ -882,10 +1243,14 @@ func TestAuthEphemeralSessionKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Regexp(t, `^ephemeral-[0-9a-f]{8}$`, claims["key_id"])
 
-	// After a restart the key is another one, and the session is over.
+	// After a restart the key is another one, and the session is over: the session
+	// token is signed, and the refresh token sealed, with a key nobody has any more.
 	h.build()
 	require.Equal(t, http.StatusUnauthorized, browser.get("/api/v2/resources").Status)
-	require.Equal(t, http.StatusOK, browser.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...).Status, "the refresh token is in the storage")
+	gone := browser.do(http.MethodPost, auth.PathRefresh, "", h.sameOrigin()...)
+	require.Equal(t, http.StatusUnauthorized, gone.Status)
+	assert.Contains(t, gone.Body, "there is no session to renew")
+	require.Equal(t, http.StatusFound, browser.login("alice", "").Status)
 	require.Equal(t, http.StatusOK, browser.get("/api/v2/resources").Status)
 }
 
@@ -937,7 +1302,7 @@ func TestAuthCrossSiteRequests(t *testing.T) {
 			assert.Equal(t, tt.want, renewal.do(http.MethodPost, auth.PathRefresh, "", tt.header...).Status, "the renewal of a session")
 		})
 	}
-	assert.Contains(t, h.logs.String(), "a request with a session cookie was refused")
+	assert.Contains(t, h.logs.String(), "a request was refused: it does not come from a page of the service")
 }
 
 // TestAuthRoutesNeedAuthentication: besides the public routes nothing is served
@@ -1027,9 +1392,87 @@ func TestAuthRoutesNeedAuthentication(t *testing.T) {
 	assert.Equal(t, auth.Permissions(), rbac.Permissions)
 
 	machine := decode[auth.UserInfo](t, script.get(auth.PathUser, bearer(h.token("admin"))...))
-	assert.Equal(t, "admin", machine.ID, "a client that is no stored user is known by its subject")
+	assert.Equal(t, h.idp.Issuer()+"#admin", machine.ID, "a client that is no stored user is known by its issuer and its subject")
 	assert.Equal(t, "admin", machine.Identifiers[0].Identifier.Username)
 	assert.Equal(t, []auth.Role{{Name: "admin", Permissions: []string{"admin"}}}, machine.Roles)
+}
+
+// TestAuthPublicRoutesAreTheListedOnes: a route is public because its pattern, method
+// and path, is in the list, and for no other reason: not because its path looks like a
+// public one, not for another method, another spelling or a path below it.
+func TestAuthPublicRoutesAreTheListedOnes(t *testing.T) {
+	h := newHarness(t)
+	script := h.script()
+
+	// Routes somebody mounted later, on paths where public ones are.
+	for _, request := range [][2]string{
+		{http.MethodPut, "/profiles"},
+		{http.MethodPost, "/profiles"},
+		{http.MethodPost, "/dynamic"},
+		{http.MethodPost, "/ready"},
+		{http.MethodPost, "/healthz"},
+		{http.MethodPost, "/metrics"},
+		{http.MethodGet, "/auth/oidc/later"},
+		{http.MethodGet, "/auth/oidc/x"},
+		{http.MethodGet, "/auth/oidc/callback"},
+		{http.MethodGet, "/auth/configs/more"},
+		{http.MethodGet, "/openid/v1/JWKS"},
+	} {
+		refused := script.do(request[0], request[1], "")
+		require.Equalf(t, http.StatusUnauthorized, refused.Status, "%s %s: %s", request[0], request[1], refused.Body)
+		served := script.do(request[0], request[1], "", bearer(h.token("admin"))...)
+		require.Equalf(t, http.StatusOK, served.Status, "%s %s", request[0], request[1])
+		assert.Truef(t, decode[caller](t, served).Authenticated, "%s %s is served to somebody", request[0], request[1])
+	}
+
+	// A public route answers the method it is listed with; no route answers another.
+	for _, request := range [][2]string{
+		{http.MethodPost, auth.PathConfigs},
+		{http.MethodPost, auth.PathLogout},
+		{http.MethodDelete, auth.PathRefresh},
+		{http.MethodPost, auth.PathLogin},
+		{http.MethodPost, auth.CallbackPath(providerName)},
+		{http.MethodPut, auth.PathJWKS},
+		{http.MethodDelete, "/api/v2/openapi.yaml"},
+		{http.MethodPatch, "/dynamic/config.js"},
+	} {
+		other := script.do(request[0], request[1], "", bearer(h.token("admin"))...)
+		assert.Equalf(t, http.StatusMethodNotAllowed, other.Status, "%s %s", request[0], request[1])
+	}
+
+	// Another spelling of a route is another address. What answers it, if anything, is
+	// the dashboard, which knows nobody: neither who calls, nor what the route knows.
+	for _, path := range []string{"/auth/user/", "/AUTH/user", "/auth/User", "/auth//user", "/Auth/rbac", "/auth/rbac/"} {
+		elsewhere := script.get(path, bearer(h.token("admin"))...)
+		if elsewhere.Status/100 == 3 {
+			// The router cleans a path with an empty segment and says where it is.
+			assert.Equal(t, "/auth/user", elsewhere.Header.Get("Location"), path)
+			continue
+		}
+		require.Equalf(t, http.StatusOK, elsewhere.Status, "%s: %s", path, elsewhere.Body)
+		assert.JSONEq(t, `{"authenticated":false,"user_id":"","issuer":"","subject":"","email":"","display_name":"","bindings":[]}`, elsewhere.Body, path)
+	}
+	assert.Equal(t, http.StatusUnauthorized, script.get(auth.PathUser).Status)
+
+	// The list itself: every entry is a method and a path, and the middleware knows a
+	// route by exactly that.
+	for _, pattern := range auth.PublicRoutes() {
+		method, path, found := strings.Cut(pattern, " ")
+		require.Truef(t, found, "%q names a method", pattern)
+		assert.Containsf(t, []string{http.MethodGet, http.MethodPost}, method, "%q", pattern)
+		assert.Truef(t, strings.HasPrefix(path, "/"), "%q names a path", pattern)
+		assert.NotContainsf(t, path, "*", "%q is one route", pattern)
+		assert.Truef(t, auth.IsPublic(pattern), "%q", pattern)
+		assert.Falsef(t, auth.IsPublic(path), "%q without its method routes every method, and is not public", pattern)
+	}
+	for _, pattern := range []string{
+		"", "/", "GET", "POST /", "PUT /profiles", "GET /profiles/", "GET /PROFILES", "get /profiles", "GET example.org/profiles",
+		"GET /auth/oidc/", "GET /auth/oidc/{rest...}", "GET /auth/oidc/callback", "GET /auth/oidc/callback/{provider}/x", "GET /{anything...}",
+		"GET /auth/user", "GET /auth/rbac", "POST /auth/logout", "GET /auth/refresh", "GET /auth",
+	} {
+		assert.Falsef(t, auth.IsPublic(pattern), "%q", pattern)
+	}
+	assert.True(t, auth.IsPublic("GET  /profiles"), "the router takes more than one space between method and path")
 }
 
 // TestAuthRequestsAreJudgedByTheirRoute: an address can be written so that it decodes
@@ -1062,7 +1505,9 @@ func TestAuthRequestsAreJudgedByTheirRoute(t *testing.T) {
 }
 
 // TestAuthDisabled: with authentication turned off everybody is the anonymous
-// administrator, and the dashboard finds a session without anybody logging in.
+// administrator, and the dashboard finds a session without anybody logging in. A page
+// of another site still cannot make the browser of somebody who reaches the service
+// change anything.
 func TestAuthDisabled(t *testing.T) {
 	h := newHarness(t, func(h *harness) {
 		disabled := true
@@ -1070,6 +1515,7 @@ func TestAuthDisabled(t *testing.T) {
 		h.storage = nil
 	})
 	script := h.script()
+	anonymous := caller{Authenticated: true, Subject: "anonymous", DisplayName: "anonymous", Bindings: []string{"admin:.*"}}
 
 	for _, request := range [][2]string{
 		{http.MethodGet, "/api/v2/resources"},
@@ -1077,8 +1523,42 @@ func TestAuthDisabled(t *testing.T) {
 		{http.MethodPut, "/artefacts/metadata"},
 		{http.MethodGet, "/features"},
 	} {
-		who := decode[caller](t, script.do(request[0], request[1], "{}", "Origin", "https://evil.example.net", "Authorization", "Bearer nothing"))
-		assert.Equal(t, caller{Authenticated: true, Subject: "anonymous", DisplayName: "anonymous", Bindings: []string{"admin:.*"}}, who)
+		// Whatever a request presents, nobody looks at it.
+		who := decode[caller](t, script.do(request[0], request[1], "{}", "Authorization", "Bearer nothing"))
+		assert.Equal(t, anonymous, who)
+	}
+
+	// The same-origin rule for requests that change state holds all the same.
+	for name, tt := range map[string]struct {
+		header []string
+		want   int
+	}{
+		"a page of the service":        {[]string{"Origin", h.URL, "Sec-Fetch-Site", "same-origin"}, http.StatusOK},
+		"a page of an allowed origin":  {[]string{"Origin", "https://ui.example.org", "Sec-Fetch-Site", "cross-site"}, http.StatusOK},
+		"no browser":                   {nil, http.StatusOK},
+		"a foreign page":               {[]string{"Origin", "https://evil.example.net", "Sec-Fetch-Site", "cross-site"}, http.StatusForbidden},
+		"a foreign page with a token":  {[]string{"Origin", "https://evil.example.net", "Authorization", "Bearer nothing"}, http.StatusForbidden},
+		"a page that hides its origin": {[]string{"Origin", "null"}, http.StatusForbidden},
+		"cross-site without an origin": {[]string{"Sec-Fetch-Site", "cross-site"}, http.StatusForbidden},
+		"the service on another port":  {[]string{"Origin", "http://127.0.0.1:1"}, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, request := range [][2]string{
+				{http.MethodPost, "/api/v2/triage-policies/h/activate"},
+				{http.MethodPut, "/artefacts/metadata"},
+				{http.MethodDelete, "/api/v2/rescorings/1"},
+				{http.MethodPost, auth.PathRefresh},
+				{http.MethodPost, auth.PathAuth},
+			} {
+				answered := script.do(request[0], request[1], "{}", tt.header...)
+				require.Equalf(t, tt.want, answered.Status, "%s %s: %s", request[0], request[1], answered.Body)
+				if tt.want == http.StatusForbidden {
+					assert.Contains(t, answered.Body, "does not come from a page of this service")
+				}
+			}
+			// Reading changes nothing, and is not held to the rule.
+			assert.Equal(t, anonymous, decode[caller](t, script.get("/api/v2/resources", tt.header...)))
+		})
 	}
 
 	assert.Equal(t, "[]", script.get(auth.PathConfigs).Body, "there is nothing to log in with, and no need to")
@@ -1094,7 +1574,7 @@ func TestAuthDisabled(t *testing.T) {
 	assert.Equal(t, []auth.Role{{Name: "admin", Permissions: []string{"admin"}}}, info.Roles)
 	assert.Equal(t, http.StatusOK, script.get(auth.PathLogout).Status)
 	assert.Equal(t, http.StatusNotFound, script.get(auth.PathLogin+"?provider=corp").Status)
-	assert.Equal(t, http.StatusNotFound, script.get(auth.PathCallback+"?state=x&code=y").Status)
+	assert.Equal(t, http.StatusNotFound, script.get(auth.CallbackPath(providerName)+"?state=x&code=y").Status)
 	assert.JSONEq(t, `{"keys":[]}`, script.get(auth.PathJWKS).Body)
 	assert.Zero(t, h.idp.Requests(authtest.PathDiscovery))
 }
@@ -1124,6 +1604,16 @@ func TestAuthServiceOptions(t *testing.T) {
 				{Name: "one", Issuer: "https://idp.example.org", ClientID: client}, {Name: "two", Issuer: "https://idp.example.org", ClientID: "other"},
 			}}},
 			`providers "one" and "two" have the same issuer`,
+		},
+		"two providers with one name": {
+			auth.Options{Server: server, Storage: storage, Auth: &odgv1alpha1.Auth{OIDC: []odgv1alpha1.OIDCProvider{
+				{Name: "corp", Issuer: "https://idp.example.org", ClientID: client}, {Name: "corp", Issuer: "https://idp.example.net", ClientID: client},
+			}}},
+			`two providers are named "corp"`,
+		},
+		"a session that lasts no time": {
+			auth.Options{Server: server, Storage: storage, Auth: &odgv1alpha1.Auth{OIDC: enabled().OIDC, SessionMaxAge: typesv1.NewDuration(0)}},
+			"auth.sessionMaxAge is 0s",
 		},
 		"a session key that is not there": {
 			auth.Options{Server: server, Storage: storage, Credentials: &authtest.Credentials{}, Auth: &odgv1alpha1.Auth{

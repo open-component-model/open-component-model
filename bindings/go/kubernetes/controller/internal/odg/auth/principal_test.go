@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -133,11 +134,30 @@ func TestAnonymousIsAnAdministratorForEveryTenant(t *testing.T) {
 	assert.True(t, anonymous.Scope("scanner").Empty(), "an administrator holds the admin role, which permits what it permits")
 }
 
+// TestActor: the history names a principal so that nobody can be taken for somebody
+// else: a stored user by its id, and whoever a provider vouches for without being
+// stored by the issuer and the subject together.
 func TestActor(t *testing.T) {
 	const id = "0b8f8a52-6f0c-4b0e-9d9c-1f6f3a2e4d5c"
-	assert.Equal(t, id, auth.Principal{UserID: id, Subject: "sub"}.Actor(), "a stored user is named by its id")
-	assert.Equal(t, "sub", auth.Principal{Subject: "sub"}.Actor())
+	const issuer = "https://idp.example.org/realms/corp"
+	assert.Equal(t, id, auth.Principal{UserID: id, Issuer: issuer, Subject: "sub"}.Actor(), "a stored user is named by its id")
+	assert.Equal(t, issuer+"#sub", auth.Principal{Issuer: issuer, Subject: "sub"}.Actor())
+	assert.Equal(t, auth.AnonymousName, auth.Anonymous().Actor())
 	assert.Equal(t, auth.AnonymousName, auth.Principal{}.Actor())
+	assert.Equal(t, "sub", auth.Principal{Subject: "sub"}.Actor(), "a principal the module itself made, which no provider vouches for")
+
+	// Two providers that know a subject of the same name know two principals.
+	assert.NotEqual(t, auth.Principal{Issuer: issuer, Subject: "ci"}.Actor(), auth.Principal{Issuer: "https://idp.example.net", Subject: "ci"}.Actor())
+
+	// A subject is what a provider, or whoever registers a client there, chooses. None
+	// of the names the history gives to somebody else comes out of it.
+	taken := []string{auth.AnonymousName, store.ActorSystem, "scanner/trivy", id}
+	for _, spelled := range append(taken, "", "#", issuer+"#admin") {
+		actor := auth.Principal{Issuer: issuer, Subject: spelled}.Actor()
+		assert.NotContains(t, taken, actor, "%q", spelled)
+		assert.Truef(t, strings.HasPrefix(actor, issuer+"#"), "%q: the actor says who vouches for it", spelled)
+		assert.Equal(t, spelled, strings.TrimPrefix(actor, issuer+"#"), "and what the subject is, to the letter")
+	}
 }
 
 func TestGrantsRoundTrip(t *testing.T) {

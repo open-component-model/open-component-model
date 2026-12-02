@@ -21,7 +21,7 @@ import (
 func TestAuthCookiesOfAServiceBehindTLS(t *testing.T) {
 	const base = "https://example.org/odg"
 	idp := authtest.New(t)
-	idp.Register(base + "/auth/oidc/callback")
+	idp.Register(base + "/auth/oidc/callback/corp")
 	service, err := auth.NewService(t.Context(), auth.Options{
 		Server: &odgv1alpha1.Server{BaseURL: base + "/"},
 		Auth: &odgv1alpha1.Auth{
@@ -67,7 +67,7 @@ func TestAuthCookiesOfAServiceBehindTLS(t *testing.T) {
 	assert.True(t, state.Secure)
 	assert.True(t, state.HttpOnly)
 	assert.Equal(t, "/odg/auth/oidc", state.Path)
-	assert.Equal(t, base+"/auth/oidc/callback", atProvider.Query().Get("redirect_uri"))
+	assert.Equal(t, base+"/auth/oidc/callback/corp", atProvider.Query().Get("redirect_uri"))
 
 	// The provider sends the browser back to the registered address.
 	idp.SetUser("admin", nil)
@@ -83,9 +83,9 @@ func TestAuthCookiesOfAServiceBehindTLS(t *testing.T) {
 	require.Equal(t, http.StatusFound, response.StatusCode)
 	back, err := url.Parse(response.Header.Get("Location"))
 	require.NoError(t, err)
-	require.Equal(t, base+"/auth/oidc/callback", back.Scheme+"://"+back.Host+back.Path)
+	require.Equal(t, base+"/auth/oidc/callback/corp", back.Scheme+"://"+back.Host+back.Path)
 
-	finished := call(http.MethodGet, auth.PathCallback+"?"+back.RawQuery, &http.Cookie{Name: state.Name, Value: state.Value})
+	finished := call(http.MethodGet, auth.CallbackPath(providerName)+"?"+back.RawQuery, &http.Cookie{Name: state.Name, Value: state.Value})
 	assert.Equal(t, base+"/#/x", finished.location(t).String())
 	session, refresh := finished.cookie(t, auth.CookieSession), finished.cookie(t, auth.CookieRefresh)
 	for _, c := range []*http.Cookie{session, refresh} {

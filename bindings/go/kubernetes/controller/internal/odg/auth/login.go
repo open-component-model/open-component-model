@@ -6,9 +6,10 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
 	"time"
@@ -19,12 +20,17 @@ import (
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/plugins"
 )
 
-// secretBytes is the number of random bytes of a state, a nonce and a refresh token.
+// secretBytes is the number of random bytes of a state, a nonce and the secret of a
+// refresh token.
 const secretBytes = 32
 
 // maxState bounds the state a callback is accepted with; the service only issues
 // states of 43 characters.
 const maxState = 128
+
+// maxFlowCookie bounds the value of the cookie a login is kept in: a browser keeps no
+// cookie of more than 4096 bytes, its name and attributes included.
+const maxFlowCookie = 3800
 
 // The ways a user or client can log in, as the history names them.
 const (
@@ -52,8 +58,14 @@ type AuthConfig struct {
 type SessionInfo struct {
 	// Version is "v2".
 	Version string `json:"version"`
-	// Expiry is when the session token expires, in seconds since the epoch.
+	// Expiry is when the session token expires, in seconds since the epoch. A browser
+	// renews it before, with its refresh token ([PathRefresh]).
 	Expiry int64 `json:"exp"`
+	// SessionExpiry is when the session ends and cannot be renewed any more, in
+	// seconds since the epoch: the user logs in again then. For a session that cannot
+	// be renewed at all (the one of a machine client) it is Expiry. A service without
+	// authentication says nothing here: its session never ends.
+	SessionExpiry int64 `json:"session_exp,omitzero"`
 }
 
 // random returns secretBytes random bytes as text for a URL or a cookie.
@@ -65,37 +77,139 @@ func random() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(secret), nil
 }
 
-// refreshHash returns the hash a refresh token is stored by. A value that does not
-// have the form of a refresh token has none.
-func refreshHash(token string) ([]byte, bool) {
-	secret, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || len(secret) != secretBytes {
-		return nil, false
-	}
-	hash := sha256.Sum256(secret)
-	return hash[:], true
+// flow is a login that was sent to a provider and has not come back yet. It is kept
+// by the browser that started it, sealed into the state cookie: nobody but the service
+// can read or change it, and nothing is stored for a login before a provider vouched
+// for somebody.
+type flow struct {
+	// State is the state parameter of the authorisation request.
+	State string `json:"s"`
+	// Provider is the name of the provider the login was started with.
+	Provider string `json:"p"`
+	// Nonce is what the ID token has to repeat.
+	Nonce string `json:"n"`
+	// Verifier is the PKCE code verifier.
+	Verifier string `json:"v"`
+	// Redirect is where the browser goes after the login; empty for the base URL.
+	Redirect string `json:"r,omitempty"`
+	// Expiry is when the login is too old to be finished, in seconds since the epoch.
+	Expiry int64 `json:"e"`
 }
 
-// newRefreshToken makes a refresh token: the value for the cookie, and what is stored.
-func (s *Service) newRefreshToken() (string, RefreshToken, error) {
-	token, err := random()
+// sealFlow returns the value of the state cookie for a login.
+func (s *Service) sealFlow(pending flow) (string, error) {
+	value, err := plugins.MarshalJSON(pending)
 	if err != nil {
-		return "", RefreshToken{}, err
+		return "", err
 	}
-	hash, _ := refreshHash(token)
-	return token, RefreshToken{Hash: hash, ExpiresAt: s.now().Add(RefreshLifetime)}, nil
+	sealed := s.flows.seal(value)
+	if len(sealed) > maxFlowCookie && pending.Redirect != "" {
+		// Where to go afterwards is the one part of unbounded size. A login that does
+		// not remember it ends at the base URL.
+		pending.Redirect = ""
+		return s.sealFlow(pending)
+	}
+	return sealed, nil
 }
 
-// cookie returns a cookie of the authentication. A negative age removes it.
+// openFlow returns the login the browser of a request holds for the given state.
+func (s *Service) openFlow(r *http.Request, state string) (flow, bool) {
+	for _, cookie := range r.CookiesNamed(CookieState) {
+		value, ok := s.flows.open(cookie.Value)
+		if !ok {
+			continue
+		}
+		var pending flow
+		if err := json.Unmarshal(value, &pending); err != nil {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(pending.State), []byte(state)) == 1 {
+			return pending, true
+		}
+	}
+	return flow{}, false
+}
+
+// refreshClaims is what a refresh token says. The token is the sealed claims: only the
+// service can read them, and only the service can have made them.
+//
+// That a token names its user is what lets the service act on one it does not find in
+// its storage: a token that was exchanged before is known to be one of that user, and
+// ends the sessions of that user.
+type refreshClaims struct {
+	// Secret is what the storage knows the token by: it keeps the SHA-256 hash.
+	Secret []byte `json:"k"`
+	// User is the id of the stored user.
+	User string `json:"u"`
+	// Login is when the user logged in with the provider, in seconds since the epoch.
+	// Every token the token is exchanged for repeats it.
+	Login int64 `json:"l"`
+}
+
+// presented is a refresh token of this service a request presented.
+type presented struct {
+	hash    []byte
+	user    string
+	loginAt time.Time
+}
+
+// newRefreshSecret makes the secret of a refresh token and the hash it is stored by.
+func newRefreshSecret() (secret, hash []byte, err error) {
+	secret = make([]byte, secretBytes)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, nil, err
+	}
+	sum := sha256.Sum256(secret)
+	return secret, sum[:], nil
+}
+
+// sealRefreshToken returns the refresh token with the given secret, of a user and of
+// the session that began with the login at loginAt.
+func (s *Service) sealRefreshToken(secret []byte, userID string, loginAt time.Time) (string, error) {
+	value, err := plugins.MarshalJSON(refreshClaims{Secret: secret, User: userID, Login: loginAt.Unix()})
+	if err != nil {
+		return "", err
+	}
+	return s.refreshes.seal(value), nil
+}
+
+// presentedRefreshToken returns the refresh token a request presents: the first cookie
+// that holds a token this service issued. Whether the token is still worth anything is
+// for the storage to say.
+func (s *Service) presentedRefreshToken(r *http.Request) (presented, bool) {
+	for _, cookie := range r.CookiesNamed(CookieRefresh) {
+		value, ok := s.refreshes.open(cookie.Value)
+		if !ok {
+			continue
+		}
+		var claims refreshClaims
+		if err := json.Unmarshal(value, &claims); err != nil || len(claims.Secret) != secretBytes || claims.User == "" || claims.Login <= 0 {
+			continue
+		}
+		hash := sha256.Sum256(claims.Secret)
+		return presented{hash: hash[:], user: claims.User, loginAt: time.Unix(claims.Login, 0).UTC()}, true
+	}
+	return presented{}, false
+}
+
+// sessionEnd returns when the session ends that began with a login at loginAt: after
+// auth.sessionMaxAge, however often it is renewed.
+func (s *Service) sessionEnd(loginAt time.Time) time.Time {
+	return loginAt.Add(s.maxAge)
+}
+
+// cookie returns a cookie of the authentication that lives for the given time, in
+// whole seconds and at least one. A negative age removes it.
 //
 // Every cookie is HttpOnly and has a SameSite policy. Every cookie is Secure, too,
 // unless the base URL of the service is http: a browser would not keep it then.
 func (s *Service) cookie(name, value string, age time.Duration) *http.Cookie {
 	c := &http.Cookie{
-		Name:     name,
-		Value:    value,
-		Path:     s.site.path + "/",
-		MaxAge:   int(age.Seconds()),
+		Name:  name,
+		Value: value,
+		Path:  s.site.path + "/",
+		// What a cookie holds expires at a whole second; the cookie is not gone before.
+		MaxAge:   max(int(math.Ceil(age.Seconds())), 1),
 		Secure:   true,
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
@@ -122,14 +236,20 @@ func (s *Service) clearSession(w http.ResponseWriter) {
 	http.SetCookie(w, s.cookie(CookieRefresh, "", -1))
 }
 
-// startSession issues a session token for a user and sets its cookie.
-func (s *Service) startSession(w http.ResponseWriter, who identity, bindings []Binding) (SessionInfo, error) {
-	token, expires, err := s.sessions.issue(who, roleNames(bindings))
+// startSession issues a session token for a user and sets its cookie. end is when the
+// session of a browser ends; the zero time is for a session that is not renewed, and
+// ends with its token.
+func (s *Service) startSession(w http.ResponseWriter, who identity, bindings []Binding, end time.Time) (SessionInfo, error) {
+	token, expires, err := s.sessions.issue(who, roleNames(bindings), end)
 	if err != nil {
 		return SessionInfo{}, err
 	}
-	http.SetCookie(w, s.cookie(CookieSession, token, SessionLifetime))
-	return SessionInfo{Version: sessionVersion, Expiry: expires.Unix()}, nil
+	http.SetCookie(w, s.cookie(CookieSession, token, expires.Sub(s.now())))
+	info := SessionInfo{Version: sessionVersion, Expiry: expires.Unix(), SessionExpiry: expires.Unix()}
+	if !end.IsZero() {
+		info.SessionExpiry = end.Unix()
+	}
+	return info, nil
 }
 
 // anonymousSession is the session a service without authentication says everybody has.
@@ -159,10 +279,13 @@ func (s *Service) configs(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, configs)
 }
 
-// login starts a login: it remembers a state, a nonce and a PKCE verifier for ten
-// minutes, binds the state to the browser with a cookie, and sends the browser to the
-// provider. Where the browser goes after the login is decided here, before anything is
-// remembered: an address of an origin that is not allowed becomes the base URL.
+// login starts a login: it makes up a state, a nonce and a PKCE verifier, hands them to
+// the browser as a sealed cookie that lives ten minutes, and sends the browser to the
+// provider. Where the browser goes after the login is decided here: an address of an
+// origin that is not allowed becomes the base URL.
+//
+// Nothing is stored. The route needs no authentication, and whoever calls it, however
+// often, costs the service a few signatures' worth of work and no row.
 func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	if s.disabled {
 		refuse(w, r, http.StatusNotFound, "authentication is turned off: there is nothing to log in to")
@@ -190,15 +313,18 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		s.failed(w, r, "starting a login", err)
 		return
 	}
-	flow := store.OIDCFlow{
-		State: state, Provider: p.name, Nonce: nonce, Verifier: verifier,
-		Redirect: s.site.redirect(query.Get(QueryRedirect)), ExpiresAt: s.now().Add(FlowLifetime),
+	pending := flow{
+		State: state, Provider: p.name, Nonce: nonce, Verifier: verifier, Expiry: s.now().Add(FlowLifetime).Unix(),
 	}
-	if err := s.storage.CreateFlow(r.Context(), flow); err != nil {
+	if wanted := s.site.redirect(query.Get(QueryRedirect)); wanted != s.site.home() {
+		pending.Redirect = wanted
+	}
+	sealed, err := s.sealFlow(pending)
+	if err != nil {
 		s.failed(w, r, "starting a login", err)
 		return
 	}
-	http.SetCookie(w, s.cookie(CookieState, state, FlowLifetime))
+	http.SetCookie(w, s.cookie(CookieState, sealed, FlowLifetime))
 	redirect(w, r, target)
 }
 
@@ -226,45 +352,73 @@ func (s *Service) failed(w http.ResponseWriter, r *http.Request, what string, er
 	refuse(w, r, http.StatusInternalServerError, "internal error")
 }
 
-// callback finishes a login. In this order:
+// callback finishes a login. Every provider has a callback of its own, which is the
+// only address the service registers at it. In this order:
 //
-//  1. The state of the request has to be the one the cookie of this browser holds: a
-//     login somebody else started cannot be finished here.
-//  2. The login with that state is taken from the storage, which gives it out once,
-//     and only within ten minutes.
-//  3. The authorisation code is redeemed at the provider the login was started with,
-//     with the PKCE verifier (and the client secret), and the ID token is verified.
-//  4. The roles of the subject are computed from the role bindings; without one the
+//  1. The browser forgets the login, whatever becomes of it: a callback is what a
+//     login gets once.
+//  2. The login is the one the state cookie of this browser holds for the state of the
+//     request, not older than ten minutes: a login somebody else started cannot be
+//     finished here.
+//  3. The login was started with the provider whose callback this is, and the answer,
+//     when it names its issuer (RFC 9207), names that provider; it has to name it when
+//     the provider says it does. A code is only ever sent to the provider that the
+//     browser was sent to and that sent it back.
+//  4. The authorisation code is redeemed at that provider, with the PKCE verifier (and
+//     the client secret), and the ID token is verified.
+//  5. The roles of the subject are computed from the role bindings; without one the
 //     answer is 403 and nothing is stored.
-//  5. The user, a refresh token and the login are stored, the session and the refresh
-//     token are set as cookies, and the browser is sent where the login was started for.
+//  6. The user, a refresh token and the login are stored, together with the fact that
+//     the login with this state was finished: a second callback for it, by whoever
+//     holds a copy of the cookie and from a provider that redeems a code twice, finds
+//     that and is refused. The session and the refresh token are set as cookies, and
+//     the browser is sent where the login was started for.
 func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	if s.disabled {
 		refuse(w, r, http.StatusNotFound, "authentication is turned off: there is nothing to log in to")
 		return
 	}
-	// Whatever becomes of the login, the browser forgets its state.
 	http.SetCookie(w, s.cookie(CookieState, "", -1))
+	p, known := s.provider(r.PathValue(pathProvider))
+	if !known {
+		refuse(w, r, http.StatusNotFound, "there is no such identity provider; "+PathConfigs+" lists the ones there are")
+		return
+	}
 	query := r.URL.Query()
-	flow, ok := s.takeFlow(w, r, query.Get("state"))
+	pending, ok := s.pendingFlow(w, r, query.Get("state"))
 	if !ok {
+		return
+	}
+	if pending.Provider != p.name {
+		slog.WarnContext(r.Context(), "a login was refused: it came back to the callback of another provider than it was started with",
+			"started_with", pending.Provider, "callback_of", p.name)
+		refuse(w, r, http.StatusBadRequest, "the login cannot be finished: it was started with another identity provider; start again")
+		return
+	}
+	d, err := p.discover(r.Context())
+	if err != nil {
+		s.failed(w, r, "finishing a login", err)
+		return
+	}
+	if err := p.checkResponseIssuer(d, query["iss"]); err != nil {
+		slog.WarnContext(r.Context(), "a login was refused: its answer does not come from the provider it was started with", "provider", p.name, "error", err)
+		refuse(w, r, http.StatusBadRequest, "the login cannot be finished: the answer does not come from the identity provider it was started with; start again")
 		return
 	}
 	if code := query.Get("error"); code != "" {
 		if !providerError.MatchString(code) {
 			code = "an error"
 		}
-		slog.InfoContext(r.Context(), "a login was refused by the provider", "provider", flow.Provider, "provider_error", code)
+		slog.InfoContext(r.Context(), "a login was refused by the provider", "provider", p.name, "provider_error", code)
 		refuse(w, r, http.StatusForbidden, "the identity provider did not log you in ("+code+")")
 		return
 	}
 	code := query.Get("code")
-	p, known := s.provider(flow.Provider)
-	if code == "" || !known {
+	if code == "" {
 		refuse(w, r, http.StatusBadRequest, "the login cannot be finished: the request carries no authorisation code")
 		return
 	}
-	who, err := p.exchange(r.Context(), code, flow.Verifier, flow.Nonce)
+	who, err := p.exchange(r.Context(), code, pending.Verifier, pending.Nonce)
 	switch {
 	case errors.Is(err, errInvalidToken), errors.Is(err, errExpiredToken):
 		slog.WarnContext(r.Context(), "a login was refused: what the provider returned is not valid", "provider", p.name, "error", err)
@@ -280,45 +434,42 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusForbidden, "you are not authorised to use this service: no role binding names you")
 		return
 	}
-	if err := s.completeLogin(r.Context(), w, p, who, bindings); err != nil {
+	err = s.completeLogin(r.Context(), w, p, who, bindings, pending)
+	switch {
+	case errors.Is(err, ErrLoginFinished):
+		slog.WarnContext(r.Context(), "a login was refused: it was finished before, and the provider redeemed its code again", "provider", p.name)
+		refuse(w, r, http.StatusBadRequest, "the login has expired or was finished already; start again")
+		return
+	case err != nil:
 		s.failed(w, r, "finishing a login", err)
 		return
 	}
-	redirect(w, r, s.site.redirect(flow.Redirect))
+	redirect(w, r, s.site.redirect(pending.Redirect))
 }
 
-// takeFlow returns the login a callback belongs to. It answers the request itself when
-// there is none.
-func (s *Service) takeFlow(w http.ResponseWriter, r *http.Request, state string) (*store.OIDCFlow, bool) {
+// pendingFlow returns the login a callback belongs to. It answers the request itself
+// when there is none.
+func (s *Service) pendingFlow(w http.ResponseWriter, r *http.Request, state string) (flow, bool) {
 	if state == "" || len(state) > maxState {
 		refuse(w, r, http.StatusBadRequest, "the login cannot be finished: the request carries no state")
-		return nil, false
+		return flow{}, false
 	}
-	bound := false
-	for _, cookie := range r.CookiesNamed(CookieState) {
-		if subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) == 1 {
-			bound = true
-		}
-	}
+	pending, bound := s.openFlow(r, state)
 	if !bound {
 		refuse(w, r, http.StatusBadRequest, "the login cannot be finished: it was not started in this browser; start again")
-		return nil, false
+		return flow{}, false
 	}
-	flow, err := s.storage.TakeFlow(r.Context(), state)
-	switch {
-	case errors.Is(err, store.ErrNotFound) || (err == nil && !s.now().Before(flow.ExpiresAt)):
+	if !s.now().Before(time.Unix(pending.Expiry, 0)) {
 		refuse(w, r, http.StatusBadRequest, "the login has expired or was finished already; start again")
-		return nil, false
-	case err != nil:
-		s.failed(w, r, "finishing a login", err)
-		return nil, false
+		return flow{}, false
 	}
-	return flow, true
+	return pending, true
 }
 
-// completeLogin stores a login of a browser and sets its cookies.
-func (s *Service) completeLogin(ctx context.Context, w http.ResponseWriter, p *provider, who identity, bindings []Binding) error {
-	token, refresh, err := s.newRefreshToken()
+// completeLogin stores a login of a browser and sets its cookies. The session that
+// begins here ends auth.sessionMaxAge from now.
+func (s *Service) completeLogin(ctx context.Context, w http.ResponseWriter, p *provider, who identity, bindings []Binding, pending flow) error {
+	secret, hash, err := newRefreshSecret()
 	if err != nil {
 		return err
 	}
@@ -326,17 +477,40 @@ func (s *Service) completeLogin(ctx context.Context, w http.ResponseWriter, p *p
 	if err != nil {
 		return err
 	}
-	user, err := s.storage.Login(ctx, userLogin(who, bindings), &refresh, event)
+	// A session is as old as its login says in whole seconds, which is what a refresh
+	// token carries.
+	loginAt := s.now().Truncate(time.Second)
+	end := s.sessionEnd(loginAt)
+	finished := FinishedLogin{
+		State: pending.State, Provider: p.name,
+		// The callback of the login is refused by its age from Expiry on. The record is
+		// kept as long again: the clock that removes it is the one of the database.
+		Until: time.Unix(pending.Expiry, 0).Add(FlowLifetime),
+	}
+	user, err := s.storage.Login(ctx, userLogin(who, bindings), &RefreshToken{Hash: hash, LoginAt: loginAt, ExpiresAt: s.refreshExpiry(end)}, &finished, event)
 	if err != nil {
 		return err
 	}
 	who.userID = user.ID
-	if _, err := s.startSession(w, who, bindings); err != nil {
+	token, err := s.sealRefreshToken(secret, user.ID, loginAt)
+	if err != nil {
 		return err
 	}
-	http.SetCookie(w, s.cookie(CookieRefresh, token, RefreshLifetime))
-	slog.InfoContext(ctx, "a user logged in", "provider", p.name, "user", user.ID, "roles", roleNames(bindings))
+	if _, err := s.startSession(w, who, bindings, end); err != nil {
+		return err
+	}
+	http.SetCookie(w, s.cookie(CookieRefresh, token, s.refreshExpiry(end).Sub(s.now())))
+	slog.InfoContext(ctx, "a user logged in", "provider", p.name, "user", user.ID, "roles", roleNames(bindings), "session_ends", end)
 	return nil
+}
+
+// refreshExpiry returns when a refresh token of a session that ends at end stops being
+// worth anything: with the session, and RefreshLifetime from now at the latest.
+func (s *Service) refreshExpiry(end time.Time) time.Time {
+	if latest := s.now().Add(RefreshLifetime); latest.Before(end) {
+		return latest
+	}
+	return end
 }
 
 // userLogin is what a login says about a user.
@@ -352,8 +526,8 @@ func userLogin(who identity, bindings []Binding) store.UserLogin {
 // logs in. The session cannot be renewed: a machine client presents its token again.
 //
 // A session token of this service is not accepted here: a session would otherwise
-// renew itself for ever. Neither is a login in the request body, which is how the
-// Python service took the tokens of GitHub.
+// renew itself for ever. Neither is the ID token of a browser login, nor a login in the
+// request body, which is how the Python service took the tokens of GitHub.
 func (s *Service) machineLogin(w http.ResponseWriter, r *http.Request) {
 	body, ok := drain(w, r)
 	if !ok {
@@ -394,13 +568,13 @@ func (s *Service) machineLogin(w http.ResponseWriter, r *http.Request) {
 		s.failed(w, r, "logging a client in", err)
 		return
 	}
-	user, err := s.storage.Login(r.Context(), userLogin(who, bindings), nil, event)
+	user, err := s.storage.Login(r.Context(), userLogin(who, bindings), nil, nil, event)
 	if err != nil {
 		s.failed(w, r, "logging a client in", err)
 		return
 	}
 	who.userID = user.ID
-	session, err := s.startSession(w, who, bindings)
+	session, err := s.startSession(w, who, bindings, time.Time{})
 	if err != nil {
 		s.failed(w, r, "logging a client in", err)
 		return
@@ -409,16 +583,30 @@ func (s *Service) machineLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, session)
 }
 
-// refresh exchanges the refresh token of a browser for a new session and a new refresh
-// token.
+// refresh exchanges the refresh token of a browser for a new session token and a new
+// refresh token.
 //
-// A refresh token is used once. The exchange is one statement of the database: of two
-// requests with the same token one gets the successor, and the other one, like anybody
-// who presents the token later, is answered 401 and told to forget its cookies. A token
-// that is presented a second time is therefore worth nothing, whoever holds it; the
-// successor the first request got stays valid. The service keeps no record of spent
-// tokens and so cannot tell a replay from a token it never issued: it does not end the
-// other sessions of the user when it sees one.
+// A session lasts auth.sessionMaxAge from the login with the provider, however often
+// it is renewed: a refresh token says when its session began, the token it is
+// exchanged for says the same, and from the end of the session on the answer is 401.
+// The user logs in again, which asks the provider again whether there still is such a
+// user.
+//
+// A refresh token is exchanged once, by one statement of the database. What becomes of
+// a request that presents one again:
+//
+//   - It came at the same time as the request that exchanged the token (two tabs of a
+//     browser): 409, and nothing else. It sets no cookie and removes none, so the
+//     browser keeps the ones the other request was answered with, whichever answer
+//     arrives last, and goes on with them. This is said to one request per exchange,
+//     for RefreshRaceGrace.
+//   - It comes later, or is the second to come at once: the token is held by somebody
+//     who does not hold its successor. One of the two is not the user. Every session
+//     of the user is ended, the history says so, and the answer is 401.
+//
+// A token of a session that was ended (by a logout, or as above) gets 401 and nothing
+// more; so does a cookie that holds no token of this service, for which the database
+// is not asked at all.
 //
 // The roles of the new session are computed from the role bindings as they are now: a
 // user no binding names any more is logged out here, at the latest five minutes after
@@ -435,32 +623,55 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusForbidden, "the request does not come from a page of this service")
 		return
 	}
-	var presented []byte
-	for _, cookie := range r.CookiesNamed(CookieRefresh) {
-		if hash, ok := refreshHash(cookie.Value); ok {
-			presented = hash
-			break
-		}
-	}
-	if presented == nil {
+	held, ok := s.presentedRefreshToken(r)
+	if !ok {
+		slog.DebugContext(r.Context(), "a session was not renewed: the request holds no refresh token of this service")
 		s.clearSession(w)
 		refuse(w, r, http.StatusUnauthorized, "there is no session to renew: log in")
 		return
 	}
-	token, successor, err := s.newRefreshToken()
-	if err != nil {
-		s.failed(w, r, "renewing a session", err)
-		return
-	}
-	user, err := s.storage.Rotate(r.Context(), presented, successor)
-	if errors.Is(err, store.ErrNotFound) {
-		slog.WarnContext(r.Context(), "a refresh token was presented that is unknown, expired or was used already")
+	end := s.sessionEnd(held.loginAt)
+	if !s.now().Before(end) {
+		slog.DebugContext(r.Context(), "a session was not renewed: it has reached the age at which a session ends", "user", held.user, "ended", end)
 		s.clearSession(w)
 		refuse(w, r, http.StatusUnauthorized, "the session has ended: log in again")
 		return
 	}
+	secret, hash, err := newRefreshSecret()
 	if err != nil {
 		s.failed(w, r, "renewing a session", err)
+		return
+	}
+	successor := RefreshToken{Hash: hash, LoginAt: held.loginAt, ExpiresAt: s.refreshExpiry(end)}
+	user, outcome, err := s.storage.Exchange(r.Context(), held.hash, successor, s.now().Add(RefreshRaceGrace))
+	if err != nil {
+		s.failed(w, r, "renewing a session", err)
+		return
+	}
+	switch outcome {
+	case Exchanged:
+	case Raced:
+		slog.DebugContext(r.Context(), "a session was not renewed twice: another request renewed it at the same time", "user", held.user)
+		refuse(w, r, http.StatusConflict, "the session was renewed by another request a moment ago: go on with it")
+		return
+	case Reused:
+		s.reused(w, r, held)
+		return
+	default:
+		slog.DebugContext(r.Context(), "a session was not renewed: it was ended before", "user", held.user)
+		s.clearSession(w)
+		refuse(w, r, http.StatusUnauthorized, "the session has ended: log in again")
+		return
+	}
+	if user.ID != held.user {
+		// A token names the user it was stored for; anything else is a defect.
+		slog.ErrorContext(r.Context(), "a refresh token names another user than it is stored for; the session is ended", "token", held.user, "stored", user.ID)
+		if err := s.storage.Discard(r.Context(), successor.Hash); err != nil {
+			s.failed(w, r, "renewing a session", err)
+			return
+		}
+		s.clearSession(w)
+		refuse(w, r, http.StatusUnauthorized, "the session has ended: log in again")
 		return
 	}
 	who := identity{userID: user.ID, issuer: user.Issuer, subject: user.Subject, email: user.Email, name: user.DisplayName}
@@ -478,21 +689,46 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusUnauthorized, "the session has ended: you are not authorised to use this service any more")
 		return
 	}
-	session, err := s.startSession(w, who, bindings)
+	token, err := s.sealRefreshToken(secret, user.ID, held.loginAt)
 	if err != nil {
 		s.failed(w, r, "renewing a session", err)
 		return
 	}
-	http.SetCookie(w, s.cookie(CookieRefresh, token, RefreshLifetime))
+	session, err := s.startSession(w, who, bindings, end)
+	if err != nil {
+		s.failed(w, r, "renewing a session", err)
+		return
+	}
+	http.SetCookie(w, s.cookie(CookieRefresh, token, successor.ExpiresAt.Sub(s.now())))
 	writeJSON(w, http.StatusOK, session)
 }
 
-// logout ends the session of a browser: its refresh token is removed from the storage,
-// and the browser is told to forget its cookies. The session token it may still hold
-// expires within five minutes by itself.
+// reused answers a request that presented a refresh token which was exchanged before:
+// every session of the user of the token is ended.
+func (s *Service) reused(w http.ResponseWriter, r *http.Request, held presented) {
+	if err := s.storage.EndSessions(r.Context(), held.user, CauseTokenReuse); err != nil {
+		s.failed(w, r, "ending the sessions of a user", err)
+		return
+	}
+	slog.WarnContext(r.Context(), "a refresh token was presented that had been exchanged before: somebody else than its user holds, or held, "+
+		"a session of that user. Every session of the user was ended", "user", held.user)
+	s.clearSession(w)
+	refuse(w, r, http.StatusUnauthorized, "the session has ended: log in again")
+}
+
+// logout ends every session of the user of a browser: the refresh tokens of all its
+// sessions are removed from the storage, in whichever browser they are, and this
+// browser is told to forget its cookies. The session tokens that are still held expire
+// within five minutes by themselves.
+//
+// Who the user is says the refresh token of the browser, or else its session: a
+// browser whose refresh token is gone already logs its user out all the same.
 //
 // The route is a GET, as the dashboard and the odg-client call it, and needs no
-// authentication: a browser that holds nothing valid is logged out all the same.
+// authentication: a browser that holds nothing valid is logged out all the same, and
+// ends nobody's sessions. Both cookies are SameSite=Strict, so a page of another site
+// that sends a browser here ends no session either; it only makes this browser forget
+// its cookies.
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	if s.disabled {
 		w.Header().Set("Cache-Control", "no-store")
@@ -501,34 +737,39 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.clearSession(w)
 	http.SetCookie(w, s.cookie(CookieState, "", -1))
-	for _, cookie := range r.CookiesNamed(CookieRefresh) {
-		hash, ok := refreshHash(cookie.Value)
-		if !ok {
-			continue
-		}
-		if err := s.revoke(r.Context(), hash); err != nil {
-			s.failed(w, r, "logging out", err)
-			return
-		}
+	userID, err := s.endSessions(r)
+	if err != nil {
+		s.failed(w, r, "logging out", err)
+		return
+	}
+	if userID != "" {
+		slog.InfoContext(r.Context(), "a user logged out: every session of the user was ended", "user", userID)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 }
 
-// revoke removes a refresh token and records the logout of its user. A token that is
-// not there is nothing to remove.
-func (s *Service) revoke(ctx context.Context, hash []byte) error {
-	_, spare, err := s.newRefreshToken()
-	if err != nil {
-		return err
+// endSessions ends the sessions of the user a request to log out is from, and returns
+// the id of that user; empty for a request that holds nothing which says who it is.
+func (s *Service) endSessions(r *http.Request) (string, error) {
+	if held, ok := s.presentedRefreshToken(r); ok {
+		user, err := s.storage.Logout(r.Context(), held.hash)
+		switch {
+		case err == nil:
+			return user.ID, nil
+		case !errors.Is(err, store.ErrNotFound):
+			return "", err
+		}
 	}
-	user, err := s.storage.Logout(ctx, hash, spare.Hash, store.Event{Kind: store.EventAuthLogout})
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
+	for _, cookie := range r.CookiesNamed(CookieSession) {
+		claims, err := s.sessions.verify(cookie.Value)
+		if err != nil {
+			continue
+		}
+		if err := s.storage.EndSessions(r.Context(), claims.Subject, CauseLogout); err != nil {
+			return "", err
+		}
+		return claims.Subject, nil
 	}
-	if err != nil {
-		return fmt.Errorf("removing a refresh token: %w", err)
-	}
-	slog.InfoContext(ctx, "a user logged out", "user", user.ID)
-	return nil
+	return "", nil
 }

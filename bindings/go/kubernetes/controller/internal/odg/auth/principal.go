@@ -109,12 +109,29 @@ func Anonymous() Principal {
 	return Principal{Subject: AnonymousName, DisplayName: AnonymousName, Bindings: []Binding{binding}}
 }
 
-// Actor names the principal in the history: the id of the stored user, else the subject
-// the provider knows it by, else [AnonymousName].
+// actorSeparator stands between the issuer and the subject in the actor of a principal
+// that is no stored user. An issuer is a URL without a fragment, so the first one in an
+// actor is this one.
+const actorSeparator = "#"
+
+// Actor names the principal in the history:
+//
+//   - a stored user by its id, a UUID the store assigned;
+//   - a principal a provider vouches for that is no stored user (a machine client whose
+//     token was verified without a login) by "<issuer>#<subject>";
+//   - a principal without an issuer, which only this module makes, by its subject: the
+//     anonymous administrator of a service without authentication is [AnonymousName].
+//
+// What a provider says cannot be mistaken for anything else. The subjects of two
+// providers differ by their issuer; and an actor that begins with the URL of an issuer
+// is no user id, not [AnonymousName], not "system" and not "scanner/<name>", whatever
+// the subject spells.
 func (p Principal) Actor() string {
 	switch {
 	case p.UserID != "":
 		return p.UserID
+	case p.Issuer != "":
+		return p.Issuer + actorSeparator + p.Subject
 	case p.Subject != "":
 		return p.Subject
 	default:

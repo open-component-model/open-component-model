@@ -200,7 +200,7 @@ func TestRouterAnswersCrossOriginRequests(t *testing.T) {
 	}))
 	require.NoError(t, routes.build(&odgv1alpha1.Server{
 		BaseURL:        "https://odg.example.org/",
-		AllowedOrigins: []string{"https://ui.example.org", "http://localhost:3000"},
+		AllowedOrigins: []string{"https://ui.example.org", "http://localhost:3000", "https://Portal.example.org:443/", "http://intranet.example.org:80"},
 	}))
 
 	t.Run("a preflight request of an allowed origin is answered without reaching a handler", func(t *testing.T) {
@@ -223,6 +223,23 @@ func TestRouterAnswersCrossOriginRequests(t *testing.T) {
 			require.Equal(t, "scanners", response.Body.String())
 			require.Equal(t, origin, response.Header().Get("Access-Control-Allow-Origin"))
 			require.Equal(t, "true", response.Header().Get("Access-Control-Allow-Credentials"))
+		}
+	})
+
+	t.Run("an origin is the same with and without the default port of its scheme", func(t *testing.T) {
+		// A browser names an origin without the default port and in lower case, however
+		// the configuration spells it.
+		for _, origin := range []string{"https://portal.example.org", "http://intranet.example.org", "https://odg.example.org:443"} {
+			response := do(t, routes, http.MethodGet, "/api/v2/scanners", "Origin", origin)
+			require.Equal(t, origin, response.Header().Get("Access-Control-Allow-Origin"), "the answer repeats the origin as the request spelled it")
+			require.Equal(t, "true", response.Header().Get("Access-Control-Allow-Credentials"))
+		}
+		for _, origin := range []string{
+			"http://portal.example.org", "https://portal.example.org:8443", "https://intranet.example.org", "http://odg.example.org:443",
+			"null", "https://ui.example.org/page", "https://user@ui.example.org", "ui.example.org",
+		} {
+			response := do(t, routes, http.MethodGet, "/api/v2/scanners", "Origin", origin)
+			require.Empty(t, response.Header().Get("Access-Control-Allow-Origin"), origin)
 		}
 	})
 
@@ -278,6 +295,7 @@ func TestRouterSurvivesAPanickingHandler(t *testing.T) {
 }
 
 func TestProcessEndpoints(t *testing.T) {
+	logs := captureLogs(t)
 	metrics := prometheus.NewRegistry()
 	counter := prometheus.NewCounter(prometheus.CounterOpts{Name: "odg_test_total", Help: "A counter of the test."})
 	metrics.MustRegister(counter)
@@ -311,14 +329,24 @@ func TestProcessEndpoints(t *testing.T) {
 		require.Equal(t, http.StatusOK, do(t, handler, http.MethodGet, PathReady).Code)
 		require.Equal(t, "app", do(t, handler, http.MethodGet, "/anything").Body.String())
 
+		// What a check says is for the log: the error of a database names its host and
+		// its user, and the endpoint answers anybody.
 		schedulerErr = errors.New("no lease")
 		ready := do(t, handler, http.MethodGet, PathReady)
 		require.Equal(t, http.StatusServiceUnavailable, ready.Code)
-		require.Equal(t, "not ready: scheduler: no lease", body(ready))
+		require.Equal(t, "not ready: scheduler", body(ready))
+		require.Contains(t, logs.String(), "check=scheduler")
+		require.Contains(t, logs.String(), "no lease")
 
-		databaseErr, schedulerErr = errors.New("connection refused"), nil
-		require.Equal(t, "not ready: database: connection refused", body(do(t, handler, http.MethodGet, PathReady)))
-		require.Equal(t, http.StatusOK, do(t, handler, http.MethodGet, PathHealth).Code, "alive is not ready")
+		databaseErr, schedulerErr = errors.New(`failed to connect to "host=10.1.2.3 user=odg database=odg": connection refused`), nil
+		for range 3 {
+			ready = do(t, handler, http.MethodGet, PathReady)
+			require.Equal(t, "not ready: database", body(ready))
+			require.NotContains(t, ready.Body.String(), "10.1.2.3")
+			require.NotContains(t, ready.Body.String(), "user=")
+		}
+		require.Equal(t, 1, strings.Count(logs.String(), "host=10.1.2.3"), "a check that keeps failing for one reason is logged once a minute, not once a probe")
+		require.Equal(t, "ok", body(do(t, handler, http.MethodGet, PathHealth)), "alive is not ready, and says nothing else")
 		databaseErr = nil
 	})
 

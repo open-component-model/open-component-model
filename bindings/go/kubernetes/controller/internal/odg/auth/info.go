@@ -14,8 +14,10 @@ const identifierOIDC = "oidc"
 // UserInfo is what [PathUser] answers: who the caller is and what it may do. The
 // members are the ones the Python service answered with; Bindings is added.
 type UserInfo struct {
-	// ID is the id of the stored user, or the subject of a caller that is no stored
-	// user (a machine client with a token, the anonymous administrator).
+	// ID names the caller as the history does ([Principal.Actor]): the id of the
+	// stored user, "<issuer>#<subject>" for a machine client whose token was verified
+	// without a login, "anonymous" for the administrator of a service without
+	// authentication.
 	ID string `json:"id"`
 	// Identifiers always holds one entry.
 	Identifiers []UserIdentifier `json:"identifiers"`

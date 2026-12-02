@@ -33,10 +33,9 @@ var (
 
 // Middleware authenticates a request before its handler runs:
 //
-//  1. A request for a public route ([IsPublic]) is served as it is. Whether a route is
-//     public, and below whether a role permits it, is decided for the route the request
-//     was matched to and for the path of the request, and has to hold for both
-//     ([RoutePath]).
+//  1. A request for a public route is served as it is. A route is public when the
+//     pattern that routed the request is one of [PublicRoutes], and for no other
+//     reason.
 //  2. The request has to prove who makes it: with an Authorization header carrying a
 //     session token or a token of a configured provider, else with the session cookie.
 //     A request with an Authorization header is judged by that header alone. Without
@@ -46,33 +45,41 @@ var (
 //     package); otherwise the answer is 403. A request with an Authorization header
 //     needs no such proof: a page of another origin cannot set that header.
 //  4. One of the roles of the caller has to permit the route ([Permitted]); otherwise
-//     the answer is 403.
+//     the answer is 403. That is decided for the route the request was matched to and
+//     for the path of the request, and has to hold for both ([RoutePath]).
 //
 // The handler then finds the [Principal] in the context of the request
-// ([PrincipalFrom]). With authentication turned off every request is served, as the
-// anonymous administrator.
+// ([PrincipalFrom]).
+//
+// With authentication turned off every request is served as the anonymous
+// administrator, but for one kind: a request that changes state is held to the
+// same-origin rule all the same, whatever it presents. Nothing else stands between a
+// service without authentication and a page of another site in the browser of whoever
+// can reach the service: such a page needs no cookie to act as the administrator.
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	if s.disabled {
 		anonymous := Anonymous()
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !safeMethod(r.Method) && !s.site.sameOrigin(r) {
+				s.foreignPage(w, r)
+				return
+			}
 			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), anonymous)))
 		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		route := RoutePath(r)
-		if IsPublic(r.Pattern, route) && IsPublic(r.Pattern, r.URL.Path) {
+		if IsPublic(r.Pattern) {
 			next.ServeHTTP(w, r)
 			return
 		}
+		route := RoutePath(r)
 		principal, how, err := s.authenticate(r)
 		if err != nil {
 			s.unauthenticated(w, r, err)
 			return
 		}
 		if how == byCookie && !safeMethod(r.Method) && !s.site.sameOrigin(r) {
-			slog.InfoContext(r.Context(), "a request with a session cookie was refused: it does not come from a page of the service",
-				"method", r.Method, "path", r.URL.Path, "origin", r.Header.Get(headerOrigin), "fetch_site", r.Header.Get(headerFetchSite))
-			refuse(w, r, http.StatusForbidden, "the request does not come from a page of this service")
+			s.foreignPage(w, r)
 			return
 		}
 		roles := roleNames(principal.Bindings)
@@ -82,6 +89,14 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))
 	})
+}
+
+// foreignPage refuses a request that changes state and does not come from a page of
+// the service or of an allowed origin.
+func (s *Service) foreignPage(w http.ResponseWriter, r *http.Request) {
+	slog.InfoContext(r.Context(), "a request was refused: it does not come from a page of the service",
+		"method", r.Method, "path", r.URL.Path, "origin", r.Header.Get(headerOrigin), "fetch_site", r.Header.Get(headerFetchSite))
+	refuse(w, r, http.StatusForbidden, "the request does not come from a page of this service")
 }
 
 // authenticate returns who makes a request and how the request proved it.

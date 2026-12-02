@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/server"
 	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 )
 
@@ -30,35 +31,37 @@ type site struct {
 	path string
 	// secure says that the base URL is https: cookies are then only sent over TLS.
 	secure bool
-	// origins are the origin of the base URL and the allowed origins.
+	// origins are the origin of the base URL and the allowed origins, each in the form
+	// of [server.OriginOf]: the router compares origins the same way for its CORS
+	// answers.
 	origins map[string]struct{}
 }
 
 // newSite reads where the service is reached from its configuration.
-func newSite(server *odgv1alpha1.Server) (*site, error) {
-	if server == nil || server.BaseURL == "" {
+func newSite(cfg *odgv1alpha1.Server) (*site, error) {
+	if cfg == nil || cfg.BaseURL == "" {
 		return nil, errors.New("server.baseURL of odg.config.ocm.software is required")
 	}
-	base, err := url.Parse(server.URL())
+	base, err := url.Parse(cfg.URL())
 	if err != nil {
-		return nil, fmt.Errorf("server.baseURL %q: %w", server.BaseURL, err)
+		return nil, fmt.Errorf("server.baseURL %q: %w", cfg.BaseURL, err)
 	}
-	origin := originOf(base)
+	origin := server.OriginOf(base)
 	if origin == "" {
-		return nil, fmt.Errorf("server.baseURL %q is no http or https URL with a host", server.BaseURL)
+		return nil, fmt.Errorf("server.baseURL %q is no http or https URL with a host", cfg.BaseURL)
 	}
 	s := &site{
-		base:    server.URL(),
+		base:    cfg.URL(),
 		path:    strings.TrimRight(base.EscapedPath(), "/"),
 		secure:  base.Scheme == "https",
 		origins: map[string]struct{}{origin: {}},
 	}
-	for i, raw := range server.AllowedOrigins {
+	for i, raw := range cfg.AllowedOrigins {
 		allowed, err := url.Parse(raw)
 		if err != nil {
 			return nil, fmt.Errorf("server.allowedOrigins[%d] %q: %w", i, raw, err)
 		}
-		origin := originOf(allowed)
+		origin := server.OriginOf(allowed)
 		if origin == "" {
 			return nil, fmt.Errorf("server.allowedOrigins[%d] %q is no http or https URL with a host", i, raw)
 		}
@@ -67,43 +70,11 @@ func newSite(server *odgv1alpha1.Server) (*site, error) {
 	return s, nil
 }
 
-// originOf returns the origin of a URL as scheme://host[:port], in lower case and
-// without the default port of the scheme. It is empty for anything that is no absolute
-// http or https URL, and for a URL with a user.
-func originOf(u *url.URL) string {
-	if u == nil || u.User != nil || u.Opaque != "" {
-		return ""
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return ""
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" {
-		return ""
-	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	port := u.Port()
-	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
-		port = ""
-	}
-	if port != "" {
-		host += ":" + port
-	}
-	return scheme + "://" + host
-}
-
 // allows reports whether a value of the Origin header names the origin of the base URL
 // or an allowed origin. The value "null", which a browser sends for a page whose origin
 // it hides, names none.
 func (s *site) allows(origin string) bool {
-	parsed, err := url.Parse(origin)
-	if err != nil || strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return false
-	}
-	_, allowed := s.origins[originOf(parsed)]
+	_, allowed := s.origins[server.RequestOrigin(origin)]
 	return allowed
 }
 
@@ -129,7 +100,7 @@ func (s *site) redirect(requested string) string {
 	if err != nil {
 		return s.home()
 	}
-	if _, allowed := s.origins[originOf(target)]; !allowed {
+	if _, allowed := s.origins[server.OriginOf(target)]; !allowed {
 		return s.home()
 	}
 	return target.String()

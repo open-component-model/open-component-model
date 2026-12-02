@@ -75,7 +75,7 @@ func TestAuthSessionToken(t *testing.T) {
 	issuer, err := newSessions(ring(t, 0), testIssuer, now.Now)
 	require.NoError(t, err)
 
-	token, expires, err := issuer.issue(somebody, []string{"reader", "writer"})
+	token, expires, err := issuer.issue(somebody, []string{"reader", "writer"}, time.Time{})
 	require.NoError(t, err)
 	assert.Equal(t, now.Now().Add(SessionLifetime), expires)
 	assert.Equal(t, 5*time.Minute, SessionLifetime)
@@ -113,7 +113,7 @@ func TestAuthSessionExpiry(t *testing.T) {
 	now := newClock()
 	issuer, err := newSessions(ring(t, 0), testIssuer, now.Now)
 	require.NoError(t, err)
-	token, _, err := issuer.issue(somebody, []string{"reader"})
+	token, _, err := issuer.issue(somebody, []string{"reader"}, time.Time{})
 	require.NoError(t, err)
 
 	now.Advance(SessionLifetime - time.Second)
@@ -139,18 +139,43 @@ func TestAuthSessionExpiry(t *testing.T) {
 	require.NoError(t, err, "thirty seconds ahead is the clock of another replica")
 }
 
+// TestAuthSessionTokenOfAnEndingSession: a session token does not outlive the session
+// it is for.
+func TestAuthSessionTokenOfAnEndingSession(t *testing.T) {
+	now := newClock()
+	issuer, err := newSessions(ring(t, 0), testIssuer, now.Now)
+	require.NoError(t, err)
+	for name, tt := range map[string]struct {
+		left time.Duration
+		want time.Duration
+	}{
+		"a session with hours left":          {3 * time.Hour, SessionLifetime},
+		"a session that ends with the token": {SessionLifetime, SessionLifetime},
+		"a session with two minutes left":    {2 * time.Minute, 2 * time.Minute},
+		"a session with a second left":       {time.Second, time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			end := now.Now().Add(tt.left)
+			token, expires, err := issuer.issue(somebody, []string{"reader"}, end)
+			require.NoError(t, err)
+			assert.Equal(t, now.Now().Add(tt.want), expires)
+			assert.InDelta(t, float64(now.Now().Add(tt.want).Unix()), part(t, token, 1)["exp"], 0)
+		})
+	}
+}
+
 // TestAuthSessionKeyRotation: the first key signs, all verify. A key is rotated by
 // putting a new one in front; the tokens of the old one stay valid until they expire.
 func TestAuthSessionKeyRotation(t *testing.T) {
 	now := newClock()
 	before, err := newSessions(ring(t, 0), testIssuer, now.Now)
 	require.NoError(t, err)
-	old, _, err := before.issue(somebody, []string{"reader"})
+	old, _, err := before.issue(somebody, []string{"reader"}, time.Time{})
 	require.NoError(t, err)
 
 	after, err := newSessions(ring(t, 1, 0), testIssuer, now.Now)
 	require.NoError(t, err)
-	fresh, _, err := after.issue(somebody, []string{"reader"})
+	fresh, _, err := after.issue(somebody, []string{"reader"}, time.Time{})
 	require.NoError(t, err)
 	assert.Equal(t, "key-1", part(t, fresh, 0)["kid"])
 
@@ -175,7 +200,7 @@ func TestAuthSessionTokenForgery(t *testing.T) {
 	keys := ring(t, 0)
 	issuer, err := newSessions(keys, testIssuer, now.Now)
 	require.NoError(t, err)
-	valid, _, err := issuer.issue(somebody, []string{"reader"})
+	valid, _, err := issuer.issue(somebody, []string{"reader"}, time.Time{})
 	require.NoError(t, err)
 
 	claims := func(change func(map[string]any)) map[string]any {
@@ -209,6 +234,14 @@ func TestAuthSessionTokenForgery(t *testing.T) {
 		"no provider subject":    {sign(claims(func(c map[string]any) { delete(c, "idp_sub") })), "names no user"},
 		"no expiry":              {sign(claims(func(c map[string]any) { delete(c, "exp") })), "does not say when"},
 		"no issue time":          {sign(claims(func(c map[string]any) { delete(c, "iat") })), "does not say when"},
+		"issued in the future": {
+			sign(claims(func(c map[string]any) {
+				c["iat"] = now.Now().Add(issuedAhead + time.Second).Unix()
+				c["exp"] = now.Now().Add(time.Hour).Unix()
+			})),
+			"issued in the future",
+		},
+		"expiry that is no number": {sign(claims(func(c map[string]any) { c["exp"] = "never" })), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := issuer.verify(tt.token)

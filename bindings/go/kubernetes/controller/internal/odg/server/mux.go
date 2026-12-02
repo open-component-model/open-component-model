@@ -28,9 +28,10 @@ import (
 const (
 	// PathHealth answers 200 as long as the process runs.
 	PathHealth = "/healthz"
-	// PathReady answers 200 when the process does its work, and 503 with the reason
-	// while it starts, when it cannot reach the database, when one of its components
-	// is not ready, and while it shuts down.
+	// PathReady answers 200 when the process does its work, and 503 while it starts,
+	// when it cannot reach the database, when one of its components is not ready, and
+	// while it shuts down. The answer names what is not ready (a state of the process,
+	// or the check that failed); why a check failed is written to the log.
 	PathReady = "/ready"
 	// PathMetrics exposes the metrics of the process in the Prometheus format.
 	PathMetrics = "/metrics"
@@ -38,6 +39,10 @@ const (
 
 // readyTimeout bounds the checks of one readiness probe.
 const readyTimeout = 2 * time.Second
+
+// readyLogInterval is how often the log repeats that a check keeps failing for the
+// same reason.
+const readyLogInterval = time.Minute
 
 // corsMaxAge is how long a browser may remember the answer to a preflight request.
 const corsMaxAge = 10 * time.Minute
@@ -285,7 +290,7 @@ func logged(next http.Handler) http.Handler {
 }
 
 // origins returns the origins browsers may call the API from: the one of the base URL
-// and the allowed ones, each as scheme://host[:port].
+// and the allowed ones, each in the form of [OriginOf].
 func origins(server *odgv1alpha1.Server) []string {
 	if server == nil {
 		return nil
@@ -293,10 +298,12 @@ func origins(server *odgv1alpha1.Server) []string {
 	var allowed []string
 	for _, raw := range append([]string{server.BaseURL}, server.AllowedOrigins...) {
 		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Host == "" {
+		if err != nil {
 			continue
 		}
-		allowed = append(allowed, strings.ToLower(parsed.Scheme+"://"+parsed.Host))
+		if origin := OriginOf(parsed); origin != "" {
+			allowed = append(allowed, origin)
+		}
 	}
 	return allowed
 }
@@ -305,10 +312,14 @@ func origins(server *odgv1alpha1.Server) []string {
 // answered here, any other request gets the headers that let the browser hand the
 // answer to the page. Credentials (the session cookie) are allowed. A request of an
 // origin that is not allowed gets no such header, and its browser refuses the answer.
+//
+// Origins are compared in the form of [OriginOf], so that an allowed origin written
+// with the default port of its scheme is the one a browser names without it. What is
+// answered is the origin as the request spelled it, which is what a browser compares.
 func cors(allowed []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		origin := req.Header.Get("Origin")
-		if origin == "" || !slices.Contains(allowed, strings.ToLower(origin)) {
+		if named := RequestOrigin(origin); named == "" || !slices.Contains(allowed, named) {
 			next.ServeHTTP(w, req)
 			return
 		}
@@ -335,6 +346,11 @@ type health struct {
 	mu     sync.RWMutex
 	reason string
 	checks []check
+
+	// reported and reportedAt say what the log was last told about a failing check, so
+	// that a probe every few seconds does not write a line every few seconds.
+	reported   string
+	reportedAt time.Time
 }
 
 // check is one thing a ready process can do.
@@ -362,22 +378,43 @@ func (h *health) stopping() {
 	h.reason, h.checks = "the service is shutting down", nil
 }
 
-// ready returns why the process is not ready, nil when it is.
-func (h *health) ready(ctx context.Context) error {
+// ready returns why the process is not ready: empty when it is, else what a caller of
+// the readiness endpoint is told. That is a fixed text of this package or the name of
+// the check that failed, never the error of the check: the error of a database names
+// its host and user, and whoever can reach the endpoint may ask it. The error goes to
+// the log.
+func (h *health) ready(ctx context.Context) string {
 	h.mu.RLock()
 	reason, checks := h.reason, h.checks
 	h.mu.RUnlock()
 	if reason != "" {
-		return errors.New(reason)
+		return reason
 	}
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
 	for _, c := range checks {
 		if err := c.run(ctx); err != nil {
-			return fmt.Errorf("%s: %w", c.name, err)
+			h.report(ctx, c.name, err)
+			return c.name
 		}
 	}
-	return nil
+	return ""
+}
+
+// report logs a failing check: when it fails for another reason than the one logged
+// last, and once per readyLogInterval while it keeps failing for the same.
+func (h *health) report(ctx context.Context, name string, err error) {
+	failure := name + ": " + err.Error()
+	now := time.Now()
+	h.mu.Lock()
+	repeated := failure == h.reported && now.Sub(h.reportedAt) < readyLogInterval
+	if !repeated {
+		h.reported, h.reportedAt = failure, now
+	}
+	h.mu.Unlock()
+	if !repeated {
+		slog.WarnContext(ctx, "the process is not ready: a check failed", "check", name, "error", err)
+	}
 }
 
 // root serves the endpoints of the process and hands everything else to the router.
@@ -387,8 +424,8 @@ func root(metrics prometheus.Gatherer, h *health, app http.Handler) http.Handler
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("GET "+PathReady, func(w http.ResponseWriter, req *http.Request) {
-		if err := h.ready(req.Context()); err != nil {
-			unavailable(w, err.Error())
+		if reason := h.ready(req.Context()); reason != "" {
+			unavailable(w, reason)
 			return
 		}
 		_, _ = io.WriteString(w, "ok\n")

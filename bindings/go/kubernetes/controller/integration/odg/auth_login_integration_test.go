@@ -53,6 +53,13 @@ func Test_Integration_AuthBrowserLogin(t *testing.T) {
 	for _, path := range []string{"/", "/dynamic/config.js", "/api/v2/openapi.yaml", auth.PathConfigs, auth.PathJWKS, auth.PathOpenIDConfiguration} {
 		assert.Equalf(t, http.StatusOK, script.get(path).Status, "%s is public", path)
 	}
+	for _, path := range []string{"/ready", "/healthz"} {
+		probed := script.get(path)
+		assert.Equalf(t, http.StatusOK, probed.Status, "%s is public", path)
+		assert.Equal(t, "ok\n", probed.Body, "and says nothing but that")
+	}
+	gone := script.get(auth.PathCallback + "?state=x&code=y")
+	assert.Equal(t, http.StatusNotFound, gone.Status, "there is no callback for all providers any more: %s", gone.Body)
 	closed := script.get("/api/v2/scan-policies")
 	require.Equal(t, http.StatusUnauthorized, closed.Status)
 	assert.Equal(t, odgv2.ErrorCodeUnauthenticated, authDecoded[odgv2.Error](t, closed).Error.Code)
@@ -69,8 +76,10 @@ func Test_Integration_AuthBrowserLogin(t *testing.T) {
 	state := started.cookie(t, auth.CookieState)
 	assert.True(t, state.HttpOnly)
 	assert.Equal(t, http.SameSiteLaxMode, state.SameSite)
-	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM oidc_flows WHERE state = $1 AND provider = 'corp' AND redirect = $2`, state.Value, home))
-	sensitive = append(sensitive, state.Value, atProvider.Query().Get("nonce"))
+	assert.Equal(t, authBase+"/auth/oidc/callback/corp", atProvider.Query().Get("redirect_uri"))
+	assert.Zero(t, e.count(`SELECT count(*) FROM oidc_flows`), "nothing is stored for a login that is under way: the browser keeps it, sealed")
+	assert.NotContains(t, state.Value, atProvider.Query().Get("state"))
+	sensitive = append(sensitive, state.Value, atProvider.Query().Get("state"), atProvider.Query().Get("nonce"))
 
 	// The provider sends it back, and the service redeems the code.
 	callback := browser.get(atProvider.String()).location(t)
@@ -78,9 +87,11 @@ func Test_Integration_AuthBrowserLogin(t *testing.T) {
 	assert.Equal(t, home, finished.location(t).String())
 	redeemed := e.idp.LastTokenRequest()
 	assert.Equal(t, atProvider.Query().Get("code_challenge"), oauth2.S256ChallengeFromVerifier(redeemed.Get("code_verifier")))
+	assert.Equal(t, authBase+"/auth/oidc/callback/corp", redeemed.Get("redirect_uri"))
 	assert.Equal(t, 1, e.idp.Requests(authtest.PathToken))
 	session := finished.cookie(t, auth.CookieSession)
 	refresh := finished.cookie(t, auth.CookieRefresh)
+	assert.InDelta(t, (24 * time.Hour).Seconds(), refresh.MaxAge, 60, "the browser keeps the refresh token as long as the session lasts")
 	for _, c := range []*http.Cookie{session, refresh} {
 		assert.True(t, c.HttpOnly, c.Name)
 		assert.Equal(t, http.SameSiteStrictMode, c.SameSite, c.Name)
@@ -96,8 +107,12 @@ func Test_Integration_AuthBrowserLogin(t *testing.T) {
 	assert.Equal(t, "The Admin", admin.DisplayName)
 	require.Len(t, admin.Roles, 1)
 	assert.Equal(t, "admin", admin.Roles[0].Role)
-	assert.Zero(t, e.count(`SELECT count(*) FROM oidc_flows`), "the login is finished")
+	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM oidc_flows WHERE state = $1 AND provider = 'corp' AND nonce = '' AND verifier = '' AND redirect = ''`,
+		atProvider.Query().Get("state")), "the login is finished, and that is all that is kept of it")
 	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM refresh_tokens WHERE user_id = $1::uuid`, admin.ID))
+	assert.Equal(t, int64(1), e.count(
+		`SELECT count(*) FROM refresh_tokens WHERE expires_at = login_at + interval '24 hours' AND login_at BETWEEN now() - interval '5 minutes' AND now() + interval '5 minutes'`),
+		"the token is worth something until the session ends, a day after the login")
 	assert.Zero(t, e.count(`SELECT count(*) FROM refresh_tokens WHERE encode(token_hash, 'escape') = $1`, refresh.Value), "only the hash of the token is stored")
 	assert.Equal(t, int64(1), e.count(
 		`SELECT count(*) FROM events WHERE kind = 'auth.login' AND actor = $1 AND data->>'provider' = 'corp' AND data->>'method' = 'oidc' AND data->>'subject' = 'admin'`,
@@ -132,36 +147,59 @@ func Test_Integration_AuthBrowserLogin(t *testing.T) {
 	assert.Equal(t, odgv2.ErrorCodePermissionDenied, authDecoded[odgv2.Error](t, forged).Error.Code)
 	require.Len(t, authDecoded[odgv2.ScanPolicyList](t, browser.get("/api/v2/scan-policies")).Policies, 1)
 
-	// The dashboard renews the session: the refresh token is replaced.
+	// The dashboard renews the session: the refresh token is replaced, the session
+	// still ends a day after the login.
 	renewed := browser.do(http.MethodPost, auth.PathRefresh, "", authSameOrigin()...)
 	require.Equal(t, http.StatusOK, renewed.Status, "%s", renewed.Body)
 	meta := authDecoded[auth.SessionInfo](t, renewed)
 	assert.Equal(t, "v2", meta.Version)
-	assert.InDelta(t, time.Now().Add(auth.SessionLifetime).Unix(), meta.Expiry, 30)
+	assert.InDelta(t, time.Now().Add(auth.SessionLifetime).Unix(), meta.Expiry, 60)
+	assert.InDelta(t, time.Now().Add(24*time.Hour).Unix(), meta.SessionExpiry, 60)
 	second := renewed.cookie(t, auth.CookieRefresh)
 	require.NotEqual(t, refresh.Value, second.Value)
-	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM refresh_tokens`))
+	assert.Equal(t, int64(1), e.count(`SELECT count(DISTINCT login_at) FROM refresh_tokens WHERE user_id = $1::uuid`, admin.ID),
+		"the token it was exchanged for continues the session of the login")
+	assert.Equal(t, int64(3), e.count(`SELECT count(*) FROM refresh_tokens`), "the new token, and the two records that the old one was exchanged")
 	sensitive = append(sensitive, second.Value, renewed.cookie(t, auth.CookieSession).Value)
 	require.Equal(t, http.StatusOK, browser.get("/api/v2/scan-policies").Status)
 
-	// Whoever kept the first refresh token gets nothing for it.
+	// A second request with the first refresh token, right after the one that
+	// exchanged it, is what two tabs of a browser do: it gets nothing, and nothing ends.
 	thief := e.agent(false)
-	replayed := thief.do(http.MethodPost, auth.PathRefresh, "", "Cookie", auth.CookieRefresh+"="+refresh.Value)
-	require.Equal(t, http.StatusUnauthorized, replayed.Status)
-	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM refresh_tokens`))
+	raced := thief.do(http.MethodPost, auth.PathRefresh, "", "Cookie", auth.CookieRefresh+"="+refresh.Value)
+	require.Equal(t, http.StatusConflict, raced.Status, "%s", raced.Body)
+	assert.Empty(t, raced.Cookies)
 	require.Equal(t, http.StatusOK, browser.do(http.MethodPost, auth.PathRefresh, "", authSameOrigin()...).Status, "the session of the user goes on")
 
-	// The user logs out.
-	require.Equal(t, http.StatusOK, browser.get(auth.PathLogout).Status)
+	// Whoever presents it once more holds a token that was exchanged, and somebody
+	// else its successor: every session of the user ends.
+	reused := thief.do(http.MethodPost, auth.PathRefresh, "", "Cookie", auth.CookieRefresh+"="+refresh.Value)
+	require.Equal(t, http.StatusUnauthorized, reused.Status, "%s", reused.Body)
 	assert.Zero(t, e.count(`SELECT count(*) FROM refresh_tokens`))
-	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM events WHERE kind = 'auth.logout' AND actor = $1`, admin.ID))
+	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM events WHERE kind = 'auth.logout' AND actor = $1 AND data->>'cause' = 'refresh_token_reuse'`, admin.ID))
+	ended := browser.do(http.MethodPost, auth.PathRefresh, "", authSameOrigin()...)
+	require.Equal(t, http.StatusUnauthorized, ended.Status)
+	assert.Negative(t, ended.cookie(t, auth.CookieRefresh).MaxAge)
+	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM events WHERE kind = 'auth.logout'`), "a session that was ended is not ended again")
+
+	// The user logs in again, in two browsers, and logs out in one of them.
+	other := e.agent(true)
+	require.Equal(t, http.StatusFound, browser.login("admin").Status)
+	require.Equal(t, http.StatusFound, other.login("admin").Status)
+	sensitive = append(sensitive, browser.held(auth.PathRefresh, auth.CookieRefresh), other.held(auth.PathRefresh, auth.CookieRefresh))
+	assert.Equal(t, int64(2), e.count(`SELECT count(*) FROM refresh_tokens`))
+	require.Equal(t, http.StatusOK, browser.get(auth.PathLogout).Status)
+	assert.Zero(t, e.count(`SELECT count(*) FROM refresh_tokens`), "a logout ends every session of the user")
+	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM events WHERE kind = 'auth.logout' AND actor = $1 AND data->>'cause' = 'logout'`, admin.ID))
 	require.Equal(t, http.StatusUnauthorized, browser.get("/api/v2/scan-policies").Status)
 	require.Equal(t, http.StatusUnauthorized, browser.do(http.MethodPost, auth.PathRefresh, "", authSameOrigin()...).Status)
+	require.Equal(t, http.StatusUnauthorized, other.do(http.MethodPost, auth.PathRefresh, "", authSameOrigin()...).Status)
 
 	// Nothing that proves who somebody is was written to the log.
 	logs := e.logs.String()
 	require.Contains(t, logs, "a user logged in")
 	require.Contains(t, logs, "a user logged out")
+	require.Contains(t, logs, "had been exchanged before")
 	require.Contains(t, logs, "path=/auth/oidc/login", "the login is logged")
 	assert.NotContains(t, logs, "path="+auth.PathCallback, "the callback, whose address carries the code, is not")
 	for _, value := range sensitive {
@@ -171,9 +209,9 @@ func Test_Integration_AuthBrowserLogin(t *testing.T) {
 	assert.NotContains(t, logs, "BEGIN PRIVATE KEY")
 }
 
-// Test_Integration_AuthCallbackOnce: against the database, the callback of a login
-// works once and only in time, and a login nobody is allowed to finish leaves nothing
-// behind.
+// Test_Integration_AuthCallbackOnce: against the database, a login is finished once,
+// whoever comes with its callback how often and at which moment, and a login nobody
+// finished leaves nothing behind.
 func Test_Integration_AuthCallbackOnce(t *testing.T) {
 	e := authStart(t)
 
@@ -181,25 +219,58 @@ func Test_Integration_AuthCallbackOnce(t *testing.T) {
 		browser := e.agent(true)
 		e.idp.SetUser("admin", nil)
 		callback := browser.start("")
-		state := callback.Query().Get("state")
+		sealed := browser.held("/auth/oidc/callback/corp", auth.CookieState)
 		require.Equal(t, http.StatusFound, browser.get(callback.String()).Status)
-		replayed := browser.get(callback.String(), "Cookie", auth.CookieState+"="+state)
-		require.Equal(t, http.StatusBadRequest, replayed.Status)
-		assert.Contains(t, replayed.Body, "has expired or was finished already")
-		assert.Equal(t, 1, e.idp.Requests(authtest.PathToken), "the code is presented to the provider once")
+		require.Equal(t, http.StatusBadRequest, browser.get(callback.String()).Status, "the browser has forgotten the login")
+
+		// With a copy of the cookie: the provider redeems a code once.
+		replayed := browser.get(callback.String(), "Cookie", auth.CookieState+"="+sealed)
+		require.Equal(t, http.StatusUnauthorized, replayed.Status, "%s", replayed.Body)
+		assert.Equal(t, 2, e.idp.Requests(authtest.PathToken))
 		assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM refresh_tokens`))
+		assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM events WHERE kind = 'auth.login'`))
 	})
 
-	t.Run("too late", func(t *testing.T) {
+	t.Run("with a provider that redeems a code as often as it is asked", func(t *testing.T) {
+		e.idp.KeepCodes(true)
+		t.Cleanup(func() { e.idp.KeepCodes(false) })
+		tokens, logins := e.count(`SELECT count(*) FROM refresh_tokens`), e.count(`SELECT count(*) FROM events WHERE kind = 'auth.login'`)
 		browser := e.agent(true)
 		e.idp.SetUser("admin", nil)
 		callback := browser.start("")
-		// Ten minutes pass in the database.
-		e.db.Exec(t, `UPDATE oidc_flows SET expires_at = now() - interval '5 minutes' WHERE state = $1`, callback.Query().Get("state"))
-		late := browser.get(callback.String())
+		sealed := browser.held("/auth/oidc/callback/corp", auth.CookieState)
+
+		// The callback comes many times at the same moment, each time with the cookie:
+		// one of them is the login.
+		const callers = 6
+		statuses := make(chan int, callers)
+		for range callers {
+			caller := e.agent(false)
+			go func() {
+				statuses <- caller.get(callback.String(), "Cookie", auth.CookieState+"="+sealed).Status
+			}()
+		}
+		answered := map[int]int{}
+		for range callers {
+			answered[<-statuses]++
+		}
+		assert.Equal(t, map[int]int{http.StatusFound: 1, http.StatusBadRequest: callers - 1}, answered)
+		assert.Equal(t, tokens+1, e.count(`SELECT count(*) FROM refresh_tokens`))
+		assert.Equal(t, logins+1, e.count(`SELECT count(*) FROM events WHERE kind = 'auth.login'`))
+
+		// And once more, later.
+		late := e.agent(false).get(callback.String(), "Cookie", auth.CookieState+"="+sealed)
 		require.Equal(t, http.StatusBadRequest, late.Status)
 		assert.Contains(t, late.Body, "has expired or was finished already")
-		assert.Zero(t, e.count(`SELECT count(*) FROM oidc_flows`))
+		assert.Equal(t, logins+1, e.count(`SELECT count(*) FROM events WHERE kind = 'auth.login'`))
+	})
+
+	t.Run("logins nobody finishes", func(t *testing.T) {
+		flows := e.count(`SELECT count(*) FROM oidc_flows`)
+		for range 50 {
+			require.Equal(t, http.StatusFound, e.agent(false).get(auth.PathLogin+"?provider=corp&redirect="+url.QueryEscape(authBase+"/#/x")).Status)
+		}
+		assert.Equal(t, flows, e.count(`SELECT count(*) FROM oidc_flows`), "starting a login writes nothing to the database")
 	})
 
 	t.Run("in another browser", func(t *testing.T) {
@@ -210,8 +281,8 @@ func Test_Integration_AuthCallbackOnce(t *testing.T) {
 		forged := victim.get(callback.String())
 		require.Equal(t, http.StatusBadRequest, forged.Status)
 		assert.Contains(t, forged.Body, "not started in this browser")
-		assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM oidc_flows`), "the login of the attacker is not used up by the victim")
 		require.Equal(t, http.StatusUnauthorized, victim.get("/api/v2/scan-policies").Status)
+		require.Equal(t, http.StatusFound, attacker.get(callback.String()).Status, "the login of the attacker is not used up by the victim")
 	})
 
 	t.Run("by somebody without a role", func(t *testing.T) {
@@ -224,6 +295,34 @@ func Test_Integration_AuthCallbackOnce(t *testing.T) {
 		assert.Equal(t, before, e.count(`SELECT count(*) FROM events`))
 		require.Equal(t, http.StatusUnauthorized, browser.get("/api/v2/scan-policies").Status)
 	})
+}
+
+// Test_Integration_AuthSessionAge: auth.sessionMaxAge of the configuration is how long
+// a session of a browser lasts, in the cookie, in what the dashboard is told, and in
+// the database, whose clock ends the session whatever a token says.
+func Test_Integration_AuthSessionAge(t *testing.T) {
+	e := authStart(t, authWithSessionMaxAge("6h"))
+	browser := e.agent(true)
+	finished := browser.login("reader-a")
+	require.Equal(t, http.StatusFound, finished.Status, "%s", finished.Body)
+	assert.InDelta(t, (6 * time.Hour).Seconds(), finished.cookie(t, auth.CookieRefresh).MaxAge, 60)
+	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM refresh_tokens WHERE expires_at = login_at + interval '6 hours'`))
+
+	renewed := browser.do(http.MethodPost, auth.PathRefresh, "", authSameOrigin()...)
+	require.Equal(t, http.StatusOK, renewed.Status, "%s", renewed.Body)
+	meta := authDecoded[auth.SessionInfo](t, renewed)
+	assert.InDelta(t, time.Now().Add(6*time.Hour).Unix(), meta.SessionExpiry, 60)
+	assert.InDelta(t, (6 * time.Hour).Seconds(), renewed.cookie(t, auth.CookieRefresh).MaxAge, 60)
+	assert.Equal(t, int64(1), e.count(`SELECT count(DISTINCT login_at) FROM refresh_tokens`), "renewing a session does not make it younger")
+	assert.Zero(t, e.count(`SELECT count(*) FROM refresh_tokens WHERE expires_at > login_at + interval '6 hours'`))
+
+	// The session reaches its age in the database.
+	e.db.Exec(t, `UPDATE refresh_tokens SET expires_at = now() - interval '5 minutes'`)
+	over := browser.do(http.MethodPost, auth.PathRefresh, "", authSameOrigin()...)
+	require.Equal(t, http.StatusUnauthorized, over.Status, "%s", over.Body)
+	assert.Contains(t, over.Body, "the session has ended")
+	assert.Negative(t, over.cookie(t, auth.CookieRefresh).MaxAge)
+	assert.Zero(t, e.count(`SELECT count(*) FROM events WHERE kind = 'auth.logout'`), "a session that reached its age is not one somebody ended")
 }
 
 // Test_Integration_AuthMachineClient: a client presents a token of the provider with
@@ -239,17 +338,21 @@ func Test_Integration_AuthMachineClient(t *testing.T) {
 	assert.Zero(t, e.count(`SELECT count(*) FROM users`), "a token that is only verified stores no user")
 	assert.Zero(t, e.count(`SELECT count(*) FROM events WHERE kind = 'auth.login'`))
 
-	// What a client changes with a token is in the history under its subject.
+	// What a client changes with a token is in the history under the issuer and the
+	// subject of the token: no user is stored for it, and a subject alone is no name.
 	e.policy("b.y.app", "b/y", "example.org/b")
-	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM events WHERE kind = 'scan_policy.put' AND actor = 'admin'`))
+	assert.Equal(t, int64(1), e.count(`SELECT count(*) FROM events WHERE kind = 'scan_policy.put' AND actor = $1`, e.idp.Issuer()+"#admin"))
+	nonce := e.idp.Claims("admin", authClient)
+	nonce["nonce"] = "of-a-login"
 
 	for name, header := range map[string][]string{
-		"no token":         nil,
-		"not a token":      authBearer("not-a-token"),
-		"unsigned":         authBearer(authtest.UnsignedToken(t, e.idp.Claims("admin", authClient))),
-		"a shared secret":  authBearer(e.idp.SharedSecretToken(e.idp.Claims("admin", authClient))),
-		"a foreign key":    authBearer(e.idp.ForeignToken(e.idp.Claims("admin", authClient))),
-		"another audience": authBearer(e.idp.Token(e.idp.Claims("admin", "somebody-else"))),
+		"no token":                             nil,
+		"not a token":                          authBearer("not-a-token"),
+		"unsigned":                             authBearer(authtest.UnsignedToken(t, e.idp.Claims("admin", authClient))),
+		"a shared secret":                      authBearer(e.idp.SharedSecretToken(e.idp.Claims("admin", authClient))),
+		"a foreign key":                        authBearer(e.idp.ForeignToken(e.idp.Claims("admin", authClient))),
+		"another audience":                     authBearer(e.idp.Token(e.idp.Claims("admin", "somebody-else"))),
+		"the ID token of a login of a browser": authBearer(e.idp.Token(nonce)),
 	} {
 		refused := script.get("/api/v2/scan-policies", header...)
 		require.Equalf(t, http.StatusUnauthorized, refused.Status, "%s: %s", name, refused.Body)

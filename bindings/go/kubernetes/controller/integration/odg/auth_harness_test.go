@@ -64,6 +64,8 @@ type authSetup struct {
 	// consumers are the entries of the credentials configuration besides the login of
 	// the database.
 	consumers []entry
+	// sessionMaxAge is auth.sessionMaxAge of the configuration; empty for its default.
+	sessionMaxAge string
 }
 
 // authOption changes how the service of a test is started.
@@ -82,6 +84,11 @@ func authWithMissingSessionKey() authOption {
 // authWithIssuer configures another issuer than the provider of the test.
 func authWithIssuer(issuer string) authOption {
 	return func(_ *authEnv, s *authSetup) { s.issuer = issuer }
+}
+
+// authWithSessionMaxAge configures how long a session of a browser lasts.
+func authWithSessionMaxAge(age string) authOption {
+	return func(_ *authEnv, s *authSetup) { s.sessionMaxAge = age }
 }
 
 // authWithClientSecret makes the service a confidential client of the provider.
@@ -146,6 +153,9 @@ func authConfig(t *testing.T, e *authEnv, opts ...authOption) string {
 	if len(setup.sessionKeys) > 0 {
 		authentication["sessionKeys"] = setup.sessionKeys
 	}
+	if setup.sessionMaxAge != "" {
+		authentication["sessionMaxAge"] = setup.sessionMaxAge
+	}
 	return configFile(t,
 		odgEntry(e.db.Config, "api"),
 		credentials,
@@ -165,7 +175,8 @@ func authPrepare(t *testing.T) *authEnv {
 	// The logs are captured before anything of the service runs.
 	logs := captureLogs(t)
 	e := &authEnv{t: t, db: storetest.New(t), idp: authtest.New(t), logs: logs}
-	e.idp.Register(authBase + auth.PathCallback)
+	// The redirect URI of the service at a provider is the callback of that provider.
+	e.idp.Register(authBase + auth.CallbackPath(authProvider))
 	return e
 }
 
@@ -299,8 +310,23 @@ func (a *authAgent) start(redirect string) *url.URL {
 	atProvider := a.get(auth.PathLogin + "?" + query.Encode()).location(a.e.t)
 	require.True(a.e.t, strings.HasPrefix(atProvider.String(), a.e.idp.Issuer()+authtest.PathAuthorize+"?"), "%s", atProvider)
 	callback := a.get(atProvider.String()).location(a.e.t)
-	require.True(a.e.t, strings.HasPrefix(callback.String(), authBase+auth.PathCallback+"?"), "%s", callback)
+	require.True(a.e.t, strings.HasPrefix(callback.String(), authBase+auth.CallbackPath(authProvider)+"?"), "%s", callback)
 	return callback
+}
+
+// held returns the value of the cookie of the given name the browser would send to a
+// path of the service.
+func (a *authAgent) held(path, name string) string {
+	a.e.t.Helper()
+	target, err := url.Parse(authBase + path)
+	require.NoError(a.e.t, err)
+	for _, c := range a.client.Jar.Cookies(target) {
+		if c.Name == name {
+			return c.Value
+		}
+	}
+	require.FailNow(a.e.t, "the browser holds no cookie "+name+" for "+path)
+	return ""
 }
 
 // login logs the browser in as a subject of the provider and returns the answer of the

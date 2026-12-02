@@ -72,7 +72,8 @@ type permission struct {
 type rbac struct {
 	permissions []permission
 	roles       []Role
-	public      []*regexp.Regexp
+	// public holds the patterns of the routes that need no authentication.
+	public map[string]struct{}
 }
 
 // builtin is the table of this binary.
@@ -107,7 +108,8 @@ func complement(prefixes []string) (string, bool) {
 	firsts := slices.Sorted(maps.Keys(rests))
 	class := "[^"
 	for _, char := range firsts {
-		if strings.Contains(`\]^-`, char) {
+		// Inside a character class these four stand for something else than themselves.
+		if strings.ContainsAny(char, `\]^-`) {
 			class += `\`
 		}
 		class += char
@@ -136,6 +138,7 @@ func newRBAC() *rbac {
 		return p
 	}
 	table := &rbac{
+		public: map[string]struct{}{},
 		permissions: []permission{
 			define(PermissionReadAll, []string{anything}, []string{http.MethodGet}),
 			define(PermissionReadWithPost,
@@ -154,60 +157,62 @@ func newRBAC() *rbac {
 			{Name: odgv1alpha1.AccessScanner, Permissions: []string{PermissionPushScanReports, PermissionListScanners}},
 		},
 	}
-	for _, path := range PublicRoutes() {
-		table.public = append(table.public, regexp.MustCompile(whole(path)))
+	for _, pattern := range PublicRoutes() {
+		table.public[pattern] = struct{}{}
 	}
 	return table
 }
 
-// PublicRoutes returns the paths, as regular expressions that match as a whole, of the
-// routes that need no authentication. Besides them only the dashboard is public: the
-// static files served for GET requests no other route takes.
+// PublicRoutes returns the routes that need no authentication, each as the pattern it
+// is mounted with: a method and a path. A route is public when it is in this list, and
+// only then: no route is public because of where its path lies, and none for another
+// method than the one listed.
 //
-// /ready, /healthz and /metrics are served by the process itself and never reach the
-// authentication; they are listed because they are public all the same.
+// "GET /" is the dashboard: the static files served for GET requests no other route
+// takes. /ready, /healthz and /metrics are served by the process itself and never
+// reach the authentication; they are listed because they are public all the same.
 func PublicRoutes() []string {
 	return []string{
-		"/ready",
-		"/healthz",
-		"/metrics",
-		PathAuth,
-		PathConfigs,
-		PathRefresh,
-		PathLogout,
-		"/auth/oidc/.*",
-		"/profiles",
-		regexp.QuoteMeta(PathOpenIDConfiguration),
-		PathJWKS,
-		regexp.QuoteMeta("/api/v2/openapi.yaml"),
-		regexp.QuoteMeta("/dynamic/config.js"),
+		http.MethodGet + " /ready",
+		http.MethodGet + " /healthz",
+		http.MethodGet + " /metrics",
+		patternAuth,
+		patternConfigs,
+		patternLogin,
+		patternCallback,
+		patternRefresh,
+		patternLogout,
+		patternOpenIDConfiguration,
+		patternJWKS,
+		http.MethodGet + " /profiles",
+		http.MethodGet + " /api/v2/openapi.yaml",
+		http.MethodGet + " /dynamic/config.js",
+		uiPattern,
 	}
 }
 
-// IsPublic reports whether a request needs no authentication: its path is one of
-// [PublicRoutes], or it was routed to the dashboard (pattern is the pattern of the route
-// that serves it, [http.Request.Pattern]).
-func IsPublic(pattern, path string) bool {
-	if pattern == uiPattern {
-		return true
+// IsPublic reports whether the route with the given pattern (the pattern that routed a
+// request, [http.Request.Pattern]) needs no authentication: it is one of
+// [PublicRoutes]. A pattern without a method, which routes every method, is none; nor
+// is one with a host.
+func IsPublic(pattern string) bool {
+	method, path, found := strings.Cut(pattern, " ")
+	if !found {
+		return false
 	}
-	for _, public := range builtin.public {
-		if public.MatchString(path) {
-			return true
-		}
-	}
-	return false
+	_, public := builtin.public[method+" "+strings.TrimLeft(path, " \t")]
+	return public
 }
 
 // RoutePath returns the path of the route a request was matched to: the path of its
 // pattern ("/api/v2/scan-tasks/{id}" for the pattern "PATCH /api/v2/scan-tasks/{id}"),
 // or the path of the request when no pattern routed it.
 //
-// A request is judged by this path as well as by its own. The two are not the same
-// text: the path of a request is what its address decodes to, and an address can be
-// written so that it decodes to a path the router did not see (an escaped slash is no
-// separator for the router). What a request may do is what both paths permit; a request
-// is public only when both are.
+// Whether a role permits a request is decided for this path as well as for the path
+// of the request. The two are not the same text: the path of a request is what its
+// address decodes to, and an address can be written so that it decodes to a path the
+// router did not see (an escaped slash is no separator for the router). What a request
+// may do is what both paths permit.
 func RoutePath(r *http.Request) string {
 	if r.Pattern == "" {
 		return r.URL.Path

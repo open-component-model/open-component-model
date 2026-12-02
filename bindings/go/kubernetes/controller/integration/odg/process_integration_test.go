@@ -200,7 +200,9 @@ func Test_Integration_Process(t *testing.T) {
 		part.setNotReady(errors.New("no work can be claimed"))
 		status, body, _ := service.get(server.PathReady)
 		require.Equal(t, http.StatusServiceUnavailable, status)
-		require.Equal(t, "not ready: probe: no work can be claimed\n", body)
+		require.Equal(t, "not ready: probe\n", body, "the answer names the check; why it failed is for the log")
+		require.Contains(t, logs.String(), "check=probe")
+		require.Contains(t, logs.String(), "no work can be claimed")
 		status, _, _ = service.get(server.PathHealth)
 		require.Equal(t, http.StatusOK, status)
 

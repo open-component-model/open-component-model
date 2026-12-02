@@ -79,10 +79,15 @@ func newSessions(keys *keyring, issuer string, now func() time.Time) (*sessions,
 	return &sessions{keys: keys, issuer: issuer, signer: signer, now: now}, nil
 }
 
-// issue signs a session token for a user and returns it with the time it expires.
-func (s *sessions) issue(who identity, roles []string) (string, time.Time, error) {
+// issue signs a session token for a user and returns it with the time it expires:
+// SessionLifetime from now, or notAfter when that is earlier (the zero time is no
+// bound). A token of a browser session does not outlive the session.
+func (s *sessions) issue(who identity, roles []string, notAfter time.Time) (string, time.Time, error) {
 	now := s.now()
 	expires := now.Add(SessionLifetime)
+	if !notAfter.IsZero() && notAfter.Before(expires) {
+		expires = notAfter
+	}
 	token, err := jwt.Signed(s.signer).Claims(sessionClaims{
 		Version:         sessionVersion,
 		Issuer:          s.issuer,

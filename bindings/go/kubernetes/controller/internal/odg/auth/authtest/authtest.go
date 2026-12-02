@@ -113,6 +113,18 @@ type Provider struct {
 	token     url.Values
 	authorize url.Values
 	idToken   string
+	// overrides are the handlers a test put in the place of the provider's own, by path.
+	overrides map[string]http.HandlerFunc
+	// discovered changes the discovery document before it is served.
+	discovered func(document map[string]any)
+	// extraKeys are further entries of the key set.
+	extraKeys []map[string]any
+	// namesItself makes the provider announce that it names its issuer in the answer
+	// it sends a browser back with, and responseIssuer is the issuer it names.
+	namesItself    bool
+	responseIssuer string
+	// keepCodes makes the token endpoint redeem a code as often as it is presented.
+	keepCodes bool
 }
 
 // Option changes a provider before it is started.
@@ -131,7 +143,10 @@ func FirstKey(n int) Option {
 // accepts for an issuer). It logs in the subject "user" until told otherwise.
 func New(tb testing.TB, opts ...Option) *Provider {
 	tb.Helper()
-	p := &Provider{tb: tb, now: time.Now, grants: map[string]grant{}, requests: map[string]int{}, subject: "user"}
+	p := &Provider{
+		tb: tb, now: time.Now, grants: map[string]grant{}, requests: map[string]int{}, subject: "user",
+		overrides: map[string]http.HandlerFunc{},
+	}
 	for _, opt := range opts {
 		opt(p)
 	}
@@ -145,12 +160,16 @@ func New(tb testing.TB, opts ...Option) *Provider {
 		p.mu.Lock()
 		p.requests[r.URL.Path]++
 		down := p.down
+		override := p.overrides[r.URL.Path]
 		p.mu.Unlock()
-		if down {
+		switch {
+		case down:
 			http.Error(w, "the provider is down", http.StatusServiceUnavailable)
-			return
+		case override != nil:
+			override(w, r)
+		default:
+			mux.ServeHTTP(w, r)
 		}
-		mux.ServeHTTP(w, r)
 	}))
 	tb.Cleanup(p.server.Close)
 	return p
@@ -230,6 +249,61 @@ func (p *Provider) SignIDTokenWith(sign func(claims map[string]any) string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.sign = sign
+}
+
+// Override makes the provider answer the requests for one of its paths with handler
+// instead of what it does itself; nil stops that. It is how a test makes a provider do
+// what no honest one does. A handler that waits has to be released before the test
+// ends: the server of the provider is closed after its handlers returned.
+func (p *Provider) Override(path string, handler http.HandlerFunc) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if handler == nil {
+		delete(p.overrides, path)
+		return
+	}
+	p.overrides[path] = handler
+}
+
+// MutateDiscovery changes the discovery document every time before it is served; nil
+// stops that.
+func (p *Provider) MutateDiscovery(change func(document map[string]any)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.discovered = change
+}
+
+// PublishKeys adds entries to the key set of the provider, each a JSON Web Key as a
+// map. They are listed beside the keys the provider signs with.
+func (p *Provider) PublishKeys(keys ...map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.extraKeys = append(p.extraKeys, keys...)
+}
+
+// NameIssuer makes the provider name an issuer in the answer it sends a browser back
+// with (the "iss" parameter of RFC 9207), and announce in its discovery document that
+// it does so when announce is set. An empty issuer names none.
+func (p *Provider) NameIssuer(issuer string, announce bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.responseIssuer, p.namesItself = issuer, announce
+}
+
+// SigningKey returns the key the provider signs with at the moment, and its id.
+func (p *Provider) SigningKey() (string, *rsa.PrivateKey) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := p.published[len(p.published)-1]
+	return key.id, key.private
+}
+
+// KeepCodes makes the token endpoint redeem an authorisation code every time it is
+// presented, which no provider may do; false makes it redeem a code once again.
+func (p *Provider) KeepCodes(keep bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keepCodes = keep
 }
 
 // Rotate gives the provider a new key to sign with. The key set lists the old keys as
@@ -385,12 +459,12 @@ func refused(w http.ResponseWriter, status int, code, description string) {
 
 func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 	p.mu.Lock()
-	issuer := p.issuer
+	issuer, namesItself, change := p.issuer, p.namesItself, p.discovered
 	p.mu.Unlock()
 	if issuer == "" {
 		issuer = p.Issuer()
 	}
-	reply(w, http.StatusOK, map[string]any{
+	document := map[string]any{
 		"issuer":                                issuer,
 		"authorization_endpoint":                p.Issuer() + PathAuthorize,
 		"token_endpoint":                        p.Issuer() + PathToken,
@@ -400,27 +474,35 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		"id_token_signing_alg_values_supported": []string{"RS256", "HS256"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "none"},
 		"code_challenge_methods_supported":      []string{"S256"},
-	})
+	}
+	if namesItself {
+		document["authorization_response_iss_parameter_supported"] = true
+	}
+	if change != nil {
+		change(document)
+	}
+	reply(w, http.StatusOK, document)
 }
 
 func (p *Provider) keys(w http.ResponseWriter, _ *http.Request) {
 	p.mu.Lock()
 	published := append([]signingKey(nil), p.published...)
+	extra := append([]map[string]any(nil), p.extraKeys...)
 	p.mu.Unlock()
 	encode := base64.RawURLEncoding.EncodeToString
 	// A key set may hold keys a client must not use: a shared secret, and a key of a
 	// type the client does not know.
-	listed := []map[string]string{
+	listed := []map[string]any{
 		{"kty": "oct", "kid": "shared", "k": encode([]byte("not a key to verify with"))},
 		{"kty": "FUTURE", "kid": "unknown-type"},
 	}
 	for _, key := range published {
-		listed = append(listed, map[string]string{
+		listed = append(listed, map[string]any{
 			"kty": "RSA", "use": "sig", "alg": "RS256", "kid": key.id,
 			"n": encode(key.private.N.Bytes()), "e": encode(big.NewInt(int64(key.private.E)).Bytes()),
 		})
 	}
-	reply(w, http.StatusOK, map[string]any{"keys": listed})
+	reply(w, http.StatusOK, map[string]any{"keys": append(listed, extra...)})
 }
 
 // authorization is the authorisation endpoint: the user of the provider is logged in
@@ -462,11 +544,15 @@ func (p *Provider) authorization(w http.ResponseWriter, r *http.Request) {
 		clientID: query.Get("client_id"), redirectURI: registered, nonce: query.Get("nonce"),
 		challenge: query.Get("code_challenge"), subject: p.subject, claims: p.claims,
 	}
+	names := p.responseIssuer
 	p.mu.Unlock()
 
 	back := redirectURI.Query()
 	back.Set("code", code)
 	back.Set("state", query.Get("state"))
+	if names != "" {
+		back.Set("iss", names)
+	}
 	redirectURI.RawQuery = back.Encode()
 	http.Redirect(w, r, redirectURI.String(), http.StatusFound)
 }
@@ -483,7 +569,9 @@ func (p *Provider) tokens(w http.ResponseWriter, r *http.Request) {
 	secret := p.secret
 	issued, known := p.grants[form.Get("code")]
 	// A code is spent by the first request that presents it, whatever becomes of it.
-	delete(p.grants, form.Get("code"))
+	if !p.keepCodes {
+		delete(p.grants, form.Get("code"))
+	}
 	mutate, sign, now := p.mutate, p.sign, p.now()
 	p.mu.Unlock()
 

@@ -41,6 +41,10 @@ const (
 	client = "odg"
 	// providerName is the name of the provider in the configuration.
 	providerName = "corp"
+	// partnerName is the name of the second provider some tests configure, and
+	// partnerClient the client the service is there.
+	partnerName   = "partner"
+	partnerClient = "odg-at-partner"
 	// sessionKeyName is the name of the session key.
 	sessionKeyName = "current"
 )
@@ -64,50 +68,52 @@ func (c *clock) Advance(d time.Duration) {
 }
 
 // memory is the storage of the authentication in memory, with the rules of the
-// database: a login is taken once and within its time, a refresh token is exchanged
-// once.
+// database: a login is finished once, a refresh token is exchanged once, and what
+// became of a token that is presented again is remembered as the database does.
 type memory struct {
 	now func() time.Time
 
-	mu     sync.Mutex
-	flows  map[string]store.OIDCFlow
-	users  []*store.User
-	tokens map[string]memoryToken
-	events []store.Event
+	mu       sync.Mutex
+	finished map[string]time.Time
+	users    []*store.User
+	tokens   map[string]memoryToken
+	spent    map[string]*spentToken
+	events   []store.Event
+	// causes are the causes of the events that ended sessions, in order.
+	causes []string
 }
 
 type memoryToken struct {
 	user    *store.User
+	loginAt time.Time
 	expires time.Time
+}
+
+// spentToken is what is remembered of a refresh token that was exchanged.
+type spentToken struct {
+	user *store.User
+	// raceUntil is until when one more request with the token is a race, and raced
+	// says that one was told so.
+	raceUntil time.Time
+	raced     bool
 }
 
 var _ auth.Storage = (*memory)(nil)
 
 func newMemory(now func() time.Time) *memory {
-	return &memory{now: now, flows: map[string]store.OIDCFlow{}, tokens: map[string]memoryToken{}}
+	return &memory{now: now, finished: map[string]time.Time{}, tokens: map[string]memoryToken{}, spent: map[string]*spentToken{}}
 }
 
-func (m *memory) CreateFlow(_ context.Context, flow store.OIDCFlow) error {
+func (m *memory) Login(_ context.Context, login store.UserLogin, refresh *auth.RefreshToken, finished *auth.FinishedLogin, event store.Event) (*store.User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.flows[flow.State] = flow
-	return nil
-}
-
-func (m *memory) TakeFlow(_ context.Context, state string) (*store.OIDCFlow, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	flow, found := m.flows[state]
-	delete(m.flows, state)
-	if !found || !m.now().Before(flow.ExpiresAt) {
-		return nil, store.ErrNotFound
+	now := m.now()
+	if finished != nil {
+		if until, recorded := m.finished[finished.State]; recorded && now.Before(until) {
+			return nil, auth.ErrLoginFinished
+		}
+		m.finished[finished.State] = finished.Until
 	}
-	return &flow, nil
-}
-
-func (m *memory) Login(_ context.Context, login store.UserLogin, refresh *auth.RefreshToken, event store.Event) (*store.User, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	var user *store.User
 	for _, known := range m.users {
 		if known.Issuer == login.Issuer && known.Subject == login.Subject {
@@ -118,26 +124,36 @@ func (m *memory) Login(_ context.Context, login store.UserLogin, refresh *auth.R
 		user = &store.User{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", len(m.users)+1), Issuer: login.Issuer, Subject: login.Subject}
 		m.users = append(m.users, user)
 	}
-	now := m.now()
 	user.Email, user.DisplayName, user.Roles, user.LastLoginAt = login.Email, login.DisplayName, login.Roles, &now
 	if refresh != nil {
-		m.tokens[string(refresh.Hash)] = memoryToken{user: user, expires: refresh.ExpiresAt}
+		m.tokens[string(refresh.Hash)] = memoryToken{user: user, loginAt: refresh.LoginAt, expires: refresh.ExpiresAt}
 	}
 	event.Actor = user.ID
 	m.events = append(m.events, event)
 	return user, nil
 }
 
-func (m *memory) Rotate(_ context.Context, oldHash []byte, successor auth.RefreshToken) (*store.User, error) {
+func (m *memory) Exchange(_ context.Context, old []byte, successor auth.RefreshToken, raceUntil time.Time) (*store.User, auth.Exchange, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	token, found := m.tokens[string(oldHash)]
-	if !found || !m.now().Before(token.expires) {
-		return nil, store.ErrNotFound
+	now := m.now()
+	if token, found := m.tokens[string(old)]; found && now.Before(token.expires) {
+		delete(m.tokens, string(old))
+		m.tokens[string(successor.Hash)] = memoryToken{user: token.user, loginAt: token.loginAt, expires: successor.ExpiresAt}
+		m.spent[string(old)] = &spentToken{user: token.user, raceUntil: raceUntil}
+		return token.user, auth.Exchanged, nil
 	}
-	delete(m.tokens, string(oldHash))
-	m.tokens[string(successor.Hash)] = memoryToken{user: token.user, expires: successor.ExpiresAt}
-	return token.user, nil
+	record, exchanged := m.spent[string(old)]
+	switch {
+	case !exchanged:
+		return nil, auth.Ended, nil
+	case !record.raced && now.Before(record.raceUntil):
+		record.raced = true
+		return nil, auth.Raced, nil
+	default:
+		delete(m.spent, string(old))
+		return nil, auth.Reused, nil
+	}
 }
 
 func (m *memory) Discard(_ context.Context, hash []byte) error {
@@ -147,28 +163,57 @@ func (m *memory) Discard(_ context.Context, hash []byte) error {
 	return nil
 }
 
-func (m *memory) Logout(_ context.Context, hash, _ []byte, event store.Event) (*store.User, error) {
+func (m *memory) Logout(_ context.Context, hash []byte) (*store.User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	token, found := m.tokens[string(hash)]
-	if !found || !m.now().Before(token.expires) {
+	if !found {
 		return nil, store.ErrNotFound
 	}
-	delete(m.tokens, string(hash))
-	event.Actor = token.user.ID
-	m.events = append(m.events, event)
+	m.end(token.user.ID, auth.CauseLogout)
 	return token.user, nil
 }
 
-// counts returns how many logins are under way, how many users and refresh tokens are
-// stored, and the kinds of the events of the history.
-func (m *memory) counts() (flows, users, tokens int, events []string) {
+func (m *memory) EndSessions(_ context.Context, userID, cause string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.end(userID, cause)
+	return nil
+}
+
+// end removes what is stored about the sessions of a user and says so in the history.
+// The caller holds the lock.
+func (m *memory) end(userID, cause string) {
+	for hash, token := range m.tokens {
+		if token.user.ID == userID {
+			delete(m.tokens, hash)
+		}
+	}
+	for hash, record := range m.spent {
+		if record.user.ID == userID {
+			delete(m.spent, hash)
+		}
+	}
+	m.events = append(m.events, store.Event{Kind: store.EventAuthLogout, Actor: userID})
+	m.causes = append(m.causes, cause)
+}
+
+// counts returns how many logins are recorded as finished, how many users and refresh
+// tokens are stored, and the kinds of the events of the history.
+func (m *memory) counts() (finished, users, tokens int, events []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, event := range m.events {
 		events = append(events, event.Kind)
 	}
-	return len(m.flows), len(m.users), len(m.tokens), events
+	return len(m.finished), len(m.users), len(m.tokens), events
+}
+
+// ended returns why sessions were ended, in the order it happened.
+func (m *memory) ended() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.causes)
 }
 
 // user returns the stored user with the given subject.
@@ -261,6 +306,10 @@ var testRoutes = []string{
 	"GET /profiles",
 	"POST /artefacts/metadata/query",
 	"PUT /artefacts/metadata",
+	// Routes somebody mounts later where public ones are: for another method, and
+	// below a path the login routes live under.
+	"PUT /profiles",
+	"GET /auth/oidc/later",
 	"GET /dynamic/config.js",
 	"GET /",
 	// Routes whose first segment is whatever the request names: an address with an
@@ -272,8 +321,10 @@ var testRoutes = []string{
 // harness is a service with authentication, the provider its users log in with, and
 // what a test needs to look behind both.
 type harness struct {
-	t       *testing.T
-	idp     *authtest.Provider
+	t   *testing.T
+	idp *authtest.Provider
+	// partner is the second provider, of a service that has one ([withPartner]).
+	partner *authtest.Provider
 	now     *clock
 	storage *memory
 	creds   *authtest.Credentials
@@ -329,6 +380,26 @@ func withClientSecret(secret string) harnessOption {
 	}
 }
 
+// withPartner gives the service a second provider, with keys of its own, where the
+// service is another client. Its subject "guest" reads the tenants p/…; nobody else of
+// it may do anything, whatever the same name may do at the first provider. It accepts
+// no audience but its client id.
+func withPartner() harnessOption {
+	return func(h *harness) {
+		h.partner = authtest.New(h.t, authtest.FirstKey(5))
+		h.partner.SetClock(h.now.Now)
+		h.partner.Register(h.URL + auth.CallbackPath(partnerName))
+		h.config.Auth.OIDC = append(h.config.Auth.OIDC, odgv1alpha1.OIDCProvider{
+			Name:     partnerName,
+			Issuer:   h.partner.Issuer(),
+			ClientID: partnerClient,
+			RoleBindings: []odgv1alpha1.RoleBinding{
+				{Subjects: []odgv1alpha1.Subject{subject("guest")}, Roles: []string{odgv1alpha1.AccessReader}, Tenants: []string{"p/.*"}},
+			},
+		})
+	}
+}
+
 // newHarness starts a provider and a service whose users log in with it. The users of
 // the tests: "admin" administers everything, "alice" reads the tenants a/…, "bob"
 // writes everything, subjects "scan-…" are scanners, and nobody else may do anything.
@@ -353,7 +424,7 @@ func newHarness(t *testing.T, opts ...harnessOption) *harness {
 		(*h.handler.Load()).ServeHTTP(w, r)
 	}))
 	h.URL = "http://" + server.Listener.Addr().String()
-	h.idp.Register(h.URL + auth.PathCallback)
+	h.idp.Register(h.URL + auth.CallbackPath(providerName))
 	h.config = &odgv1alpha1.Config{
 		Server: &odgv1alpha1.Server{BaseURL: h.URL, AllowedOrigins: []string{"https://ui.example.org"}},
 		Auth: &odgv1alpha1.Auth{
@@ -526,19 +597,25 @@ func (a *agent) setCookie(path, name, value string) {
 	a.client.Jar.SetCookies(target, []*http.Cookie{{Name: name, Value: value, Path: path}})
 }
 
-// start starts a login in the browser and follows it to the provider, which sends the
-// browser back: it returns the address of the callback, with the code and the state,
-// without calling it.
+// start starts a login with the first provider in the browser and follows it to the
+// provider, which sends the browser back: it returns the address of the callback, with
+// the code and the state, without calling it.
 func (a *agent) start(redirect string) *url.URL {
 	a.h.t.Helper()
-	query := url.Values{auth.QueryProvider: {providerName}}
+	return a.startWith(providerName, a.h.idp, redirect)
+}
+
+// startWith is start for the provider with the given name in the configuration.
+func (a *agent) startWith(name string, idp *authtest.Provider, redirect string) *url.URL {
+	a.h.t.Helper()
+	query := url.Values{auth.QueryProvider: {name}}
 	if redirect != "" {
 		query.Set(auth.QueryRedirect, redirect)
 	}
 	atProvider := a.get(auth.PathLogin + "?" + query.Encode()).location(a.h.t)
-	require.Equal(a.h.t, a.h.idp.Issuer()+authtest.PathAuthorize, atProvider.Scheme+"://"+atProvider.Host+atProvider.Path)
+	require.Equal(a.h.t, idp.Issuer()+authtest.PathAuthorize, atProvider.Scheme+"://"+atProvider.Host+atProvider.Path)
 	callback := a.get(atProvider.String()).location(a.h.t)
-	require.Equal(a.h.t, a.h.URL+auth.PathCallback, callback.Scheme+"://"+callback.Host+callback.Path)
+	require.Equal(a.h.t, a.h.URL+auth.CallbackPath(name), callback.Scheme+"://"+callback.Host+callback.Path)
 	return callback
 }
 

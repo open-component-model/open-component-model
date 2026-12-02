@@ -229,34 +229,45 @@ func TestAuthRoutePath(t *testing.T) {
 	}
 }
 
+// TestAuthPublicRoutes pins the list of the routes that need no authentication. It
+// changes on purpose only: every entry is something anybody on the network may ask.
 func TestAuthPublicRoutes(t *testing.T) {
-	const mounted = "GET /some/pattern"
-	for _, path := range []string{
-		"/ready", "/healthz", "/metrics",
-		"/auth", "/auth/configs", "/auth/refresh", "/auth/logout",
-		"/auth/oidc/login", "/auth/oidc/callback", "/auth/oidc/anything/else",
-		"/profiles", "/.well-known/openid-configuration", "/openid/v1/jwks",
-		"/api/v2/openapi.yaml", "/dynamic/config.js",
-	} {
-		assert.Truef(t, auth.IsPublic(mounted, path), "%s is public", path)
-	}
-	for _, path := range []string{
-		"/auth/user", "/auth/rbac", "/auth/", "/authx", "/auth/configs/more", "/auth/refresh/", "/auth/oidc", "/auth/oidcx/login",
-		"/profiles/x", "/x/profiles", "/.well-known/openid-configurationx", "/Xwell-known/openid-configuration", "/openid/v1/jwks/x",
-		"/api/v2/openapi.yamlx", "/api/v2/openapiXyaml", "/dynamic/configXjs", "/dynamic/config.js/x",
-		"/api/v2/scanners", "/api/v2/scan-reports", "/artefacts/metadata/query", "/features", "/", "",
-		"/ready/x", "/healthzx", "/metrics/",
-	} {
-		assert.Falsef(t, auth.IsPublic(mounted, path), "%s needs authentication", path)
-	}
+	assert.Equal(t, []string{
+		"GET /ready",
+		"GET /healthz",
+		"GET /metrics",
+		"POST /auth",
+		"GET /auth/configs",
+		"GET /auth/oidc/login",
+		"GET /auth/oidc/callback/{provider}",
+		"POST /auth/refresh",
+		"GET /auth/logout",
+		"GET /.well-known/openid-configuration",
+		"GET /openid/v1/jwks",
+		"GET /profiles",
+		"GET /api/v2/openapi.yaml",
+		"GET /dynamic/config.js",
+		"GET /",
+	}, auth.PublicRoutes())
 
-	// The dashboard is public as a whole: static files, served for every GET request no
-	// other route takes.
-	assert.True(t, auth.IsPublic("GET /", "/"))
-	assert.True(t, auth.IsPublic("GET /", "/assets/index.js"))
-	assert.False(t, auth.IsPublic("/", "/assets/index.js"), "only the route of the dashboard is public by its pattern")
-	assert.False(t, auth.IsPublic("POST /", "/assets/index.js"))
-	assert.False(t, auth.IsPublic("", "/assets/index.js"))
-
-	assert.Len(t, auth.PublicRoutes(), 13, "the list of public routes changes on purpose only")
+	for _, pattern := range auth.PublicRoutes() {
+		assert.Truef(t, auth.IsPublic(pattern), "%q is public", pattern)
+	}
+	// The same paths with another method, the paths alone, and what lies beside or
+	// below them.
+	for _, pattern := range []string{
+		"POST /ready", "GET /auth", "POST /auth/configs", "POST /auth/oidc/login", "POST /auth/oidc/callback/{provider}",
+		"GET /auth/refresh", "POST /auth/logout", "DELETE /auth/logout", "PUT /profiles", "POST /",
+		"/ready", "/auth", "/auth/configs", "/profiles", "/", "",
+		"GET /auth/user", "GET /auth/rbac", "GET /auth/", "GET /authx", "GET /auth/configs/more", "GET /auth/refresh/",
+		"GET /auth/oidc", "GET /auth/oidc/", "GET /auth/oidc/callback", "GET /auth/oidc/callback/", "GET /auth/oidc/callback/corp",
+		"GET /auth/oidc/anything", "GET /auth/oidc/{anything...}", "GET /auth/oidcx/login",
+		"GET /profiles/x", "GET /x/profiles", "GET /.well-known/openid-configurationx", "GET /Xwell-known/openid-configuration",
+		"GET /openid/v1/jwks/x", "GET /api/v2/openapi.yamlx", "GET /api/v2/openapiXyaml", "GET /dynamic/configXjs", "GET /dynamic/config.js/x",
+		"GET /api/v2/scanners", "POST /api/v2/scan-reports", "POST /artefacts/metadata/query", "GET /features",
+		"GET /ready/x", "GET /healthzx", "GET /metrics/", "GET /{path...}", "GET example.org/", "GET example.org/profiles",
+		"get /profiles", "GET\t/profiles", " GET /profiles",
+	} {
+		assert.Falsef(t, auth.IsPublic(pattern), "%q needs authentication", pattern)
+	}
 }
