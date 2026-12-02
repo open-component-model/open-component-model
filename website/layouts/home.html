@@ -92,13 +92,13 @@
   {{- $xferCmd := printf "ocm transfer cv transport-archive//%s %s" $xferComponent $xferRepo }}
   {{- $xferInspect := printf "ocm get cv %s//ocm.software/ocm-k8s-toolkit/simple:1.0.0" $xferRepo }}
   {{- $packGet := printf "ocm get cv %s" $signArchive }}
-  {{- $deployApply := "kubectl apply -f simple.yaml" }}
+  {{- $deployApply := "kubectl apply -f instance.yaml" }}
   {{- $deployVerify := "kubectl get components.delivery.ocm.software" }}
   <div class="container">
     <section class="lp-section lp-section--try" aria-labelledby="quickstart-title">
       <div class="cli-demo-head">
         <h2 id="quickstart-title" class="cli-demo-title">Try it out</h2>
-        <p class="cli-demo-subtitle">Use the tabs to see what each command does, then copy it and run it yourself.</p>
+        <p class="cli-demo-subtitle">Use the tabs to walk through each workflow. Install runs as-is against the public CLI component; Pack, Sign, Transport and Deploy follow the linked tutorials and need your own files, keys, registry or cluster.</p>
       </div>
       <div class="cli-demo" data-cli-demo data-cli-default="install">
         <div class="cli-demo__bar">
@@ -137,7 +137,7 @@
               <div class="cli-demo__step" data-step="1">
                 <span class="cli-demo__n">1</span>
                 <div class="cli-demo__body">
-                  <span class="cli-demo__what">Install the CLI <span class="cli-demo__hint">downloads the binary, verifies its attestation and adds <code>ocm</code> to <code>~/.local/bin</code></span></span>
+                  <span class="cli-demo__what">Install the CLI <span class="cli-demo__hint">downloads the binary, verifies its GitHub attestation when the <code>gh</code> CLI is installed and authenticated, and adds <code>ocm</code> to <code>~/.local/bin</code></span></span>
                   <code class="cli-demo__cmd">{{ $installFull }}</code>
                   <a class="cli-demo__more" href='{{ relref $ "docs/getting-started/ocm-cli-installation.md" }}'>View more installation options <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
                 </div>
@@ -244,7 +244,8 @@
                 <div class="cli-demo__body">
                   <span class="cli-demo__what">Set up keys and verification <span class="cli-demo__hint">generate keys, configure credentials, and verify with GPG, PEM chains or sigstore</span></span>
                   <div class="cli-demo__links">
-                    <a href='{{ "docs/guides/sign/" | relLangURL }}'>Signing Guides <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
+                    {{- $signGuide := site.GetPage "/docs/guides/sign" -}}
+                    <a href='{{ with $signGuide }}{{ .RelPermalink }}{{ else }}{{ "docs/guides/sign/" | relLangURL }}{{ end }}'>Signing Guides <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
                   </div>
                 </div>
               </div>
@@ -261,7 +262,7 @@
               <div class="cli-demo__step" data-step="1">
                 <span class="cli-demo__n">1</span>
                 <div class="cli-demo__body">
-                  <span class="cli-demo__what">Transfer the component to a registry <span class="cli-demo__hint">copies the component version and its resources into any OCI registry you control</span></span>
+                  <span class="cli-demo__what">Transfer the component to a registry <span class="cli-demo__hint">copies the component version into any OCI registry you control (add <code>--copy-resources</code> to pull externally referenced resources in too)</span></span>
                   <code class="cli-demo__cmd">{{ $xferCmd }}</code>
                 </div>
                 <button type="button" class="cli-demo__copy" data-copy="{{ $xferCmd }}">
@@ -285,7 +286,8 @@
                 <div class="cli-demo__body">
                   <span class="cli-demo__what">Transport across boundaries <span class="cli-demo__hint">recursive transfers, air-gapped delivery, custom targets like JFrog or Nexus</span></span>
                   <div class="cli-demo__links">
-                    <a href='{{ "docs/guides/transfer/" | relLangURL }}'>Transfer guide <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
+                    {{- $xferGuide := site.GetPage "/docs/guides/transfer" -}}
+                    <a href='{{ with $xferGuide }}{{ .RelPermalink }}{{ else }}{{ "docs/guides/transfer/" | relLangURL }}{{ end }}'>Transfer guide <span class="cli-demo__arrow" aria-hidden="true">&rarr;</span></a>
                   </div>
                 </div>
               </div>

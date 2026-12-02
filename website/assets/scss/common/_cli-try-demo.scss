@@ -159,7 +159,7 @@
 }
 
 .lp-home .cli-demo__replay {
-    display: inline-flex;
+    display: none; /* revealed by JS via .is-animated; stays hidden for no-JS and reduced motion */
     align-items: center;
     gap: 6px;
     padding: 6px 11px;
@@ -193,6 +193,7 @@
 
 /* --- terminal body --- */
 .lp-home .cli-demo__term {
+    display: none; /* revealed by JS via .is-animated; stays hidden for no-JS and reduced motion */
     height: 430px;
     background: var(--cli-term-bg);
     padding: 18px 20px 20px;
@@ -205,6 +206,14 @@
 
     &::-webkit-scrollbar { width: 8px; }
     &::-webkit-scrollbar-thumb { background: var(--cli-scroll); border-radius: 8px; }
+}
+
+.lp-home .cli-demo.is-animated .cli-demo__term {
+    display: block;
+}
+
+.lp-home .cli-demo.is-animated .cli-demo__replay {
+    display: inline-flex;
 }
 
 .lp-home .cli-demo__line {

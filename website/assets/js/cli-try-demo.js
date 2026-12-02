@@ -118,7 +118,7 @@ async function finish(term, setActive, cancelled) {
 }
 
 function treeLines(version) {
-    const platforms = ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"];
+    const platforms = ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64"];
     const rows = [
         "<span class=\"cli-demo--dim\"> COMPONENT         VERSION  PROVIDER      RESOURCE</span>",
         ` <span class="cli-demo--cyan">└─ ⬡</span> <span class="cli-demo--bold">ocm.software/cli</span>  <span class="cli-demo--bold">${version}</span>   ocm.software`
@@ -159,7 +159,7 @@ async function runInstall({ term, cfg, cancelled, setActive }) {
     await printBlank(term, cancelled);
     await printLines(term, treeLines(cfg.version), 140, cancelled);
     await printBlank(term, cancelled);
-    await printLine(term, `${c("green", "✓")} 1 component, 6 resources  ${c("dim", "— signed &amp; transportable anywhere")}`, 200, cancelled);
+    await printLine(term, `${c("green", "✓")} 1 component, 7 resources  ${c("dim", "— signed &amp; transportable anywhere")}`, 200, cancelled);
     await finish(term, setActive, cancelled);
 }
 
@@ -272,7 +272,7 @@ async function runTransport({ term, cfg, cancelled, setActive }) {
     await typeCommand(term, cfg.get, cancelled);
     await printLines(term, tree, 150, cancelled);
     await printBlank(term, cancelled);
-    await printLine(term, `${c("green", "✓")} local CTF → your registry  ${c("dim", "— pull it anywhere, even air-gapped")}`, 220, cancelled);
+    await printLine(term, `${c("green", "✓")} local CTF → your registry  ${c("dim", "— pull it from there anywhere")}`, 220, cancelled);
     await finish(term, setActive, cancelled);
 }
 
@@ -283,11 +283,11 @@ async function runTransport({ term, cfg, cancelled, setActive }) {
 async function runDeploy({ term, cfg, cancelled, setActive }) {
     setActive(1);
     await printLine(term, c("dim", "# no manual rollout — an OCM controller watches your registry, pulls the"), 150, cancelled);
-    await printLine(term, c("dim", "# component, verifies its signature and reconciles it into the cluster"), 150, cancelled);
+    await printLine(term, c("dim", "# component, verifies its integrity and reconciles it into the cluster"), 150, cancelled);
     await printBlank(term, cancelled);
     await printLine(term, c("dim", "# the platform defined a reusable \"Simple\" type once (a kro graph);"), 150, cancelled);
     await printLine(term, c("dim", "# you just declare an instance of it:"), 150, cancelled);
-    await typeCommand(term, "cat simple.yaml", cancelled);
+    await typeCommand(term, "cat instance.yaml", cancelled);
     await printLines(term, [
         "apiVersion: kro.run/v1alpha1",
         `${c("violet", "kind:")} Simple`,
@@ -466,6 +466,7 @@ function initDemo(demo) {
     const replay = demo.querySelector("[data-cli-replay]");
     if (replay) {
         replay.addEventListener("click", () => {
+            userInteracted = true;
             if (replay.classList.contains("is-playing")) {
                 stop();
             } else {
@@ -481,11 +482,16 @@ function initDemo(demo) {
         return; // play() already skips animation; observer would only auto-start it
     }
 
+    // Reveal the terminal body and Replay control only once JS can animate them;
+    // without JS or with reduced motion they stay hidden and the copyable steps stand alone.
+    demo.classList.add("is-animated");
+
     let started = false;
     const observer = new IntersectionObserver((entries) => {
         for (const entry of entries) {
             if (entry.isIntersecting && !started && !userInteracted) {
                 started = true;
+                observer.disconnect();
                 play(defaultId);
             }
         }
