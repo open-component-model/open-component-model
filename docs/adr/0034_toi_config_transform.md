@@ -130,7 +130,8 @@ input files are staged (each only when present):
   land, placed by the transform.
 
 Outputs: the executor writes labeled files under `/toi/outputs/`; the package maps them;
-the CLI validates requested outputs against what the executor advertises and returns
+the CLI validates requested outputs against the outputs the package's inline executor
+entry declares, and returns
 them to the user. **These paths/names are a hard compatibility constraint.**
 
 ##### New plugin contract: `toi_config_transform`
@@ -148,6 +149,11 @@ credentials + location-based I/O, as in `blobtransformer`/`input`), but with
 * **Response**: an output `types.Location` whose content becomes `/toi/inputs/parameters`.
 * **Built-in vs external**: a transform type MAY ship built-in (e.g. a trivial
   pass-through/merge) or as an external plugin, via the same contract.
+* **Optional `validate` (not built for the straw-man)**: the contract COULD later
+  include a `validate` method so the plugin — the only component that understands its
+  templating language — can check that its transform resources are well-formed. This is
+  explicitly deemed not necessary for now (the package author controls both the
+  resources and the package; malformed templates surface at transform time).
 
 Illustrative (names/shape are a starting point, not locked):
 
@@ -167,6 +173,29 @@ type TransformSpec struct {
 
 `PackageSpecification` drops the in-core `configTemplate`/`templateLibraries`; it keeps
 `configScheme` (CLI-side validation) and the credentials request.
+
+##### Resource model and validation
+
+Resource `type` in v2 is an open string (see `descriptor/v2` and `constructor/spec/v1`:
+`Type string`) — there is no closed enum or type-registry validation. `toiPackage`
+follows the existing `ocmPlugin` precedent: a feature-specific resource type that a
+command matches on, needing no core type registration. The `bootstrap` command locates
+the package by matching `type == toiPackage`, exactly as `download plugin` matches
+`ocmPlugin`.
+
+**`toiPackage` is the ONLY TOI resource type in the component constructor.** There is no
+`toiExecutor` constructor resource type. Executors are ALWAYS inline in the package
+(`PackageSpecification.Executors`), and an executor's `resourceRef` points directly at
+the image resource (`ociImage`) or carries an inline image reference.
+
+Dropping a separate executor resource type does NOT reduce validation. From the inline
+executor entries + package the CLI still validates: action→executor routing
+(first-match, incl. the `nil`-actions catch-all); declared `outputs` consistency; user
+input against the package `configScheme`; image/resource resolution; and credential
+requests. The one thing not validated in core is template/scheme correctness — and that
+is a consequence of **templating living in the plugin by design**, NOT of the executor
+being inline. (If recovered later, it belongs in the optional transform `validate`
+above.)
 
 ##### Container execution
 
