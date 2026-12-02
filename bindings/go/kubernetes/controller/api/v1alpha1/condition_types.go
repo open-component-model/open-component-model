@@ -95,3 +95,18 @@ const (
 	// PayloadTooLargeReason is used when the Discovery status payload exceeds the API server size limit.
 	PayloadTooLargeReason = "PayloadTooLarge"
 )
+
+// ScanPolicy condition reasons.
+const (
+	// ScanPendingReason is used while scans of a ScanPolicy are queued or running, or its resources are not resolved yet.
+	ScanPendingReason = "ScanPending"
+
+	// ScanFailedReason is used when resolving the resources of a ScanPolicy or scanning one of them failed.
+	ScanFailedReason = "ScanFailed"
+
+	// ScanServiceFailedReason is used when the Open Delivery Gear service cannot be reached or refuses the ScanPolicy.
+	ScanServiceFailedReason = "ScanServiceFailed"
+
+	// ScanSucceededReason is the reason of the event a ScanPolicy emits when it becomes Ready.
+	ScanSucceededReason = "ScanSucceeded"
+)

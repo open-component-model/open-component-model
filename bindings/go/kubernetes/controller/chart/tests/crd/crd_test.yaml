@@ -7,6 +7,7 @@ templates:
   - crd/replications.delivery.ocm.software.yaml
   - crd/repositories.delivery.ocm.software.yaml
   - crd/resources.delivery.ocm.software.yaml
+  - crd/scanpolicies.delivery.ocm.software.yaml
 release:
   name: ocm-k8s-toolkit
   namespace: ocm-k8s-toolkit-system

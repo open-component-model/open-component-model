@@ -56,6 +56,10 @@ var identifyingColumns = map[string][]printColumn{
 	"delivery.ocm.software_discoveries.yaml": {
 		{Name: "Component Ref", JSONPath: ".spec.componentRef.name", Type: "string"},
 	},
+	"delivery.ocm.software_scanpolicies.yaml": {
+		{Name: "Resources", JSONPath: ".status.resources", Type: "integer"},
+		{Name: "Pending", JSONPath: ".status.pending", Type: "integer"},
+	},
 }
 
 // TestPrintColumns reads every generated CRD under ../../config/crd/bases and

@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/fips140"
 	"crypto/tls"
+	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"math"
 	"os"
 	"strconv"
+	"time"
 
 	// to ensure that exec-entrypoint and run can make use of them.
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -20,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -28,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
+	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/component"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/deployer"
@@ -37,7 +42,11 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/replication"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/repository"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/resource"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/scanpolicy"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/apiclient"
+	clientv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/client/v1alpha1"
+	identityv1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	ocicachev1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/config/cache/v1alpha1"
@@ -121,8 +130,9 @@ func main() {
 	flag.StringVar(&deployerMaxResourceSize, "deployer-download-max-resource-size", defaultMaxResourceSize,
 		"Maximum size of a single downloadable resource as a Kubernetes resource.Quantity (e.g. \"2Mi\", \"512Ki\"). \"0\" disables the limit.")
 	flag.Func("ocm-config",
-		"Path to an OCM configuration file read once at startup. Only oci.cache.config.ocm.software is accepted. "+
-			"Can be repeated, later files win.",
+		"Path to an OCM configuration file read once at startup. Accepted are oci.cache.config.ocm.software and, "+
+			"for the client of the Open Delivery Gear service, odg.client.config.ocm.software, credentials.config.ocm.software "+
+			"and http.config.ocm.software. Can be repeated, later files win.",
 		func(path string) error {
 			// An empty value means "no file", as it did when the flag took a single path.
 			if path != "" {
@@ -222,14 +232,23 @@ func main() {
 	deployerRateLimit.QPS = parseRateLimit("deployer", deployerRateLimitQPS, deployerRateLimit.Burst)
 	namespacedDeployerRateLimit.QPS = parseRateLimit("namespaced-deployer", namespacedDeployerRateLimitQPS, namespacedDeployerRateLimit.Burst)
 
-	var ociCacheConfig *ocicachev1alpha1.Config
+	var (
+		startupConfig  *genericv1.Config
+		ociCacheConfig *ocicachev1alpha1.Config
+		// odgClientConfig is set exactly when the startup configuration names the Open Delivery Gear
+		// service, which is what turns the ScanPolicy controller on.
+		odgClientConfig *clientv1alpha1.Config
+	)
 	if len(ocmConfigPaths) > 0 {
-		startupConfig, err := setup.LoadStartupConfig(ocmConfigPaths...)
-		if err != nil {
+		if startupConfig, err = setup.LoadStartupConfig(ocmConfigPaths...); err != nil {
 			setupLog.Error(err, "invalid flag value", "flag", "ocm-config", "value", ocmConfigPaths)
 			os.Exit(1)
 		}
 		if ociCacheConfig, err = ocicachev1alpha1.LookupConfig(startupConfig); err != nil {
+			setupLog.Error(err, "invalid flag value", "flag", "ocm-config", "value", ocmConfigPaths)
+			os.Exit(1)
+		}
+		if odgClientConfig, err = clientv1alpha1.LookupConfig(startupConfig); err != nil && !errors.Is(err, clientv1alpha1.ErrNotConfigured) {
 			setupLog.Error(err, "invalid flag value", "flag", "ocm-config", "value", ocmConfigPaths)
 			os.Exit(1)
 		}
@@ -384,6 +403,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	if odgClientConfig != nil {
+		if err = setupScanPolicy(ctx, mgr, startupConfig, odgClientConfig, pluginLogger, eventsRecorder); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", v1alpha1.KindScanPolicy)
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("controller disabled", "controller", v1alpha1.KindScanPolicy, "reason", "the startup configuration has no "+clientv1alpha1.ConfigType+" entry")
+	}
+
 	downloadCache := cache.NewMemoryDigestObjectCache[string, []*unstructured.Unstructured]("deployer_download_cache", deployerDownloadCacheSize, func(k string, v []*unstructured.Unstructured) {
 		setupLog.Info("evicting deployment objects from cache", "key", k, "count", len(v))
 	})
@@ -460,4 +488,70 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// scanPolicyUserAgent is the User-Agent of the requests the manager sends to the Open Delivery Gear service.
+const scanPolicyUserAgent = "ocm-k8s-toolkit"
+
+// setupScanPolicy adds the controller that mirrors ScanPolicy objects into the Open Delivery Gear service,
+// and the poller that tells it which scan policies changed there.
+func setupScanPolicy(
+	ctx context.Context,
+	mgr ctrl.Manager,
+	startupConfig *genericv1.Config,
+	cfg *clientv1alpha1.Config,
+	logger *slog.Logger,
+	recorder record.EventRecorder,
+) error {
+	api, err := newScanPolicyClient(ctx, startupConfig, cfg, logger)
+	if err != nil {
+		return err
+	}
+
+	poller, err := scanpolicy.NewPoller(api, cfg.ClusterID, time.Duration(*cfg.Controller.PollInterval))
+	if err != nil {
+		return err
+	}
+	if err := mgr.Add(poller); err != nil {
+		return fmt.Errorf("failed to add the scan policy poller: %w", err)
+	}
+
+	return (&scanpolicy.Reconciler{
+		BaseReconciler: &ocm.BaseReconciler{
+			Client:        mgr.GetClient(),
+			Scheme:        mgr.GetScheme(),
+			EventRecorder: recorder,
+			RateLimit:     ocm.RateLimit{QPS: cfg.Controller.RateLimit.QPS, Burst: cfg.Controller.RateLimit.Burst},
+		},
+		API:       api,
+		ClusterID: cfg.ClusterID,
+		Events:    poller.Events(),
+	}).SetupWithManager(ctx, mgr, cfg.Controller.Concurrency)
+}
+
+// newScanPolicyClient returns the client of the Open Delivery Gear service the startup configuration names.
+//
+// The credentials and the HTTP settings of the startup configuration are used for this client and for
+// nothing else: every other reconciliation keeps using the configuration its objects reference.
+func newScanPolicyClient(
+	ctx context.Context,
+	startupConfig *genericv1.Config,
+	cfg *clientv1alpha1.Config,
+	logger *slog.Logger,
+) (odgv2.ClientWithResponsesInterface, error) {
+	// The plugin manager is only the source of the credential repositories and credential types the
+	// startup credentials may name.
+	pm, err := setup.NewPluginManager(ctx, startupConfig, logger)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create plugin manager: %w", err)
+	}
+	// With the identity types registered, the identity of the service may be spelled with or without version.
+	if err := pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(identityv1.Provider{}); err != nil {
+		return nil, fmt.Errorf("failed to register credential types: %w", err)
+	}
+	creds, err := setup.NewCredentialGraph(ctx, startupConfig, setup.CredentialGraphOptions{PluginManager: pm})
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.New(ctx, cfg, startupConfig, creds, scanPolicyUserAgent)
 }

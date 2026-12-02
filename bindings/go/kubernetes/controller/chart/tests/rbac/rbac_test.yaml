@@ -236,17 +236,17 @@ tests:
           path: rules
           value:
             - apiGroups: [delivery.ocm.software]
-              resources: [components, deployers, discoveries, namespaceddeployers, replications, repositories, resources]
+              resources: [components, deployers, discoveries, namespaceddeployers, replications, repositories, resources, scanpolicies]
               verbs: [create, delete, deletecollection, patch, update]
         template: rbac/aggregate-to-edit-role.yaml
       - equal:
           path: rules
           value:
             - apiGroups: [delivery.ocm.software]
-              resources: [components, deployers, discoveries, namespaceddeployers, replications, repositories, resources]
+              resources: [components, deployers, discoveries, namespaceddeployers, replications, repositories, resources, scanpolicies]
               verbs: [get, list, watch]
             - apiGroups: [delivery.ocm.software]
-              resources: [components/status, deployers/status, namespaceddeployers/status, discoveries/status, replications/status, repositories/status, resources/status]
+              resources: [components/status, deployers/status, namespaceddeployers/status, discoveries/status, replications/status, repositories/status, resources/status, scanpolicies/status]
               verbs: [get, list, watch]
         template: rbac/aggregate-to-view-role.yaml
 
@@ -276,6 +276,8 @@ tests:
       - rbac/repository-viewer-role.yaml
       - rbac/resource-editor-role.yaml
       - rbac/resource-viewer-role.yaml
+      - rbac/scanpolicy-editor-role.yaml
+      - rbac/scanpolicy-viewer-role.yaml
     asserts:
       - hasDocuments:
           count: 0
@@ -289,6 +291,7 @@ tests:
       - rbac/replication-editor-role.yaml
       - rbac/repository-editor-role.yaml
       - rbac/resource-editor-role.yaml
+      - rbac/scanpolicy-editor-role.yaml
     set:
       rbacHelpers.enable: true
     asserts:
@@ -392,6 +395,18 @@ tests:
           path: rules[1].resources
           value: [resources/status]
         template: rbac/resource-editor-role.yaml
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-scanpolicy-editor-role
+        template: rbac/scanpolicy-editor-role.yaml
+      - equal:
+          path: rules[0].resources
+          value: [scanpolicies]
+        template: rbac/scanpolicy-editor-role.yaml
+      - equal:
+          path: rules[1].resources
+          value: [scanpolicies/status]
+        template: rbac/scanpolicy-editor-role.yaml
 
   - it: installs a viewer helper role per CRD kind when rbacHelpers.enable is true
     templates:
@@ -402,6 +417,7 @@ tests:
       - rbac/replication-viewer-role.yaml
       - rbac/repository-viewer-role.yaml
       - rbac/resource-viewer-role.yaml
+      - rbac/scanpolicy-viewer-role.yaml
     set:
       rbacHelpers.enable: true
     asserts:
@@ -505,3 +521,15 @@ tests:
           path: rules[1].resources
           value: [resources/status]
         template: rbac/resource-viewer-role.yaml
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-scanpolicy-viewer-role
+        template: rbac/scanpolicy-viewer-role.yaml
+      - equal:
+          path: rules[0].resources
+          value: [scanpolicies]
+        template: rbac/scanpolicy-viewer-role.yaml
+      - equal:
+          path: rules[1].resources
+          value: [scanpolicies/status]
+        template: rbac/scanpolicy-viewer-role.yaml

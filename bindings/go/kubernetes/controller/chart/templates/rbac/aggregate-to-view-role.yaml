@@ -22,6 +22,7 @@ rules:
         - replications
         - repositories
         - resources
+        - scanpolicies
       verbs:
         - get
         - list
@@ -36,6 +37,7 @@ rules:
         - replications/status
         - repositories/status
         - resources/status
+        - scanpolicies/status
       verbs:
         - get
         - list

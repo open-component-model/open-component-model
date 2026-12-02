@@ -27,4 +27,7 @@ const (
 	RepositoryFinalizer = "finalizers.ocm.software/repository"
 	// ReplicationFinalizer makes sure that an in-flight transfer is drained before the Replication is removed.
 	ReplicationFinalizer = "finalizers.ocm.software/replication"
+	// ScanPolicyFinalizer makes sure that the scan policy the ScanPolicy mirrors into the Open Delivery Gear
+	// service is deleted there before the ScanPolicy is removed.
+	ScanPolicyFinalizer = "finalizers.ocm.software/scanpolicy"
 )

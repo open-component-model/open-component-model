@@ -21,6 +21,7 @@ rules:
         - replications
         - repositories
         - resources
+        - scanpolicies
       verbs:
         - create
         - delete

@@ -58,6 +58,7 @@ rules:
       - namespaceddeployers/finalizers
       - replications/finalizers
       - repositories/finalizers
+      - scanpolicies/finalizers
     verbs:
       - update
   - apiGroups:
@@ -70,6 +71,7 @@ rules:
       - replications/status
       - repositories/status
       - resources/status
+      - scanpolicies/status
     verbs:
       - get
       - patch
@@ -81,4 +83,14 @@ rules:
     verbs:
       - get
       - list
+      - watch
+  - apiGroups:
+      - delivery.ocm.software
+    resources:
+      - scanpolicies
+    verbs:
+      - get
+      - list
+      - patch
+      - update
       - watch
