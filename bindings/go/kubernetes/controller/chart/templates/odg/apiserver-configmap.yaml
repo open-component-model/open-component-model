@@ -1,0 +1,26 @@
+{{- if include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
+{{- $odg := .Values.odg }}
+{{- $clusterID := required "odg.clusterID is required when odg.enabled=true: the stable name of this cluster (one DNS label), part of the ids and tenants of its scan policies" (dig "clusterID" "" $odg) }}
+{{- $server := dict "bindAddress" ":8443" "healthBindAddress" ":8082" }}
+{{- if .Values.certManager.enable }}
+{{- /* The key pair cert-manager writes, see apiserver-apiservice.yaml and the tls volume of the Deployment. */}}
+{{- $_ := set $server "tls" (dict "certFile" "/etc/odg-apiserver/tls/tls.crt" "keyFile" "/etc/odg-apiserver/tls/tls.key") }}
+{{- end }}
+{{- $client := dict
+    "type" "odg.client.config.ocm.software/v1alpha1"
+    "endpoint" (printf "http://%s:%d" (include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg" "context" $)) (dig "service" "port" 80 $odg | int))
+    "clusterID" $clusterID
+    "apiserver" $server }}
+{{- /* merge keeps what the first dict has: the type and the service name are set here. */}}
+{{- $telemetry := merge (dict "type" "telemetry.config.ocm.software/v1alpha1" "serviceName" "odg-apiserver") (deepCopy (dig "telemetry" (dict) $odg)) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odgApiserver.labels" . | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
+    namespace: {{ .Release.Namespace }}
+data:
+    config.yaml: |
+        {{- toYaml (dict "type" "generic.config.ocm.software/v1" "configurations" (list $client $telemetry)) | nindent 8 }}
+{{- end }}

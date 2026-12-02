@@ -1,0 +1,17 @@
+{{- if include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
+{{- if gt (dig "apiserver" "replicas" 2 .Values.odg | int) 1 }}
+{{- /* A voluntary disruption never takes the last replica: an unavailable APIService blocks namespace deletion. */}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odgApiserver.labels" . | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
+    namespace: {{ .Release.Namespace }}
+spec:
+    maxUnavailable: 1
+    selector:
+        matchLabels:
+            {{- include "ocm-k8s-toolkit.odgApiserver.selectorLabels" . | nindent 12 }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,137 @@
+{{- if include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
+{{- $apiserver := dig "apiserver" (dict) .Values.odg }}
+{{- $secret := dig "ocmConfigSecretRef" "name" "" $apiserver }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odgApiserver.labels" . | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
+    namespace: {{ .Release.Namespace }}
+spec:
+    replicas: {{ dig "replicas" 2 $apiserver }}
+    selector:
+        matchLabels:
+            {{- include "ocm-k8s-toolkit.odgApiserver.selectorLabels" . | nindent 12 }}
+    template:
+        metadata:
+            annotations:
+                kubectl.kubernetes.io/default-container: odg-apiserver
+                {{- /* The server reads its OCM configuration only at startup, so a change must restart the pods. */}}
+                checksum/ocm-config: {{ include (print $.Template.BasePath "/odg/apiserver-configmap.yaml") . | sha256sum }}
+            labels:
+                {{- include "ocm-k8s-toolkit.odgApiserver.selectorLabels" . | nindent 16 }}
+        spec:
+            containers:
+                - args:
+                    - --ocm-config=/etc/ocm/config.yaml
+                    {{- if $secret }}
+                    - --ocm-config=/etc/ocm-secret/{{ dig "ocmConfigSecretRef" "key" ".ocmconfig" $apiserver }}
+                    {{- end }}
+                  command:
+                    - /odg-apiserver
+                  env:
+                    {{- /* The identity of the pod in the telemetry of the process. */}}
+                    - name: POD_NAMESPACE
+                      valueFrom:
+                        fieldRef:
+                            fieldPath: metadata.namespace
+                    - name: POD_NAME
+                      valueFrom:
+                        fieldRef:
+                            fieldPath: metadata.name
+                    - name: OTEL_RESOURCE_ATTRIBUTES
+                      value: k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME)
+                  image: "{{ dig "image" "repository" "ghcr.io/open-component-model/kubernetes/odg-apiserver" $apiserver }}:{{ dig "image" "tag" "latest" $apiserver }}"
+                  imagePullPolicy: {{ dig "image" "pullPolicy" "IfNotPresent" $apiserver }}
+                  {{- /*
+                  Both probes ask the API listener, which answers them without credentials and
+                  without asking the Open Delivery Gear service: a service that is down makes
+                  reads answer 503, it does not take the APIService away. A process that cannot
+                  reach the kube-apiserver at start ends by itself and is started again.
+                  */}}
+                  livenessProbe:
+                    httpGet:
+                        path: /livez
+                        port: https
+                        scheme: HTTPS
+                    initialDelaySeconds: 15
+                    periodSeconds: 20
+                  name: odg-apiserver
+                  ports:
+                    - containerPort: 8443
+                      name: https
+                      protocol: TCP
+                    {{- /* /healthz, /ready and /metrics over HTTP, as every process of Open Delivery Gear serves them. */}}
+                    - containerPort: 8082
+                      name: metrics
+                      protocol: TCP
+                  readinessProbe:
+                    httpGet:
+                        path: /readyz
+                        port: https
+                        scheme: HTTPS
+                    initialDelaySeconds: 5
+                    periodSeconds: 10
+                  resources:
+                    {{- with dig "resources" (dict) $apiserver }}
+                    {{- toYaml . | nindent 20 }}
+                    {{- else }}
+                    {}
+                    {{- end }}
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    capabilities:
+                        drop:
+                            - ALL
+                    readOnlyRootFilesystem: true
+                  volumeMounts:
+                    - mountPath: /tmp
+                      name: tmp
+                    - mountPath: /etc/ocm
+                      name: ocm-config
+                      readOnly: true
+                    {{- if $secret }}
+                    - mountPath: /etc/ocm-secret
+                      name: ocm-secret
+                      readOnly: true
+                    {{- end }}
+                    {{- if .Values.certManager.enable }}
+                    - mountPath: /etc/odg-apiserver/tls
+                      name: tls
+                      readOnly: true
+                    {{- end }}
+            securityContext:
+                runAsGroup: 65532
+                runAsNonRoot: true
+                runAsUser: 65532
+                seccompProfile:
+                    type: RuntimeDefault
+            serviceAccountName: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
+            terminationGracePeriodSeconds: 30
+            {{- /* An APIService that is not available degrades discovery for the whole cluster: spread the replicas. */}}
+            topologySpreadConstraints:
+                - labelSelector:
+                    matchLabels:
+                        {{- include "ocm-k8s-toolkit.odgApiserver.selectorLabels" . | nindent 24 }}
+                  maxSkew: 1
+                  topologyKey: kubernetes.io/hostname
+                  whenUnsatisfiable: ScheduleAnyway
+            volumes:
+                - emptyDir: {}
+                  name: tmp
+                - configMap:
+                    name: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
+                  name: ocm-config
+                {{- if $secret }}
+                - name: ocm-secret
+                  secret:
+                    secretName: {{ $secret }}
+                {{- end }}
+                {{- if .Values.certManager.enable }}
+                - name: tls
+                  secret:
+                    defaultMode: 420
+                    secretName: {{ include "ocm-k8s-toolkit.odgApiserver.certSecret" . }}
+                {{- end }}
+{{- end }}

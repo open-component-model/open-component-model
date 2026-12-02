@@ -3,6 +3,7 @@ version: '3'
 vars:
   DEEPCOPY_GEN_TARGET_VERSION: '${DEEPCOPY_GEN_VERSION}'
   OAPI_CODEGEN_TARGET_VERSION: '${OAPI_CODEGEN_VERSION}'
+  OPENAPI_GEN_TARGET_VERSION: '${OPENAPI_GEN_VERSION}'
   BENCHSTAT_TARGET_VERSION: '${BENCHSTAT_VERSION}'
   GOLANGCI_LINT_TARGET_VERSION: '${GOLANGCI_LINT_VERSION}'
   MARKDOWNLINT_CLI2_TARGET_VERSION: '${MARKDOWNLINT_CLI2_VERSION}'
@@ -99,6 +100,54 @@ tasks:
     cmds:
       - go install {{ .PKG }}@{{ .OAPI_CODEGEN_TARGET_VERSION }}
       - mv {{ .ROOT_DIR }}/tmp/bin/oapi-codegen {{ .BIN }}
+
+  openapi-gen/generate:
+    desc: "Generate the OpenAPI definitions and model names of the aggregated API types (scan.delivery.ocm.software)"
+    deps: [openapi-gen/install]
+    silent: true
+    dir: '{{ .ROOT_DIR }}/bindings/go'
+    vars:
+      API: kubernetes/controller/api/scan/v1alpha1
+      MODULE: ocm.software/open-component-model/bindings/go
+    # The apimachinery packages are inputs because the served OpenAPI documents need their
+    # definitions (ObjectMeta, version.Info); they are read-only because the model-name file
+    # would otherwise be written into the module cache. API rule violations go to a report
+    # under tmp; they never fail the run.
+    cmd: |
+      mkdir -p '{{ .ROOT_DIR }}/tmp'
+      {{ .ROOT_DIR }}/tmp/bin/openapi-gen-{{ .OPENAPI_GEN_TARGET_VERSION }} \
+        --output-dir {{ .API }}/openapi \
+        --output-pkg {{ .MODULE }}/{{ .API }}/openapi \
+        --output-file zz_generated.openapi.go \
+        --output-model-name-file zz_generated.model_name.go \
+        --readonly-pkg k8s.io/apimachinery/pkg/apis/meta/v1 \
+        --readonly-pkg k8s.io/apimachinery/pkg/runtime \
+        --readonly-pkg k8s.io/apimachinery/pkg/version \
+        --report-filename '{{ .ROOT_DIR }}/tmp/openapi-gen-violations.report' \
+        {{ .MODULE }}/{{ .API }} \
+        k8s.io/apimachinery/pkg/apis/meta/v1 \
+        k8s.io/apimachinery/pkg/runtime \
+        k8s.io/apimachinery/pkg/version
+
+  openapi-gen/install:
+    desc: "Install {{.PKG}} at {{ .OPENAPI_GEN_TARGET_VERSION }} into tmp ({{ .ROOT_DIR }}/tmp/bin) if not already present"
+    vars:
+      PKG: k8s.io/kube-openapi/cmd/openapi-gen
+      BIN: '{{ .ROOT_DIR }}/tmp/bin/openapi-gen-{{ .OPENAPI_GEN_TARGET_VERSION }}'
+      # Build the generator with the toolchain that bindings/go/go.mod pins
+      GO_TOOLCHAIN:
+        sh: go mod edit -json {{ .ROOT_DIR }}/bindings/go/go.mod | jq -r '.Toolchain // "go" + .Go'
+      BUILT_WITH:
+        sh: 'if [ -x {{ .BIN }} ]; then go version -m {{ .BIN }} | head -1 | grep -o "go[0-9.]*"; else echo "absent"; fi'
+    status:
+      - 'test -x {{ .BIN }}'
+      - '[ "{{ .BUILT_WITH }}" = "{{ .GO_TOOLCHAIN }}" ]'
+    env:
+      GOBIN: '{{ .ROOT_DIR }}/tmp/bin'
+      GOTOOLCHAIN: '{{ .GO_TOOLCHAIN }}'
+    cmds:
+      - go install {{ .PKG }}@{{ .OPENAPI_GEN_TARGET_VERSION }}
+      - mv {{ .ROOT_DIR }}/tmp/bin/openapi-gen {{ .BIN }}
 
   benchstat/install:
     desc: "Install {{.PKG}} at {{ .BENCHSTAT_TARGET_VERSION }} into tmp ({{ .ROOT_DIR }}/tmp/bin) if not already present"

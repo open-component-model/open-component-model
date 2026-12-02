@@ -1,0 +1,18 @@
+{{- if include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
+{{- /* The Service the APIService names: the kube-apiserver forwards the requests for the group to it. */}}
+apiVersion: v1
+kind: Service
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odgApiserver.labels" . | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
+    namespace: {{ .Release.Namespace }}
+spec:
+    ports:
+        - name: https
+          port: 443
+          protocol: TCP
+          targetPort: https
+    selector:
+        {{- include "ocm-k8s-toolkit.odgApiserver.selectorLabels" . | nindent 8 }}
+{{- end }}
