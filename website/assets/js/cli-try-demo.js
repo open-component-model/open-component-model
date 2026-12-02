@@ -316,7 +316,7 @@ async function runDeploy({ term, cfg, cancelled, setActive }) {
     ], 150, cancelled);
     await printLine(term, c("dim", "# simple-podinfo runs the Helm chart from component ocm.software/ocm-k8s-toolkit/simple:1.0.0"), 240, cancelled);
     await printBlank(term, cancelled);
-    await printLine(term, `${c("green", "✔")} your signed component is running  ${c("dim", "— pulled & verified by the controller, no manual deploy")}`, 300, cancelled);
+    await printLine(term, `${c("green", "✔")} your component is running  ${c("dim", "— pulled & verified by the controller, no manual deploy")}`, 300, cancelled);
     await finish(term, setActive, cancelled);
 }
 
@@ -352,6 +352,17 @@ function setReplayState(demo, playing) {
 }
 
 function wireCopyButtons(demo) {
+    // One polite live region per demo so screen readers hear copy success/failure;
+    // a native button click announces nothing about the async clipboard result.
+    let status = demo.querySelector("[data-cli-copy-status]");
+    if (!status) {
+        status = document.createElement("span");
+        status.className = "visually-hidden";
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-live", "polite");
+        status.setAttribute("data-cli-copy-status", "");
+        demo.appendChild(status);
+    }
     for (const button of demo.querySelectorAll("[data-copy]")) {
         button.addEventListener("click", async () => {
             const text = button.getAttribute("data-copy");
@@ -359,15 +370,23 @@ function wireCopyButtons(demo) {
                 button.classList.add(cls);
                 setTimeout(() => button.classList.remove(cls), 1400);
             };
+            // Clear first so an identical repeat message is still re-announced.
+            const announce = (msg) => {
+                status.textContent = "";
+                requestAnimationFrame(() => {
+                    status.textContent = msg;
+                });
+            };
             try {
                 if (!navigator.clipboard || !navigator.clipboard.writeText) {
                     throw new Error("Clipboard API unavailable");
                 }
                 await navigator.clipboard.writeText(text);
                 flash("is-copied");
+                announce("Command copied to clipboard.");
             } catch {
-                // Permission denied or no Clipboard API: tell the user to copy manually.
                 flash("is-copy-failed");
+                announce("Copy failed. Select the command and copy it manually.");
             }
         });
     }
