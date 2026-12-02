@@ -57,6 +57,11 @@ type Scanner struct {
 	// ResyncInterval is how often every tracked artifact is read again from the
 	// scanner; 0 means never.
 	ResyncInterval time.Duration
+	// Writeback says that the configuration enables writing triage decisions back to
+	// the source of the scanner. Whether they are written also takes the scanner to
+	// declare that it writes assessments back ([Registry.Writeback]) and the triage
+	// policy in force to map decisions to statuses of the source.
+	Writeback bool
 	// Client talks to the scanner service. Its requests have no timeout of their own:
 	// the caller bounds them with the context.
 	Client *service.Client
@@ -91,6 +96,14 @@ func (s Status) Known() bool {
 type Listed struct {
 	Scanner
 	Status Status
+}
+
+// WritesBack reports whether triage decisions are written back through the scanner as
+// far as the scanner and the configuration go: the configuration enables it, and the
+// scanner declares that it writes assessments back, to this process or, while it has
+// not answered this process, to any process of the service as of the last Recall.
+func (l Listed) WritesBack() bool {
+	return l.Writeback && l.Status.Capabilities.Writeback
 }
 
 // Option configures a Registry.
@@ -152,6 +165,11 @@ type Declarations interface {
 	// entry for a scanner nothing is kept for, and the revision of the declarations:
 	// a number that grows with every news.
 	ScannerDeclarations(ctx context.Context, scanners []string) (declared map[string]scan.Capabilities, revision int64, err error)
+	// SetScannerWriteback keeps whether triage decisions are written back through the
+	// named scanner: whether it declares that it writes assessments back and the
+	// configuration of this process enables it. It reports whether that changed what
+	// was kept, and sees to what follows from a change itself.
+	SetScannerWriteback(ctx context.Context, scanner string, enabled bool) (changed bool, err error)
 }
 
 // KeepDeclarations makes the registry hand every answer of a scanner to kept, from then
@@ -270,6 +288,7 @@ func New(cfg *scanv1alpha1.Config, hc *http.Client, opts ...Option) (*Registry, 
 				Concurrency: configured.Concurrency,
 				Timeout:     scanv1alpha1.DefaultScannerTimeout,
 				SBOMFrom:    configured.SBOMFrom,
+				Writeback:   configured.Writeback,
 				Client:      client,
 			}}
 			if e.Concurrency == 0 {
@@ -366,6 +385,13 @@ func (r *Registry) poll(ctx context.Context, e *entry) {
 	if err == nil {
 		r.keep(ctx, e.Name, next.Capabilities)
 	}
+	switch {
+	case !e.Writeback:
+		// Whatever the scanner says: nothing is written back through it.
+		r.keepWriteback(ctx, e.Name, false)
+	case err == nil:
+		r.keepWriteback(ctx, e.Name, next.Capabilities.Writeback)
+	}
 
 	switch {
 	case next.Healthy && (!previous.Healthy || previous.CheckedAt.IsZero()):
@@ -395,6 +421,32 @@ func (r *Registry) keep(ctx context.Context, scanner string, answered scan.Capab
 		slog.InfoContext(ctx, "a scanner declared what it scans for the first time, or something else than before; "+
 			"every scan policy is expanded again", "scanner", scanner, "version", answered.Version,
 			"finding_types", answered.FindingTypes, "resource_types", answered.ResourceTypes, "target_kinds", answered.TargetKinds)
+	}
+}
+
+// keepWriteback hands over whether triage decisions are written back through a scanner,
+// with every answer of the scanner like its declaration: a process that is configured
+// otherwise than the one before it, or a scanner that begins to write back, is taken
+// note of without anything being restarted.
+func (r *Registry) keepWriteback(ctx context.Context, scanner string, enabled bool) {
+	kept := r.declarations()
+	if kept == nil {
+		return
+	}
+	keepCtx, cancel := context.WithTimeout(ctx, keepTimeout)
+	defer cancel()
+	changed, err := kept.SetScannerWriteback(keepCtx, scanner, enabled)
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "whether triage decisions are written back through a scanner could not be kept; it is handed over again with its next answer",
+				"scanner", scanner, "error", err.Error())
+		}
+	case changed && enabled:
+		slog.InfoContext(ctx, "triage decisions are written back through a scanner from now on, where the triage policy in force maps them",
+			"scanner", scanner)
+	case changed:
+		slog.InfoContext(ctx, "triage decisions are no longer written back through a scanner", "scanner", scanner)
 	}
 }
 
@@ -476,6 +528,17 @@ func (r *Registry) List() []Listed {
 		listed = append(listed, Listed{Scanner: e.Scanner, Status: e.current()})
 	}
 	return listed
+}
+
+// Writeback reports whether triage decisions are written back through the named
+// scanner as far as the scanner and the configuration go ([Listed.WritesBack]); false
+// for a scanner that is not registered.
+func (r *Registry) Writeback(name string) bool {
+	e, ok := r.byName[name]
+	if !ok {
+		return false
+	}
+	return Listed{Scanner: e.Scanner, Status: e.current()}.WritesBack()
 }
 
 // SBOMFrom returns the scanner whose stored SBOMs the named scanner is given, "" when it

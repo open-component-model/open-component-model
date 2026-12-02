@@ -36,11 +36,11 @@ func TestEnumsAreTheValuesOfTheService(t *testing.T) {
 		{"Priority", names(
 			store.PriorityLow.String(), store.PriorityMedium.String(), store.PriorityHigh.String(), store.PriorityCritical.String(),
 		)},
-		{"TaskKind", names(store.TaskResolve, store.TaskContent, store.TaskMatch)},
+		{"TaskKind", names(store.TaskResolve, store.TaskContent, store.TaskMatch, store.TaskWriteback)},
 		{"TaskState", names(store.TaskPending, store.TaskRunning, store.TaskWaiting, store.TaskFailed)},
 		{"TaskCause", names(
 			store.CauseExpansion, store.CauseResolve, store.CauseRematch, store.CauseResync,
-			store.CauseChangeFeed, store.CauseTrigger, store.CauseRetry,
+			store.CauseChangeFeed, store.CauseTrigger, store.CauseRetry, store.CauseWriteback,
 		)},
 		{"ScanKind", names(store.ScanKindContent, store.ScanKindMatch, store.ScanKindPush, store.ScanKindUpload)},
 		{"ScanStatus", names(store.ScanSucceeded, store.ScanFailed, store.ScanSkipped)},

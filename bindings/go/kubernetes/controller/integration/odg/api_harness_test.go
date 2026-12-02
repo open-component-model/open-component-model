@@ -66,6 +66,9 @@ type apiScanner struct {
 	sbomFrom string
 	// feed says that the scanner announces changes itself.
 	feed bool
+	// writeback says that the scanner writes assessments back and that the
+	// configuration enables it.
+	writeback bool
 }
 
 // apiEnv is a running service with the api role, its database, and clients.
@@ -113,7 +116,7 @@ func startAPI(t *testing.T, opts ...apiOption) *apiEnv {
 	var configured []entry
 	for _, scanner := range setup.scanners {
 		stub := apiStub{capabilities: scan.Capabilities{
-			Name: scanner.name, Version: "1.0.0", FindingTypes: scanner.types, ChangeFeed: scanner.feed,
+			Name: scanner.name, Version: "1.0.0", FindingTypes: scanner.types, ChangeFeed: scanner.feed, Writeback: scanner.writeback,
 		}}
 		if scanner.sbomFrom != "" {
 			stub.capabilities.TargetKinds = []scan.TargetKind{scan.TargetKindSBOM}
@@ -123,6 +126,9 @@ func startAPI(t *testing.T, opts ...apiOption) *apiEnv {
 		item := entry{"name": scanner.name, "endpoint": endpoint.URL}
 		if scanner.sbomFrom != "" {
 			item["sbomFrom"] = scanner.sbomFrom
+		}
+		if scanner.writeback {
+			item["writeback"] = true
 		}
 		configured = append(configured, item)
 	}

@@ -55,6 +55,12 @@ type Finding struct {
 	// Meaning is what the status of Assessment.External means under the triage policy
 	// in force; empty when the source says nothing about the finding.
 	Meaning triage.ExternalMeaning
+	// Writeback is what the source of the finding is to hold as its own triage state
+	// and what was written there; nil when the triage policy in force writes no
+	// decisions back to the source, and in an answer about a past instant. It is one
+	// state per finding of the artifact, decided over the usages of every tenant, and
+	// therefore the same in every resource the finding is listed for.
+	Writeback *store.SourceWriteback
 }
 
 // Query returns one page of the findings the query selects in resources the principal
@@ -189,35 +195,54 @@ func (s Findings) Query(ctx context.Context, p auth.Principal, q FindingQuery, p
 	if err != nil {
 		return nil, "", badToken(err)
 	}
-	findings, err := s.read(ctx, assessments)
+	findings, err := s.read(ctx, assessments, q.AsOf.IsZero())
 	return findings, next, err
 }
 
 // read adds to assessments what the triage policy in force makes of the statuses of
-// their sources.
-func (c *core) read(ctx context.Context, assessments []store.Assessment) ([]Finding, error) {
+// their sources and, for the present state, what is written back to them.
+func (c *core) read(ctx context.Context, assessments []store.Assessment, present bool) ([]Finding, error) {
 	findings := make([]Finding, len(assessments))
-	var (
-		policy triage.Policy
-		loaded bool
-	)
+	if len(assessments) == 0 {
+		return findings, nil
+	}
+	policy, err := c.policy(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range assessments {
 		findings[i].Assessment = assessments[i]
 		external := assessments[i].External
 		if external == nil {
 			continue
 		}
-		if !loaded {
-			var err error
-			if policy, err = c.policy(ctx); err != nil {
-				return nil, err
-			}
-			loaded = true
-		}
 		findings[i].Meaning = triage.ExternalOpen
 		if meant := policy.ExternalFor(external.Source, external.SourceAssessment()); meant != nil {
 			findings[i].Meaning = meant.Meaning
 		}
+	}
+	if !present || len(policy.Writeback) == 0 {
+		return findings, nil
+	}
+	// Only a policy that writes decisions back costs a read, and only for findings of
+	// the sources it writes to.
+	var ids []int64
+	for i := range assessments {
+		if _, ok := policy.WritebackSourceFor(assessments[i].Finding.Datasource); ok {
+			ids = append(ids, assessments[i].Finding.ID)
+		}
+	}
+	slices.Sort(ids)
+	writebacks, err := c.store.Writebacks(ctx, slices.Compact(ids))
+	if err != nil {
+		return nil, err
+	}
+	byFinding := make(map[int64]*store.SourceWriteback, len(writebacks))
+	for i := range writebacks {
+		byFinding[writebacks[i].FindingID] = &writebacks[i]
+	}
+	for i := range findings {
+		findings[i].Writeback = byFinding[findings[i].Finding.ID]
 	}
 	return findings, nil
 }

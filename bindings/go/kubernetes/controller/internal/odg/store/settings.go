@@ -82,13 +82,18 @@ type ScannerDeclaration struct {
 	ResourceTypes []string
 	// TargetKinds are the kinds of input the scanner accepts; empty means any.
 	TargetKinds []scan.TargetKind
+	// Writeback says that the scanner declared that it writes assessments back to its
+	// source (scan.Capabilities.Writeback). Whether decisions are written through it is
+	// another matter: that also takes the configuration of the service and the triage
+	// policy in force (SetScannerWriteback).
+	Writeback bool
 }
 
 // GetScannerState returns the record of a scanner, the zero value when there is none.
 func (q Queries) GetScannerState(ctx context.Context, scanner string) (ScannerState, error) {
 	var (
 		state                                    ScannerState
-		declared                                 bool
+		declared, writeback                      bool
 		version                                  string
 		findingTypes, resourceTypes, targetKinds []string
 	)
@@ -97,10 +102,11 @@ func (q Queries) GetScannerState(ctx context.Context, scanner string) (ScannerSt
 		       d.value IS NOT NULL, COALESCE(d.value->>'version', ''),
 		       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'finding_types', '[]'))),
 		       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'resource_types', '[]'))),
-		       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'target_kinds', '[]')))
+		       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'target_kinds', '[]'))),
+		       COALESCE((d.value->>'writeback')::boolean, false)
 		FROM settings s, LATERAL (SELECT NULLIF(s.value->'declared', 'null'::jsonb) AS value) d
 		WHERE s.key = $1`, settingScannerPrefix+scanner).
-		Scan(&state.DBUpdatedAt, &state.Cursor, &state.CursorCheckedAt, &declared, &version, &findingTypes, &resourceTypes, &targetKinds)
+		Scan(&state.DBUpdatedAt, &state.Cursor, &state.CursorCheckedAt, &declared, &version, &findingTypes, &resourceTypes, &targetKinds, &writeback)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScannerState{}, nil
 	}
@@ -108,7 +114,7 @@ func (q Queries) GetScannerState(ctx context.Context, scanner string) (ScannerSt
 		return ScannerState{}, fmt.Errorf("reading the state of scanner %q: %w", scanner, err)
 	}
 	if declared {
-		state.Declared = &ScannerDeclaration{Version: version, ResourceTypes: resourceTypes}
+		state.Declared = &ScannerDeclaration{Version: version, ResourceTypes: resourceTypes, Writeback: writeback}
 		for _, findingType := range findingTypes {
 			state.Declared.FindingTypes = append(state.Declared.FindingTypes, scan.FindingType(findingType))
 		}
@@ -121,11 +127,14 @@ func (q Queries) GetScannerState(ctx context.Context, scanner string) (ScannerSt
 
 // declaredValue is the WITH clause that builds the declaration of a scanner as it is
 // kept in the record of the scanner, from the parameters $2 (version), $3 (finding
-// types), $4 (resource types) and $5 (target kinds).
+// types), $4 (resource types), $5 (target kinds) and $6 (writes assessments back). The
+// member writeback is there only for a scanner that declares it: the record of every
+// other scanner is what it was before there was write-back.
 const declaredValue = `
 WITH d AS (
 	SELECT jsonb_build_object('version', $2::text, 'finding_types', to_jsonb($3::text[]),
-		'resource_types', to_jsonb($4::text[]), 'target_kinds', to_jsonb($5::text[])) AS value
+		'resource_types', to_jsonb($4::text[]), 'target_kinds', to_jsonb($5::text[]))
+		|| CASE WHEN $6::boolean THEN jsonb_build_object('writeback', true) ELSE '{}'::jsonb END AS value
 )`
 
 // declarationsRevision is the SQL of the revision of the scanner declarations: 0 before
@@ -174,15 +183,17 @@ FROM d`
 
 // RecordScannerDeclaration records what a scanner declared when it was asked for its
 // capabilities (ScannerState.Declared: the version, the finding types, the resource
-// types and the target kinds), replacing what was recorded before. Every process that
-// asks scanners calls it with every answer. An answer that says what the record holds,
-// which nearly every answer does, costs one read and writes nothing.
+// types, the target kinds and whether it writes assessments back), replacing what was
+// recorded before. Every process that asks scanners calls it with every answer. An
+// answer that says what the record holds, which nearly every answer does, costs one
+// read and writes nothing.
 //
 // It reports whether the declaration is news about what the scanner scans: nothing was
 // recorded for the scanner before, or the finding types, the resource types or the
 // target kinds are other ones than those recorded (their order does not matter, and
-// another version alone is no news). That is true for exactly one caller per change,
-// also when several processes get the same answer at once.
+// neither another version nor another answer about writing back is news). That is true
+// for exactly one caller per change, also when several processes get the same answer
+// at once.
 //
 // Such news changes which scans the scan policies need: a policy that names no
 // scanners is planned with every scanner that scans its resources. With the news, in
@@ -210,7 +221,7 @@ func (s *Store) RecordScannerDeclaration(ctx context.Context, scanner string, de
 	if resourceTypes == nil {
 		resourceTypes = []string{}
 	}
-	args := []any{settingScannerPrefix + scanner, declared.Version, findingTypes, resourceTypes, targetKinds}
+	args := []any{settingScannerPrefix + scanner, declared.Version, findingTypes, resourceTypes, targetKinds, declared.Writeback}
 
 	var recorded bool
 	if err := s.db.QueryRow(ctx, declarationRecorded, args...).Scan(&recorded); err != nil {
@@ -262,7 +273,7 @@ ON CONFLICT (key) DO UPDATE
 // process of the service (RecordScannerDeclaration), and the revision of the scanner
 // declarations. A scanner nothing is recorded for is not in the result. Of the
 // capabilities only what a declaration holds is set: the version, the finding types,
-// the resource types and the target kinds.
+// the resource types, the target kinds and whether the scanner writes assessments back.
 //
 // The revision counts how often a declaration was news about what a scanner scans: it
 // is 0 before the first declaration was recorded, and both are read at one moment.
@@ -279,7 +290,8 @@ func (q Queries) ScannerDeclarations(ctx context.Context, scanners []string) (de
 SELECT `+declarationsRevision+`, COALESCE(s.key, ''), COALESCE(d.value->>'version', ''),
        ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'finding_types', '[]'))),
        ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'resource_types', '[]'))),
-       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'target_kinds', '[]')))
+       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'target_kinds', '[]'))),
+       COALESCE((d.value->>'writeback')::boolean, false)
 FROM (SELECT 1) one
 LEFT JOIN settings s ON s.key = ANY($1::text[]) AND NULLIF(s.value->'declared', 'null'::jsonb) IS NOT NULL
 LEFT JOIN LATERAL (SELECT s.value->'declared' AS value) d ON true`, keys)
@@ -290,13 +302,14 @@ LEFT JOIN LATERAL (SELECT s.value->'declared' AS value) d ON true`, keys)
 	var (
 		key, version                             string
 		findingTypes, resourceTypes, targetKinds []string
+		writeback                                bool
 	)
-	_, err = pgx.ForEachRow(rows, []any{&revision, &key, &version, &findingTypes, &resourceTypes, &targetKinds}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&revision, &key, &version, &findingTypes, &resourceTypes, &targetKinds, &writeback}, func() error {
 		if key == "" {
 			// The row that carries the revision when nothing is recorded for any of them.
 			return nil
 		}
-		capabilities := scan.Capabilities{Version: version}
+		capabilities := scan.Capabilities{Version: version, Writeback: writeback}
 		for _, findingType := range findingTypes {
 			capabilities.FindingTypes = append(capabilities.FindingTypes, scan.FindingType(findingType))
 		}

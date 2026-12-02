@@ -76,6 +76,12 @@ func WithRouteMiddleware(wrap func(pattern string, next http.Handler) http.Handl
 // checked with [ValidateReport] against the request and the finding types s declares,
 // which is the check a [Client] applies to the answer. Members of a request the handler
 // does not know are ignored.
+//
+// When s implements [scan.ChangeFeed] its changes are served (getChanges), and when it
+// implements [scan.AssessmentWriter] and declares [scan.Capabilities.Writeback],
+// assessments are written back through it (putAssessments); both are answered 404
+// otherwise. A request to write assessments is read whole, at most
+// [MaxAssessmentsRequestSize], and takes none of the maxConcurrent places of scans.
 func NewHandler(s scan.Scanner, maxConcurrent int, tempDir string, opts ...HandlerOption) http.Handler {
 	h := &handler{scanner: s, slots: make(chan struct{}, max(maxConcurrent, 1)), tempDir: tempDir}
 	for _, opt := range opts {
@@ -170,6 +176,58 @@ func (h *handler) GetChanges(w http.ResponseWriter, r *http.Request, params serv
 		}
 		jsonResponse(http.StatusOK, servicev1.Changes{Digests: digests, NextCursor: next}).write(w)
 	}
+}
+
+func (h *handler) PutAssessments(w http.ResponseWriter, r *http.Request) {
+	const noWriteback = "the scanner writes no assessments back"
+	writer, ok := h.scanner.(scan.AssessmentWriter)
+	if !ok {
+		errorResponse(http.StatusNotFound, CodeNotFound, noWriteback).write(w)
+		return
+	}
+	capabilities, err := h.scanner.Capabilities(r.Context())
+	if err != nil {
+		errorResponse(http.StatusServiceUnavailable, CodeNotReady, err.Error()).write(w)
+		return
+	}
+	if !capabilities.Writeback {
+		errorResponse(http.StatusNotFound, CodeNotFound, noWriteback).write(w)
+		return
+	}
+	// The body is read to its end before anything is written to the source: only then
+	// is the context of the request cancelled when the caller goes away.
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxAssessmentsRequestSize+1))
+	switch {
+	case err != nil:
+		errorResponse(http.StatusBadRequest, CodeInvalidArgument, fmt.Sprintf("read the request: %v", err)).write(w)
+		return
+	case len(body) > MaxAssessmentsRequestSize:
+		errorResponse(http.StatusBadRequest, CodeInvalidArgument,
+			fmt.Sprintf("the request is larger than %d bytes", MaxAssessmentsRequestSize)).write(w)
+		return
+	}
+	var request servicev1.AssessmentsRequest
+	if err := json.Unmarshal(body, &request); err != nil {
+		errorResponse(http.StatusBadRequest, CodeInvalidArgument, err.Error()).write(w)
+		return
+	}
+	resource, decisions, err := fromWireAssessments(&request)
+	if err != nil {
+		errorResponse(http.StatusBadRequest, CodeInvalidArgument, err.Error()).write(w)
+		return
+	}
+	results, err := writer.WriteAssessments(r.Context(), resource, decisions)
+	if err != nil {
+		failureResponse(r, err).write(w)
+		return
+	}
+	// The check the caller applies to the answer: results it would refuse are a failure
+	// of this scanner, noticed where the scanner runs.
+	if err := validateAssessmentResults(results, len(decisions)); err != nil {
+		failureResponse(r, fmt.Errorf("the scanner returned invalid results: %w", err)).write(w)
+		return
+	}
+	jsonResponse(http.StatusOK, toWireAssessmentResults(results)).write(w)
 }
 
 func (h *handler) CreateScan(w http.ResponseWriter, r *http.Request) {

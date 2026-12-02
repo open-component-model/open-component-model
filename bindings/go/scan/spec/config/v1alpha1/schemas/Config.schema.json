@@ -138,6 +138,10 @@
         "timeout": {
           "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.types.v1.Duration",
           "description": "Timeout bounds one scan request. One request covers every platform of the\nartifact. Default: 15m."
+        },
+        "writeback": {
+          "type": "boolean",
+          "description": "Writeback says whether triage decisions are written back to the source of the\nscanner's findings. They are only when it is set, the scanner declares that it\nwrites assessments back, and the triage policy in force maps decisions to\nstatuses of the source. Default: false."
         }
       },
       "required": [

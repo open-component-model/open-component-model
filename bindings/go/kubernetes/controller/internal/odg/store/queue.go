@@ -24,6 +24,14 @@ const (
 	TaskContent TaskKind = "content"
 	// TaskMatch scans an artifact again from its stored SBOMs.
 	TaskMatch TaskKind = "match"
+	// TaskWriteback writes the triage decisions that are pending for the findings of an
+	// artifact to the source of a scanner (PendingWritebacks, RecordWritebacks). It is
+	// no scan and has a lane of its own: there is one such task per scanner and
+	// artifact beside the content or match task of the two, it is claimed with
+	// ClaimWriteback and never with Claim, and the store enqueues it itself, when the
+	// state a source is to hold changes. Whatever a task can be asked to do otherwise
+	// (Heartbeat, Release, Fail, Retry, DeleteTasks) applies to it as to every task.
+	TaskWriteback TaskKind = "writeback"
 )
 
 // TaskState is where a task is in its life. A finished task has no state: it is deleted.
@@ -95,6 +103,9 @@ const (
 	CauseChangeFeed = "change_feed"
 	CauseTrigger    = "trigger"
 	CauseRetry      = "retry"
+	// CauseWriteback is the cause of a write-back task, and of the match task that
+	// reads an artifact again after decisions were written to the source of its scanner.
+	CauseWriteback = "writeback"
 )
 
 // Task is one task of the work queue.
@@ -313,12 +324,12 @@ WITH t AS (
 	ON CONFLICT `
 	enqueueMerge = enqueueConflict + `
 )`
-	readArtifactTask = `SELECT ` + taskColumns + taskFrom + ` WHERE t.scanner = $1 AND t.artifact_id = $2`
+	readArtifactTask = `SELECT ` + taskColumns + taskFrom + ` WHERE t.scanner = $1 AND t.artifact_id = $2 AND t.kind <> 'writeback'`
 	readResolveTask  = `SELECT ` + taskColumns + taskFrom + ` WHERE t.kind = 'resolve' AND t.resource_id = $2 AND $1 = ''`
 )
 
 var (
-	enqueueArtifactTask = returnTask(enqueueInto + `(scanner, artifact_id) WHERE artifact_id IS NOT NULL` + enqueueMerge)
+	enqueueArtifactTask = returnTask(enqueueInto + `(scanner, artifact_id) WHERE artifact_id IS NOT NULL AND kind <> 'writeback'` + enqueueMerge)
 	enqueueResolveTask  = returnTask(enqueueInto + `(resource_id) WHERE kind = 'resolve'` + enqueueMerge)
 )
 
@@ -360,6 +371,8 @@ func (q Queries) Enqueue(ctx context.Context, t NewTask) (*Task, error) {
 		}
 		artifactID, key = &t.ArtifactID, t.ArtifactID
 		request, read = enqueueArtifactTask, readArtifactTask
+	case TaskWriteback:
+		return nil, errors.New("enqueueing a write-back task: the store enqueues it itself, when the state a source is to hold changes")
 	default:
 		return nil, fmt.Errorf("enqueueing a task: unknown kind %q", t.Kind)
 	}
@@ -383,37 +396,64 @@ func (q Queries) Enqueue(ctx context.Context, t NewTask) (*Task, error) {
 	return nil, fmt.Errorf("enqueueing a %s task: it was finished as often as it was asked for", t.Kind)
 }
 
-// Claim takes the next due task of a scanner (the empty scanner for resolve tasks) for
-// owner and returns it running, with a lease of the given duration; nil when no task is
-// due. Tasks are taken by priority and then by age, or by age alone with oldestFirst,
-// which is how a worker keeps low priorities from starving.
+// Claim takes the next due scan task of a scanner (for the empty scanner the next
+// resolve task) for owner and returns it running, with a lease of the given duration;
+// nil when no task is due. Tasks are taken by priority and then by age, or by age alone
+// with oldestFirst, which is how a worker keeps low priorities from starving. It never
+// takes a write-back task: those are another lane of the scanner (ClaimWriteback).
 //
 // Claiming a pending task counts an attempt. Claiming a waiting task, to poll the
 // scanner that accepted it, does not; such a task has an ExternalID.
 func (q Queries) Claim(ctx context.Context, scanner, owner string, lease time.Duration, oldestFirst bool) (*Task, error) {
-	order := "priority DESC, enqueued_at"
+	statement := claimByPriority
 	if oldestFirst {
-		order = "enqueued_at"
+		statement = claimByAge
 	}
-	task, err := one(q.db.QueryRow(ctx, `
-WITH t AS (
-	UPDATE scan_tasks SET state = 'running', lease_owner = $2, lease_expires_at = now() + $3::interval,
-		attempts = attempts + CASE WHEN state = 'pending' THEN 1 ELSE 0 END
-	WHERE id = (
-		SELECT id FROM scan_tasks
-		WHERE scanner = $1 AND state IN ('pending', 'waiting') AND not_before <= now()
-		ORDER BY `+order+`
-		LIMIT 1
-		FOR UPDATE SKIP LOCKED
-	)
-	RETURNING *
-)
-SELECT `+taskColumns+taskFromChanged, scanner, owner, lease), scanTask)
+	task, err := one(q.db.QueryRow(ctx, statement, scanner, owner, lease), scanTask)
 	if err != nil {
 		return nil, fmt.Errorf("claiming a task of scanner %q: %w", scanner, err)
 	}
 	return task, nil
 }
+
+// ClaimWriteback takes the next due write-back task of a scanner for owner and returns
+// it running, with a lease of the given duration; nil when none is due. The tasks are
+// taken by age. The worker that holds one reads what is to be written
+// (PendingWritebacks), writes it through the scanner and records what became of it
+// (RecordWritebacks), which ends the task.
+func (q Queries) ClaimWriteback(ctx context.Context, scanner, owner string, lease time.Duration) (*Task, error) {
+	task, err := one(q.db.QueryRow(ctx, claimWriteback, scanner, owner, lease), scanTask)
+	if err != nil {
+		return nil, fmt.Errorf("claiming a write-back task of scanner %q: %w", scanner, err)
+	}
+	return task, nil
+}
+
+// claimStatement is the statement that claims the next task of a lane ($1 scanner, $2
+// owner, $3 lease): the lane is the condition that selects its tasks, which is also the
+// condition of the index the claim is read from.
+func claimStatement(lane, order string) string {
+	return `
+WITH t AS (
+	UPDATE scan_tasks SET state = 'running', lease_owner = $2, lease_expires_at = now() + $3::interval,
+		attempts = attempts + CASE WHEN state = 'pending' THEN 1 ELSE 0 END
+	WHERE id = (
+		SELECT id FROM scan_tasks
+		WHERE scanner = $1 AND ` + lane + ` AND not_before <= now()
+		ORDER BY ` + order + `
+		LIMIT 1
+		FOR UPDATE SKIP LOCKED
+	)
+	RETURNING *
+)
+SELECT ` + taskColumns + taskFromChanged
+}
+
+var (
+	claimByPriority = claimStatement(`state IN ('pending', 'waiting') AND kind <> 'writeback'`, `priority DESC, enqueued_at`)
+	claimByAge      = claimStatement(`state IN ('pending', 'waiting') AND kind <> 'writeback'`, `enqueued_at`)
+	claimWriteback  = claimStatement(`kind = 'writeback' AND state = 'pending'`, `enqueued_at`)
+)
 
 // held turns "no row changed" of a statement that is bound to a lease into ErrLeaseLost.
 func held(tag interface{ RowsAffected() int64 }, err error, action string, id int64) error {
@@ -480,8 +520,9 @@ WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, externalID
 // goes back to the queue with a delay afterwards is not woken by this call: whoever
 // puts a task off for something asks, after it did, whether that is still missing.
 //
-// The tasks are locked in the order of their scanners (see the package documentation
-// on locks). No summary becomes stale: the tasks stay pending.
+// Write-back tasks are not woken: they wait for nothing a scan brings. The tasks are
+// locked in the order of their scanners (see the package documentation on locks). No
+// summary becomes stale: the tasks stay pending.
 func (q Queries) WakeTasks(ctx context.Context, artifactID int64, scanners []string) (int64, error) {
 	if len(scanners) == 0 {
 		return 0, nil
@@ -492,7 +533,7 @@ func (q Queries) WakeTasks(ctx context.Context, artifactID int64, scanners []str
 UPDATE scan_tasks q SET not_before = now()
 FROM (
 	SELECT id FROM scan_tasks
-	WHERE artifact_id = $1 AND scanner = ANY($2::text[]) AND state = 'pending' AND not_before > now()
+	WHERE artifact_id = $1 AND scanner = ANY($2::text[]) AND state = 'pending' AND not_before > now() AND kind <> 'writeback'
 	ORDER BY scanner
 	FOR NO KEY UPDATE
 ) delayed
@@ -544,7 +585,7 @@ WITH held AS MATERIALIZED (
 ), again AS (
 	UPDATE scan_tasks q SET
 		state = 'pending',
-		kind = CASE WHEN q.kind = 'resolve' THEN 'resolve' ELSE 'match' END,
+		kind = CASE WHEN q.kind IN ('resolve', 'writeback') THEN q.kind ELSE 'match' END,
 		rerun = false, attempts = 0, not_before = now(), external_id = NULL, last_error = NULL,
 		lease_owner = NULL, lease_expires_at = NULL
 	FROM held WHERE q.id = held.id AND held.rerun
@@ -565,9 +606,9 @@ var (
 )
 
 // FinishTask ends a task whose work is done: it is deleted, or, when it was asked for
-// again while it ran (Task.Rerun), made pending once more, as a match task unless it is a
-// resolve task. A task that is gone already is not an error. The summaries of the
-// policies the task matters to become stale.
+// again while it ran (Task.Rerun), made pending once more: a scan as a match task, a
+// resolve task and a write-back task as what they are. A task that is gone already is
+// not an error. The summaries of the policies the task matters to become stale.
 //
 // It is called in the transaction that stores the result of the work, as the last thing
 // that transaction does to the queue.
@@ -661,7 +702,7 @@ WITH batch AS (
 ), ins AS (
 	INSERT INTO scan_tasks AS q (kind, scanner, artifact_id, priority, cause, traceparent, trace_link)
 	SELECT 'match', $1, artifact_id, 1, 'rematch', $4, true FROM batch
-	ON CONFLICT (scanner, artifact_id) WHERE artifact_id IS NOT NULL DO UPDATE SET
+	ON CONFLICT (scanner, artifact_id) WHERE artifact_id IS NOT NULL AND kind <> 'writeback' DO UPDATE SET
 		rerun = true, cause = EXCLUDED.cause, traceparent = EXCLUDED.traceparent, trace_link = true
 	WHERE q.state IN ('running', 'waiting') AND NOT q.rerun
 	RETURNING 1
@@ -841,13 +882,15 @@ func (q Queries) OldestPending(ctx context.Context) ([]Lane, error) {
 	return lanes, nil
 }
 
-// WaveRemaining returns how many tasks of the scanner that were enqueued at or before
-// the given time are still to be done; failed tasks do not count. A re-match wave is
-// over when none of the tasks that existed when it started remains.
+// WaveRemaining returns how many scan tasks of the scanner that were enqueued at or
+// before the given time are still to be done; failed tasks do not count, nor do
+// write-back tasks. A re-match wave is over when none of the tasks that existed when it
+// started remains.
 func (q Queries) WaveRemaining(ctx context.Context, scanner string, enqueuedBefore time.Time) (int64, error) {
 	var remaining int64
 	err := q.db.QueryRow(ctx, `
-		SELECT count(*) FROM scan_tasks WHERE scanner = $1 AND artifact_id IS NOT NULL AND state <> 'failed' AND enqueued_at <= $2`,
+		SELECT count(*) FROM scan_tasks
+		WHERE scanner = $1 AND artifact_id IS NOT NULL AND kind <> 'writeback' AND state <> 'failed' AND enqueued_at <= $2`,
 		scanner, enqueuedBefore).Scan(&remaining)
 	if err != nil {
 		return 0, fmt.Errorf("counting the remaining tasks of scanner %q: %w", scanner, err)

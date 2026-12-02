@@ -1024,7 +1024,9 @@ type PolicyUsage struct {
 	// LastScanAt is when a scanner last finished a scan of the artifact, nil when none did.
 	LastScanAt *time.Time
 	// TasksPending, TasksRunning (running or waiting for a scanner) and TasksFailed
-	// count the tasks of the artifact and the task resolving the resource.
+	// count the scan tasks of the artifact and the task resolving the resource. A task
+	// that writes decisions back to a source is no scan of the resource and does not
+	// count.
 	TasksPending int
 	TasksRunning int
 	TasksFailed  int
@@ -1085,7 +1087,7 @@ LEFT JOIN LATERAL (
 	       count(*) FILTER (WHERE tq.state = 'failed') AS failed,
 	       min(tq.enqueued_at) FILTER (WHERE tq.state = 'pending') AS oldest_pending_at
 	FROM (
-		SELECT st.state, st.enqueued_at FROM scan_tasks st WHERE st.artifact_id = r.artifact_id
+		SELECT st.state, st.enqueued_at FROM scan_tasks st WHERE st.artifact_id = r.artifact_id AND st.kind <> 'writeback'
 		UNION ALL
 		SELECT st.state, st.enqueued_at FROM scan_tasks st WHERE st.kind = 'resolve' AND st.resource_id = r.id
 	) tq

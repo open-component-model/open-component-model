@@ -220,6 +220,16 @@ func toFinding(f *service.Finding) odgv2.Finding {
 			ObservedAt:      external.ObservedAt,
 		}
 	}
+	if writeback := f.Writeback; writeback != nil {
+		finding.SourceWriteback = &odgv2.SourceWriteback{
+			DesiredStatus: writeback.DesiredStatus,
+			WrittenAt:     writeback.WrittenAt,
+			Error:         writeback.LastError,
+		}
+		if writeback.WrittenAt != nil {
+			finding.SourceWriteback.WrittenStatus = &writeback.WrittenStatus
+		}
+	}
 	return finding
 }
 
@@ -347,6 +357,7 @@ func toScanner(s *service.Scanner) odgv2.Scanner {
 		TargetKinds:   texts[string](capabilities.TargetKinds),
 		SbomFrom:      s.SBOMFrom,
 		ChangeFeed:    capabilities.ChangeFeed,
+		Writeback:     s.WritesBack(),
 		CheckedAt:     optional(s.Status.CheckedAt),
 		SucceededAt:   optional(s.Status.SucceededAt),
 		Pending:       s.Pending,

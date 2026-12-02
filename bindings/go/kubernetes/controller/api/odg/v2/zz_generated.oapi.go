@@ -338,6 +338,7 @@ const (
 	TaskCauseResync     TaskCause = "resync"
 	TaskCauseRetry      TaskCause = "retry"
 	TaskCauseTrigger    TaskCause = "trigger"
+	TaskCauseWriteback  TaskCause = "writeback"
 )
 
 // Valid indicates whether the value is a known member of the TaskCause enum.
@@ -357,6 +358,8 @@ func (e TaskCause) Valid() bool {
 		return true
 	case TaskCauseTrigger:
 		return true
+	case TaskCauseWriteback:
+		return true
 	default:
 		return false
 	}
@@ -364,9 +367,10 @@ func (e TaskCause) Valid() bool {
 
 // Defines values for TaskKind.
 const (
-	TaskKindContent TaskKind = "content"
-	TaskKindMatch   TaskKind = "match"
-	TaskKindResolve TaskKind = "resolve"
+	TaskKindContent   TaskKind = "content"
+	TaskKindMatch     TaskKind = "match"
+	TaskKindResolve   TaskKind = "resolve"
+	TaskKindWriteback TaskKind = "writeback"
 )
 
 // Valid indicates whether the value is a known member of the TaskKind enum.
@@ -377,6 +381,8 @@ func (e TaskKind) Valid() bool {
 	case TaskKindMatch:
 		return true
 	case TaskKindResolve:
+		return true
+	case TaskKindWriteback:
 		return true
 	default:
 		return false
@@ -500,7 +506,10 @@ type Event struct {
 	// `finding.resolved` (data: `cause`, `source_absent` when the source no longer
 	// reports it), `finding.reopened`, `finding.deleted`, `external_assessment.changed`
 	// (data: `source`, `status`, `comment`, `automated`, `source_updated_at` and the
-	// `previous` ones). About a finding in a resource (they name `resource_id` and
+	// `previous` ones), `source_writeback.written` (a triage decision, or that there is
+	// none any more, was written to the source of the finding; data: `source`,
+	// `status`, `comment`, `previous_status`). About a finding in a resource (they
+	// name `resource_id` and
 	// `finding_id`): `assessment.changed` (data: `state`, `severity`, `severity_value`,
 	// `effective_severity`, `effective_value`, `discovered_at`, `due_date`,
 	// `rescoring_id`, `triage_policy`, `external_applied` and `cause`: `scan`, `link`,
@@ -632,6 +641,11 @@ type Finding struct {
 	// Severity The severity of the finding as its source reports it, categorised under `triage_policy`
 	Severity      string `json:"severity"`
 	SeverityValue int    `json:"severity_value"`
+
+	// SourceWriteback Null when the triage policy in force writes no decisions back to the source of
+	// the finding, when the state was not worked out yet, and in an answer about a
+	// past instant (`as_of`)
+	SourceWriteback *SourceWriteback `json:"source_writeback"`
 
 	// State `open`: the finding is reported for the resource, also when its effective severity
 	// has value 0. `resolved`: it no longer is: the source stopped reporting it or it was
@@ -991,7 +1005,10 @@ type ReportTask struct {
 
 	// Kind `resolve`: find the digest of a resource that declares none, by fetching it.
 	// `content`: the first scan of an artifact by a scanner, from its content or attached
-	// SBOMs. `match`: a later scan from the SBOMs stored for the artifact.
+	// SBOMs. `match`: a later scan from the SBOMs stored for the artifact. `writeback`:
+	// write the triage decisions about the findings of an artifact to the source of the
+	// scanner (see `Scanner.writeback`); it is no scan, and it is not counted in the
+	// summary of a scan policy.
 	Kind      TaskKind  `json:"kind"`
 	LastError string    `json:"last_error,omitempty"`
 	NotBefore time.Time `json:"not_before"`
@@ -1439,7 +1456,10 @@ type ScanTask struct {
 
 	// Kind `resolve`: find the digest of a resource that declares none, by fetching it.
 	// `content`: the first scan of an artifact by a scanner, from its content or attached
-	// SBOMs. `match`: a later scan from the SBOMs stored for the artifact.
+	// SBOMs. `match`: a later scan from the SBOMs stored for the artifact. `writeback`:
+	// write the triage decisions about the findings of an artifact to the source of the
+	// scanner (see `Scanner.writeback`); it is no scan, and it is not counted in the
+	// summary of a scan policy.
 	Kind TaskKind `json:"kind"`
 
 	// LastError The error of the last attempt; absent when there is none
@@ -1536,7 +1556,7 @@ type Scanner struct {
 	// Name The name of the scanner; it is the datasource of its findings
 	Name string `json:"name"`
 
-	// Pending The number of tasks for the scanner in state `pending`
+	// Pending The number of tasks for the scanner in state `pending`, of every kind
 	Pending int64 `json:"pending"`
 
 	// ResourceTypes The resource types the scanner scans, as it declared them last (see `finding_types`); absent means any
@@ -1557,6 +1577,13 @@ type Scanner struct {
 	// answered any
 	Version string `json:"version"`
 	Waiting int64  `json:"waiting"`
+
+	// Writeback Triage decisions are written back to the source of the scanner as far as the
+	// scanner and the configuration go: the configuration of the answering replica
+	// enables it and the scanner declares that it writes assessments back (as it
+	// declared last, see `finding_types`). Decisions are written only for the
+	// categorisations the triage policy in force maps to a status of the source.
+	Writeback bool `json:"writeback"`
 }
 
 // ScannerList defines model for ScannerList.
@@ -1564,16 +1591,46 @@ type ScannerList struct {
 	Scanners []Scanner `json:"scanners"`
 }
 
+// SourceWriteback What the source of a finding is to hold as its own triage state because of the
+// decisions made in this service, and what was written there. A source holds one
+// state per finding of an artifact: it is a decision only while every resource that
+// is the artifact, of every tenant, has the finding rescored to the same status of the
+// source, and the status of an undecided finding otherwise. The object is therefore
+// the same in every resource the finding is listed for. A state is written when it
+// changes; what the source says at present is `external_assessment`.
+type SourceWriteback struct {
+	// DesiredStatus The status the source is to hold, in its own literals; the literal of an
+	// undecided finding (which may be empty) while not every resource has the same
+	// decision
+	DesiredStatus string `json:"desired_status"`
+
+	// Error Why the desired status is not written: what the source answered to the last
+	// attempt, or that it does not hold the finding; absent otherwise
+	Error string `json:"error,omitempty"`
+
+	// WrittenAt When it was written; null when nothing was written yet
+	WrittenAt *time.Time `json:"written_at"`
+
+	// WrittenStatus The status that was written last; null when nothing was written yet
+	WrittenStatus *string `json:"written_status"`
+}
+
 // TaskCause Why a task was asked for. `expansion`: a scan policy selected a resource whose
 // artifact the scanner had not scanned. `resolve`: the digest of a resource was
 // resolved. `rematch`: the scanner refreshed its vulnerability database. `resync`: the
 // interval of the policy or scanner has passed. `change_feed`: the scanner announced a
 // change. `trigger`: a client asked (`triggerScans`). `retry`: a client retried it.
+// `writeback`: a triage decision is to be written to the source of the scanner (a
+// task of kind `writeback`), or was written, and the artifact is read again from the
+// scanner so that what the source says now is known (a task of kind `match`).
 type TaskCause string
 
 // TaskKind `resolve`: find the digest of a resource that declares none, by fetching it.
 // `content`: the first scan of an artifact by a scanner, from its content or attached
-// SBOMs. `match`: a later scan from the SBOMs stored for the artifact.
+// SBOMs. `match`: a later scan from the SBOMs stored for the artifact. `writeback`:
+// write the triage decisions about the findings of an artifact to the source of the
+// scanner (see `Scanner.writeback`); it is no scan, and it is not counted in the
+// summary of a scan policy.
 type TaskKind string
 
 // TaskState `pending`: waiting for a worker (not before `not_before`). `running`: a worker holds

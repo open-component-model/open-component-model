@@ -330,6 +330,11 @@ func (s *Store) RunActivation(ctx context.Context, op *Operation, o ActivationOp
 // putInForce makes the stored policy with the given hash the one in force. It waits for
 // every transaction that is assessing under the policy before, so that none of them
 // commits an assessment under it afterwards.
+//
+// A policy that writes decisions back to sources finds states that are pending for
+// them from the time an earlier policy wrote to them: those are queued to be written
+// again. What each source is to hold under this policy is worked out when the pairs
+// are assessed under it.
 func (q Queries) putInForce(ctx context.Context, hash, actor string) error {
 	if err := q.lockTriage(ctx, true); err != nil {
 		return err
@@ -354,6 +359,18 @@ func (q Queries) putInForce(ctx context.Context, hash, actor string) error {
 	}
 	if err := q.PutSetting(ctx, SettingActiveTriagePolicy, value); err != nil {
 		return err
+	}
+	policy, err := q.GetTriagePolicy(ctx, hash)
+	if err != nil {
+		return err
+	}
+	if sources := writebackSources(policy); len(sources) > 0 {
+		if err := q.lockWriteback(ctx, false); err != nil {
+			return err
+		}
+		if err := q.enqueuePendingWritebacks(ctx, sources); err != nil {
+			return err
+		}
 	}
 	data, err := json.Marshal(map[string]string{"hash": hash, "previous": previous}, ocmruntime.JSONOptions)
 	if err != nil {

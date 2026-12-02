@@ -26,6 +26,8 @@ info:
     * A caller reads at most 1 GiB of a successful answer. A report holds one SBOM per
       platform; a scanner whose report would be larger fails the scan instead.
     * A `content` part has no limit of its own.
+    * An assessments request (putAssessments) is at most 8 MiB and holds between 1 and 1000
+      assessments. A caller with more sends several requests.
 paths:
   /v1/capabilities:
     get:
@@ -150,6 +152,52 @@ paths:
               schema: { $ref: '#/components/schemas/Changes' }
         "400": { $ref: '#/components/responses/Error' }
         "404": { $ref: '#/components/responses/Error' }
+        "429": { $ref: '#/components/responses/Busy' }
+        "500": { $ref: '#/components/responses/Error' }
+        "503": { $ref: '#/components/responses/Error' }
+        "504": { $ref: '#/components/responses/Error' }
+  /v1/assessments:
+    put:
+      operationId: putAssessments
+      summary: Write triage decisions to the source of findings
+      description: |
+        For a scanner whose source keeps a triage state of its own per finding (what a scan
+        reports as the `assessment` of a finding): sets that state for findings of one
+        artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+        do not say `writeback`).
+
+        The artifact is named by its digest, the one scans of it were asked for with; the
+        scanner finds what its source holds for the artifact by it. Each assessment names a
+        finding by its type and its data and the status the source is to hold for it. A
+        status that is empty, or the literal the source itself uses for a finding nobody
+        has decided about, resets the finding to that undecided state.
+
+        The request is answered 200 with one result per assessment, in the order of the
+        request, whatever the results are: a finding the source does not hold and a write
+        the source refused are results, not errors. Writing is idempotent: a finding whose
+        source already holds the status and the comment is answered `unchanged`. The next
+        scan of the artifact reports a status that was written as the `assessment` of the
+        finding, like every state the source holds.
+
+        400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+        the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+        cannot be asked right now, and the request can be repeated unchanged. After any
+        answer but 200 the caller does not know which assessments were written; repeating
+        the request is safe.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssessmentsRequest' }
+      responses:
+        "200":
+          description: What became of each assessment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssessmentsResult' }
+        "400": { $ref: '#/components/responses/Error' }
+        "404": { $ref: '#/components/responses/Error' }
+        "422": { $ref: '#/components/responses/Error' }
         "429": { $ref: '#/components/responses/Busy' }
         "500": { $ref: '#/components/responses/Error' }
         "503": { $ref: '#/components/responses/Error' }
@@ -480,6 +528,10 @@ components:
           type: boolean
           description: The scanner answers getChanges
           x-go-type-skip-optional-pointer: true
+        writeback:
+          type: boolean
+          description: The scanner answers putAssessments
+          x-go-type-skip-optional-pointer: true
         max_concurrent_scans:
           type: integer
           description: The number of scans the scanner runs at once before it answers 429
@@ -498,6 +550,79 @@ components:
           type: string
           minLength: 1
           description: The cursor to ask with next. It is never empty.
+    AssessmentDecision:
+      type: object
+      description: The triage state the source of one finding is to hold
+      required: [finding, status]
+      properties:
+        finding:
+          allOf:
+            - $ref: '#/components/schemas/Finding'
+          description: |
+            The finding: its `type` and its `data`. The data is that of a finding the
+            scanner reported for the artifact, as far as the caller kept it: the members
+            that identify the finding among those of its type (for a vulnerability
+            `package_name`, `package_version` and `cve`; for a licence `package_name`,
+            `package_version` and `license.name`; for a type of the scanner's own its `key`)
+            are as the scanner reported them, other members may be missing or be in another
+            form. An `assessment` in it is ignored.
+        status:
+          type: string
+          description: |
+            The status the source is to hold, a literal of the source. Empty, or the literal
+            the source uses for a finding nobody decided about: the finding is reset to that
+            undecided state.
+        comment:
+          type: string
+          description: |
+            The comment the source is to hold with the status. A scanner cuts it to what
+            its source takes, at its end.
+          x-go-type-skip-optional-pointer: true
+    AssessmentsRequest:
+      type: object
+      description: The body of putAssessments, at most 8 MiB
+      required: [digest, assessments]
+      properties:
+        digest:
+          type: string
+          minLength: 1
+          description: The digest of the artifact the findings are of, as `<algorithm>:<hex>` like the `digest` of a Resource
+        resource:
+          allOf:
+            - $ref: '#/components/schemas/Resource'
+          description: |
+            A usage of the artifact, as context; absent when the caller knows of none. Its
+            `digest`, when it has one, is the digest of the request.
+        assessments:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: { $ref: '#/components/schemas/AssessmentDecision' }
+    AssessmentOutcome:
+      type: string
+      description: |
+        What became of one assessment. `written`: the source now holds the status and the
+        comment. `unchanged`: it held them already. `not_found`: the source holds no such
+        finding for the artifact (any more); nothing was written, and repeating the request
+        changes nothing. `failed`: the source did not take the write; `message` says why.
+      enum: [written, unchanged, not_found, failed]
+    AssessmentResult:
+      type: object
+      required: [result]
+      properties:
+        result: { $ref: '#/components/schemas/AssessmentOutcome' }
+        message:
+          type: string
+          description: Why the assessment was not written; absent for `written` and `unchanged`
+          x-go-type-skip-optional-pointer: true
+    AssessmentsResult:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          description: One result per assessment of the request, in its order
+          items: { $ref: '#/components/schemas/AssessmentResult' }
     ErrorDetail:
       type: object
       required: [code, message]

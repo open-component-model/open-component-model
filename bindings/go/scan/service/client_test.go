@@ -56,12 +56,14 @@ func TestClientSendsTheContract(t *testing.T) {
 	_, _, _ = client.Poll(t.Context(), "a/b")
 	_, _, _ = client.Changes(t.Context(), "2026-11-27T10:30:00Z|x")
 	_, _, _ = client.Changes(t.Context(), "")
+	_, _ = client.WriteAssessments(t.Context(), scan.Resource{Digest: "sha256:aa"}, []scan.AssessmentDecision{{Type: "finding/x", Data: []byte(`{}`)}})
 	require.Equal(t, []seen{
 		{"ocm-odg-test", "GET /scanners/trivy/v1/capabilities", ""},
 		{"ocm-odg-test", "POST /scanners/trivy/v1/scans", ""},
 		{"ocm-odg-test", "GET /scanners/trivy/v1/scans/a/b", ""},
 		{"ocm-odg-test", "GET /scanners/trivy/v1/changes", "cursor=2026-11-27T10%3A30%3A00Z%7Cx"},
 		{"ocm-odg-test", "GET /scanners/trivy/v1/changes", ""},
+		{"ocm-odg-test", "PUT /scanners/trivy/v1/assessments", ""},
 	}, got)
 }
 

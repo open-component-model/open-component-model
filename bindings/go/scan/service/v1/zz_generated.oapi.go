@@ -6,6 +6,7 @@
 package servicev1
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,30 @@ import (
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
+
+// Defines values for AssessmentOutcome.
+const (
+	AssessmentOutcomeFailed    AssessmentOutcome = "failed"
+	AssessmentOutcomeNotFound  AssessmentOutcome = "not_found"
+	AssessmentOutcomeUnchanged AssessmentOutcome = "unchanged"
+	AssessmentOutcomeWritten   AssessmentOutcome = "written"
+)
+
+// Valid indicates whether the value is a known member of the AssessmentOutcome enum.
+func (e AssessmentOutcome) Valid() bool {
+	switch e {
+	case AssessmentOutcomeFailed:
+		return true
+	case AssessmentOutcomeNotFound:
+		return true
+	case AssessmentOutcomeUnchanged:
+		return true
+	case AssessmentOutcomeWritten:
+		return true
+	default:
+		return false
+	}
+}
 
 // Defines values for ResourceKind.
 const (
@@ -84,6 +109,63 @@ func (e TargetKind) Valid() bool {
 	}
 }
 
+// AssessmentDecision The triage state the source of one finding is to hold
+type AssessmentDecision struct {
+	// Comment The comment the source is to hold with the status. A scanner cuts it to what
+	// its source takes, at its end.
+	Comment string `json:"comment,omitempty"`
+
+	// Finding The finding: its `type` and its `data`. The data is that of a finding the
+	// scanner reported for the artifact, as far as the caller kept it: the members
+	// that identify the finding among those of its type (for a vulnerability
+	// `package_name`, `package_version` and `cve`; for a licence `package_name`,
+	// `package_version` and `license.name`; for a type of the scanner's own its `key`)
+	// are as the scanner reported them, other members may be missing or be in another
+	// form. An `assessment` in it is ignored.
+	Finding Finding `json:"finding"`
+
+	// Status The status the source is to hold, a literal of the source. Empty, or the literal
+	// the source uses for a finding nobody decided about: the finding is reset to that
+	// undecided state.
+	Status string `json:"status"`
+}
+
+// AssessmentOutcome What became of one assessment. `written`: the source now holds the status and the
+// comment. `unchanged`: it held them already. `not_found`: the source holds no such
+// finding for the artifact (any more); nothing was written, and repeating the request
+// changes nothing. `failed`: the source did not take the write; `message` says why.
+type AssessmentOutcome string
+
+// AssessmentResult defines model for AssessmentResult.
+type AssessmentResult struct {
+	// Message Why the assessment was not written; absent for `written` and `unchanged`
+	Message string `json:"message,omitempty"`
+
+	// Result What became of one assessment. `written`: the source now holds the status and the
+	// comment. `unchanged`: it held them already. `not_found`: the source holds no such
+	// finding for the artifact (any more); nothing was written, and repeating the request
+	// changes nothing. `failed`: the source did not take the write; `message` says why.
+	Result AssessmentOutcome `json:"result"`
+}
+
+// AssessmentsRequest The body of putAssessments, at most 8 MiB
+type AssessmentsRequest struct {
+	Assessments []AssessmentDecision `json:"assessments"`
+
+	// Digest The digest of the artifact the findings are of, as `<algorithm>:<hex>` like the `digest` of a Resource
+	Digest string `json:"digest"`
+
+	// Resource A usage of the artifact, as context; absent when the caller knows of none. Its
+	// `digest`, when it has one, is the digest of the request.
+	Resource *Resource `json:"resource,omitempty"`
+}
+
+// AssessmentsResult defines model for AssessmentsResult.
+type AssessmentsResult struct {
+	// Results One result per assessment of the request, in its order
+	Results []AssessmentResult `json:"results"`
+}
+
 // Capabilities defines model for Capabilities.
 type Capabilities struct {
 	// ChangeFeed The scanner answers getChanges
@@ -107,6 +189,9 @@ type Capabilities struct {
 	// TargetKinds The target kinds the scanner accepts; absent or empty means any
 	TargetKinds []string `json:"target_kinds,omitempty"`
 	Version     string   `json:"version"`
+
+	// Writeback The scanner answers putAssessments
+	Writeback bool `json:"writeback,omitempty"`
 }
 
 // Changes defines model for Changes.
@@ -361,6 +446,9 @@ type GetChangesParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// PutAssessmentsJSONRequestBody defines body for PutAssessments for application/json ContentType.
+type PutAssessmentsJSONRequestBody = AssessmentsRequest
+
 // CreateScanMultipartRequestBody defines body for CreateScan for multipart/form-data ContentType.
 type CreateScanMultipartRequestBody = ScanUpload
 
@@ -438,6 +526,68 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 // The interface specification for the client above.
 type ClientInterface interface {
 
+	// PutAssessmentsWithBody Write triage decisions to the source of findings
+	//
+	// For a scanner whose source keeps a triage state of its own per finding (what a scan
+	// reports as the `assessment` of a finding): sets that state for findings of one
+	// artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+	// do not say `writeback`).
+	//
+	// The artifact is named by its digest, the one scans of it were asked for with; the
+	// scanner finds what its source holds for the artifact by it. Each assessment names a
+	// finding by its type and its data and the status the source is to hold for it. A
+	// status that is empty, or the literal the source itself uses for a finding nobody
+	// has decided about, resets the finding to that undecided state.
+	//
+	// The request is answered 200 with one result per assessment, in the order of the
+	// request, whatever the results are: a finding the source does not hold and a write
+	// the source refused are results, not errors. Writing is idempotent: a finding whose
+	// source already holds the status and the comment is answered `unchanged`. The next
+	// scan of the artifact reports a status that was written as the `assessment` of the
+	// finding, like every state the source holds.
+	//
+	// 400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+	// the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+	// cannot be asked right now, and the request can be repeated unchanged. After any
+	// answer but 200 the caller does not know which assessments were written; repeating
+	// the request is safe.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /v1/assessments (the `PutAssessments` operationId).
+	PutAssessmentsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutAssessments Write triage decisions to the source of findings
+	//
+	// For a scanner whose source keeps a triage state of its own per finding (what a scan
+	// reports as the `assessment` of a finding): sets that state for findings of one
+	// artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+	// do not say `writeback`).
+	//
+	// The artifact is named by its digest, the one scans of it were asked for with; the
+	// scanner finds what its source holds for the artifact by it. Each assessment names a
+	// finding by its type and its data and the status the source is to hold for it. A
+	// status that is empty, or the literal the source itself uses for a finding nobody
+	// has decided about, resets the finding to that undecided state.
+	//
+	// The request is answered 200 with one result per assessment, in the order of the
+	// request, whatever the results are: a finding the source does not hold and a write
+	// the source refused are results, not errors. Writing is idempotent: a finding whose
+	// source already holds the status and the comment is answered `unchanged`. The next
+	// scan of the artifact reports a status that was written as the `assessment` of the
+	// finding, like every state the source holds.
+	//
+	// 400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+	// the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+	// cannot be asked right now, and the request can be repeated unchanged. After any
+	// answer but 200 the caller does not know which assessments were written; repeating
+	// the request is safe.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /v1/assessments (the `PutAssessments` operationId).
+	PutAssessments(ctx context.Context, body PutAssessmentsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetCapabilities What the scanner declares about itself
 	//
 	// Answers 503 while the scanner is not ready to scan.
@@ -494,6 +644,88 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /v1/scans/{id} (the `GetScan` operationId).
 	GetScan(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+}
+
+// PutAssessmentsWithBody Write triage decisions to the source of findings
+//
+// For a scanner whose source keeps a triage state of its own per finding (what a scan
+// reports as the `assessment` of a finding): sets that state for findings of one
+// artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+// do not say `writeback`).
+//
+// The artifact is named by its digest, the one scans of it were asked for with; the
+// scanner finds what its source holds for the artifact by it. Each assessment names a
+// finding by its type and its data and the status the source is to hold for it. A
+// status that is empty, or the literal the source itself uses for a finding nobody
+// has decided about, resets the finding to that undecided state.
+//
+// The request is answered 200 with one result per assessment, in the order of the
+// request, whatever the results are: a finding the source does not hold and a write
+// the source refused are results, not errors. Writing is idempotent: a finding whose
+// source already holds the status and the comment is answered `unchanged`. The next
+// scan of the artifact reports a status that was written as the `assessment` of the
+// finding, like every state the source holds.
+//
+// 400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+// the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+// cannot be asked right now, and the request can be repeated unchanged. After any
+// answer but 200 the caller does not know which assessments were written; repeating
+// the request is safe.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /v1/assessments (the `PutAssessments` operationId).
+func (c *Client) PutAssessmentsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutAssessmentsRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutAssessments Write triage decisions to the source of findings
+//
+// For a scanner whose source keeps a triage state of its own per finding (what a scan
+// reports as the `assessment` of a finding): sets that state for findings of one
+// artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+// do not say `writeback`).
+//
+// The artifact is named by its digest, the one scans of it were asked for with; the
+// scanner finds what its source holds for the artifact by it. Each assessment names a
+// finding by its type and its data and the status the source is to hold for it. A
+// status that is empty, or the literal the source itself uses for a finding nobody
+// has decided about, resets the finding to that undecided state.
+//
+// The request is answered 200 with one result per assessment, in the order of the
+// request, whatever the results are: a finding the source does not hold and a write
+// the source refused are results, not errors. Writing is idempotent: a finding whose
+// source already holds the status and the comment is answered `unchanged`. The next
+// scan of the artifact reports a status that was written as the `assessment` of the
+// finding, like every state the source holds.
+//
+// 400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+// the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+// cannot be asked right now, and the request can be repeated unchanged. After any
+// answer but 200 the caller does not know which assessments were written; repeating
+// the request is safe.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /v1/assessments (the `PutAssessments` operationId).
+func (c *Client) PutAssessments(ctx context.Context, body PutAssessmentsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutAssessmentsRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
 }
 
 // GetCapabilities What the scanner declares about itself
@@ -591,6 +823,46 @@ func (c *Client) GetScan(ctx context.Context, id string, reqEditors ...RequestEd
 		return nil, err
 	}
 	return c.Client.Do(req)
+}
+
+// NewPutAssessmentsRequest calls the generic PutAssessments builder with application/json body
+func NewPutAssessmentsRequest(server string, body PutAssessmentsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutAssessmentsRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewPutAssessmentsRequestWithBody constructs an http.Request for the PutAssessments method, with any body, and a specified content type
+func NewPutAssessmentsRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/v1/assessments"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
 }
 
 // NewGetCapabilitiesRequest constructs an http.Request for the GetCapabilities method
@@ -781,6 +1053,68 @@ func WithBaseURL(baseURL string) ClientOption {
 // ClientWithResponsesInterface is the interface specification for the client with responses above.
 type ClientWithResponsesInterface interface {
 
+	// PutAssessmentsWithBodyWithResponse Write triage decisions to the source of findings
+	//
+	// For a scanner whose source keeps a triage state of its own per finding (what a scan
+	// reports as the `assessment` of a finding): sets that state for findings of one
+	// artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+	// do not say `writeback`).
+	//
+	// The artifact is named by its digest, the one scans of it were asked for with; the
+	// scanner finds what its source holds for the artifact by it. Each assessment names a
+	// finding by its type and its data and the status the source is to hold for it. A
+	// status that is empty, or the literal the source itself uses for a finding nobody
+	// has decided about, resets the finding to that undecided state.
+	//
+	// The request is answered 200 with one result per assessment, in the order of the
+	// request, whatever the results are: a finding the source does not hold and a write
+	// the source refused are results, not errors. Writing is idempotent: a finding whose
+	// source already holds the status and the comment is answered `unchanged`. The next
+	// scan of the artifact reports a status that was written as the `assessment` of the
+	// finding, like every state the source holds.
+	//
+	// 400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+	// the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+	// cannot be asked right now, and the request can be repeated unchanged. After any
+	// answer but 200 the caller does not know which assessments were written; repeating
+	// the request is safe.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /v1/assessments (the `PutAssessments` operationId).
+	PutAssessmentsWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutAssessmentsResponse, error)
+
+	// PutAssessmentsWithResponse Write triage decisions to the source of findings
+	//
+	// For a scanner whose source keeps a triage state of its own per finding (what a scan
+	// reports as the `assessment` of a finding): sets that state for findings of one
+	// artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+	// do not say `writeback`).
+	//
+	// The artifact is named by its digest, the one scans of it were asked for with; the
+	// scanner finds what its source holds for the artifact by it. Each assessment names a
+	// finding by its type and its data and the status the source is to hold for it. A
+	// status that is empty, or the literal the source itself uses for a finding nobody
+	// has decided about, resets the finding to that undecided state.
+	//
+	// The request is answered 200 with one result per assessment, in the order of the
+	// request, whatever the results are: a finding the source does not hold and a write
+	// the source refused are results, not errors. Writing is idempotent: a finding whose
+	// source already holds the status and the comment is answered `unchanged`. The next
+	// scan of the artifact reports a status that was written as the `assessment` of the
+	// finding, like every state the source holds.
+	//
+	// 400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+	// the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+	// cannot be asked right now, and the request can be repeated unchanged. After any
+	// answer but 200 the caller does not know which assessments were written; repeating
+	// the request is safe.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /v1/assessments (the `PutAssessments` operationId).
+	PutAssessmentsWithResponse(ctx context.Context, body PutAssessmentsJSONRequestBody, reqEditors ...RequestEditorFn) (*PutAssessmentsResponse, error)
+
 	// GetCapabilitiesWithResponse What the scanner declares about itself
 	//
 	// Answers 503 while the scanner is not ready to scan.
@@ -843,6 +1177,103 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /v1/scans/{id} (the `GetScan` operationId).
 	GetScanWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*GetScanResponse, error)
+}
+
+// PutAssessmentsResponse429Headers the declared response headers of an HTTP 429 response for PutAssessments
+type PutAssessmentsResponse429Headers struct {
+	RetryAfter *int
+}
+
+type PutAssessmentsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AssessmentsResult
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *Busy
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+	// JSON504 the response for an HTTP 504 `application/json` response
+	JSON504 *Error
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *PutAssessmentsResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutAssessmentsResponse) GetJSON200() *AssessmentsResult {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r PutAssessmentsResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r PutAssessmentsResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r PutAssessmentsResponse) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r PutAssessmentsResponse) GetJSON429() *Busy {
+	return r.JSON429
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r PutAssessmentsResponse) GetJSON500() *Error {
+	return r.JSON500
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r PutAssessmentsResponse) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetJSON504 returns the response for an HTTP 504 `application/json` response
+func (r PutAssessmentsResponse) GetJSON504() *Error {
+	return r.JSON504
+}
+
+// GetBody returns the raw response body bytes
+func (r PutAssessmentsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutAssessmentsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutAssessmentsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutAssessmentsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
 }
 
 type GetCapabilitiesResponse struct {
@@ -1177,6 +1608,80 @@ func (r GetScanResponse) ContentType() string {
 	return ""
 }
 
+// PutAssessmentsWithBodyWithResponse Write triage decisions to the source of findings
+//
+// For a scanner whose source keeps a triage state of its own per finding (what a scan
+// reports as the `assessment` of a finding): sets that state for findings of one
+// artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+// do not say `writeback`).
+//
+// The artifact is named by its digest, the one scans of it were asked for with; the
+// scanner finds what its source holds for the artifact by it. Each assessment names a
+// finding by its type and its data and the status the source is to hold for it. A
+// status that is empty, or the literal the source itself uses for a finding nobody
+// has decided about, resets the finding to that undecided state.
+//
+// The request is answered 200 with one result per assessment, in the order of the
+// request, whatever the results are: a finding the source does not hold and a write
+// the source refused are results, not errors. Writing is idempotent: a finding whose
+// source already holds the status and the comment is answered `unchanged`. The next
+// scan of the artifact reports a status that was written as the `assessment` of the
+// finding, like every state the source holds.
+//
+// 400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+// the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+// cannot be asked right now, and the request can be repeated unchanged. After any
+// answer but 200 the caller does not know which assessments were written; repeating
+// the request is safe.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /v1/assessments (the `PutAssessments` operationId).
+func (c *ClientWithResponses) PutAssessmentsWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutAssessmentsResponse, error) {
+	rsp, err := c.PutAssessmentsWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutAssessmentsResponse(rsp)
+}
+
+// PutAssessmentsWithResponse Write triage decisions to the source of findings
+//
+// For a scanner whose source keeps a triage state of its own per finding (what a scan
+// reports as the `assessment` of a finding): sets that state for findings of one
+// artifact. Answers 404 when the scanner writes no assessments back (its capabilities
+// do not say `writeback`).
+//
+// The artifact is named by its digest, the one scans of it were asked for with; the
+// scanner finds what its source holds for the artifact by it. Each assessment names a
+// finding by its type and its data and the status the source is to hold for it. A
+// status that is empty, or the literal the source itself uses for a finding nobody
+// has decided about, resets the finding to that undecided state.
+//
+// The request is answered 200 with one result per assessment, in the order of the
+// request, whatever the results are: a finding the source does not hold and a write
+// the source refused are results, not errors. Writing is idempotent: a finding whose
+// source already holds the status and the comment is answered `unchanged`. The next
+// scan of the artifact reports a status that was written as the `assessment` of the
+// finding, like every state the source holds.
+//
+// 400 is a request the scanner cannot read or that breaks a limit; 422 an artifact
+// the scanner cannot write for; 429, 503 and 504 say that the scanner or its source
+// cannot be asked right now, and the request can be repeated unchanged. After any
+// answer but 200 the caller does not know which assessments were written; repeating
+// the request is safe.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /v1/assessments (the `PutAssessments` operationId).
+func (c *ClientWithResponses) PutAssessmentsWithResponse(ctx context.Context, body PutAssessmentsJSONRequestBody, reqEditors ...RequestEditorFn) (*PutAssessmentsResponse, error) {
+	rsp, err := c.PutAssessments(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutAssessmentsResponse(rsp)
+}
+
 // GetCapabilitiesWithResponse What the scanner declares about itself
 //
 // Answers 503 while the scanner is not ready to scan.
@@ -1262,6 +1767,94 @@ func (c *ClientWithResponses) GetScanWithResponse(ctx context.Context, id string
 		return nil, err
 	}
 	return ParseGetScanResponse(rsp)
+}
+
+// ParsePutAssessmentsResponse parses an HTTP response from a PutAssessmentsWithResponse call
+func ParsePutAssessmentsResponse(rsp *http.Response) (*PutAssessmentsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutAssessmentsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AssessmentsResult
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Busy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers PutAssessmentsResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
 }
 
 // ParseGetCapabilitiesResponse parses an HTTP response from a GetCapabilitiesWithResponse call
@@ -1556,6 +2149,9 @@ func ParseGetScanResponse(rsp *http.Response) (*GetScanResponse, error) {
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// PutAssessments Write triage decisions to the source of findings
+	// (PUT /v1/assessments)
+	PutAssessments(w http.ResponseWriter, r *http.Request)
 	// GetCapabilities What the scanner declares about itself
 	// (GET /v1/capabilities)
 	GetCapabilities(w http.ResponseWriter, r *http.Request)
@@ -1578,6 +2174,20 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// PutAssessments operation middleware
+func (siw *ServerInterfaceWrapper) PutAssessments(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutAssessments(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // GetCapabilities operation middleware
 func (siw *ServerInterfaceWrapper) GetCapabilities(w http.ResponseWriter, r *http.Request) {
@@ -1790,6 +2400,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/scans", wrapper.CreateScan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/scans/{id}", wrapper.GetScan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/changes", wrapper.GetChanges)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/v1/assessments", wrapper.PutAssessments)
 
 	return m
 }

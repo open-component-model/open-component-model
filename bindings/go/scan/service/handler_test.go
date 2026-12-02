@@ -526,6 +526,7 @@ func TestCapabilities(t *testing.T) {
 		ResourceTypes: []string{"ociImage", "sbom"},
 		TargetKinds:   []scan.TargetKind{scan.TargetKindSBOM, scan.TargetKindOCILayout},
 		ChangeFeed:    true,
+		Writeback:     true,
 	}
 	server, client, _ := serve(t, &stubScanner{capabilities: func() (scan.Capabilities, error) { return want, nil }}, 3)
 
@@ -544,6 +545,7 @@ func TestCapabilities(t *testing.T) {
 		"resource_types": ["ociImage", "sbom"],
 		"target_kinds": ["sbom", "oci_layout"],
 		"change_feed": true,
+		"writeback": true,
 		"max_concurrent_scans": 3
 	}`, string(body))
 
@@ -557,7 +559,7 @@ func TestCapabilities(t *testing.T) {
 
 		// Required members are present and never null; a scanner always runs one scan.
 		_, _, body := get(t, server.URL+"/v1/capabilities")
-		require.JSONEq(t, `{"name":"license","version":"","finding_types":[],"change_feed":false,"max_concurrent_scans":1}`, string(body))
+		require.JSONEq(t, `{"name":"license","version":"","finding_types":[],"change_feed":false,"writeback":false,"max_concurrent_scans":1}`, string(body))
 	})
 }
 
@@ -585,7 +587,7 @@ func TestRouteMiddleware(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	}))
-	require.ElementsMatch(t, []string{"GET /v1/capabilities", "POST /v1/scans", "GET /v1/scans/{id}", "GET /v1/changes"}, wrapped,
+	require.ElementsMatch(t, []string{"GET /v1/capabilities", "POST /v1/scans", "GET /v1/scans/{id}", "GET /v1/changes", "PUT /v1/assessments"}, wrapped,
 		"exactly the contract routes are wrapped, each with its pattern")
 
 	_, err := client.Capabilities(t.Context())

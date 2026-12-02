@@ -134,6 +134,12 @@ type Scanner struct {
 	// It is meant for scanners that do not announce when their findings change.
 	// Default: 0, which means never.
 	ResyncInterval *typesv1.Duration `json:"resyncInterval,omitzero"`
+
+	// Writeback says whether triage decisions are written back to the source of the
+	// scanner's findings. They are only when it is set, the scanner declares that it
+	// writes assessments back, and the triage policy in force maps decisions to
+	// statuses of the source. Default: false.
+	Writeback bool `json:"writeback,omitempty"`
 }
 
 // RateLimit is a token bucket.

@@ -399,8 +399,16 @@ func TestRequiredArraysAndObjectsAreNeverNull(t *testing.T) {
 	}}))
 	assert.JSONEq(t, `{"id":3,"resource_id":7,"resource":{"tenant":"","name":"img","type":"ociImage","kind":"resource"},"type":"finding/vulnerability","datasource":"trivy","key":"k",
 		"platforms":[],"state":"open","severity":"","severity_value":0,"effective_severity":"","effective_severity_value":0,"discovered_at":"2026-11-30",
-		"due_date":null,"rescoring_id":null,"external_assessment":null,"triage_policy":"","first_seen_at":"2026-11-30T12:00:00Z",
+		"due_date":null,"rescoring_id":null,"external_assessment":null,"source_writeback":null,"triage_policy":"","first_seen_at":"2026-11-30T12:00:00Z",
 		"last_seen_at":"2026-11-30T12:00:00Z","resolved_at":null,"data":{}}`, finding)
+
+	desired := marshalled(t, toFinding(&service.Finding{Writeback: &store.SourceWriteback{DesiredStatus: "NEW"}}).SourceWriteback)
+	assert.JSONEq(t, `{"desired_status":"NEW","written_status":null,"written_at":null}`, desired, "nothing was written yet")
+	written := marshalled(t, toFinding(&service.Finding{Writeback: &store.SourceWriteback{
+		DesiredStatus: "NOT_AFFECTED", WrittenStatus: "", WrittenAt: &at, Result: scan.AssessmentFailed, LastError: "refused",
+	}}).SourceWriteback)
+	assert.JSONEq(t, `{"desired_status":"NOT_AFFECTED","written_status":"","written_at":"2026-11-30T12:00:00Z","error":"refused"}`, written,
+		"a status that was written may be the empty literal of the source")
 
 	rescoring := marshalled(t, toRescoring(&store.Rescoring{Rescoring: triage.Rescoring{
 		ID: "r", FindingType: scan.FindingTypeVulnerability, Scope: triage.RescoringScope{Scope: triage.ScopeGlobal}, Severity: "NONE", Comment: "c", CreatedAt: at,
@@ -460,8 +468,18 @@ func TestWhatAScannerShows(t *testing.T) {
 		Status:  scanners.Status{LastError: "connection refused", CheckedAt: at},
 	}, State: store.ScannerState{CursorCheckedAt: &at}, Failed: 3})
 	assert.JSONEq(t, `{"name":"trivy","endpoint":"http://trivy:8080","healthy":false,"last_error":"connection refused","version":"","db_updated_at":null,
-		"finding_types":[],"change_feed":false,"change_feed_checked_at":null,"checked_at":"2026-11-30T12:00:00Z","succeeded_at":null,
+		"finding_types":[],"change_feed":false,"writeback":false,"change_feed_checked_at":null,"checked_at":"2026-11-30T12:00:00Z","succeeded_at":null,
 		"pending":0,"running":0,"waiting":0,"failed":3}`, marshalled(t, never), "a scanner that never answered")
+
+	writing := scanners.Listed{
+		Scanner: scanners.Scanner{Name: "blackduck", Writeback: true},
+		Status:  scanners.Status{Capabilities: scan.Capabilities{Writeback: true}},
+	}
+	assert.True(t, toScanner(&service.Scanner{Listed: writing}).Writeback, "enabled, and declared")
+	writing.Writeback = false
+	assert.False(t, toScanner(&service.Scanner{Listed: writing}).Writeback, "declared, and not enabled")
+	writing.Writeback, writing.Status.Capabilities.Writeback = true, false
+	assert.False(t, toScanner(&service.Scanner{Listed: writing}).Writeback, "enabled, and not declared")
 
 	feed := toScanner(&service.Scanner{Listed: scanners.Listed{
 		Scanner: scanners.Scanner{Name: "blackduck", SBOMFrom: "trivy"},

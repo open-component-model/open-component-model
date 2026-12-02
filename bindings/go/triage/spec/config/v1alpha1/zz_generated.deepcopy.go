@@ -25,6 +25,11 @@ func (in *Config) DeepCopyInto(out *Config) {
 		*out = make(jsontext.Value, len(*in))
 		copy(*out, *in)
 	}
+	if in.Writeback != nil {
+		in, out := &in.Writeback, &out.Writeback
+		*out = make(jsontext.Value, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

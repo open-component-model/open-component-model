@@ -50,10 +50,16 @@ func init() {
 //	    statuses: { NOT_AFFECTED: not_affected, IGNORED: suppressed }
 //	    accept:
 //	      - { meaning: not_affected, automated: false }
+//	writeback:
+//	  - source: blackduck
+//	    open: NEW
+//	    statuses: { NONE: NOT_AFFECTED }
 //
-// Both members are written in snake_case because findings is the findings configuration
+// The members are written in snake_case because findings is the findings configuration
 // of odg-core as it is. Without findings the built-in configuration is proposed; without
-// an entry for a source in external_assessments its built-in entry is.
+// an entry for a source in external_assessments its built-in entry is. Without writeback
+// no decision is written back to the source of a finding: there are no built-in
+// entries.
 //
 // A configuration only proposes a policy. A service keeps the policy that is in force
 // elsewhere and puts a proposed one in force on request.
@@ -74,9 +80,14 @@ type Config struct {
 	// External is the list of external sources: how the assessments of sources that keep
 	// a triage state of their own are read. See triage.ExternalSource.
 	External jsontext.Value `json:"external_assessments,omitempty"`
+
+	// Writeback is the list of sources decisions are written back to: which status of
+	// a source a finding gets that is rescored the same way in every usage of its
+	// artifact. See triage.WritebackSource.
+	Writeback jsontext.Value `json:"writeback,omitempty"`
 }
 
-// Validate checks that both lists can be read and make a valid policy.
+// Validate checks that the lists can be read and make a valid policy.
 func (c *Config) Validate() error {
 	_, err := c.Policy()
 	return err
@@ -116,6 +127,27 @@ func (c *Config) ExternalAssessments() ([]triage.ExternalSource, error) {
 	return sources, nil
 }
 
+// WritebackSources returns the configured sources decisions are written back to, each
+// checked by itself. That they name categorisations of the finding configurations is
+// checked when the policy is made (Policy).
+func (c *Config) WritebackSources() ([]triage.WritebackSource, error) {
+	if c == nil || isEmptyList(c.Writeback) {
+		return nil, nil
+	}
+	var sources []triage.WritebackSource
+	if err := json.Unmarshal(c.Writeback, &sources); err != nil {
+		return nil, fmt.Errorf("invalid writeback: %w", err)
+	}
+	var errs []error
+	for i := range sources {
+		errs = append(errs, sources[i].Validate())
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("invalid writeback: %w", err)
+	}
+	return sources, nil
+}
+
 // Policy returns the triage policy the configuration proposes.
 func (c *Config) Policy() (triage.Policy, error) {
 	cfgs, err := c.FindingConfigs()
@@ -126,7 +158,11 @@ func (c *Config) Policy() (triage.Policy, error) {
 	if err != nil {
 		return triage.Policy{}, err
 	}
-	return triage.NewPolicy(cfgs, external)
+	writeback, err := c.WritebackSources()
+	if err != nil {
+		return triage.Policy{}, err
+	}
+	return triage.NewPolicy(cfgs, external, triage.WithWriteback(writeback...))
 }
 
 // isEmptyList reports whether a member is missing, null or a list without entries.
@@ -173,8 +209,9 @@ func LookupConfig(cfg *genericv1.Config) (*Config, error) {
 }
 
 // Merge merges the provided configs into a single config. The findings of the last
-// config that has any win as a whole, and so do the external sources: lists are not
-// merged entry by entry, because a policy is proposed as one thing.
+// config that has any win as a whole, and so do the external sources and the sources
+// decisions are written back to: lists are not merged entry by entry, because a policy
+// is proposed as one thing.
 func Merge(configs ...*Config) *Config {
 	merged := new(Config)
 	_, _ = Scheme.DefaultType(merged)
@@ -188,6 +225,9 @@ func Merge(configs ...*Config) *Config {
 		}
 		if !isEmptyList(c.External) {
 			merged.External = c.External
+		}
+		if !isEmptyList(c.Writeback) {
+			merged.Writeback = c.Writeback
 		}
 	}
 

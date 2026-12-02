@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -272,6 +273,47 @@ func (c *Client) Changes(ctx context.Context, cursor string) (digests []string, 
 		return nil, "", fmt.Errorf("%s: the scanner answered with invalid changes: %w", action, err)
 	}
 	return changes.Digests, changes.NextCursor, nil
+}
+
+// WriteAssessments writes triage decisions to the source of the findings of one
+// artifact, as [scan.AssessmentWriter] defines it: resource names the artifact by its
+// digest, and the results are one per decision, in their order. At most
+// [MaxAssessments] decisions go into one call. The error matches [scan.ErrUnsupported]
+// when the scanner writes no assessments back. After any error the caller does not
+// know which decisions were written; writing them again is safe.
+func (c *Client) WriteAssessments(
+	ctx context.Context, resource scan.Resource, decisions []scan.AssessmentDecision,
+) ([]scan.AssessmentResult, error) {
+	const action = "write assessments back"
+	request, err := toWireAssessments(resource, decisions)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", action, err)
+	}
+	body, err := plugins.MarshalJSON(request)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", action, err)
+	}
+	rsp, err := c.api.PutAssessmentsWithBody(ctx, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return nil, requestError(ctx, action, err)
+	}
+	defer rsp.Body.Close()
+	switch rsp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("%w: %w", scan.ErrUnsupported, readError(rsp))
+	default:
+		return nil, readError(rsp)
+	}
+	var answer servicev1.AssessmentsResult
+	if err := c.readJSON(ctx, rsp, &answer); err != nil {
+		return nil, fmt.Errorf("%s: %w", action, err)
+	}
+	results := fromWireAssessmentResults(answer)
+	if err := validateAssessmentResults(results, len(decisions)); err != nil {
+		return nil, fmt.Errorf("%s: the scanner answered with invalid results: %w", action, err)
+	}
+	return results, nil
 }
 
 // requestError is the error of a request that was not answered.

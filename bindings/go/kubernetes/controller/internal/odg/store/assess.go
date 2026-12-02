@@ -83,6 +83,9 @@ type AssessResult struct {
 	// Resources are the usages one of whose assessments changed, sorted. The summaries
 	// of the policies selecting them are out of date, and are marked so.
 	Resources []int64
+	// Writebacks is the number of findings for which the state their source is to hold
+	// changed (see SourceWriteback): what is to be written back because of the run.
+	Writebacks int64
 }
 
 // lockTriage orders assessing against changes of what assessments are made from.
@@ -200,6 +203,9 @@ func (q Queries) ReassessAll(ctx context.Context, after Pair, limit int, cause A
 		if err := q.summarise(ctx, run.groups); err != nil {
 			return err
 		}
+		if err := run.writeBack(ctx); err != nil {
+			return err
+		}
 		result = run.finish(ctx)
 		q.stale.resource(result.Resources...)
 		return nil
@@ -282,6 +288,9 @@ func (q Queries) reassess(ctx context.Context, scope AssessScope, evidenceFor *R
 		after = pairs[len(pairs)-1]
 	}
 	if err := q.summarise(ctx, run.groups); err != nil {
+		return AssessResult{}, 0, err
+	}
+	if err := run.writeBack(ctx); err != nil {
 		return AssessResult{}, 0, err
 	}
 	result := run.finish(ctx)
@@ -538,6 +547,11 @@ type assessment struct {
 	findings map[int64]*assessedFinding
 	// firstError is the first error that made a pair keep its assessment.
 	firstError error
+	// writebacks are the findings the run looked at whose source the policy writes
+	// decisions back to, with that source: the state the source is to hold for them is
+	// worked out again when the run ends (writeBack). Nil when the policy writes
+	// nothing back.
+	writebacks map[int64]string
 
 	// evidenceFor is the rescoring whose evidence is looked for, as the only element.
 	evidenceFor     []triage.Rescoring
@@ -579,6 +593,9 @@ func (q Queries) newAssessment(ctx context.Context, exclusive bool, cause Assess
 		return nil, err
 	}
 	run.result.TriagePolicy = hash
+	if len(run.policy.Writeback) > 0 {
+		run.writebacks = map[int64]string{}
+	}
 	return run, nil
 }
 
@@ -971,6 +988,13 @@ FROM p JOIN recorded USING (lineage_key, type, subject)`, resourceIDs, findingID
 // from the stored one.
 func (a *assessment) assess(p *pairRow, r *assessedResource, candidates *candidateSet, writes *assessmentWrites) {
 	f := a.findings[p.FindingID]
+	if a.writebacks != nil {
+		// Whatever becomes of the pair: that it was looked at means that the usages of
+		// the artifact or what is decided for one of them may have changed.
+		if _, ok := a.policy.WritebackSourceFor(f.datasource); ok {
+			a.writebacks[p.FindingID] = f.datasource
+		}
+	}
 	if r == nil {
 		return
 	}

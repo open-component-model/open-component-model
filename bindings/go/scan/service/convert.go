@@ -107,6 +107,7 @@ func toWireCapabilities(c scan.Capabilities, maxConcurrent int) servicev1.Capabi
 		ResourceTypes:      c.ResourceTypes,
 		TargetKinds:        targetKinds,
 		ChangeFeed:         c.ChangeFeed,
+		Writeback:          c.Writeback,
 		MaxConcurrentScans: maxConcurrent,
 	}
 }
@@ -121,6 +122,7 @@ func fromWireCapabilities(c servicev1.Capabilities) (*scan.Capabilities, error) 
 		DBUpdatedAt:   fromWireTime(c.DBUpdatedAt),
 		ResourceTypes: c.ResourceTypes,
 		ChangeFeed:    c.ChangeFeed,
+		Writeback:     c.Writeback,
 	}
 	for _, t := range c.FindingTypes {
 		out.FindingTypes = append(out.FindingTypes, scan.FindingType(t))
@@ -253,6 +255,131 @@ func validateChanges(digests []string, next string) error {
 		return errors.New("the change feed returned an empty digest")
 	}
 	return nil
+}
+
+const (
+	// MaxAssessments is the largest number of assessments one request to write
+	// assessments back may hold. A caller with more sends several requests.
+	MaxAssessments = 1000
+	// MaxAssessmentsRequestSize is the largest body of such a request the handler reads.
+	MaxAssessmentsRequestSize = 8 << 20
+)
+
+// validateDecisions checks what every request to write assessments back has, on both
+// ends of the contract.
+func validateDecisions(digest string, decisions []scan.AssessmentDecision) error {
+	switch {
+	case digest == "":
+		return errors.New("the digest of the artifact is required")
+	case len(decisions) == 0:
+		return errors.New("the request has no assessments")
+	case len(decisions) > MaxAssessments:
+		return fmt.Errorf("the request has %d assessments, at most %d are allowed", len(decisions), MaxAssessments)
+	}
+	for i := range decisions {
+		switch decision := &decisions[i]; {
+		case decision.Type == "":
+			return fmt.Errorf("assessment %d: the finding has no type", i)
+		case decision.Data.Kind() != jsontext.KindBeginObject:
+			return fmt.Errorf("assessment %d: the data of the finding of type %q is not a JSON object", i, decision.Type)
+		}
+	}
+	return nil
+}
+
+// validateAssessmentResults checks the answer to a request to write assessments back,
+// on both ends of the contract: one result per decision, each with a defined outcome.
+func validateAssessmentResults(results []scan.AssessmentResult, decisions int) error {
+	if len(results) != decisions {
+		return fmt.Errorf("%d results for %d assessments: there must be one for each, in their order", len(results), decisions)
+	}
+	for i := range results {
+		if !results[i].Outcome.Valid() {
+			return fmt.Errorf("result %d: unknown outcome %q", i, results[i].Outcome)
+		}
+	}
+	return nil
+}
+
+func toWireAssessments(resource scan.Resource, decisions []scan.AssessmentDecision) (*servicev1.AssessmentsRequest, error) {
+	if err := validateDecisions(resource.Digest, decisions); err != nil {
+		return nil, err
+	}
+	request := &servicev1.AssessmentsRequest{
+		Digest:      resource.Digest,
+		Assessments: make([]servicev1.AssessmentDecision, len(decisions)),
+	}
+	// A usage is context, and sent when the caller knows one: a resource has a name
+	// and a type.
+	if resource.Name != "" || resource.Type != "" {
+		if err := validateResource(resource.Name, resource.Type, resource.Kind); err != nil {
+			return nil, err
+		}
+		request.Resource = &servicev1.Resource{
+			ComponentName:    resource.ComponentName,
+			ComponentVersion: resource.ComponentVersion,
+			Name:             resource.Name,
+			Version:          resource.Version,
+			Type:             resource.Type,
+			ExtraIdentity:    resource.ExtraIdentity,
+			Digest:           resource.Digest,
+			Kind:             servicev1.ResourceKind(resource.Kind),
+		}
+	}
+	for i := range decisions {
+		decision := &decisions[i]
+		request.Assessments[i] = servicev1.AssessmentDecision{
+			Finding: servicev1.Finding{Type: string(decision.Type), Data: decision.Data},
+			Status:  decision.Status,
+			Comment: decision.Comment,
+		}
+	}
+	return request, nil
+}
+
+func fromWireAssessments(request *servicev1.AssessmentsRequest) (scan.Resource, []scan.AssessmentDecision, error) {
+	var resource scan.Resource
+	if request.Resource != nil {
+		if err := validateResource(request.Resource.Name, request.Resource.Type, string(request.Resource.Kind)); err != nil {
+			return scan.Resource{}, nil, err
+		}
+		if digest := request.Resource.Digest; digest != "" && digest != request.Digest {
+			return scan.Resource{}, nil, fmt.Errorf("the resource has the digest %q, the request is for %q", digest, request.Digest)
+		}
+		resource = fromWireResource(*request.Resource)
+	}
+	resource.Digest = request.Digest
+	decisions := make([]scan.AssessmentDecision, len(request.Assessments))
+	for i := range request.Assessments {
+		assessment := &request.Assessments[i]
+		decisions[i] = scan.AssessmentDecision{
+			Type:    scan.FindingType(assessment.Finding.Type),
+			Data:    assessment.Finding.Data,
+			Status:  assessment.Status,
+			Comment: assessment.Comment,
+		}
+	}
+	if err := validateDecisions(resource.Digest, decisions); err != nil {
+		return scan.Resource{}, nil, err
+	}
+	return resource, decisions, nil
+}
+
+func toWireAssessmentResults(results []scan.AssessmentResult) servicev1.AssessmentsResult {
+	// results is required by the contract: never null.
+	out := servicev1.AssessmentsResult{Results: make([]servicev1.AssessmentResult, len(results))}
+	for i, result := range results {
+		out.Results[i] = servicev1.AssessmentResult{Result: servicev1.AssessmentOutcome(result.Outcome), Message: result.Message}
+	}
+	return out
+}
+
+func fromWireAssessmentResults(results servicev1.AssessmentsResult) []scan.AssessmentResult {
+	out := make([]scan.AssessmentResult, len(results.Results))
+	for i, result := range results.Results {
+		out[i] = scan.AssessmentResult{Outcome: scan.AssessmentOutcome(result.Result), Message: result.Message}
+	}
+	return out
 }
 
 // ReportToWire converts a report into the form of the scanner contract. It fails for a

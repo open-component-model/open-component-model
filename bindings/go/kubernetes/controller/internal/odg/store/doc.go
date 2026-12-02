@@ -43,8 +43,8 @@
 // the schema, or run as several transactions, or must be the transaction that takes a
 // lock first, and cannot take part in a caller's transaction: [Store.Migrate],
 // [Store.EnsurePartitions], [Store.EnsurePartitionsRange],
-// [Store.DropExpiredPartitions], [Store.RunActivation], [Store.EnsureTriagePolicy] and
-// [Store.RecordScannerDeclaration].
+// [Store.DropExpiredPartitions], [Store.RunActivation], [Store.EnsureTriagePolicy],
+// [Store.RecordScannerDeclaration] and [Store.SetScannerWriteback].
 //
 // # Locks
 //
@@ -85,13 +85,25 @@
 //     assessments the transaction wrote, in the order of resource, finding type and
 //     datasource. Whatever assesses takes them itself, with one statement, after its
 //     last assessment is written and before anything below.
-//  8. Tasks of the work queue ([Queries.Enqueue], [Queries.Fail], [Queries.Release],
-//     [Queries.FinishTask] and the others that change a task). A statement that touches
-//     several tasks does so in the order of scanner and artifact.
-//  9. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
-//  10. The lock that orders summary revisions ([Queries.SaveSummary],
+//  8. States to write back (source_writebacks): the rows of the findings the
+//     transaction assessed whose source the triage policy writes decisions back to, in
+//     the order of the finding ids. Whatever assesses takes them itself, after the
+//     summaries; [Queries.RecordWritebacks] takes the rows of the states it records as
+//     its first lock.
+//  9. The write-back lock: shared by a transaction that enqueues write-back tasks for
+//     states that became pending (whatever assesses, [Queries.RecordWritebacks], the
+//     transaction that puts a triage policy in force).
+//  10. Tasks of the write-back lane ([Queries.ClaimWriteback],
+//     [Queries.RecordWritebacks] and the store itself when a state becomes pending), in
+//     the order of scanner and artifact. Of the two tasks a scanner can have for an
+//     artifact, a transaction that deals with both takes the write-back task first.
+//  11. Tasks of the work queue that scan or resolve ([Queries.Enqueue], [Queries.Fail],
+//     [Queries.Release], [Queries.FinishTask] and the others that change a task). A
+//     statement that touches several tasks does so in the order of scanner and artifact.
+//  12. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
+//  13. The lock that orders summary revisions ([Queries.SaveSummary],
 //     [Queries.FinishExpansion]).
-//  11. The marks of stale summaries, in the order of the policy ids.
+//  14. The marks of stale summaries, in the order of the policy ids.
 //
 // The store sees to the last step itself. Whatever a transaction does that makes policy
 // summaries stale (see Summaries below) is collected, and the marks are written by one
@@ -113,15 +125,21 @@
 // is over before the declaration is recorded, and the expansions the declaration makes
 // due see what it wrote; or it starts after, and sees the new revision.
 //
+// [Store.SetScannerWriteback], which records whether decisions are written back through
+// a scanner, likewise takes the write-back lock exclusively as its first lock, then the
+// record and the tasks of the scanner's write-back lane, and nothing else: either a
+// transaction that enqueues write-back tasks is over before it, and it sees the states
+// that transaction left pending; or that transaction starts after, and sees the record.
+//
 // For a caller that combines methods in a transaction the order means:
 //
 //   - [Queries.SetPolicyResources] comes first, resources are upserted next, then
 //     [Queries.Reassess] is called once with everything there is to assess (the usages
 //     that were linked to an artifact, and those whose link was taken away: their
 //     assessments from the artifact they were are brought to an end, each with its
-//     event, and the summaries of the usages follow in the same transaction), and
-//     tasks are enqueued after that. [Queries.FinishExpansion] has a transaction of
-//     its own.
+//     event, and the summaries of the usages and the states to write back follow in
+//     the same transaction), and tasks are enqueued after that.
+//     [Queries.FinishExpansion] has a transaction of its own.
 //   - [Queries.RecordScan] comes before the call that releases, fails or finishes the
 //     task of the scan.
 //   - Several resources are upserted, and several tasks enqueued, in a stable order.
@@ -138,7 +156,8 @@
 // ([ReassessBatchSize]) writes discoveries and assessments batch by batch, each batch in
 // order; two such transactions for different artifacts of one lineage can still meet in
 // opposite order. A transaction that assesses more than once takes the summaries of
-// resources each time: in order each time, but not over all of them. And a caller can
+// resources and the states to write back each time: in order each time, but not over
+// all of them. And a caller can
 // break the order. For these cases, and for nothing else, [Store.InTx] and every method
 // that begins a transaction of its own run a transaction again that PostgreSQL ended as
 // the victim of a deadlock, a bounded number of times: a deadlock costs time and is
@@ -172,6 +191,56 @@
 // assessments say, whatever was assessed at the same time. A row is written only when
 // it has to say something else, and a row whose last open assessment ended is kept with
 // zero counts, which readers leave out: no summary row is deleted.
+//
+// # Write-back
+//
+// Some sources keep a triage state of their own for every finding, which a scan
+// reports as the external assessment of the finding. When the triage policy in force
+// says so (triage.WritebackSource), decisions made here are written back to such a
+// source. A source holds one state per finding of an artifact, whoever uses the
+// artifact: the store therefore keeps, per finding of such a source, the one state the
+// source is to hold ([SourceWriteback], table source_writebacks). It is a decision only
+// when every usage of the artifact, of every tenant, has the finding rescored to the
+// same status of the source, and the state of a finding nobody decided about in every
+// other case; triage.Policy.WritebackFor is the rule, and the store only reads the
+// assessments for it. That is what keeps the decision of one tenant from reaching
+// another tenant through the source.
+//
+// Like the summaries of resources, the states are not kept in step with each
+// assessment: whatever assessed a finding in a usage locks the row of the finding and
+// works the state out again from the assessments of all usages, in the same
+// transaction. A rescoring that is created or revoked, a usage that is linked to the
+// artifact or loses its link, a finding that is resolved or reported again and a triage
+// policy that is put in force all assess, and so all of them bring the states up to
+// date. A row is written only when the state changes. Without a policy that writes
+// back, nothing of this runs and no row exists.
+//
+// A state is written to the source when it changes, and only then: the store never
+// writes again because the source says something else, for example after a person
+// changed the state there. A state that changes to something else than what was written
+// last is pending; a finding nothing was ever written for is not set back to
+// undecided. For every scanner and artifact with a pending state the store enqueues a
+// task of the scanner's write-back lane ([TaskWriteback]), provided that decisions are
+// written back through the scanner at all: that the scanner declares it and the
+// configuration of the service enables it is what the processes of the service record
+// ([Store.SetScannerWriteback]); the store reads no configuration. Three things
+// therefore have to hold for a write: the policy maps decisions for the source, the
+// scanner is switched on, and the state changed.
+//
+// The lane is the scanner's second one, beside its scans: one write-back task per
+// scanner and artifact, never merged with a content or match task of the two, claimed
+// with [Queries.ClaimWriteback] and never with [Queries.Claim], counted in no summary
+// of a scan policy and in no re-match wave. The worker that holds such a task reads the
+// pending states of the artifact with what the scanner needs to find the findings
+// ([Queries.PendingWritebacks]), has the scanner write them, and records what became of
+// each ([Queries.RecordWritebacks]): written and unchanged states are what was written
+// last from then on, a finding the source does not hold is recorded and not tried
+// again, a failure stays pending for the next attempt. After a write the artifact is
+// read again from the scanner (a match task with the cause [CauseWriteback]), so that
+// what the source says now arrives as the external assessment of the finding. What was
+// written is in the history as a source_writeback.written event about the finding and
+// its artifact. A change of the desired state has no event of its own: it follows from
+// the assessments, whose changes are in the history.
 //
 // # Summaries
 //
@@ -221,8 +290,9 @@
 // Rows are deleted from the work queue (scan_tasks) and from the two tables of login
 // state (oidc_flows, refresh_tokens), nowhere else. Everything that describes what was
 // scanned, found and decided stays; "gone" is a timestamp (ended, resolved, revoked,
-// deleted). Retention is the explicit dropping of whole monthly partitions of the scan
-// and event history ([Store.DropExpiredPartitions]).
+// deleted). The states to write back are kept as well, also those of a source the
+// policy in force no longer writes to. Retention is the explicit dropping of whole
+// monthly partitions of the scan and event history ([Store.DropExpiredPartitions]).
 //
 // # Tenants
 //
@@ -240,7 +310,8 @@
 // What is the tenant's own, per usage: its assessments, the summaries of them
 // (resource_summaries), and the events about them, which carry the tenant of the usage.
 // What is shared is everything of the artifact: its scan state and scans, its SBOMs, its
-// findings and what their source says about them, and its tasks. An artifact is scanned
+// findings, what their source says about them and what it is to hold (which is decided
+// over the usages of every tenant, see Write-back), and its tasks. An artifact is scanned
 // once however many tenants use it, and a report is assessed for every usage of the
 // artifact, of every tenant ([Queries.ArtifactTenants] names them: who a write to what
 // belongs to the artifact concerns). First discoveries (finding_lineage) are kept by the

@@ -93,8 +93,9 @@ type PolicyResource struct {
 
 	TrackedResource
 
-	// Tasks are the tasks of the resource: those of its artifact, and the one resolving
-	// its digest. Sorted by id.
+	// Tasks are the tasks of the resource: the scans of its artifact, and the one
+	// resolving its digest; a task that writes decisions back to a source is not one of
+	// them. Sorted by id.
 	Tasks []Task
 }
 
@@ -858,7 +859,7 @@ func (q Queries) policyResources(ctx context.Context, refs []policyResourceRow) 
 	}
 
 	rows, err := q.db.Query(ctx, `
-		SELECT `+taskColumns+taskFrom+` WHERE t.artifact_id = ANY($1)
+		SELECT `+taskColumns+taskFrom+` WHERE t.artifact_id = ANY($1) AND t.kind <> 'writeback'
 		UNION ALL
 		SELECT `+taskColumns+taskFrom+` WHERE t.kind = 'resolve' AND t.resource_id = ANY($2)
 		ORDER BY 1`, artifactIDs, resourceIDs)

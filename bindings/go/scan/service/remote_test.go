@@ -52,6 +52,10 @@ func (s *asyncScanner) GetChanges(w http.ResponseWriter, _ *http.Request, _ serv
 	s.write(w, http.StatusOK, servicev1.Changes{Digests: []string{}})
 }
 
+func (s *asyncScanner) PutAssessments(w http.ResponseWriter, _ *http.Request) {
+	s.write(w, http.StatusNotFound, servicev1.Error{Error: servicev1.ErrorDetail{Code: CodeNotFound, Message: "no write-back"}})
+}
+
 func (s *asyncScanner) CreateScan(w http.ResponseWriter, r *http.Request) {
 	n, _ := io.Copy(io.Discard, r.Body)
 	s.uploaded.Add(n)

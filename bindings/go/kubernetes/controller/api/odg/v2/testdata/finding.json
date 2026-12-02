@@ -34,6 +34,12 @@
     "source_updated_at": "2026-11-20T08:00:00Z",
     "observed_at": "2026-11-20T09:30:00Z"
   },
+  "source_writeback": {
+    "desired_status": "MITIGATED",
+    "written_status": "NOT_AFFECTED",
+    "written_at": "2026-11-21T10:00:00Z",
+    "error": "the source refused the status"
+  },
   "triage_policy": "e747d12bc278",
   "first_seen_at": "2026-11-01T07:00:00Z",
   "last_seen_at": "2026-11-30T07:00:00Z",

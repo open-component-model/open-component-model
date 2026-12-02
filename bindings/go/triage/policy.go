@@ -14,13 +14,15 @@ import (
 )
 
 // Policy is a triage policy: everything that decides how findings are categorised,
-// which rescorings and external assessments count, and when findings are due. Two
-// policies with the same Hash decide the same.
+// which rescorings and external assessments count, when findings are due, and which
+// decisions are written back to the source of a finding. Two policies with the same
+// Hash decide the same.
 //
 // A Policy is made by NewPolicy or read by ParsePolicy and is not meant to be changed
 // afterwards; it can be used from several goroutines. Its JSON form,
-// {"findings": [...], "external_assessments": [...]}, is what JSON returns, what
-// ParsePolicy reads and what Hash is computed from.
+// {"findings": [...], "external_assessments": [...]} with the member "writeback": [...]
+// when the policy writes decisions back, is what JSON returns, what ParsePolicy reads
+// and what Hash is computed from.
 type Policy struct {
 	// Hash identifies the policy: the SHA-256 of its JSON form. See Hash.
 	Hash string `json:"-"`
@@ -29,6 +31,11 @@ type Policy struct {
 	// External says how the assessments of external sources are read, one entry per
 	// source. A source without entry is not read at all.
 	External []ExternalSource `json:"external_assessments"`
+	// Writeback says which decisions are written back to which source, one entry per
+	// source. Nothing is written to a source without entry, and a policy without any
+	// has no such member in its JSON form: it is the policy it was before there was
+	// write-back, with the hash it had.
+	Writeback []WritebackSource `json:"writeback,omitempty"`
 
 	// document is the JSON form the policy was made of or read from, in canonical
 	// spelling. Hash is its SHA-256.
@@ -37,8 +44,16 @@ type Policy struct {
 
 // policyDocument is the JSON form of a triage policy.
 type policyDocument struct {
-	Findings []FindingConfig  `json:"findings"`
-	External []ExternalSource `json:"external_assessments"`
+	Findings  []FindingConfig   `json:"findings"`
+	External  []ExternalSource  `json:"external_assessments"`
+	Writeback []WritebackSource `json:"writeback,omitempty"`
+}
+
+// policy returns the policy a decoded document is, with its canonical spelling.
+func (doc policyDocument) policy(document []byte) Policy {
+	return Policy{
+		Hash: hashOf(document), Findings: doc.Findings, External: doc.External, Writeback: doc.Writeback, document: document,
+	}
 }
 
 // canonicalJSON returns a JSON document in the one spelling a hash is computed from:
@@ -69,12 +84,20 @@ func hashOf(document []byte) string {
 // new policy that has to be put in force like any other. A policy that was stored is
 // read with ParsePolicy, which adds nothing.
 //
+// Options add what a policy has only when it is asked for: WithWriteback the sources
+// decisions are written back to, ordered by source. Without it the policy writes nothing
+// back and is, hash included, what it is without the option.
+//
 // The policy shares nothing with the arguments.
-func NewPolicy(cfgs []FindingConfig, external []ExternalSource) (Policy, error) {
+func NewPolicy(cfgs []FindingConfig, external []ExternalSource, opts ...PolicyOption) (Policy, error) {
 	proposed := policyDocument{
 		Findings: slices.Clone(cfgs),
 		External: withBuiltInSources(external),
 	}
+	for _, opt := range opts {
+		opt(&proposed)
+	}
+	proposed.Writeback = normalisedWriteback(proposed.Writeback)
 	if proposed.Findings == nil {
 		proposed.Findings = []FindingConfig{}
 	}
@@ -100,7 +123,7 @@ func NewPolicy(cfgs []FindingConfig, external []ExternalSource) (Policy, error) 
 	if err != nil {
 		return Policy{}, fmt.Errorf("failed to encode triage policy: %w", err)
 	}
-	return Policy{Hash: hashOf(document), Findings: doc.Findings, External: doc.External, document: document}, nil
+	return doc.policy(document), nil
 }
 
 // ParsePolicy reads a policy from its JSON form, as Policy.JSON returns it.
@@ -122,7 +145,7 @@ func ParsePolicy(data []byte) (Policy, error) {
 	if err != nil {
 		return Policy{}, fmt.Errorf("failed to decode triage policy: %w", err)
 	}
-	return Policy{Hash: hashOf(document), Findings: doc.Findings, External: doc.External, document: document}, nil
+	return doc.policy(document), nil
 }
 
 // decodePolicy reads and validates the JSON form of a policy.
@@ -151,6 +174,9 @@ func decodePolicy(data []byte) (policyDocument, error) {
 		}
 		sources[source.Source] = struct{}{}
 	}
+	if err := validateWriteback(doc.Writeback, doc.Findings); err != nil {
+		errs = append(errs, err)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return policyDocument{}, fmt.Errorf("invalid triage policy: %w", err)
 	}
@@ -158,23 +184,24 @@ func decodePolicy(data []byte) (policyDocument, error) {
 }
 
 // Hash returns the identifier of the triage policy a configuration proposes: the Hash of
-// NewPolicy(cfgs, external).
+// NewPolicy(cfgs, external, opts...).
 //
 // The hash of a policy is the SHA-256, in lower case hex, of its JSON form (Policy.JSON):
-// the document {"findings": [...], "external_assessments": [...]} with the members of
-// every object in alphabetical order, numbers in their shortest form and no
-// insignificant whitespace. For a policy made by NewPolicy the document has the finding
-// configurations ordered by type, the external sources (with the built-in ones for every
-// source that is not given) ordered by source, their accepted meanings in a fixed order,
-// and every default spelled out.
+// the document {"findings": [...], "external_assessments": [...]}, with the member
+// "writeback": [...] when the policy writes decisions back and without it otherwise,
+// with the members of every object in alphabetical order, numbers in their shortest form
+// and no insignificant whitespace. For a policy made by NewPolicy the document has the
+// finding configurations ordered by type, the external sources (with the built-in ones
+// for every source that is not given) ordered by source, their accepted meanings in a
+// fixed order, the write-back sources ordered by source, and every default spelled out.
 //
 // Everything a configuration says is part of it, including members this package does not
 // interpret. How it was spelled is not: "30", "30d" and "2592000s" are the same allowed
 // processing time, a single rescoring mode is the same as a list of one, and the order
 // in which finding types, external sources or the members of an object were written
 // does not matter.
-func Hash(cfgs []FindingConfig, external []ExternalSource) (string, error) {
-	policy, err := NewPolicy(cfgs, external)
+func Hash(cfgs []FindingConfig, external []ExternalSource, opts ...PolicyOption) (string, error) {
+	policy, err := NewPolicy(cfgs, external, opts...)
 	return policy.Hash, err
 }
 
@@ -186,7 +213,7 @@ func (p Policy) JSON() ([]byte, error) {
 		return slices.Clone(p.document), nil
 	}
 	// A policy that was put together in code.
-	data, err := json.Marshal(policyDocument{Findings: p.Findings, External: p.External}, runtime.JSONOptions)
+	data, err := json.Marshal(policyDocument{Findings: p.Findings, External: p.External, Writeback: p.Writeback}, runtime.JSONOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode triage policy: %w", err)
 	}

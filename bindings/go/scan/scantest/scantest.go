@@ -49,7 +49,8 @@ func NewFixtures(tb testing.TB) Fixtures {
 // Run checks that the scanners newScanner returns keep the scanner contract. Each check
 // is a subtest with a scanner of its own:
 //
-//   - The capabilities name the scanner and at least one finding type.
+//   - The capabilities name the scanner and at least one finding type, and a scanner
+//     that declares write-back implements [scan.AssessmentWriter].
 //   - A target of a kind the scanner does not accept, and of a kind that does not
 //     exist, is refused with an error matching [scan.ErrUnsupported].
 //   - An sbom target with two parts gives two results that carry the platforms of the
@@ -65,7 +66,8 @@ func NewFixtures(tb testing.TB) Fixtures {
 //     stored SBOM is what every later re-check of an artifact matches against, so a
 //     difference would open or resolve findings without anything having changed.
 //
-// Checks that need a target kind the scanner does not accept are skipped.
+// Checks that need a target kind the scanner does not accept are skipped. What a scanner
+// that writes assessments back has to keep beyond this is checked by [RunWriter].
 func Run(t *testing.T, newScanner func(t *testing.T) scan.Scanner, f Fixtures) {
 	t.Helper()
 	require.Len(t, f.SBOMParts, 2, "fixtures need two sbom parts")

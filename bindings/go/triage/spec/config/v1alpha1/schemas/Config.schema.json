@@ -4,7 +4,7 @@
   "$id": "ocm.software/open-component-model/bindings/go/triage/spec/config/v1alpha1/schemas/Config.schema.json",
   "title": "Config",
   "type": "object",
-  "description": "Config proposes a triage policy.\n\nExample:\n\n\ttype: triage.config.ocm.software/v1alpha1\n\tfindings:\n\t  - type: finding/vulnerability\n\t    categorisations:\n\t      - id: NONE\n\t        display_name: Not Exploitable / Accept\n\t        value: 0\n\t        rescoring: manual\n\t      - id: HIGH\n\t        display_name: High\n\t        value: 4\n\t        allowed_processing_time: 30d\n\t        rescoring: manual\n\t        selector:\n\t          cve_score_range: { min: 7.0, max: 10.0 }\n\texternal_assessments:\n\t  - source: blackduck\n\t    statuses: { NOT_AFFECTED: not_affected, IGNORED: suppressed }\n\t    accept:\n\t      - { meaning: not_affected, automated: false }\n\nBoth members are written in snake_case because findings is the findings configuration\nof odg-core as it is. Without findings the built-in configuration is proposed; without\nan entry for a source in external_assessments its built-in entry is.\n\nA configuration only proposes a policy. A service keeps the policy that is in force\nelsewhere and puts a proposed one in force on request.",
+  "description": "Config proposes a triage policy.\n\nExample:\n\n\ttype: triage.config.ocm.software/v1alpha1\n\tfindings:\n\t  - type: finding/vulnerability\n\t    categorisations:\n\t      - id: NONE\n\t        display_name: Not Exploitable / Accept\n\t        value: 0\n\t        rescoring: manual\n\t      - id: HIGH\n\t        display_name: High\n\t        value: 4\n\t        allowed_processing_time: 30d\n\t        rescoring: manual\n\t        selector:\n\t          cve_score_range: { min: 7.0, max: 10.0 }\n\texternal_assessments:\n\t  - source: blackduck\n\t    statuses: { NOT_AFFECTED: not_affected, IGNORED: suppressed }\n\t    accept:\n\t      - { meaning: not_affected, automated: false }\n\twriteback:\n\t  - source: blackduck\n\t    open: NEW\n\t    statuses: { NONE: NOT_AFFECTED }\n\nThe members are written in snake_case because findings is the findings configuration\nof odg-core as it is. Without findings the built-in configuration is proposed; without\nan entry for a source in external_assessments its built-in entry is. Without writeback\nno decision is written back to the source of a finding: there are no built-in\nentries.\n\nA configuration only proposes a policy. A service keeps the policy that is in force\nelsewhere and puts a proposed one in force on request.",
   "properties": {
     "external_assessments": {
       "description": "External is the list of external sources: how the assessments of sources that keep\na triage state of their own are read. See triage.ExternalSource."
@@ -23,6 +23,9 @@
           "const": "triage.config.ocm.software"
         }
       ]
+    },
+    "writeback": {
+      "description": "Writeback is the list of sources decisions are written back to: which status of\na source a finding gets that is rescored the same way in every usage of its\nartifact. See triage.WritebackSource."
     }
   },
   "required": [

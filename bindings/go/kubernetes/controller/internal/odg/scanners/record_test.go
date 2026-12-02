@@ -27,6 +27,8 @@ type kept struct {
 	err, recallErr error
 	// recalls, when not empty, are the answers of the next recalls, in their order.
 	recalls []recall
+	// writeback is every answer about writing back that was handed over, per scanner.
+	writeback map[string][]bool
 }
 
 type recall struct {
@@ -40,7 +42,29 @@ var _ scanners.Declarations = (*kept)(nil)
 func declaration(answered scan.Capabilities) scan.Capabilities {
 	return scan.Capabilities{
 		Version: answered.Version, FindingTypes: answered.FindingTypes, ResourceTypes: answered.ResourceTypes, TargetKinds: answered.TargetKinds,
+		Writeback: answered.Writeback,
 	}
+}
+
+func (k *kept) SetScannerWriteback(_ context.Context, scanner string, enabled bool) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.err != nil {
+		return false, k.err
+	}
+	if k.writeback == nil {
+		k.writeback = map[string][]bool{}
+	}
+	before := k.writeback[scanner]
+	k.writeback[scanner] = append(before, enabled)
+	return enabled != (len(before) > 0 && before[len(before)-1]), nil
+}
+
+// writesBack returns what was handed over about writing back through a scanner so far.
+func (k *kept) writesBack(scanner string) []bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.writeback[scanner])
 }
 
 func (k *kept) RecordScannerDeclaration(_ context.Context, scanner string, answered scan.Capabilities) (bool, error) {
@@ -98,6 +122,76 @@ func (k *kept) change(apply func(k *kept)) {
 		k.handed, k.declared = map[string][]scan.Capabilities{}, map[string]scan.Capabilities{}
 	}
 	apply(k)
+}
+
+// TestRegistryKeepsWhetherScannersWriteBack pins what the registry hands over about
+// writing triage decisions back: for a scanner the configuration enables it for, what
+// the scanner declares, with every answer; for every other scanner that nothing is
+// written back, whether it answers or not.
+func TestRegistryKeepsWhetherScannersWriteBack(t *testing.T) {
+	blackduck, bdba, trivy := newStub("blackduck"), newStub("bdba"), newStub("trivy")
+	blackduck.set(func(c *scan.Capabilities) { c.Writeback = true }, nil)
+	bdba.set(func(c *scan.Capabilities) { c.Writeback = true }, nil)
+	blackduckService, bdbaService, trivyService := serveScanner(t, blackduck), serveScanner(t, bdba), serveScanner(t, trivy)
+	hc, err := scanners.NewHTTPClient(configuration(t, blackduckService.trusting(t), bdbaService.trusting(t), trivyService.trusting(t)))
+	require.NoError(t, err)
+	registry, err := scanners.New(scanConfig(t,
+		entry("blackduck", blackduckService.URL, "writeback: true"),
+		entry("bdba", bdbaService.URL),
+		entry("trivy", trivyService.URL, "writeback: true"),
+		entry("gone", "http://127.0.0.1:1"),
+		entry("away", "http://127.0.0.1:1", "writeback: true"),
+	), hc)
+	require.NoError(t, err)
+	ctx := t.Context()
+	declarations := &kept{}
+	registry.KeepDeclarations(declarations)
+
+	configured, ok := registry.Get("blackduck")
+	require.True(t, ok)
+	assert.True(t, configured.Writeback)
+	assert.False(t, registry.Writeback("blackduck"), "nothing is known of what the scanner declares yet")
+
+	for _, name := range registry.Names() {
+		_, ok := registry.Poll(ctx, name)
+		require.True(t, ok)
+	}
+	assert.Equal(t, []bool{true}, declarations.writesBack("blackduck"), "enabled and declared")
+	assert.Equal(t, []bool{false}, declarations.writesBack("bdba"), "declared, and not enabled")
+	assert.Equal(t, []bool{false}, declarations.writesBack("trivy"), "enabled, and not declared")
+	assert.Equal(t, []bool{false}, declarations.writesBack("gone"), "not enabled: it need not answer for that")
+	assert.Empty(t, declarations.writesBack("away"), "enabled, and nothing is known of what it declares")
+	assert.True(t, declarations.of("blackduck")[0].Writeback, "what the scanner declares is kept as it declared it")
+	assert.True(t, declarations.of("bdba")[0].Writeback)
+
+	assert.True(t, registry.Writeback("blackduck"))
+	assert.False(t, registry.Writeback("bdba"))
+	assert.False(t, registry.Writeback("trivy"))
+	assert.False(t, registry.Writeback("away"))
+	assert.False(t, registry.Writeback("unknown"))
+	for _, listed := range registry.List() {
+		assert.Equal(t, listed.Name == "blackduck", listed.WritesBack(), listed.Name)
+	}
+
+	t.Run("it is handed over with every answer, and not while the scanner does not answer", func(t *testing.T) {
+		blackduck.set(func(c *scan.Capabilities) { c.Writeback = false }, nil)
+		_, _ = registry.Poll(ctx, "blackduck")
+		blackduck.set(nil, errors.New("starting"))
+		_, _ = registry.Poll(ctx, "blackduck")
+		assert.Equal(t, []bool{true, false}, declarations.writesBack("blackduck"))
+		assert.False(t, registry.Writeback("blackduck"), "what it declared last counts while it is away")
+	})
+
+	t.Run("a scanner that has not answered this process writes back when it declared so to another", func(t *testing.T) {
+		declarations.change(func(k *kept) {
+			k.declared["away"] = scan.Capabilities{Version: "1", FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability}, Writeback: true}
+			k.declared["gone"] = scan.Capabilities{Version: "1", FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability}, Writeback: true}
+		})
+		_, err := registry.Recall(ctx)
+		require.NoError(t, err)
+		assert.True(t, registry.Writeback("away"))
+		assert.False(t, registry.Writeback("gone"), "the configuration of this process does not enable it")
+	})
 }
 
 // TestRegistryKeepsWhatScannersDeclare pins what the registry hands to where the

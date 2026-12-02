@@ -103,6 +103,7 @@ configurations:
         timeout: 1h
         sbomFrom: trivy
         resyncInterval: 24h
+        writeback: true
     resolveConcurrency: 6
     resolveInterval: 30m
     hostRateLimit: { requestsPerSecond: 0.5, burst: 3 }
@@ -112,7 +113,7 @@ configurations:
 			want: func(c *scanspec.Config) {
 				c.Scanners = []scanspec.Scanner{
 					{Name: "trivy", Endpoint: "https://trivy.example.org", Concurrency: 8, Timeout: typesv1.NewDuration(30 * time.Minute), ResyncInterval: typesv1.NewDuration(0)},
-					{Name: "blackduck", Endpoint: "http://blackduck-scanner:8080", Concurrency: 2, Timeout: typesv1.NewDuration(time.Hour), SBOMFrom: "trivy", ResyncInterval: typesv1.NewDuration(24 * time.Hour)},
+					{Name: "blackduck", Endpoint: "http://blackduck-scanner:8080", Concurrency: 2, Timeout: typesv1.NewDuration(time.Hour), SBOMFrom: "trivy", ResyncInterval: typesv1.NewDuration(24 * time.Hour), Writeback: true},
 				}
 				c.ResolveConcurrency = 6
 				c.ResolveInterval = typesv1.NewDuration(30 * time.Minute)

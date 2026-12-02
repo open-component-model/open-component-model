@@ -694,6 +694,10 @@ func (o *rtOut) GetChanges(w http.ResponseWriter, _ *http.Request, _ servicev1.G
 	o.answer(w, http.StatusNotFound, servicev1.Error{Error: servicev1.ErrorDetail{Code: "not_found", Message: "no change feed"}})
 }
 
+func (o *rtOut) PutAssessments(w http.ResponseWriter, _ *http.Request) {
+	o.answer(w, http.StatusNotFound, servicev1.Error{Error: servicev1.ErrorDetail{Code: "not_found", Message: "no write-back"}})
+}
+
 func (o *rtOut) CreateScan(w http.ResponseWriter, r *http.Request) {
 	// The upload is read to its end before the answer, as the contract asks.
 	_, _ = io.Copy(io.Discard, r.Body)
@@ -757,6 +761,10 @@ func (l *rtLater) GetCapabilities(w http.ResponseWriter, _ *http.Request) {
 
 func (l *rtLater) GetChanges(w http.ResponseWriter, _ *http.Request, _ servicev1.GetChangesParams) {
 	l.answer(w, http.StatusNotFound, servicev1.Error{Error: servicev1.ErrorDetail{Code: "not_found", Message: "no change feed"}})
+}
+
+func (l *rtLater) PutAssessments(w http.ResponseWriter, _ *http.Request) {
+	l.answer(w, http.StatusNotFound, servicev1.Error{Error: servicev1.ErrorDetail{Code: "not_found", Message: "no write-back"}})
 }
 
 func (l *rtLater) CreateScan(w http.ResponseWriter, r *http.Request) {

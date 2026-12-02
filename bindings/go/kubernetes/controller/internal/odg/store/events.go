@@ -37,6 +37,10 @@ const (
 	EventImportLegacyEffective     = "import.legacy_effective"
 	EventOperationCreated          = "operation.created"
 	EventOperationFinished         = "operation.finished"
+	// EventSourceWritebackWritten: a triage decision, or its withdrawal, was written to
+	// the source of a finding (RecordWritebacks). It is about the finding and its
+	// artifact; data: source, status, comment, previous_status.
+	EventSourceWritebackWritten = "source_writeback.written"
 )
 
 // ActorSystem is the actor of an event the service caused itself.

@@ -34,6 +34,13 @@ const (
 	// RecordScannerDeclaration, shared for FinishExpansion and
 	// HoldScannerDeclarations). It is the first lock of a transaction that takes it.
 	lockDeclarations int64 = 7306005
+	// lockWritebackKey orders the recording of whether decisions are written back
+	// through a scanner (SetScannerWriteback, exclusive) against the transactions that
+	// enqueue write-back tasks for states that became pending (shared): one of the two
+	// sees what the other committed, so that no pending state is left without a task
+	// when write-back is switched on. A transaction that enqueues write-back tasks
+	// takes it after the rows of the states and before the tasks.
+	lockWritebackKey int64 = 7306006
 )
 
 // unlockTimeout bounds releasing the migration lock when the caller's context is gone.

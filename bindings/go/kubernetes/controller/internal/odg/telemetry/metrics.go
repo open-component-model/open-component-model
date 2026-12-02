@@ -131,6 +131,20 @@ const (
 	// Counter, no unit; attribute scanner. Recorded by the dispatcher.
 	// Scraped as ocm_system_ocm_k8s_toolkit_source_silent_changes_total.
 	MetricSourceSilentChanges = metricPrefix + "source_silent_changes"
+
+	// MetricSourceWritebacks counts the triage states a scanner was asked to write to
+	// its source, by what became of them.
+	// Counter, no unit; attributes scanner, result ([AttrResult]: written, unchanged,
+	// not_found, failed). Recorded by the dispatcher.
+	// Scraped as ocm_system_ocm_k8s_toolkit_source_writebacks_total.
+	MetricSourceWritebacks = metricPrefix + "source_writebacks"
+
+	// MetricSourceWritebacksPending is the number of triage states that are still to be
+	// written to the source of a scanner the triage policy in force writes decisions
+	// back to.
+	// Observable gauge, no unit; attribute scanner. Recorded by the dispatcher.
+	// Scraped as ocm_system_ocm_k8s_toolkit_source_writebacks_pending.
+	MetricSourceWritebacksPending = metricPrefix + "source_writebacks_pending"
 )
 
 // UnitSeconds is the unit of every duration, age and timestamp metric.
@@ -149,6 +163,9 @@ const (
 	AttrReason    = "reason"
 	AttrSource    = "source"
 	AttrAutomated = "automated"
+	// AttrResult is what became of a state that was to be written to a source: the
+	// outcome the scanner answered with (scan.AssessmentOutcome).
+	AttrResult = "result"
 )
 
 // Values of [AttrOutcome].

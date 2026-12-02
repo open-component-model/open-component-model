@@ -116,6 +116,8 @@ type Capabilities struct {
 	TargetKinds []TargetKind
 	// ChangeFeed reports that the scanner implements ChangeFeed.
 	ChangeFeed bool
+	// Writeback reports that the scanner implements AssessmentWriter.
+	Writeback bool
 }
 
 // AcceptsTarget reports whether the scanner accepts targets of the given kind.

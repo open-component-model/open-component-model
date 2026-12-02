@@ -10,6 +10,7 @@
   "target_kinds": ["sbom"],
   "sbom_from": "trivy",
   "change_feed": true,
+  "writeback": true,
   "change_feed_checked_at": "2026-12-01T10:14:00Z",
   "checked_at": "2026-12-01T10:15:00Z",
   "succeeded_at": "2026-12-01T10:14:30Z",

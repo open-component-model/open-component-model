@@ -71,6 +71,10 @@ func checkCapabilities(t testingT, scanner scan.Scanner) {
 	for _, resourceType := range declared.ResourceTypes {
 		require.NotEmpty(t, resourceType, "a resource type has a name")
 	}
+	if declared.Writeback {
+		_, ok := scanner.(scan.AssessmentWriter)
+		require.True(t, ok, "a scanner that declares write-back implements scan.AssessmentWriter")
+	}
 }
 
 func checkUnsupported(t testingT, scanner scan.Scanner, f Fixtures) {

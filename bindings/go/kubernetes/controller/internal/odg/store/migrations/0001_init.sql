@@ -15,13 +15,13 @@
 -- Every index names the statement it serves.
 
 CREATE TABLE settings (                                  -- small coordination records
-  key TEXT PRIMARY KEY,                                  -- 'active_triage_policy' -> {"hash": ...}; 'scanner/<name>' -> {"db_updated_at": ..., "cursor": ..., "cursor_checked_at": ...}
+  key TEXT PRIMARY KEY,                                  -- 'active_triage_policy' -> {"hash": ...}; 'scanner/<name>' -> {"db_updated_at": ..., "cursor": ..., "cursor_checked_at": ..., "declared": {...}}; 'writeback/<scanner>' -> {"enabled": ...}
   value JSONB NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE triage_policies (                           -- versioned snapshots of the triage policy
   hash TEXT PRIMARY KEY,                                 -- triage.Policy.Hash
-  config JSONB NOT NULL,                                 -- triage.Policy.JSON(): {findings: [...], external_assessments: [...]}
+  config JSONB NOT NULL,                                 -- triage.Policy.JSON(): {findings: [...], external_assessments: [...]}, and writeback: [...] when the policy writes decisions back
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   activated_at TIMESTAMPTZ
 );
@@ -154,9 +154,9 @@ CREATE INDEX scans_artifact_idx ON scans (artifact_id, scanner, finished_at DESC
 
 CREATE TABLE scan_tasks (                                -- the work queue; a finished task is deleted
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('resolve','content','match')),
+  kind TEXT NOT NULL CHECK (kind IN ('resolve','content','match','writeback')),
   scanner TEXT NOT NULL DEFAULT '',                      -- '' for resolve
-  artifact_id BIGINT REFERENCES artifacts(id),           -- content, match
+  artifact_id BIGINT REFERENCES artifacts(id),           -- content, match, writeback
   resource_id BIGINT REFERENCES resources(id),           -- resolve
   mode TEXT NOT NULL DEFAULT 'binary' CHECK (mode IN ('binary','sbom','sbom_with_binary_fallback')),
   priority SMALLINT NOT NULL CHECK (priority IN (1,2,4,8)),
@@ -169,16 +169,21 @@ CREATE TABLE scan_tasks (                                -- the work queue; a fi
   external_id TEXT,                                      -- id returned by an asynchronous scanner
   traceparent TEXT,                                      -- W3C traceparent of what caused the task
   trace_link BOOLEAN NOT NULL DEFAULT false,             -- true for fan-out causes (re-match wave): the task span links to it instead of becoming its child
-  cause TEXT NOT NULL DEFAULT '',                        -- expansion | resolve | rematch | resync | change_feed | trigger | retry
-  rerun BOOLEAN NOT NULL DEFAULT false,                  -- asked for again while it was running: FinishTask makes it a pending match task instead of deleting it
+  cause TEXT NOT NULL DEFAULT '',                        -- expansion | resolve | rematch | resync | change_feed | trigger | retry | writeback
+  rerun BOOLEAN NOT NULL DEFAULT false,                  -- asked for again while it was running: FinishTask makes it pending once more (a scan as a match task) instead of deleting it
   last_error TEXT,
   CHECK ((kind = 'resolve') = (resource_id IS NOT NULL)),
   CHECK ((kind = 'resolve') = (artifact_id IS NULL))
 );
-CREATE UNIQUE INDEX scan_tasks_artifact_idx ON scan_tasks (scanner, artifact_id) WHERE artifact_id IS NOT NULL;                         -- Enqueue (one task per scanner and artifact), WaveRemaining
+-- A scanner has two lanes: its scans (content and match, one task per artifact) and the write-backs of triage
+-- decisions to its source (one task per artifact). A write-back never stands in the way of a scan, nor a scan in
+-- the way of a write-back: each lane has its own unique index and its own index to claim by.
+CREATE UNIQUE INDEX scan_tasks_artifact_idx ON scan_tasks (scanner, artifact_id) WHERE artifact_id IS NOT NULL AND kind <> 'writeback';  -- Enqueue (one scan task per scanner and artifact), WaveRemaining
+CREATE UNIQUE INDEX scan_tasks_writeback_idx ON scan_tasks (scanner, artifact_id) WHERE kind = 'writeback';                             -- one write-back task per scanner and artifact
 CREATE UNIQUE INDEX scan_tasks_resolve_idx ON scan_tasks (resource_id) WHERE kind = 'resolve';                                          -- Enqueue (one resolve task per resource), tasks of a resource
-CREATE INDEX scan_tasks_claim_priority_idx ON scan_tasks (scanner, priority DESC, enqueued_at) WHERE state IN ('pending','waiting');    -- Claim
-CREATE INDEX scan_tasks_claim_age_idx ON scan_tasks (scanner, enqueued_at) WHERE state IN ('pending','waiting');                        -- Claim (oldest first)
+CREATE INDEX scan_tasks_claim_priority_idx ON scan_tasks (scanner, priority DESC, enqueued_at) WHERE state IN ('pending','waiting') AND kind <> 'writeback';    -- Claim
+CREATE INDEX scan_tasks_claim_age_idx ON scan_tasks (scanner, enqueued_at) WHERE state IN ('pending','waiting') AND kind <> 'writeback';                        -- Claim (oldest first)
+CREATE INDEX scan_tasks_claim_writeback_idx ON scan_tasks (scanner, enqueued_at) WHERE kind = 'writeback' AND state = 'pending';                                -- ClaimWriteback
 CREATE INDEX scan_tasks_by_artifact_idx ON scan_tasks (artifact_id);                                                                    -- tasks of an artifact: ListTasks by digest, ListPolicyResources
 
 CREATE TABLE findings (                                  -- facts a scanner reported about an artifact; append-only
@@ -377,3 +382,27 @@ CREATE TABLE external_assessments (                      -- what a source ODG do
   raw JSONB NOT NULL DEFAULT '{}',                       -- the source's payload, kept so it can be normalised again
   PRIMARY KEY (finding_id, source)                       -- external assessments of a batch of findings (Reassess)
 );
+
+-- What the source of a finding is to hold as its triage state, and what was last written there. A row belongs
+-- to one finding of a source the triage policy in force writes decisions back to (triage.WritebackSource); a
+-- finding of any other source has none. The desired state is one per finding, whoever uses the artifact: it is
+-- a decision only when every usage of the artifact, of every tenant, has the finding rescored to the same
+-- status of the source (triage.Policy.WritebackFor). Whatever assesses a finding locks its row and works the
+-- state out again from the assessments of all usages, in the same transaction and after its last assessment
+-- is written, so a row always says what the committed assessments say. Rows are kept.
+CREATE TABLE source_writebacks (
+  finding_id BIGINT PRIMARY KEY REFERENCES findings(id),  -- the rows an assessment run locks and rewrites; Writebacks (what the API shows of a finding)
+  source TEXT NOT NULL,                                  -- findings.datasource: the scanner the state is written through
+  artifact_id BIGINT NOT NULL REFERENCES artifacts(id),  -- findings.artifact_id: what is pending is written artifact by artifact
+  desired_status TEXT NOT NULL,                          -- the status the source is to hold: the one the policy maps the decision of every usage to, or its literal for a finding nobody decided about
+  desired_comment TEXT NOT NULL DEFAULT '',              -- the comment to go with it; '' for a finding nobody decided about
+  desired_at TIMESTAMPTZ NOT NULL DEFAULT now(),         -- when the desired state last changed
+  pending BOOLEAN NOT NULL DEFAULT false,                -- the desired state is still to be written. Set when it changes to something else than what was written last; a finding nothing was ever written for is not set back. Cleared when it is written, or found to be gone at the source (not_found)
+  written_status TEXT,                                   -- the status that was written last; NULL before the first write
+  written_comment TEXT NOT NULL DEFAULT '',
+  written_at TIMESTAMPTZ,                                -- when it was written; NULL before the first write
+  result TEXT CHECK (result IN ('written','unchanged','not_found','failed')),  -- how the last attempt to write the desired state ended; NULL before the first
+  attempts INT NOT NULL DEFAULT 0,                       -- attempts to write the desired state that failed
+  last_error TEXT NOT NULL DEFAULT ''                    -- what the source said when the last attempt failed or found nothing
+);
+CREATE INDEX source_writebacks_pending_idx ON source_writebacks (source, artifact_id) WHERE pending;   -- PendingWritebacks, PendingWritebackCounts, the tasks for what is pending when write-back is enabled for a scanner or a policy is put in force
