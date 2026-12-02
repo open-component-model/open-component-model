@@ -77,11 +77,21 @@ what the images contain, with OVAL definitions in
 
 | SRG rules | Chainguard profile checks | OCM check |
 | --- | --- | --- |
-| SV-203649, SV-203739, SV-203750, SV-203751, SV-203776 | OpenSSL FIPS provider | The entrypoint has `GOFIPS140=v<version>` and `fips140=on` in its build information |
-| SV-263659 | Wolfi CA bundle digests | The only certificate file is the CA bundle of the digest-pinned Garden Linux base image |
+| SV-203649, SV-203739, SV-203750, SV-203751, SV-203776 | OpenSSL FIPS provider | Every executable has `GOFIPS140=v<version>` and `fips140=on` in its build information — checked by the pipeline's `Image provenance (FIPS module, CA bundle)` step, not by OVAL |
+| SV-263659 | Wolfi CA bundle digests | The only certificate file is the CA bundle of the digest-pinned Garden Linux base image, compared byte for byte against that base image — same provenance step |
 | SV-203675 | Shared library permissions | No shared libraries or dynamic loader |
 | SV-203716 | Shared library permissions | No package manager, setuid/setgid files, world-writable files, world-writable directories without the sticky bit, or executables other than the entrypoint and those declared for the image |
 | SV-203616, SV-203617, SV-203664 | `/var/log` permissions | No on-disk log locations; logs go to stdout/stderr |
+
+The tailoring also deselects SV-203753 and SV-203754 (non-executable data
+regions, ASLR). Their SCE scripts read the kernel of the host running the scan,
+not the image, and pass even for an empty root filesystem; they are requirements
+on the host that runs the container and have to be assessed there.
+
+The first two rows are not part of the XCCDF evaluations: they run as a separate
+workflow step, because OVAL reads neither Go build information out of a binary
+nor a file from outside the scanned root filesystem. The local procedure below
+runs the two evaluations only, not those checks.
 
 Each image declares the executables it may contain besides its entrypoint in its
 own profile in `.github/stig/ocm-supplement-xccdf.xml`
@@ -96,6 +106,7 @@ stack its layers and run the same two evaluations the pipeline runs, for example
 for the default CLI image:
 
 ```shell
+sudo rm -rf tmp/layout tmp/rootfs    # each scan needs a root filesystem of its own
 mkdir -p tmp/layout tmp/rootfs stig
 docker save <image> -o tmp/image.tar
 tar -xf tmp/image.tar -C tmp/layout
@@ -110,12 +121,14 @@ oscap() {
     -v "$PWD/tmp/rootfs:/rootfs:ro" -v "$PWD/.github/stig:/stig:ro" -v "$PWD/stig:/out" \
     "$(sed -n 's/^OPENSCAP_IMAGE=//p' .env)" xccdf eval "$@"
 }
+rc=0
 oscap --tailoring-file /stig/tailoring.xml --profile xccdf_software.ocm_profile_gpos-container \
   --results /out/gpos-results.xml --report /out/gpos-report.html \
-  /usr/share/xml/scap/ssg/content/ssg-chainguard-gpos-ds.xml
+  /usr/share/xml/scap/ssg/content/ssg-chainguard-gpos-ds.xml || rc=$?
 oscap --profile xccdf_software.ocm_profile_cli \
   --results /out/ocm-results.xml --report /out/ocm-report.html \
-  /stig/ocm-supplement-xccdf.xml
+  /stig/ocm-supplement-xccdf.xml || rc=$?
+[[ $rc -eq 0 ]] || echo "STIG scan failed, see stig/*.html"   # the pipeline fails on a failed rule of either evaluation
 ```
 
 Extract the layers, not `docker export`: an exported container also carries

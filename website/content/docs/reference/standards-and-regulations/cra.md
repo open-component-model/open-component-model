@@ -38,8 +38,10 @@ The CRA distinguishes between **manufacturers** (who place products on the EU
 market) and **open-source software stewards** (legal persons that systematically
 support the development of free and open-source software intended for commercial
 activities). Stewards have lighter obligations focused on cybersecurity policy,
-vulnerability handling, and reporting; they are not subject to penalties for
-CRA infringements (Article 24, Recital 25).
+vulnerability handling, and reporting (Article 24, Recital 25). Article 64(10)
+exempts them from administrative fines, which is narrower than an exemption from
+enforcement: market surveillance authorities can still require corrective
+action under Article 52.
 
 OCM is an open standard and its reference implementation. The project is
 governed by the
@@ -127,8 +129,8 @@ manufacturers building on OCM.
 | --- | --- | --- |
 | Build provenance / SLSA attestation | `actions/attest-build-provenance` (SLSA) attests CLI binaries (`.github/workflows/cli.yml`), OCI images and Helm charts (`.github/workflows/pipeline.yml`, `.github/workflows/release.yml`). Attestations are published alongside artifacts. | — |
 | Component version signing | Release component versions are signed keyless with Sigstore (Fulcio + Rekor) in the publish-components workflow (`.github/workflows/publish-components.yml`). Git tags are GPG-signed (`.github/workflows/release.yml`). | — |
-| SBOM generation | The release pipeline generates SPDX JSON SBOMs with Syft for every CLI binary (`cli.yml`, `assemble` job) and for the CLI and controller OCI images per platform (`pipeline.yml`, `publish_cli` / `publish_controller`). See [SBOMs and VEX Documents](#sboms-and-vex-documents) for where to get them. | The Helm chart has no SBOM (it contains no software beyond Kubernetes manifests). |
-| CSAF / VEX advisories | An [OpenVEX](https://openvex.dev/) document is generated from `govulncheck` reachability analysis in source mode (`.github/workflows/image-scan.yml`). Advisories whose code is not called receive `not_affected` (justification `vulnerable_code_not_present` or `vulnerable_code_not_in_execute_path`); called ones receive `affected`. Each statement names the advisory's aliases (CVE IDs, as image scanners report them), and its product is the OCM Go module with the vulnerable modules as subcomponents, so it applies only to OCM's own binaries (`ocm`, `manager`). For `cosign`, which the images copy from the OCM cosign image, the document carries the statements of the OpenVEX attestation of that exact image digest, verified as signed by the cosign release workflow and scoped to the `cosign` binary the same way. The image scan uses the same document, and it is attached to the CLI binaries and all images. See [SBOMs and VEX Documents](#sboms-and-vex-documents). | OCM does not publish machine-readable CSAF advisories. BSI [TR-03183 Part 3](https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/Technische-Richtlinien/TR-nach-Thema-sortiert/tr03183/tr-03183.html) describes vulnerability report and notification formats. |
+| SBOM generation | The release pipeline generates SPDX JSON SBOMs with Syft for every CLI binary (`cli.yml`, `assemble` job) and for the default CLI image and the controller image per platform (`pipeline.yml`, `publish_cli` / `publish_controller`); the slim CLI image is attested with OpenVEX but has no SBOM. See [SBOMs and VEX Documents](#sboms-and-vex-documents) for where to get them. | The Helm chart has no SBOM (it contains no software beyond Kubernetes manifests). |
+| CSAF / VEX advisories | An [OpenVEX](https://openvex.dev/) document is generated from `govulncheck` reachability analysis in source mode (`.github/workflows/image-scan.yml`). Advisories whose code is not called receive `not_affected` (justification `vulnerable_code_not_present` or `vulnerable_code_not_in_execute_path`); called ones receive `affected`. Each statement names the advisory's aliases (CVE IDs, as image scanners report them), and its product is the OCM Go module with the vulnerable modules as subcomponents, so it applies only to OCM's own binaries (`ocm`, `manager`). For `cosign`, which the images copy from the OCM cosign image, the document carries the statements of the OpenVEX attestation of that exact image digest, verified as signed by the cosign release workflow and scoped to the `cosign` binary the same way. The image scan uses the same document, and it is attached to the Linux CLI binaries (`ocm-linux-amd64`, `ocm-linux-arm64`) and to all images, one per platform manifest plus a merged one for the index. See [SBOMs and VEX Documents](#sboms-and-vex-documents). | OCM does not publish machine-readable CSAF advisories. BSI [TR-03183 Part 3](https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/Technische-Richtlinien/TR-nach-Thema-sortiert/tr03183/tr-03183.html) describes vulnerability report and notification formats. |
 | OpenSSF Scorecard | Runs weekly and on push to `main` via `ossf/scorecard-action` (`.github/workflows/openssf-scorecard.yml`). Results are published to the OpenSSF API and uploaded to GitHub code scanning. | — |
 | Cryptographic hardening | FIPS 140-3 mode on by default. See [FIPS 140-3]({{< relref "docs/reference/standards-and-regulations/fips.md" >}}). | — |
 | Container and chart hardening | Minimal `scratch` images, DISA GPOS SRG scan, restricted pod security. See [DISA STIG]({{< relref "docs/reference/standards-and-regulations/disa-stig.md" >}}). | — |
@@ -145,7 +147,7 @@ but no OpenVEX document, because their build paths are not scanned.
 
 | Channel | CLI binaries | CLI image | Controller image | Use when |
 | --- | --- | --- | --- | --- |
-| GitHub artifact attestation | SBOM per binary, OpenVEX for `ocm-linux-amd64` and `ocm-linux-arm64` | SBOM per platform, OpenVEX per platform manifest and index (default and slim image) | SBOM per platform, OpenVEX per platform manifest and index | You need proof the document was produced by the OCM release workflows, or scan images with `trivy image --vex oci` |
+| GitHub artifact attestation | SBOM per binary, OpenVEX for `ocm-linux-amd64` and `ocm-linux-arm64` | SBOM per platform for the default image only, OpenVEX per platform manifest and index for the default and the slim image | SBOM per platform, OpenVEX per platform manifest and index | You need proof the document was produced by the OCM release workflows, or scan images with `trivy image --vex oci` |
 | GitHub release assets | `ocm-<os>-<arch>.spdx.json`, `ocm-linux-amd64.openvex.json`, `ocm-linux-arm64.openvex.json` | `ocm-cli-image-linux-<arch>.spdx.json`, same two OpenVEX assets | `ocm-controller-image-linux-<arch>.spdx.json`, same two OpenVEX assets | You download OCM from GitHub |
 | OCM component version resources | `cli-sbom` (per os/architecture), `openvex` (per architecture) in `ocm.software/cli` | `image-sbom` (per architecture), `openvex` (per architecture) in `ocm.software/cli` | `image-sbom` (per architecture), `openvex` (per architecture) in `ocm.software/kubernetes/controller` | You consume OCM as a component, including after `ocm transfer` into another registry or an air-gapped environment |
 
@@ -184,10 +186,25 @@ image:
 trivy image --vex oci --show-suppressed "ghcr.io/open-component-model/cli:${VERSION}"
 ```
 
-Trivy does not verify the signature of a VEX attestation it discovers; verify it
-with `gh attestation verify` as shown on the
+`--vex oci` applies whatever OpenVEX referrer the registry serves, without
+checking who signed it: anyone with write access to the image repository can
+attach a document that suppresses findings. To scan with a document you have
+verified, write the verified predicate to a file and pass that file instead:
+
+```shell
+gh attestation verify "oci://ghcr.io/open-component-model/cli:${VERSION}" \
+  --owner open-component-model \
+  --predicate-type https://openvex.dev/ns/v0.2.0 \
+  --signer-workflow open-component-model/open-component-model/.github/workflows/pipeline.yml \
+  --source-ref "refs/heads/releases/v$(echo "${VERSION}" | cut -d. -f1-2)" \
+  --format json --jq '.[0].verificationResult.statement.predicate' > ocm.openvex.json
+
+trivy image --vex ocm.openvex.json --show-suppressed "ghcr.io/open-component-model/cli:${VERSION}"
+```
+
+See the
 [SLSA]({{< relref "docs/reference/standards-and-regulations/slsa.md#sbom-and-openvex-attestations" >}})
-page if that matters to you.
+page for the attestation verification options.
 
 A component version cannot change after it is signed, so its OpenVEX document
 reflects what `govulncheck` reported at release time. Advisories published

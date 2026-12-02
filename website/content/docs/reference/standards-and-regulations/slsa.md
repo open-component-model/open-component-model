@@ -132,9 +132,11 @@ What that signature covers:
   artifacts, not the `.ocmconfig` and credentials — configure those on the
   target side.
 
-To verify, declare the identity you trust in `.ocmconfig` — the signer is the
-`publish-components.yml` reusable workflow of this repository, authenticated by
-GitHub's OIDC issuer:
+To verify, add the entry below to the `configurations` list of your `.ocmconfig`
+— the signer is the `publish-components.yml` reusable workflow of this
+repository, authenticated by GitHub's OIDC issuer. See
+[Verify Sigstore (Keyless)]({{< relref "docs/guides/sign/verify-with-sigstore.md" >}})
+for the complete file layout:
 
 ```yaml
 - type: signing.config.ocm.software/v1alpha1
@@ -154,6 +156,16 @@ with a regex or read it out of the signature first; see
 [Sign with Sigstore]({{< relref "docs/guides/sign/sign-with-sigstore.md" >}})
 for inspecting a bundle and for the exact-match fields.
 
+{{< callout context="caution" title="The workflow identity is not an OCM-only identity" icon="outline/alert-triangle" >}}
+`publish-components.yml` is a public reusable workflow. Another repository can
+call it, and the certificate of a signature made from that run names the same
+reusable workflow — so the regex above alone does not prove that a component
+version came from an OCM release. Obtain component versions from
+`ghcr.io/open-component-model` rather than from a mirror, or pin the calling
+repository too, by reading the source-repository fields out of the bundle as
+shown in the signing guide.
+{{< /callout >}}
+
 A Sigstore signature is not SLSA provenance: it attests who signed which
 descriptor, not how the artifacts were built, which is why the component
 versions stay a gap in the Build track below.
@@ -161,8 +173,15 @@ versions stay a gap in the Build track below.
 ## Verifying Attestations
 
 Use the [GitHub CLI](https://cli.github.com/) `gh attestation verify`
-subcommand. The examples below use `--owner open-component-model`; you can
-narrow to `--repo open-component-model/open-component-model` instead.
+subcommand. For an `oci://` subject it pulls the artifact from the registry, so
+authenticate to GHCR first, for example with
+`gh auth token | docker login ghcr.io -u "$(gh api user --jq .login)" --password-stdin`.
+
+The four basic examples below check only that some workflow of the organization
+produced the attestation: a build of `main` passes them too, and narrowing to
+`--repo open-component-model/open-component-model` does not change that. They
+answer "did this come from open-component-model", not "is this a release
+build" — for the latter use the pinned commands below them.
 
 ### CLI Binaries
 
