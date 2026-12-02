@@ -9,12 +9,13 @@ func init() {
 }
 
 // MustRegisterIdentityType registers the consumer identity types of this package
-// (PostgreSQL/v1, OIDCClient/v1, ODG/v1, each with its unversioned alias) in the given
-// scheme.
+// (PostgreSQL/v1, OIDCClient/v1, ODG/v1, BlackDuck/v1, each with its unversioned alias)
+// in the given scheme.
 func MustRegisterIdentityType(scheme *runtime.Scheme) {
 	scheme.MustRegisterWithAlias(&PostgreSQLIdentity{}, PostgreSQLVersionedType, PostgreSQLType)
 	scheme.MustRegisterWithAlias(&OIDCClientIdentity{}, OIDCClientVersionedType, OIDCClientType)
 	scheme.MustRegisterWithAlias(&ODGIdentity{}, ODGVersionedType, ODGType)
+	scheme.MustRegisterWithAlias(&BlackDuckIdentity{}, BlackDuckVersionedType, BlackDuckType)
 }
 
 // Provider provides the consumer identity types of this package for registration with

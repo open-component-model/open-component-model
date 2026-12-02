@@ -9,6 +9,9 @@ import (
 	_ "embed"
 )
 
+//go:embed schemas/BlackDuckIdentity.schema.json
+var schemaBlackDuckIdentity []byte
+
 //go:embed schemas/ODGIdentity.schema.json
 var schemaODGIdentity []byte
 
@@ -17,6 +20,11 @@ var schemaOIDCClientIdentity []byte
 
 //go:embed schemas/PostgreSQLIdentity.schema.json
 var schemaPostgreSQLIdentity []byte
+
+// JSONSchema returns the JSON Schema for BlackDuckIdentity.
+func (BlackDuckIdentity) JSONSchema() []byte {
+	return schemaBlackDuckIdentity
+}
 
 // JSONSchema returns the JSON Schema for ODGIdentity.
 func (ODGIdentity) JSONSchema() []byte {
