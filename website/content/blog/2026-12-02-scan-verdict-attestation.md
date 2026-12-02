@@ -1,7 +1,7 @@
 ---
 title: "From Scanner Output to Signed Verdict"
 description: "How to take scan findings, run them through automated Rego policies, write the result into a signed attestation that travels with the OCM component, and surface that evidence as machine-readable OSCAL compliance input."
-date: 2026-12-02T10:00:00+01:00
+date: 2026-12-02T00:00:00+01:00
 contributors: []
 tags: ["supply-chain", "security", "attestation", "compliance", "oscal"]
 draft: false
@@ -9,28 +9,17 @@ draft: false
 
 Scanner output lives in DevOps tooling. Policy verdicts live in security reviews. Every consumer downstream decides independently whether to trust the result — unless you sign the verdict and ship it with the component.
 
-This post shows how to take scan findings, run them through automated Rego policies, and write the result into a signed attestation that travels with the OCM component. This evidence helps a compliance team: by mapping it to OSCAL controls, every pipeline run produces machine-processable audit input and reduces manual work.
+This post shows how to take scan findings, run them through automated Rego policies, and write the result into a signed attestation that travels with the OCM component. The team that built the component runs the checks, signs the results, and ships them alongside the software. Any downstream consumer, another team, a deployment pipeline, an auditor, can read and verify the verdict. This evidence also helps a compliance team: by mapping it to OSCAL controls, every pipeline run produces machine-processable audit input and reduces manual work.
 
 ---
 
-## SVR: a lightweight predicate that records which checks passed
+## Record which checks passed with in-toto SVR
 
-A signed verdict lets consumers who trust the verifier skip repeating the evaluation themselves. The producing team runs the checks against a known policy, signs the result, and attaches it. This matters especially when source code or CI pipeline internals aren't available, or when an OCM component crosses organisational boundaries.
+The [in-toto Simple Verification Result (SVR)](https://github.com/in-toto/attestation/blob/main/spec/predicates/svr_02.md) is a standardised document for exactly this: who ran the checks, which policy was applied, when it ran, and which checks passed. It is a list of named tokens, e.g. `OCM_SCAN_NO_CRITICAL_OPEN` and cryptographically signed, so any consumer can verify it hasn't been tampered with. An absent token is an explicit signal that a check didn't pass.
 
-The verdict is recorded in an [in-toto statement](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md): a JSON document with a `subject` (the artifact), a `predicateType` (what kind of claim), and a `predicate` (the claim itself). The statement is then wrapped in a DSSE envelope, which is where the signature lives.
+SVR records the verdict — which checks passed. The in-toto ecosystem also defines predicates for the raw scanner output: the [Vulnerability attestation](https://github.com/in-toto/attestation/blob/main/spec/predicates/vulns_02.md) captures CVE findings per scanner run, and the [Test Result](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md) predicate captures individual test outcomes. These sit a layer below SVR and provide the underlying evidence if you need to audit the raw data rather than just the verdict.
 
-For a scan policy verdict, the **in-toto Simple Verification Result (SVR)** (`https://in-toto.io/attestation/svr/v0.2`) is a good fit. SVR is a lightweight predicate for recording which properties an artifact was verified to hold against a named policy bundle. Its required fields are:
-
-- `verifier.id` — a versioned URI identifying the verifier
-- `verifier.policies` — the policy artifacts used (URI + digest per policy)
-- `timeCreated` — when the evaluation ran
-- `properties` — a string array of the checks that passed
-
-The `properties` values are tokens you define for your verifier — the spec gives `VERIFIER_VULN_SCANNED_1` and `VERIFIER_NO_CRITICAL_VULNERABILITIES` as illustrative examples, but there is no normative registry. In this post we use `OCM_SCAN_NO_CRITICAL_OPEN` and `OCM_SCAN_HELM_NO_PRIVILEGED`.
-
-If you already use SLSA tooling, the SLSA Verification Summary Attestation (VSA) is an alternative. Its `verificationResult: PASSED/FAILED` is explicit, and the SVR `properties` tokens can map into VSA's `verifiedLevels` as custom strings. The tradeoff: VSA is designed for SLSA build level claims.
-
-SVR records the verdict — which policy checks passed. The in-toto ecosystem also defines evidence-layer predicates for the scan output itself: the [Vulnerability attestation](https://github.com/in-toto/attestation/blob/main/spec/predicates/vulns_02.md) records raw CVE findings per scanner run, and the [Test Result](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md) predicate records individual test outcomes. These complement SVR with further evidence.
+If you already use SLSA tooling, the SLSA Verification Summary Attestation (VSA) is a complement: its `verificationResult: PASSED/FAILED` field is more explicit, and SVR property tokens can map into VSA's `verifiedLevels`. The tradeoff is that VSA is primarily designed around SLSA build-level claims rather than arbitrary scan policies.
 
 ---
 
@@ -39,25 +28,21 @@ SVR records the verdict — which policy checks passed. The in-toto ecosystem al
 An OCM component can [carry SBOMs listing every dependency]({{< relref "2026-07-28-shipping-sboms-with-your-components" >}}) and VEX documents stating whether a specific software product is actually affected by a known vulnerability. The pipeline gathers those attestations, runs scanners, applies Rego policies, and attests the verdict back into the component.
 
 ```mermaid
-flowchart TD
-    OCM_IN["OCM component
-    nginx image · kubectl · podinfo chart
-    SBOM (CycloneDX) · VEX (OpenVEX)"]
-    Gather["gather attestations"]
-    Scan["trivy / kubescape"]
-    Norm["normalise → NormalizedFinding JSON"]
-    Policy["conftest + Rego policies"]
-    Sign["build SVR predicate
-    cosign sign → verdict.dsse.json"]
-    OCM_OUT["OCM component
-    + verdict attestation (intoto)"]
+flowchart LR
+    OCM_IN["OCM Component\nnginx, kubectl, Helm chart\n+ SBOM & VEX"]
+    Gather["Gather\nattestations"]
+    Scan["Scan:\ntrivy\nkubescape"]
+    Norm["Normalise:\nNormalizedFinding JSON"]
+    Policy["Conftest with\nRego policies"]
+    Sign["Build SVR predicate\ncosign sign → verdict.dsse.json"]
+    OCM_OUT["OCM Component\n+ verdict attestation (intoto)"]
 
     OCM_IN --> Gather --> Scan --> Norm --> Policy --> Sign --> OCM_OUT
 ```
 
 ### 1. Download the SBOMs and VEX documents from the component
 
-Gathering SBOMs and VEX documents from the component before scanning is covered in a companion post. OCM stores SBOMs and VEX as `intoto` resources; download resources and attestations by type:
+Gathering SBOMs and VEX documents from the component before scanning is [covered in a companion post]({{< relref "2026-11-25-inspecting-attestations-with-ocm" >}}). OCM stores SBOMs and VEX as `intoto` resources; download resources and attestations by type:
 
 ```bash
 # Download component resources (Helm charts, images, binaries)
