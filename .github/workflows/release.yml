@@ -649,13 +649,14 @@ jobs:
           CLI_SLIM_IMAGE_DIGEST: ${{ needs.build_and_test.outputs.cli_slim_image_digest }}
           NEW_RELEASE_VERSION: ${{ needs.prepare.outputs.base_version }}
           SET_LATEST: ${{ needs.prepare.outputs.set_latest }}
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
         run: |
           set -euo pipefail
-          oras tag "$CLI_IMAGE@${CLI_IMAGE_DIGEST}" "${NEW_RELEASE_VERSION}"
-          oras tag "$CLI_IMAGE@${CLI_SLIM_IMAGE_DIGEST}" "${NEW_RELEASE_VERSION}-slim"
+          "$RETRY" oras tag "$CLI_IMAGE@${CLI_IMAGE_DIGEST}" "${NEW_RELEASE_VERSION}"
+          "$RETRY" oras tag "$CLI_IMAGE@${CLI_SLIM_IMAGE_DIGEST}" "${NEW_RELEASE_VERSION}-slim"
           if [ "${SET_LATEST}" = "true" ]; then
-            oras tag "$CLI_IMAGE:${NEW_RELEASE_VERSION}" "latest"
-            oras tag "$CLI_IMAGE:${NEW_RELEASE_VERSION}-slim" "latest-slim"
+            "$RETRY" oras tag "$CLI_IMAGE:${NEW_RELEASE_VERSION}" "latest"
+            "$RETRY" oras tag "$CLI_IMAGE:${NEW_RELEASE_VERSION}-slim" "latest-slim"
           fi
 
       - name: Promote controller image tags
@@ -663,11 +664,12 @@ jobs:
           IMAGE_DIGEST: ${{ needs.build_and_test.outputs.controller_image_digest }}
           NEW_RELEASE_VERSION: ${{ needs.prepare.outputs.base_version }}
           SET_LATEST: ${{ needs.prepare.outputs.set_latest }}
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
         run: |
           set -euo pipefail
-          oras tag "$CONTROLLER_IMAGE@${IMAGE_DIGEST}" "${NEW_RELEASE_VERSION}"
+          "$RETRY" oras tag "$CONTROLLER_IMAGE@${IMAGE_DIGEST}" "${NEW_RELEASE_VERSION}"
           if [ "${SET_LATEST}" = "true" ]; then
-            oras tag "$CONTROLLER_IMAGE:${NEW_RELEASE_VERSION}" "latest"
+            "$RETRY" oras tag "$CONTROLLER_IMAGE:${NEW_RELEASE_VERSION}" "latest"
           fi
 
   # Final chart is re-packaged and attested in a reusable workflow so the
