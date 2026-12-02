@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,41 +18,77 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/apiv2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/service"
+	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
 // apiClients is the number of clients that call the API at the same time.
 const apiClients = 50
 
-// B16: 50 concurrent clients on three reads of /api/v2, each through HTTP and the
-// handlers, the services and the store, as the anonymous administrator:
+// principalHeader names, in a request of the benchmark, the principal the request is
+// made as; what authenticates a request in the service is not part of what is measured.
+const principalHeader = "X-Bench-Principal"
+
+// B16: 50 concurrent clients on reads of /api/v2, each through HTTP and the handlers,
+// the services and the store. The store has the connection pool a service process has
+// by default, so the clients wait for a connection as they would there.
+//
+// As an administrator of every tenant (the plan's workload names no principal; the
+// aggregated API server and the controller read with a binding for every tenant):
 //
 //   - queryFindings: a page of 500 findings of the scan policy that selects half of the
-//     inventory, as the aggregated API server reads them;
+//     artifacts in both versions, as the aggregated API server reads them;
 //   - listResourceReports: a page of 500 reports of the namespace that policy is in, as
 //     `kubectl get resourcereports -n` reads them;
-//   - listScanPolicies: the policies of the cluster that changed since a revision, as
-//     the poller of the controller reads them.
+//   - listScanPolicies: the policies of the cluster that changed since the last
+//     revision the poller of the controller has seen: none;
+//   - listScanPoliciesChanged: the same poll after a restart of the controller: every
+//     policy with its summary.
+//
+// As a reader bound to the one tenant that policy is of:
+//
+//   - queryFindingsOfTenant: the same page of findings.
 //
 // Budget: p95 at most 150 ms each.
 func BenchmarkAPI(b *testing.B) {
 	scale := tier(b)
 	db, data := seeded(b, scale)
+	st, err := store.Open(context.Background(), db.Config, odgv1alpha1.DefaultMaxConns)
+	require.NoError(b, err)
+	b.Cleanup(st.Close)
 
 	registry, err := scanners.New(nil, &http.Client{})
 	require.NoError(b, err)
 	// The policy in force is read once, as the runtime of the service caches it.
-	policy := sync.OnceValues(func() (triage.Policy, error) { return db.Store.ActiveTriagePolicy(context.Background()) })
+	policy := sync.OnceValues(func() (triage.Policy, error) { return st.ActiveTriagePolicy(context.Background()) })
 	services, err := service.New(service.Options{
-		Store: db.Store, Scanners: registry,
+		Store: st, Scanners: registry,
 		TriagePolicy: func(context.Context) (triage.Policy, error) { return policy() },
 	})
 	require.NoError(b, err)
-	api, err := apiv2.NewAPI(apiv2.Options{Services: services, AuthDisabled: true})
+	api, err := apiv2.NewAPI(apiv2.Options{Services: services})
 	require.NoError(b, err)
-	server := httptest.NewServer(api.Handler())
+
+	const admin, tenantReader = "admin", "reader-of-the-big-tenant"
+	binding, err := auth.NewBinding(odgv1alpha1.AccessReader, regexp.QuoteMeta(data.BigTenant))
+	require.NoError(b, err)
+	principals := map[string]auth.Principal{
+		admin:        auth.Anonymous(),
+		tenantReader: {Subject: tenantReader, DisplayName: tenantReader, Bindings: []auth.Binding{binding}},
+	}
+	handler := api.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := principals[r.Header.Get(principalHeader)]
+		if !ok {
+			http.Error(w, "the request names no principal of the benchmark", http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), principal)))
+	}))
 	b.Cleanup(server.Close)
 	client := &http.Client{
 		Timeout:   time.Minute,
@@ -58,24 +96,33 @@ func BenchmarkAPI(b *testing.B) {
 	}
 	b.Cleanup(client.CloseIdleConnections)
 
+	revision := strconv.FormatInt(data.SummaryRevision, 10)
 	for _, c := range []struct {
-		name, method, path, body string
+		name, principal, method, path, body string
 		// entries is the member of the answer that holds the page, and how many entries
 		// the page has.
 		entries string
 		want    int
 	}{
 		{
-			name: "queryFindings", method: http.MethodPost, path: "/api/v2/findings/query",
+			name: "queryFindings", principal: admin, method: http.MethodPost, path: "/api/v2/findings/query",
 			body: `{"policy_id":"` + data.BigPolicy + `","page_size":500}`, entries: `"key":`, want: 500,
 		},
 		{
-			name: "listResourceReports", method: http.MethodGet,
+			name: "queryFindingsOfTenant", principal: tenantReader, method: http.MethodPost, path: "/api/v2/findings/query",
+			body: `{"policy_id":"` + data.BigPolicy + `","page_size":500}`, entries: `"key":`, want: 500,
+		},
+		{
+			name: "listResourceReports", principal: admin, method: http.MethodGet,
 			path: "/api/v2/resource-reports?origin_cluster=bench&origin_namespace=t0&page_size=500", entries: `"policy_id":`, want: 500,
 		},
 		{
-			name: "listScanPolicies", method: http.MethodGet,
-			path: "/api/v2/scan-policies?origin_cluster=bench&since_revision=0&page_size=500", entries: `"generation":`, want: 0,
+			name: "listScanPolicies", principal: admin, method: http.MethodGet,
+			path: "/api/v2/scan-policies?origin_cluster=bench&since_revision=" + revision + "&page_size=500", entries: `"generation":`, want: 0,
+		},
+		{
+			name: "listScanPoliciesChanged", principal: admin, method: http.MethodGet,
+			path: "/api/v2/scan-policies?origin_cluster=bench&since_revision=0&page_size=500", entries: `"generation":`, want: data.Policies,
 		},
 	} {
 		b.Run(c.name, func(b *testing.B) {
@@ -88,6 +135,7 @@ func BenchmarkAPI(b *testing.B) {
 				if err != nil {
 					return 0, err
 				}
+				req.Header.Set(principalHeader, c.principal)
 				start := time.Now()
 				resp, err := client.Do(req)
 				if err != nil {

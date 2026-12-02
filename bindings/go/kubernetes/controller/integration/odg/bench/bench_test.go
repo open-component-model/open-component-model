@@ -2,7 +2,9 @@ package bench
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -14,8 +16,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scheduler"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
+	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
 )
 
@@ -215,10 +219,117 @@ func BenchmarkEnqueueMatch(b *testing.B) {
 	b.ReportMetric(float64(rows)/measured.Seconds(), "rows/s")
 }
 
+// seedCounts is what the inventory of each scale holds: the seed is the same on every
+// run, and a change of its shape shows here.
+var seedCounts = map[Scale]struct {
+	artifacts, resources, policyResources, findings, assessments, rescorings int
+	// tenantless rescorings, artifacts two tenants use, usages two policies select,
+	// usages the big policy selects, usages per tenant.
+	tenantless, twoTenants, shared, bigPolicy int
+	ofTenant                                  [tenants]int
+}{
+	ScaleS: {400, 840, 920, 20_000, 42_000, 50, 10, 40, 80, 400, [tenants]int{420, 138, 141, 141}},
+	ScaleM: {5000, 10_500, 11_508, 250_000, 525_000, 500, 100, 500, 1008, 5000, [tenants]int{5250, 1749, 1751, 1750}},
+	ScaleL: {50_000, 105_000, 115_000, 2_500_000, 5_250_000, 5000, 1000, 5000, 10_000, 50_000, [tenants]int{52_500, 17_499, 17_501, 17_500}},
+}
+
+// The shape of the inventory of every scale, without a database: what is laid out is
+// the same on every run, every tenant and every policy has its share, a tenth of the
+// artifacts are used by two tenants, and a policy selects usages of its own tenant only.
+func TestSeedLayout(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	for scale, want := range seedCounts {
+		t.Run(string(scale), func(t *testing.T) {
+			s, data, err := describe(scale, now)
+			require.NoError(t, err)
+			again, _, err := describe(scale, now)
+			require.NoError(t, err)
+			require.Equal(t, s.usages, again.usages)
+			require.Equal(t, s.references, again.references)
+			require.Equal(t, s.rows, again.rows)
+
+			assert.Equal(t, want.artifacts, data.Artifacts)
+			assert.Equal(t, want.resources, data.Resources)
+			assert.Equal(t, want.policyResources, data.PolicyResources)
+			assert.Equal(t, want.findings, data.Findings)
+			assert.Equal(t, want.assessments, data.Assessments)
+			assert.Equal(t, want.rescorings, data.Rescorings)
+			assert.Equal(t, want.tenantless, data.TenantlessRescorings)
+			assert.Equal(t, want.twoTenants, data.ArtifactsOfTwoTenants)
+			assert.Equal(t, want.shared, data.SharedResources)
+			assert.Equal(t, want.bigPolicy, data.BigPolicyResources)
+			assert.Equal(t, policies, data.Policies)
+			for n, tenant := range data.Tenants {
+				assert.Equal(t, want.ofTenant[n], data.ResourcesOfTenant[tenant], tenant)
+			}
+			t.Logf("scale %s: %d artifacts (%d of two tenants), %d resources %v, %d policies, %d policy_resources (%d resources of two policies, %d of the big policy), "+
+				"%d findings, %d assessments, %d rescorings (%d of no tenant)", scale, data.Artifacts, data.ArtifactsOfTwoTenants, data.Resources,
+				want.ofTenant, data.Policies, data.PolicyResources, data.SharedResources, data.BigPolicyResources,
+				data.Findings, data.Assessments, data.Rescorings, data.TenantlessRescorings)
+
+			type key struct {
+				res    string
+				tenant int
+			}
+			seen := make(map[key]bool, len(s.usages))
+			tenantsOf := make(map[int]map[int]bool, s.artifacts)
+			for _, u := range s.usages {
+				res := u.resource()
+				k := key{res.ComponentName + "|" + res.ComponentVersion + "|" + res.Name, u.tenant}
+				require.False(t, seen[k], "a tenant has one usage of a resource of a component version")
+				seen[k] = true
+				if tenantsOf[u.artifact] == nil {
+					tenantsOf[u.artifact] = map[int]bool{}
+				}
+				tenantsOf[u.artifact][u.tenant] = true
+			}
+			byCount := map[int]int{}
+			for _, of := range tenantsOf {
+				byCount[len(of)]++
+			}
+			assert.Equal(t, map[int]int{1: data.Artifacts - data.ArtifactsOfTwoTenants, 2: data.ArtifactsOfTwoTenants}, byCount,
+				"artifacts by the number of tenants that use them")
+
+			selected := make([]int, policies)
+			for _, r := range s.references {
+				require.Equal(t, r.policy%tenants, s.usages[r.resource-1].tenant, "a policy selects usages of its own tenant")
+				selected[r.policy]++
+			}
+			// The small policies are no smaller than before usages had tenants (a
+			// nineteenth of half of the resources), so that what lists them works as much.
+			for p := 1; p < policies; p++ {
+				assert.GreaterOrEqual(t, selected[p], data.Artifacts/(policies-1), "policy %d", p)
+			}
+			byTenant := map[string]int{}
+			for i := range s.rows {
+				byTenant[s.rows[i].tenant]++
+			}
+			assert.Len(t, byTenant, tenants+1, "rescorings of every tenant and of none: %v", byTenant)
+		})
+	}
+}
+
+// seedTier returns the scale the seed is checked at: the small one unless the tier of
+// the benchmarks is selected.
+func seedTier(t *testing.T) Scale {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("needs a PostgreSQL container")
+	}
+	name := os.Getenv(tierEnv)
+	if name == "" || Scale(name) == ScaleS {
+		return ScaleS
+	}
+	scale, ok := ParseScale(name)
+	require.True(t, ok, "%s=%q is no tier", tierEnv, name)
+	return scale
+}
+
 // The seed is checked wherever the benchmarks run: numbers measured on an inventory that
-// is not what it claims to be mean nothing.
+// is not what it claims to be mean nothing. Without a tier it is checked at the small
+// scale.
 func Test_Integration_Seed(t *testing.T) {
-	scale := tier(t)
+	scale := seedTier(t)
 	ctx := t.Context()
 	srv, err := storetest.Start(ctx)
 	require.NoError(t, err)
@@ -233,15 +344,25 @@ func Test_Integration_Seed(t *testing.T) {
 	t.Logf("seeded scale %s in %s", scale, data.Elapsed.Round(time.Millisecond))
 
 	count := func(query string) int { return storetest.Value[int](t, db, query) }
-	for table, want := range map[string]int{
+	want := seedCounts[scale]
+	assert.Equal(t, want.resources, data.Resources)
+	assert.Equal(t, want.policyResources, data.PolicyResources)
+	assert.Equal(t, want.assessments, data.Assessments)
+	tables := map[string]int{
 		"artifacts": data.Artifacts, "resources": data.Resources, "scan_policies": data.Policies,
 		"policy_resources": data.PolicyResources, "findings": data.Findings, "finding_lineage": data.Findings,
 		"assessments": data.Assessments, "rescorings": data.Rescorings, "artifact_scans": data.Artifacts,
 		"scans": data.Artifacts, "triage_policies": 1, "resource_summaries": data.Resources,
-	} {
+	}
+	for _, table := range slices.Sorted(maps.Keys(tables)) {
 		got := count("SELECT count(*) FROM " + table)
-		assert.Equal(t, want, got, table)
-		t.Logf("%-17s %9d rows", table, got)
+		assert.Equal(t, tables[table], got, table)
+		t.Logf("%-18s %9d rows", table, got)
+	}
+	for _, tenant := range data.Tenants {
+		got := storetest.Value[int](t, db, `SELECT count(*) FROM resources WHERE tenant = $1`, tenant)
+		assert.Equal(t, data.ResourcesOfTenant[tenant], got, tenant)
+		t.Logf("resources of %-8s %7d rows", tenant, got)
 	}
 
 	twoPlatforms := data.Artifacts / twoPlatformsEvery
@@ -250,8 +371,30 @@ func Test_Integration_Seed(t *testing.T) {
 		want  int
 	}{
 		"resources of the big policy": {
-			`SELECT count(*) FROM policy_resources WHERE policy_id = '` + data.BigPolicy + `'`, data.Resources / 2,
+			`SELECT count(*) FROM policy_resources WHERE policy_id = '` + data.BigPolicy + `'`, data.BigPolicyResources,
 		},
+		"resources of the big policy in its summary": {
+			`SELECT (summary->>'resources')::int FROM scan_policies WHERE id = '` + data.BigPolicy + `'`, data.BigPolicyResources,
+		},
+		"policies without a summary":         {`SELECT count(*) FROM scan_policies WHERE summary = '{}' OR summary_revision = 0`, 0},
+		"resources that no policy selects":   {`SELECT count(*) FROM resources r WHERE NOT EXISTS (SELECT 1 FROM policy_resources pr WHERE pr.resource_id = r.id)`, 0},
+		"resources that two policies select": {`SELECT count(*) FROM (SELECT 1 FROM policy_resources GROUP BY resource_id HAVING count(*) = 2) x`, data.SharedResources},
+		"resources selected by a policy of another tenant": {`
+			SELECT count(*) FROM policy_resources pr JOIN resources r ON r.id = pr.resource_id JOIN scan_policies p ON p.id = pr.policy_id
+			WHERE p.tenant <> r.tenant`, 0},
+		"artifacts that two tenants use": {
+			`SELECT count(*) FROM (SELECT 1 FROM resources GROUP BY artifact_id HAVING count(DISTINCT tenant) = 2) x`, data.ArtifactsOfTwoTenants,
+		},
+		"artifacts that one tenant uses": {
+			`SELECT count(*) FROM (SELECT 1 FROM resources GROUP BY artifact_id HAVING count(DISTINCT tenant) = 1) x`,
+			data.Artifacts - data.ArtifactsOfTwoTenants,
+		},
+		"rescorings of no tenant": {`SELECT count(*) FROM rescorings WHERE tenant = ''`, data.TenantlessRescorings},
+		"rescorings of a tenant that has no usage": {`
+			SELECT count(*) FROM rescorings r WHERE r.tenant <> '' AND NOT EXISTS (SELECT 1 FROM resources u WHERE u.tenant = r.tenant)`, 0},
+		"assessments rescored by a rescoring of another tenant": {`
+			SELECT count(*) FROM assessments a JOIN rescorings r ON r.id = a.rescoring_id JOIN resources u ON u.id = a.resource_id
+			WHERE r.tenant NOT IN ('', u.tenant)`, 0},
 		"policies with resources":      {`SELECT count(DISTINCT policy_id) FROM policy_resources`, data.Policies},
 		"artifacts with two platforms": {`SELECT count(*) FROM artifact_scans WHERE cardinality(last_platforms) = 2`, twoPlatforms},
 		"findings on two platforms": {
@@ -283,15 +426,60 @@ func Test_Integration_Seed(t *testing.T) {
 	}
 	rescored := count(`SELECT count(*) FROM assessments WHERE rescoring_id IS NOT NULL`)
 	assert.GreaterOrEqual(t, rescored, data.Rescorings)
-	t.Logf("%d of %d assessments are rescored, %d have a due date", rescored, data.Assessments,
+	t.Logf("%d of %d assessments are rescored (%d by a rescoring of a tenant), %d have a due date", rescored, data.Assessments,
+		count(`SELECT count(*) FROM assessments a JOIN rescorings r ON r.id = a.rescoring_id WHERE r.tenant <> ''`),
 		count(`SELECT count(*) FROM assessments WHERE due_date IS NOT NULL`))
 
-	// The summaries of the resources are what the store makes of the assessments: it adds
-	// them up again for the usages whose assessments it writes, and has nothing to write.
+	// The assessments are what the store makes of the findings, the policy in force and
+	// the rescorings of each usage's tenant and of none: it assesses every pair again
+	// and has nothing to write, neither an assessment nor a summary of a resource.
+	versionsOf := func(table string) string {
+		return storetest.Value[string](t, db, `SELECT count(*)::text || ':' || max(xmin::text::bigint)::text FROM `+table)
+	}
 	summaries := func() string {
 		return storetest.Value[string](t, db, `SELECT string_agg(ctid::text || xmin::text, ',' ORDER BY ctid) FROM resource_summaries`)
 	}
-	seededSummaries := summaries()
+	seededAssessments, seededSummaries := versionsOf("assessments"), summaries()
+	every := make([]int64, data.Resources)
+	for i := range every {
+		every[i] = int64(i + 1)
+	}
+	var pairs int64
+	for chunk := range slices.Chunk(every, 2000) {
+		res, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: chunk, Cause: store.AssessLink})
+		require.NoError(t, err)
+		require.Zero(t, res.Changed, "the store assesses a seeded pair otherwise")
+		require.Zero(t, res.Kept)
+		pairs += res.Pairs
+	}
+	assert.EqualValues(t, data.Assessments, pairs)
+	assert.Equal(t, seededAssessments, versionsOf("assessments"), "the store writes no assessment again")
+	assert.Equal(t, seededSummaries, summaries(), "the store writes no summary of a resource again")
+	assert.Zero(t, count(`SELECT count(*) FROM events`))
+
+	// The summaries of the policies are what the summariser of the service makes of
+	// them: every summary is marked, computed again from what the store reads and saved,
+	// and none of them is new.
+	seededPolicies := versionsOf("scan_policies")
+	require.NoError(t, db.Store.MarkDirty(ctx, every))
+	// Dirty for an hour, whatever the clock of the database does meanwhile.
+	db.Exec(t, `UPDATE summary_marks SET dirty_at = dirty_at - interval '1 hour' WHERE dirty_at IS NOT NULL`)
+	dirty, err := db.Store.ClaimDirty(ctx, time.Minute, 2*data.Policies, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, dirty, data.Policies)
+	for _, claim := range dirty {
+		computed, err := db.Store.PolicySummary(ctx, claim.ID)
+		require.NoError(t, err)
+		raw, err := json.Marshal(scheduler.Summarise(computed), ocmruntime.JSONOptions)
+		require.NoError(t, err)
+		_, changed, err := db.Store.SaveSummary(ctx, claim.ID, raw, claim.Seq)
+		require.NoError(t, err)
+		assert.False(t, changed, "the summary of policy %s is not what the summariser computes: %s", claim.ID, raw)
+	}
+	assert.Equal(t, seededPolicies, versionsOf("scan_policies"), "the store writes no summary of a policy again")
+	assert.Equal(t, data.SummaryRevision, storetest.Value[int64](t, db, `SELECT max(summary_revision) FROM scan_policies`))
+
+	// Where an assessment is wrong the store puts it right, and the summaries stay.
 	db.Exec(t, `UPDATE assessments SET due_date = due_date + 1 WHERE resource_id % 10 = 1 AND finding_id % 7 = 0 AND due_date IS NOT NULL`)
 	sample := make([]int64, 0, data.Resources/10)
 	for id := int64(1); id <= int64(data.Resources); id += 10 {

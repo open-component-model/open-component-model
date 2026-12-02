@@ -54,15 +54,15 @@ func syntheticReport(salt int64, n int, twoPlatforms bool, armLacks int) *scan.R
 	return report
 }
 
-// freshArtifact creates an artifact that two component versions use, both selected by a
-// policy, as every seeded artifact is.
+// freshArtifact creates an artifact that a tenant uses in two component versions, both
+// selected by a policy of the tenant, as nine in ten of the seeded artifacts are.
 func freshArtifact(tb testing.TB, db *storetest.DB, data Dataset) int64 {
 	tb.Helper()
 	ctx := tb.Context()
 	n := benchSequence.Add(1)
 	var artifactID int64
 	for _, version := range versions {
-		ref, err := db.Store.UpsertResource(ctx, "", scan.Resource{
+		ref, err := db.Store.UpsertResource(ctx, data.PolicyTenant(1), scan.Resource{
 			ComponentName: "example.org/bench/fresh", ComponentVersion: version,
 			Name: "fresh-" + strconv.FormatInt(n, 10), Version: version, Type: "ociImage",
 			Digest: Digest(10_000_000 + int(n)),
@@ -144,7 +144,7 @@ func artifactWithManyUsages(tb testing.TB) (db *storetest.DB, artifactID, salt i
 				resources := make([]int64, 0, manyUsages)
 				for u := range manyUsages {
 					version := "1." + strconv.Itoa(u/1000) + ".0"
-					ref, err := tx.UpsertResource(ctx, "", scan.Resource{
+					ref, err := tx.UpsertResource(ctx, "bench", scan.Resource{
 						ComponentName: "example.org/bench/many/" + strconv.Itoa(u%1000), ComponentVersion: version,
 						Name: "base", Version: version, Type: "ociImage", Digest: Digest(20_000_000),
 					}, store.OriginPolicy, []byte(`{"type":"OCIRegistry","baseUrl":"registry.example.org/bench"}`), nil)
@@ -357,7 +357,8 @@ var (
 	errDeepPage   error
 )
 
-// B12: one page of 500 assessments of a scan policy, the first and the 500th.
+// B12: one page of 500 assessments of a scan policy, the first and the 500th, as a
+// principal that sees every tenant (the plan's workload names none).
 //
 // Budget: p95 at most 40 ms; page 500 costs at most twice what page 1 costs.
 func BenchmarkListAssessments(b *testing.B) {
@@ -388,8 +389,11 @@ func BenchmarkListAssessments(b *testing.B) {
 	}{
 		{"policy=big/page=1", big, ""},
 		{"policy=big/page=500", big, deepPageToken},
-		// A policy that selects a fortieth of the inventory, for comparison.
+		// A policy that selects a thirtieth of the inventory, for comparison.
 		{"policy=small/page=1", small, ""},
+		// The first page again as a principal that sees the one tenant of the policy,
+		// for comparison.
+		{"policy=big/page=1/tenant", store.AssessmentFilter{Visible: store.OnlyTenants(data.BigTenant), PolicyID: data.BigPolicy}, ""},
 	} {
 		b.Run(c.name, func(b *testing.B) {
 			var latencies []time.Duration
@@ -421,7 +425,7 @@ func BenchmarkSummarise(b *testing.B) {
 	ctx := b.Context()
 	for b.Loop() {
 		summary, err := db.Store.PolicySummary(ctx, data.BigPolicy)
-		if err != nil || len(summary.Usages) != data.Resources/2 || len(summary.Findings) != data.Resources/2 {
+		if err != nil || len(summary.Usages) != data.BigPolicyResources || len(summary.Findings) != data.BigPolicyResources {
 			b.Fatalf("%d usages, %d summary rows, error %v", len(summary.Usages), len(summary.Findings), err)
 		}
 	}
