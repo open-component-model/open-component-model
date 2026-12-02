@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	godigest "github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/require"
@@ -145,8 +144,8 @@ func chartHandler(t *testing.T, provStatus int) http.Handler {
 }
 
 // manifestDigest is the manifest digest of the testdata/provenance chart and its .prov
-// as an OCI artifact created at created.
-func manifestDigest(t *testing.T, created time.Time) string {
+// as an OCI artifact.
+func manifestDigest(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	chart := &helminternal.ChartData{Name: "mychart", Version: "0.1.0", ChartDir: dir}
@@ -155,7 +154,7 @@ func manifestDigest(t *testing.T, created time.Time) string {
 	require.NoError(t, err)
 	chart.ProvBlob, err = filesystem.GetBlobFromOSPath(filepath.Join("..", "testdata", "provenance", "mychart-0.1.0.tgz.prov"))
 	require.NoError(t, err)
-	desc, err := oci.ManifestDescriptor(t.Context(), chart, created, dir)
+	desc, err := oci.ManifestDescriptor(t.Context(), chart, dir)
 	require.NoError(t, err)
 	return desc.Digest.Encoded()
 }
@@ -175,81 +174,38 @@ func helmResource(t *testing.T, repository, chart string) *runtime.Resource {
 	return r
 }
 
-func createdLabels(labels []runtime.Label) []runtime.Label {
-	var found []runtime.Label
-	for _, l := range labels {
-		if l.Name == helmv1.LabelOCICreated {
-			found = append(found, l)
-		}
-	}
-	return found
-}
-
 func TestProcessResourceDigest_HTTP_OCIDigest(t *testing.T) {
-	now := time.Date(2026, 11, 30, 22, 15, 4, 0, time.UTC)
-	preset := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-	nowDigest := manifestDigest(t, now)
-	presetDigest := manifestDigest(t, preset)
+	chartManifest := manifestDigest(t)
 	tgz, err := os.ReadFile(filepath.Join("..", "testdata", "provenance", "mychart-0.1.0.tgz"))
 	require.NoError(t, err)
 
 	ociDigest := func(value string) *runtime.Digest {
 		return &runtime.Digest{HashAlgorithm: hashAlgorithmSHA256, NormalisationAlgorithm: ociArtifactDigestV1, Value: value}
 	}
-	createdLabel := func(value string) runtime.Label {
-		return runtime.Label{Name: helmv1.LabelOCICreated, Value: jsontext.Value(value)}
-	}
-
 	for _, tc := range []struct {
 		name       string
 		chart      string
 		provStatus int
 		digest     *runtime.Digest
-		label      *runtime.Label
 		// wantDigest is the digest of the result; nil when the resource must come back unchanged.
 		wantDigest *runtime.Digest
-		wantLabel  string
 		wantErr    string
-		notErr     string
 	}{
 		{
-			name:       "no digest records the manifest digest and the date",
+			name:       "no digest records the manifest digest",
 			chart:      "mychart:0.1.0",
-			wantDigest: ociDigest(nowDigest),
-			wantLabel:  `"2026-11-30T22:15:04Z"`,
+			wantDigest: ociDigest(chartManifest),
 		},
 		{
-			name:       "no digest with a preset date builds the manifest with that date",
-			chart:      "mychart:0.1.0",
-			label:      new(createdLabel(`"2020-01-02T03:04:05Z"`)),
-			wantDigest: ociDigest(presetDigest),
-			wantLabel:  `"2020-01-02T03:04:05Z"`,
-		},
-		{
-			name:    "no digest with an unparsable date",
-			chart:   "mychart:0.1.0",
-			label:   new(createdLabel(`"yesterday"`)),
-			wantErr: helmv1.LabelOCICreated,
-		},
-		{
-			name:   "matching OCI digest with its date",
+			name:   "matching OCI digest",
 			chart:  "mychart:0.1.0",
-			digest: ociDigest(presetDigest),
-			label:  new(createdLabel(`"2020-01-02T03:04:05Z"`)),
+			digest: ociDigest(chartManifest),
 		},
 		{
 			name:    "OCI digest with another value",
 			chart:   "mychart:0.1.0",
-			digest:  ociDigest(nowDigest),
-			label:   new(createdLabel(`"2020-01-02T03:04:05Z"`)),
+			digest:  ociDigest(godigest.FromString("other").Encoded()),
 			wantErr: "digest value mismatch",
-		},
-		{
-			name:    "OCI digest without its date",
-			chart:   "mychart:0.1.0",
-			digest:  ociDigest(presetDigest),
-			wantErr: helmv1.LabelOCICreated,
-			notErr:  "mismatch",
 		},
 		{
 			name:   "generic blob digest of the chart is verified as before",
@@ -265,8 +221,7 @@ func TestProcessResourceDigest_HTTP_OCIDigest(t *testing.T) {
 		{
 			name:       "unversioned access is pinned",
 			chart:      "mychart",
-			wantDigest: ociDigest(nowDigest),
-			wantLabel:  `"2026-11-30T22:15:04Z"`,
+			wantDigest: ociDigest(chartManifest),
 		},
 		{
 			name:    "unversioned access to a chart missing from the index",
@@ -286,22 +241,15 @@ func TestProcessResourceDigest_HTTP_OCIDigest(t *testing.T) {
 				ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)},
 				Retry:          &httpv1alpha1.RetryConfig{MaxRetries: new(-1)},
 			}))
-			p.now = func() time.Time { return now.Add(500 * time.Millisecond) }
 
 			resource := helmResource(t, srv.URL, tc.chart)
 			resource.Digest = tc.digest
-			if tc.label != nil {
-				resource.Labels = append(resource.Labels, *tc.label)
-			}
 			before := resource.DeepCopy()
 
 			result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				r.Nil(result)
-				if tc.notErr != "" {
-					r.NotContains(err.Error(), tc.notErr)
-				}
 				return
 			}
 			r.NoError(err)
@@ -312,11 +260,7 @@ func TestProcessResourceDigest_HTTP_OCIDigest(t *testing.T) {
 				return
 			}
 			r.Equal(tc.wantDigest, result.Digest)
-			labels := createdLabels(result.Labels)
-			r.Len(labels, 1)
-			r.JSONEq(tc.wantLabel, string(labels[0].Value))
-			r.True(labels[0].Signing, "the date is signed with the digest it belongs to")
-			r.Contains(result.Labels, runtime.Label{Name: "other", Value: jsontext.Value(`"kept"`)})
+			r.Equal(before.Labels, result.Labels, "the digest adds no label")
 
 			pinned := helmv1.Helm{}
 			r.NoError(access.Scheme.Convert(result.Access, &pinned))
@@ -328,7 +272,6 @@ func TestProcessResourceDigest_HTTP_OCIDigest(t *testing.T) {
 // A protected repository answers 401 to a request without auth, not 404. If the strict
 // .prov request went out without credentials, every chart of such a repository would fail.
 func TestProcessResourceDigest_HTTP_OCIDigestWithCredentials(t *testing.T) {
-	now := time.Date(2026, 11, 30, 22, 15, 4, 0, time.UTC)
 	creds := &ocmruntime.Raw{
 		Type: ocmruntime.NewVersionedType("HelmHTTPCredentials", "v1"),
 		Data: []byte(`{"type":"HelmHTTPCredentials/v1","username":"user","password":"secret"}`),
@@ -359,12 +302,10 @@ func TestProcessResourceDigest_HTTP_OCIDigestWithCredentials(t *testing.T) {
 	}
 	newProcessor := func(t *testing.T) *DigestProcessor {
 		t.Helper()
-		p := NewDigestProcessor(t.TempDir(), WithHTTPConfig(&httpv1alpha1.Config{
+		return NewDigestProcessor(t.TempDir(), WithHTTPConfig(&httpv1alpha1.Config{
 			ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)},
 			Retry:          &httpv1alpha1.RetryConfig{MaxRetries: new(-1)},
 		}))
-		p.now = func() time.Time { return now }
-		return p
 	}
 
 	t.Run("every request carries the credentials", func(t *testing.T) {
@@ -373,7 +314,7 @@ func TestProcessResourceDigest_HTTP_OCIDigestWithCredentials(t *testing.T) {
 
 		result, err := newProcessor(t).ProcessResourceDigest(t.Context(), helmResource(t, srv.URL, "mychart:0.1.0"), creds)
 		r.NoError(err)
-		r.Equal(&runtime.Digest{HashAlgorithm: hashAlgorithmSHA256, NormalisationAlgorithm: ociArtifactDigestV1, Value: manifestDigest(t, now)}, result.Digest)
+		r.Equal(&runtime.Digest{HashAlgorithm: hashAlgorithmSHA256, NormalisationAlgorithm: ociArtifactDigestV1, Value: manifestDigest(t)}, result.Digest)
 		r.Subset(authed(), []string{"/index.yaml", "/mychart-0.1.0.tgz", "/mychart-0.1.0.tgz.prov"})
 	})
 
@@ -388,52 +329,22 @@ func TestProcessResourceDigest_HTTP_OCIDigestWithCredentials(t *testing.T) {
 }
 
 // The controller verifies resources of existing component versions on every reconcile.
-// A chart without a recorded digest must get the same digest each time.
-func TestProcessResourceDigest_HTTP_VerifyOnly(t *testing.T) {
-	tgz, err := os.ReadFile(filepath.Join("..", "testdata", "provenance", "mychart-0.1.0.tgz"))
-	require.NoError(t, err)
-	preset := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-
-	newProcessor := func(t *testing.T, now time.Time) *DigestProcessor {
-		t.Helper()
-		p := NewDigestProcessor(t.TempDir(), WithVerifyOnly(), WithHTTPConfig(&httpv1alpha1.Config{
+// A chart without a recorded digest must get the same digest on every call.
+func TestProcessResourceDigest_HTTP_OCIDigestIsStable(t *testing.T) {
+	r := require.New(t)
+	srv := chartRepository(t, http.StatusOK)
+	resource := helmResource(t, srv.URL, "mychart:0.1.0")
+	newProcessor := func() *DigestProcessor {
+		return NewDigestProcessor(t.TempDir(), WithHTTPConfig(&httpv1alpha1.Config{
 			ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)},
 		}))
-		p.now = func() time.Time { return now }
-		return p
 	}
 
-	t.Run("no digest gets the chart digest on every call", func(t *testing.T) {
-		r := require.New(t)
-		srv := chartRepository(t, http.StatusOK)
-		resource := helmResource(t, srv.URL, "mychart:0.1.0")
-		start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	first, err := newProcessor().ProcessResourceDigest(t.Context(), resource, nil)
+	r.NoError(err)
+	second, err := newProcessor().ProcessResourceDigest(t.Context(), resource, nil)
+	r.NoError(err)
 
-		first, err := newProcessor(t, start).ProcessResourceDigest(t.Context(), resource, nil)
-		r.NoError(err)
-		second, err := newProcessor(t, start.Add(2*time.Second)).ProcessResourceDigest(t.Context(), resource, nil)
-		r.NoError(err)
-
-		want := &runtime.Digest{HashAlgorithm: hashAlgorithmSHA256, NormalisationAlgorithm: genericBlobDigestV1, Value: godigest.FromBytes(tgz).Encoded()}
-		r.Equal(want, first.Digest)
-		r.Equal(first, second)
-		r.Empty(createdLabels(first.Labels))
-		r.Nil(resource.Digest, "the input resource must not be mutated")
-	})
-
-	t.Run("recorded OCI digest is still verified", func(t *testing.T) {
-		r := require.New(t)
-		srv := chartRepository(t, http.StatusOK)
-		resource := helmResource(t, srv.URL, "mychart:0.1.0")
-		resource.Labels = append(resource.Labels, runtime.Label{Name: helmv1.LabelOCICreated, Value: jsontext.Value(`"2020-01-02T03:04:05Z"`)})
-		resource.Digest = &runtime.Digest{HashAlgorithm: hashAlgorithmSHA256, NormalisationAlgorithm: ociArtifactDigestV1, Value: manifestDigest(t, preset)}
-
-		result, err := newProcessor(t, time.Now()).ProcessResourceDigest(t.Context(), resource, nil)
-		r.NoError(err)
-		r.Equal(resource, result)
-
-		resource.Digest.Value = manifestDigest(t, preset.Add(time.Second))
-		_, err = newProcessor(t, time.Now()).ProcessResourceDigest(t.Context(), resource, nil)
-		r.ErrorContains(err, "digest value mismatch")
-	})
+	r.Equal(first, second)
+	r.Nil(resource.Digest, "the input resource must not be mutated")
 }

@@ -132,7 +132,7 @@ func NewPluginManager(ctx context.Context, cfg *genericv1.Config, logger *slog.L
 		ocires.WithHTTPConfig(httpCfg),
 	)
 
-	helmDigestProcessor := helmdigest.NewDigestProcessor(options.TempDir, helmdigest.WithHTTPConfig(httpCfg), helmdigest.WithVerifyOnly())
+	helmDigestProcessor := helmdigest.NewDigestProcessor(options.TempDir, helmdigest.WithHTTPConfig(httpCfg))
 
 	// Resources of these access types are downloaded to be verified, and by the Deployer.
 	httpClient := httpclient.New(httpclient.WithConfig(httpCfg))

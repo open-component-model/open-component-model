@@ -1,13 +1,10 @@
 package v1
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
-	"time"
 
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -16,34 +13,7 @@ const (
 	Type              = "Helm"
 	LegacyType        = "helm"
 	LegacyTypeVersion = "v1"
-
-	// LabelOCICreated is the resource label that holds the creation date written into the
-	// OCI manifest of a chart from an HTTP(S) repository. The manifest digest depends on
-	// that date, so the label lets a later conversion rebuild the manifest with the digest
-	// recorded for the resource. The value is a JSON string in RFC 3339, UTC, to the second.
-	// Whoever records the digest sets signing: true on the label.
-	LabelOCICreated = "helm.ocm.software/oci-created"
 )
-
-// ParseOCICreated reads the value of the LabelOCICreated label.
-// Only the RFC 3339 form in UTC to the second is accepted: any other spelling of the same
-// instant would give another manifest annotation and so another manifest digest.
-// It lives next to the label so that a transfer can check the label before it copies.
-func ParseOCICreated(value jsontext.Value) (time.Time, error) {
-	var text string
-	if err := json.Unmarshal(value, &text); err != nil {
-		return time.Time{}, fmt.Errorf("label %s must be a JSON string: %w", LabelOCICreated, err)
-	}
-	created, err := time.Parse(time.RFC3339, text)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("label %s must be an RFC 3339 date: %w", LabelOCICreated, err)
-	}
-	created = created.UTC()
-	if created.Format(time.RFC3339) != text {
-		return time.Time{}, fmt.Errorf("label %s must be an RFC 3339 date in UTC to the second, got %q", LabelOCICreated, text)
-	}
-	return created, nil
-}
 
 // Helm describes the access for a helm chart hosted in a classic HTTP/HTTPS
 // Helm repository.

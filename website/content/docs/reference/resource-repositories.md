@@ -127,9 +127,8 @@ The Helm digest processor records the `ociArtifactDigest/v1` digest the chart ha
 stays valid when a transfer copies the chart:
 
 - For OCI-based Helm repositories it resolves the OCI manifest digest via the registry API.
-- For HTTP/HTTPS repositories it downloads the chart and its `.prov` file and builds the OCI manifest. The creation date
-  of this manifest goes into the resource label `helm.ocm.software/oci-created`. The label has `signing: true`: a
-  recorded digest is checked by building the manifest again with this date.
+- For HTTP/HTTPS repositories it downloads the chart and its `.prov` file and builds the OCI manifest. The manifest
+  has no creation date, so a recorded digest is checked by building the manifest again.
 
 A recorded `genericBlobDigest/v1` digest on an HTTP/HTTPS chart is still verified against the chart archive. A transfer
 with `--copy-resources` cannot keep it: it fails for a signed component version, and replaces the digest with a warning

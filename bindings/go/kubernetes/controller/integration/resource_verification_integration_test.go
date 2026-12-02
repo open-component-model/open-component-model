@@ -21,7 +21,6 @@ import (
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	helmdigest "ocm.software/open-component-model/bindings/go/helm/digest"
-	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
@@ -289,10 +288,7 @@ func localBlobCases(t *testing.T, repo *oci.Repository) []verificationCase {
 }
 
 // helmManifestCases are the cases of a chart from an HTTP repository that records the digest
-// of its OCI manifest and the label with the creation date of that manifest, as `ocm add cv`
-// records them: verified, with another digest (failed), and without the label (failed).
-// The digest comes from a Helm processor set up as in `ocm add cv`, not as in the
-// controller: the controller only verifies, so it would record the digest of the .tgz.
+// of its OCI manifest, as `ocm add cv` records it: verified, and with another digest (failed).
 func helmManifestCases(t *testing.T, ocmConfig []byte, access runtime.Typed) []verificationCase {
 	t.Helper()
 	r := require.New(t)
@@ -306,17 +302,12 @@ func helmManifestCases(t *testing.T, ocmConfig []byte, access runtime.Typed) []v
 	r.NoError(err)
 	r.NotNil(recorded.Digest)
 	r.Equal(descruntime.OCIArtifactDigestV1, recorded.Digest.NormalisationAlgorithm)
-	r.Len(recorded.Labels, 1)
-	r.Equal(helmv1.LabelOCICreated, recorded.Labels[0].Name)
 
 	other := *recorded.DeepCopy()
 	other.Digest.Value = godigest.FromString("other").Encoded()
-	unlabeled := *recorded.DeepCopy()
-	unlabeled.Labels = nil
 	return []verificationCase{
 		{name: "helm-oci-manifest", resource: *recorded, wantDigest: descruntime.ConvertToV2Digest(recorded.Digest)},
 		{name: "helm-oci-manifest-other-digest", resource: other, wantMessages: []string{"failed processing resource digest", "mismatch"}},
-		{name: "helm-oci-manifest-without-label", resource: unlabeled, wantMessages: []string{"failed processing resource digest", helmv1.LabelOCICreated}},
 	}
 }
 

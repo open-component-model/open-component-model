@@ -127,8 +127,7 @@ mismatching file is deleted. Content extracted from an OCI artifact
 gets the SHA-256 of the uploaded bytes (the OCI layout tar or chart .tgz).
 
 A Helm chart from an HTTP(S) repository with an `ociArtifactDigest/v1` digest keeps
-that digest and its `helm.ocm.software/oci-created` label. The `.prov` file of a chart
-is uploaded next to the chart.
+that digest. The `.prov` file of a chart is uploaded next to the chart.
 
 ## Credentials
 

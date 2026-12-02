@@ -171,7 +171,6 @@ func TestTransform(t *testing.T) {
 				r.Equal(chartTGZ, u.repo.Content("mychart-0.1.0"))
 				r.Equal(prov, u.repo.Content("mychart-0.1.0.tgz.prov"), "the .prov sits next to the chart nexus stores")
 				r.Equal(&descriptorv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: otherDigest}, u.out.Digest)
-				r.Equal(uploadtest.OCICreatedLabels(), u.out.Labels)
 			},
 		},
 		{

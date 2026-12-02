@@ -23,9 +23,6 @@ import (
 // one is its own decision (ConvertHelmToOCI): it only learns here whether a signature covers
 // the component version.
 func processHelm(resource v2.Resource, access *helmv1.Helm, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int, ociImageReference string) error {
-	if err := checkHelmOCICreated(resource, access, val); err != nil {
-		return err
-	}
 	if err := checkHelmOCIVersion(resource, access, val); err != nil {
 		return err
 	}
@@ -135,33 +132,4 @@ func hasHelmDigest(resource v2.Resource) bool {
 func copiesHelmUnchanged(resource v2.Resource, access *helmv1.Helm) bool {
 	return isOCIHelmRepository(access) &&
 		(!hasHelmDigest(resource) || resource.Digest.NormalisationAlgorithm == descriptor.OCIArtifactDigestV1)
-}
-
-// checkHelmOCICreated fails for a chart from an HTTP(S) repository with an
-// ociArtifactDigest/v1 digest whose helmv1.LabelOCICreated label is missing or does not
-// parse. Its download rebuilds the manifest with that date to verify the digest, so without
-// it any copy of the chart fails, and it is checked before anything is copied.
-func checkHelmOCICreated(resource v2.Resource, access *helmv1.Helm, val *discoveryValue) error {
-	if isOCIHelmRepository(access) || resource.Digest == nil || resource.Digest.NormalisationAlgorithm != descriptor.OCIArtifactDigestV1 {
-		return nil
-	}
-	if err := checkOCICreatedLabel(resource.Labels); err != nil {
-		component := val.Descriptor.Component
-		return fmt.Errorf("helm chart resource %q of %s:%s carries a %s digest, but the copy cannot rebuild its manifest: %w: "+
-			"transfer without --copy-resources, or set the label back to the value it was created with",
-			resource.Name, component.Name, component.Version, descriptor.OCIArtifactDigestV1, err)
-	}
-	return nil
-}
-
-// checkOCICreatedLabel fails when labels carry no helmv1.LabelOCICreated label or one that
-// does not parse: the conversion needs its date to rebuild the manifest.
-func checkOCICreatedLabel(labels []v2.Label) error {
-	for _, l := range labels {
-		if l.Name == helmv1.LabelOCICreated {
-			_, err := helmv1.ParseOCICreated(l.Value)
-			return err
-		}
-	}
-	return fmt.Errorf("label %s is missing", helmv1.LabelOCICreated)
 }

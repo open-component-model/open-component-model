@@ -128,9 +128,6 @@ func Test_Integration_Transfer_HelmOCIChart_KeepsDigest(t *testing.T) {
 	gotResource := got.Component.Resources[0]
 	r.Equal(resource.Digest, gotResource.Digest, "the recorded digest is kept")
 	r.Equal(descriptorv2.LocalBlobAccessType, gotResource.Access.GetType().Name)
-	for _, l := range gotResource.Labels {
-		r.NotEqual(helmaccessv1.LabelOCICreated, l.Name, "a copied oci:// chart gets no creation date label")
-	}
 
 	stored, _, err := targetRepo.GetLocalResource(ctx, componentName, componentVersion, gotResource.ToIdentity())
 	r.NoError(err)

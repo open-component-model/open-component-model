@@ -27,7 +27,6 @@ import (
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
-	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	testgit "ocm.software/open-component-model/bindings/go/internal/testutils/git"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
@@ -151,17 +150,13 @@ var _ = Describe("VerifyResource", Ordered, func() {
 		}),
 	)
 
-	// An OCI artifact digest depends on the current time, so the controller records the .tgz
-	// digest instead: each reconcile must get the same digest.
-	It("records the same .tgz digest on every call for a Helm chart in an HTTP repository", func(ctx SpecContext) {
+	// Each reconcile must get the same digest: the OCI manifest built from the chart carries
+	// no creation date.
+	It("records the same OCI artifact digest on every call for a Helm chart in an HTTP repository", func(ctx SpecContext) {
 		first, err := ocm.VerifyResource(ctx, pm, helmHTTPResource(servers["https"], nil), nil)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(first.Digest).To(Equal(&descriptor.Digest{
-			HashAlgorithm:          "SHA-256",
-			NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
-			Value:                  chartDigest.Encoded(),
-		}))
-		Expect(first.Labels).NotTo(ContainElement(HaveField("Name", helmv1.LabelOCICreated)))
+		Expect(first.Digest.NormalisationAlgorithm).To(Equal(descriptor.OCIArtifactDigestV1))
+		Expect(first.Digest.Value).NotTo(Equal(chartDigest.Encoded()))
 
 		second, err := ocm.VerifyResource(ctx, pm, helmHTTPResource(servers["https"], nil), nil)
 		Expect(err).NotTo(HaveOccurred())

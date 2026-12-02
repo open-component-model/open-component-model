@@ -137,8 +137,7 @@ func Test_Integration_NexusUploader(t *testing.T) {
 		r.NoError(err)
 		r.Equal(provBytes, nexusGet(t, helmRepo+"/mychart-0.1.0.tgz.prov", adminPassword), "the .prov is stored next to the chart")
 
-		// A chart whose digest `ocm add cv` recorded as an OCI artifact keeps that digest and
-		// the label with the creation date of its manifest.
+		// A chart whose digest `ocm add cv` recorded as an OCI artifact keeps that digest.
 		const ociComponent = "ocm.software/nexus-helm-uploader-oci-digest-test"
 		recorded, err := helmdigest.NewDigestProcessor(t.TempDir(), helmdigest.WithHTTPConfig(plainHTTPConfig())).
 			ProcessResourceDigest(t.Context(), &descriptor.Resource{
@@ -170,7 +169,6 @@ func Test_Integration_NexusUploader(t *testing.T) {
 		r.NoError(err)
 		r.Len(ociDesc.Component.Resources, 1)
 		r.Equal(recorded.Digest, ociDesc.Component.Resources[0].Digest, "the recorded digest is kept")
-		r.Equal(recorded.Labels, ociDesc.Component.Resources[0].Labels, "the creation date label is kept")
 	})
 
 	// The second transfer finds the stored file by HEAD and the asset search, which the uploader

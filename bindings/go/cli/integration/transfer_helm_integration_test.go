@@ -3,7 +3,6 @@ package integration
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json/v2"
 	"encoding/pem"
 	"fmt"
 	"net/http"
@@ -635,9 +634,6 @@ func Test_Integration_Transfer_SignedHelmChart_CopyResources(t *testing.T) {
 			source := helmChartResource(t, sourceCTF, componentName, componentVersion)
 			r.Equal(descriptor.OCIArtifactDigestV1, source.Digest.NormalisationAlgorithm)
 			r.Equal("SHA-256", source.Digest.HashAlgorithm)
-			created := ociCreatedLabel(t, source)
-			_, err := time.Parse(time.RFC3339, created)
-			r.NoError(err, "the label holds an RFC 3339 date")
 
 			ref := func(ctfPath string) string {
 				return fmt.Sprintf("ctf::%s//%s:%s", ctfPath, componentName, componentVersion)
@@ -652,7 +648,6 @@ func Test_Integration_Transfer_SignedHelmChart_CopyResources(t *testing.T) {
 
 				target := helmChartResource(t, to, componentName, componentVersion)
 				r.Equal(source.Digest, target.Digest, "the recorded digest is kept")
-				r.Equal(created, ociCreatedLabel(t, target), "the creation date label is kept")
 				assertStoredChartDigest(t, to, componentName, componentVersion, target)
 				downloadAndVerifyResource(t, ctx, "ctf::"+to, componentName, componentVersion, cfgPath, chartFile, provFile)
 				return to
@@ -691,9 +686,6 @@ func Test_Integration_Transfer_HelmChart_GenericDigest(t *testing.T) {
 		NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
 		Value:                  godigest.FromBytes(chart).Encoded(),
 	}, source.Digest, "a pinned digest is kept")
-	for _, l := range source.Labels {
-		r.NotEqual(helmaccessv1.LabelOCICreated, l.Name, "a genericBlobDigest/v1 digest gets no creation date label")
-	}
 
 	sourceRef := fmt.Sprintf("ctf::%s//%s:%s", sourceCTF, componentName, componentVersion)
 
@@ -838,20 +830,6 @@ func helmChartResource(t *testing.T, path, componentName, componentVersion strin
 	res := desc.Component.Resources[0]
 	r.NotNil(res.Digest, "the resource has a digest")
 	return res
-}
-
-// ociCreatedLabel returns the date of the helmaccessv1.LabelOCICreated label of res.
-func ociCreatedLabel(t *testing.T, res descriptor.Resource) string {
-	t.Helper()
-	for _, l := range res.Labels {
-		if l.Name == helmaccessv1.LabelOCICreated {
-			var created string
-			require.NoError(t, json.Unmarshal(l.Value, &created), "the label value is a JSON string")
-			return created
-		}
-	}
-	require.Failf(t, "label missing", "resource %q has no label %s", res.Name, helmaccessv1.LabelOCICreated)
-	return ""
 }
 
 // assertStoredChartDigest checks that res is stored in the CTF at path as an OCI layout whose

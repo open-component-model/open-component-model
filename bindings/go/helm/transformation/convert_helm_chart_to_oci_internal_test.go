@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
@@ -143,103 +142,54 @@ func TestReferenceFromHelmAccess(t *testing.T) {
 }
 
 func TestConvertHelmChartToOCI_KeepsRecordedDigest(t *testing.T) {
-	created := time.Date(2026, 11, 30, 22, 15, 4, 0, time.UTC)
-	now := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
-	createdLabel := descv2.Label{Name: v1.LabelOCICreated, Value: jsontext.Value(`"2026-11-30T22:15:04Z"`)}
 	otherLabel := descv2.Label{Name: "other", Value: jsontext.Value(`"kept"`)}
 
 	chartPath, err := filepath.Abs(filepath.Join("..", "testdata", "provenance", "mychart-0.1.0.tgz"))
 	require.NoError(t, err)
 	provPath := chartPath + ".prov"
-	expected := func(t *testing.T, at time.Time) *descv2.Digest {
-		t.Helper()
-		r := require.New(t)
-		chartBlob, err := filesystem.GetBlobFromOSPath(chartPath)
-		r.NoError(err)
-		provBlob, err := filesystem.GetBlobFromOSPath(provPath)
-		r.NoError(err)
-		// Name and version come from Chart.yaml, as the digest processor reads them.
-		desc, err := oci.ManifestDescriptor(t.Context(), &internal.ChartData{
-			Name: "mychart", Version: "0.1.0", ChartBlob: chartBlob, ProvBlob: provBlob,
-		}, at, t.TempDir())
-		r.NoError(err)
-		return &descv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: desc.Digest.Encoded()}
-	}
-
-	atCreated := expected(t, created)
-	atNow := expected(t, now)
-	otherValue := *atCreated
+	chartBlob, err := filesystem.GetBlobFromOSPath(chartPath)
+	require.NoError(t, err)
+	provBlob, err := filesystem.GetBlobFromOSPath(provPath)
+	require.NoError(t, err)
+	// Name and version come from Chart.yaml, as the digest processor reads them.
+	desc, err := oci.ManifestDescriptor(t.Context(), &internal.ChartData{
+		Name: "mychart", Version: "0.1.0", ChartBlob: chartBlob, ProvBlob: provBlob,
+	}, t.TempDir())
+	require.NoError(t, err)
+	manifestDigest := &descv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: desc.Digest.Encoded()}
+	otherValue := *manifestDigest
 	otherValue.Value = "0000000000000000000000000000000000000000000000000000000000000000"
 
 	tests := []struct {
 		name        string
 		helmChart   string
 		digest      *descv2.Digest
-		labels      []descv2.Label
-		wantCreated string
-		wantDigest  *descv2.Digest
 		errContains []string
-		errExcludes string
 	}{
 		{
-			name:        "recorded digest and label are kept",
-			helmChart:   "mychart:0.1.0",
-			digest:      atCreated,
-			labels:      []descv2.Label{createdLabel, otherLabel},
-			wantCreated: "2026-11-30T22:15:04Z",
-			wantDigest:  atCreated,
+			name:      "recorded digest is kept",
+			helmChart: "mychart:0.1.0",
+			digest:    manifestDigest,
 		},
 		{
-			name:        "access version spelled differently from Chart.yaml",
-			helmChart:   "mychart:v0.1.0",
-			digest:      atCreated,
-			labels:      []descv2.Label{createdLabel},
-			wantCreated: "2026-11-30T22:15:04Z",
-			wantDigest:  atCreated,
+			name:      "access version spelled differently from Chart.yaml",
+			helmChart: "mychart:v0.1.0",
+			digest:    manifestDigest,
 		},
 		{
 			name:        "recorded digest with another value",
 			helmChart:   "mychart:0.1.0",
 			digest:      &otherValue,
-			labels:      []descv2.Label{createdLabel},
 			errContains: []string{"converted chart does not match the recorded digest of resource mychart", "expected SHA-256:0000"},
 		},
 		{
-			name:        "recorded genericBlobDigest/v1 is replaced",
-			helmChart:   "mychart:0.1.0",
-			digest:      &descv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: "abc"},
-			wantCreated: "2026-12-01T08:00:00Z",
-			wantDigest:  atNow,
+			name:      "recorded genericBlobDigest/v1 is replaced",
+			helmChart: "mychart:0.1.0",
+			digest:    &descv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: "abc"},
 		},
 		{
-			name:        "recorded ociArtifactDigest/v1 without label",
-			helmChart:   "mychart:0.1.0",
-			digest:      atCreated,
-			errContains: []string{v1.LabelOCICreated},
-			errExcludes: "match",
-		},
-		{
-			name:        "no digest and no label",
-			helmChart:   "mychart:0.1.0",
-			digest:      nil,
-			labels:      []descv2.Label{otherLabel},
-			wantCreated: "2026-12-01T08:00:00Z",
-			wantDigest:  atNow,
-		},
-		{
-			name:        "no digest with label",
-			helmChart:   "mychart:0.1.0",
-			digest:      nil,
-			labels:      []descv2.Label{createdLabel},
-			wantCreated: "2026-11-30T22:15:04Z",
-			wantDigest:  atCreated,
-		},
-		{
-			name:        "unparsable label",
-			helmChart:   "mychart:0.1.0",
-			digest:      nil,
-			labels:      []descv2.Label{{Name: v1.LabelOCICreated, Value: jsontext.Value(`"yesterday"`)}},
-			errContains: []string{v1.LabelOCICreated},
+			name:      "no digest",
+			helmChart: "mychart:0.1.0",
 		},
 	}
 
@@ -247,19 +197,15 @@ func TestConvertHelmChartToOCI_KeepsRecordedDigest(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := require.New(t)
 			outputDir := t.TempDir()
-			inputLabels := append([]descv2.Label(nil), tt.labels...)
 
-			transform := &ConvertHelmChartToOCI{Scheme: convertTestScheme(), now: func() time.Time { return now }}
-			spec := convertSpec(t, chartPath, provPath, outputDir, tt.helmChart, copyDigest(tt.digest), tt.labels)
+			transform := &ConvertHelmChartToOCI{Scheme: convertTestScheme()}
+			spec := convertSpec(t, chartPath, provPath, outputDir, tt.helmChart, copyDigest(tt.digest), []descv2.Label{otherLabel})
 
 			result, err := transform.Transform(t.Context(), spec)
 			if len(tt.errContains) > 0 {
 				r.Error(err)
 				for _, s := range tt.errContains {
 					r.ErrorContains(err, s)
-				}
-				if tt.errExcludes != "" {
-					r.NotContains(err.Error(), tt.errExcludes)
 				}
 				entries, err := os.ReadDir(outputDir)
 				r.NoError(err)
@@ -270,28 +216,13 @@ func TestConvertHelmChartToOCI_KeepsRecordedDigest(t *testing.T) {
 
 			output, ok := result.(*v1alpha1.ConvertHelmToOCI)
 			r.True(ok)
-			r.Equal(tt.wantDigest, output.Output.Resource.Digest)
-
-			var got []descv2.Label
-			for _, l := range output.Output.Resource.Labels {
-				if l.Name == v1.LabelOCICreated {
-					got = append(got, l)
-				}
-			}
-			r.Len(got, 1)
-			r.JSONEq(`"`+tt.wantCreated+`"`, string(got[0].Value))
-			// A new digest signs the date; a kept digest keeps its label as it is.
-			r.Equal(tt.digest == nil || tt.digest.NormalisationAlgorithm != "ociArtifactDigest/v1", got[0].Signing)
-			for _, l := range inputLabels {
-				if l.Name != v1.LabelOCICreated {
-					r.Contains(output.Output.Resource.Labels, l)
-				}
-			}
+			r.Equal(manifestDigest, output.Output.Resource.Digest)
+			r.Equal([]descv2.Label{otherLabel}, output.Output.Resource.Labels, "the conversion adds no label")
 
 			ociPath, err := filesystem.FilePathFromURI(output.Output.File.URI)
 			r.NoError(err)
 			manifest := readManifest(t, ociPath)
-			r.Equal(tt.wantCreated, manifest.Annotations[ociImageSpecV1.AnnotationCreated])
+			r.NotContains(manifest.Annotations, ociImageSpecV1.AnnotationCreated)
 		})
 	}
 }
@@ -370,7 +301,6 @@ func readManifest(t *testing.T, ociPath string) ociImageSpecV1.Manifest {
 // one with a warning.
 func TestConvertHelmChartToOCI_DigestCoveredBySignature(t *testing.T) {
 	const warning = "cannot keep the recorded digest and replaces it"
-	now := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
 	chartPath, err := filepath.Abs(filepath.Join("..", "testdata", "provenance", "mychart-0.1.0.tgz"))
 	require.NoError(t, err)
 	provPath := chartPath + ".prov"
@@ -380,7 +310,7 @@ func TestConvertHelmChartToOCI_DigestCoveredBySignature(t *testing.T) {
 		Value:                  "0000000000000000000000000000000000000000000000000000000000000000",
 	}
 
-	convert := func(t *testing.T, digest *descv2.Digest, labels []descv2.Label, covered bool) (*v1alpha1.ConvertHelmToOCI, string, error) {
+	convert := func(t *testing.T, digest *descv2.Digest, covered bool) (*v1alpha1.ConvertHelmToOCI, string, error) {
 		t.Helper()
 		var logs bytes.Buffer
 		previous := slog.Default()
@@ -388,9 +318,9 @@ func TestConvertHelmChartToOCI_DigestCoveredBySignature(t *testing.T) {
 		defer slog.SetDefault(previous)
 
 		outputDir := t.TempDir()
-		spec := convertSpec(t, chartPath, provPath, outputDir, "mychart:0.1.0", copyDigest(digest), labels)
+		spec := convertSpec(t, chartPath, provPath, outputDir, "mychart:0.1.0", copyDigest(digest), nil)
 		spec.Spec.DigestCoveredBySignature = covered
-		transform := &ConvertHelmChartToOCI{Scheme: convertTestScheme(), now: func() time.Time { return now }}
+		transform := &ConvertHelmChartToOCI{Scheme: convertTestScheme()}
 		result, err := transform.Transform(t.Context(), spec)
 		if err != nil {
 			leftovers, globErr := filepath.Glob(filepath.Join(outputDir, "*"))
@@ -413,7 +343,7 @@ func TestConvertHelmChartToOCI_DigestCoveredBySignature(t *testing.T) {
 	for _, tt := range failing {
 		t.Run("covered, "+tt.name+" fails", func(t *testing.T) {
 			r := require.New(t)
-			_, logs, err := convert(t, tt.digest, nil, true)
+			_, logs, err := convert(t, tt.digest, true)
 			r.ErrorContains(err, `"mychart"`)
 			r.ErrorContains(err, tt.recorded)
 			r.ErrorContains(err, "covered by a signature")
@@ -425,7 +355,7 @@ func TestConvertHelmChartToOCI_DigestCoveredBySignature(t *testing.T) {
 
 	t.Run("not covered, another digest is replaced with a warning", func(t *testing.T) {
 		r := require.New(t)
-		out, logs, err := convert(t, generic, nil, false)
+		out, logs, err := convert(t, generic, false)
 		r.NoError(err)
 		r.Equal("ociArtifactDigest/v1", out.Output.Resource.Digest.NormalisationAlgorithm)
 		r.Contains(logs, warning)
@@ -435,7 +365,7 @@ func TestConvertHelmChartToOCI_DigestCoveredBySignature(t *testing.T) {
 
 	t.Run("not covered, no digest is filled in without a warning", func(t *testing.T) {
 		r := require.New(t)
-		out, logs, err := convert(t, nil, nil, false)
+		out, logs, err := convert(t, nil, false)
 		r.NoError(err)
 		r.Equal("ociArtifactDigest/v1", out.Output.Resource.Digest.NormalisationAlgorithm)
 		r.NotContains(logs, warning)
@@ -443,11 +373,11 @@ func TestConvertHelmChartToOCI_DigestCoveredBySignature(t *testing.T) {
 
 	t.Run("covered, a digest of the manifest is kept", func(t *testing.T) {
 		r := require.New(t)
-		first, _, err := convert(t, nil, nil, false)
+		first, _, err := convert(t, nil, false)
 		r.NoError(err)
 		recorded := first.Output.Resource.Digest
 
-		out, logs, err := convert(t, recorded, first.Output.Resource.Labels, true)
+		out, logs, err := convert(t, recorded, true)
 		r.NoError(err)
 		r.Equal(recorded, out.Output.Resource.Digest)
 		r.NotContains(logs, warning)

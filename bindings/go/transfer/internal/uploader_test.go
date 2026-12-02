@@ -244,37 +244,6 @@ func TestBuildGraphDefinition_RepositoryUploaders(t *testing.T) {
 		r.Regexp(`^\$\{environment\.\w+\.component\.name \+ "/" \+ environment\.\w+\.component\.resources\[0\]\.name \+ "\.tgz"\}$`, path)
 	})
 
-	t.Run("oci artifact digest of an HTTP chart needs its date label up front", func(t *testing.T) {
-		labels := map[string][]descriptor.Label{
-			"missing": nil,
-			"invalid": {{Name: helmv1.LabelOCICreated, Value: []byte(`"yesterday"`)}},
-			"valid":   {{Name: helmv1.LabelOCICreated, Value: []byte(`"2026-11-30T22:15:04Z"`)}},
-		}
-		for name, l := range labels {
-			t.Run(name, func(t *testing.T) {
-				r := require.New(t)
-				chart := helmResource("chart-resource", "1.0.0", "https://charts.example", "chart:1.0.0")
-				chart.Labels = l
-				chart.Digest = &descriptor.Digest{
-					HashAlgorithm:          "SHA-256",
-					NormalisationAlgorithm: descriptor.OCIArtifactDigestV1,
-					Value:                  "1111111111111111111111111111111111111111111111111111111111111111",
-				}
-				desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{chart}, nil)
-				resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
-				roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
-
-				_, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, []transferv1alpha1.UploaderConfig{artifactoryUploader(helmMatch)})
-				if name == "valid" {
-					r.NoError(err)
-					return
-				}
-				r.ErrorContains(err, `"chart-resource"`)
-				r.ErrorContains(err, helmv1.LabelOCICreated)
-			})
-		}
-	})
-
 	t.Run("Nexus config emits NexusUpload node", func(t *testing.T) {
 		r := require.New(t)
 		nexusUploader := &transferv1alpha1.NexusUploaderConfig{

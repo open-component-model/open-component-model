@@ -637,9 +637,8 @@ func Test_Integration_HelmInput_LocalPath(t *testing.T) {
 
 // Test_Integration_HelmAccess_DigestProcessor checks the digest `add cv` records for a chart
 // in an HTTP chart repository. A new component version gets the digest the chart has as an
-// OCI artifact and the label with the creation date of that artifact. A digest pinned in the
-// constructor as the hash of the .tgz, as an old component version records it, is verified
-// and kept.
+// OCI artifact. A digest pinned in the constructor as the hash of the .tgz, as an old
+// component version records it, is verified and kept.
 func Test_Integration_HelmAccess_DigestProcessor(t *testing.T) {
 	t.Parallel()
 
@@ -686,9 +685,6 @@ generated: "2024-01-01T00:00:00.000000000Z"
 				r.Equal("SHA-256", resource.Digest.HashAlgorithm)
 				r.Equal(descriptor.OCIArtifactDigestV1, resource.Digest.NormalisationAlgorithm)
 				r.NotEqual(chartDigest, resource.Digest.Value, "the digest is not the hash of the .tgz")
-				created := ociCreatedLabel(t, resource)
-				_, err := time.Parse(time.RFC3339, created)
-				r.NoError(err, "the label holds an RFC 3339 date")
 			},
 		},
 		{
@@ -704,7 +700,6 @@ generated: "2024-01-01T00:00:00.000000000Z"
 					NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
 					Value:                  chartDigest,
 				}, resource.Digest)
-				r.Empty(resource.Labels, "a genericBlobDigest/v1 digest gets no creation date label")
 			},
 		},
 	} {

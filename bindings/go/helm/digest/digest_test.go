@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -393,7 +392,7 @@ func TestProcessResourceDigest_HTTPIndexWithoutDigest(t *testing.T) {
 			}
 			r.NoError(err)
 			r.Equal("ociArtifactDigest/v1", result.Digest.NormalisationAlgorithm)
-			r.Equal(chartManifestDigest(t, tgz, result), result.Digest.Value)
+			r.Equal(chartManifestDigest(t, tgz), result.Digest.Value)
 		})
 	}
 }
@@ -513,25 +512,19 @@ func TestProcessResourceDigest_RealRepo(t *testing.T) {
 	assert.Equal(t, "SHA-256", result.Digest.HashAlgorithm)
 	assert.Equal(t, "ociArtifactDigest/v1", result.Digest.NormalisationAlgorithm)
 	assert.Len(t, result.Digest.Value, 64)
-	assert.True(t, slices.ContainsFunc(result.Labels, func(l descruntime.Label) bool { return l.Name == v1.LabelOCICreated }))
 }
 
 // chartManifestDigest is the manifest digest of the chart tgz without a .prov as an OCI
-// artifact, created at the date the result records in its label.
-func chartManifestDigest(t *testing.T, tgz []byte, result *descruntime.Resource) string {
+// artifact.
+func chartManifestDigest(t *testing.T, tgz []byte) string {
 	t.Helper()
 	r := require.New(t)
-	i := slices.IndexFunc(result.Labels, func(l descruntime.Label) bool { return l.Name == v1.LabelOCICreated })
-	r.GreaterOrEqual(i, 0, "the result must carry the label %s", v1.LabelOCICreated)
-	created, err := v1.ParseOCICreated(result.Labels[i].Value)
-	r.NoError(err)
-
 	dir := t.TempDir()
 	path := filepath.Join(dir, "mychart-0.1.0.tgz")
 	r.NoError(os.WriteFile(path, tgz, 0o600))
 	chartBlob, err := filesystem.GetBlobFromOSPath(path)
 	r.NoError(err)
-	desc, err := oci.ManifestDescriptor(t.Context(), &helminternal.ChartData{Name: "mychart", Version: "0.1.0", ChartDir: dir, ChartBlob: chartBlob}, created, dir)
+	desc, err := oci.ManifestDescriptor(t.Context(), &helminternal.ChartData{Name: "mychart", Version: "0.1.0", ChartDir: dir, ChartBlob: chartBlob}, dir)
 	r.NoError(err)
 	return desc.Digest.Encoded()
 }

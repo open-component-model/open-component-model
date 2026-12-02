@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"slices"
-	"time"
 
 	godigest "github.com/opencontainers/go-digest"
 
@@ -29,10 +27,6 @@ type ConvertHelmChartToOCI struct {
 	// TempDir is the directory content is buffered in when the spec sets no output path.
 	// Empty means the default temporary directory of the operating system.
 	TempDir string
-
-	// now gives the manifest creation date for a resource without the
-	// v1.LabelOCICreated label. Nil means time.Now.
-	now func() time.Time
 }
 
 func (t *ConvertHelmChartToOCI) Transform(ctx context.Context, step runtime.Typed) (_ runtime.Typed, err error) {
@@ -65,17 +59,6 @@ func (t *ConvertHelmChartToOCI) Transform(ctx context.Context, step runtime.Type
 		if err := replaceDigest(ctx, transformation.Spec); err != nil {
 			return nil, err
 		}
-	}
-	created, hasLabel, err := manifestCreated(transformation.Spec.Resource.Labels)
-	if err != nil {
-		return nil, err
-	}
-	if recorded != nil && !hasLabel {
-		return nil, fmt.Errorf("resource %q has an %s digest but no label %s with the creation date of its manifest",
-			transformation.Spec.Resource.Name, ociArtifactDigestV1, v1.LabelOCICreated)
-	}
-	if !hasLabel {
-		created = t.currentTime()
 	}
 
 	var (
@@ -130,7 +113,7 @@ func (t *ConvertHelmChartToOCI) Transform(ctx context.Context, step runtime.Type
 		Version:   chartVersion,
 		ChartBlob: chartSpec,
 		ProvBlob:  provSpec,
-	}, outputPath, created)
+	}, outputPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create OCI layout from helm chart: %w", err)
 	}
@@ -161,23 +144,9 @@ func (t *ConvertHelmChartToOCI) Transform(ctx context.Context, step runtime.Type
 	transformation.Output.Resource = transformation.Spec.Resource
 	transformation.Output.Resource.Type = access.HelmRepositoryType
 
-	// A recorded digest stays as it is, with its label: both may be signed. A new digest
-	// marks the label as signed, because the digest is only valid with this date.
+	// A recorded digest stays as it is: it may be signed.
 	if recorded == nil {
 		transformation.Output.Resource.Digest = built
-		if !hasLabel {
-			transformation.Output.Resource.Labels = append(transformation.Output.Resource.Labels, descv2.Label{
-				Name:  v1.LabelOCICreated,
-				Value: internal.FormatOCICreated(created),
-			})
-		}
-		labels := slices.Clone(transformation.Output.Resource.Labels)
-		for i := range labels {
-			if labels[i].Name == v1.LabelOCICreated {
-				labels[i].Signing = true
-			}
-		}
-		transformation.Output.Resource.Labels = labels
 	}
 	slog.DebugContext(ctx, "Set OCI image imageReference digest in output resource", "value", transformation.Output.Resource.Digest.Value)
 
@@ -211,14 +180,6 @@ func ociImageAccess(helmAccess v1.Helm) (*runtime.Raw, error) {
 }
 
 const ociArtifactDigestV1 = "ociArtifactDigest/v1"
-
-func (t *ConvertHelmChartToOCI) currentTime() time.Time {
-	now := time.Now
-	if t.now != nil {
-		now = t.now
-	}
-	return now().UTC().Truncate(time.Second)
-}
 
 // recordedManifestDigest returns the digest recorded on the resource, or nil if it has none.
 // The converted chart can keep only an ociArtifactDigest/v1 digest: any other digest is the
@@ -271,22 +232,6 @@ func replaceDigest(ctx context.Context, spec *v1alpha1.ConvertHelmToOCISpec) err
 			"resource", resource.Name, "normalisationAlgorithm", resource.Digest.NormalisationAlgorithm)
 	}
 	return nil
-}
-
-// manifestCreated returns the manifest creation date of the v1.LabelOCICreated label, and
-// whether the labels carry it.
-func manifestCreated(labels []descv2.Label) (time.Time, bool, error) {
-	for _, l := range labels {
-		if l.Name != v1.LabelOCICreated {
-			continue
-		}
-		created, err := v1.ParseOCICreated(l.Value)
-		if err != nil {
-			return time.Time{}, false, err
-		}
-		return created, true, nil
-	}
-	return time.Time{}, false, nil
 }
 
 // manifestDigest returns the resource digest of a chart manifest with the given digest.

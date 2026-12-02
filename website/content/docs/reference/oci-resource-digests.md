@@ -60,16 +60,12 @@ stays valid when a transfer copies the chart into an OCI artifact:
 - For a chart in an `oci://` repository, it is the digest of the manifest in the
   registry. A transfer copies that manifest unchanged.
 - For a chart in an HTTP(S) repository, it is the digest of the OCI manifest that
-  OCM builds from the chart, its `.prov` file and a creation date. OCM stores the
-  date in the resource label `helm.ocm.software/oci-created`, for example
-  `"2026-11-30T22:15:04Z"`. Every later conversion uses this date and builds the
-  same manifest.
+  OCM builds from the chart and its `.prov` file. This manifest has no
+  `org.opencontainers.image.created` annotation, so every later conversion builds
+  the same manifest.
 
-OCM writes the `helm.ocm.software/oci-created` label with `signing: true`, so the
-signature of the component version covers it. Without the label OCM cannot check the digest: download, verification and transfer fail
-with an error that names the label, and `ocm transfer cv --copy-resources` fails
-before it copies anything. To check the digest, OCM downloads the chart and the
-`.prov` file and builds the manifest again.
+To check the digest, OCM downloads the chart and the `.prov` file and builds the
+manifest again.
 
 A chart from an HTTP(S) repository may still carry a `genericBlobDigest/v1`
 digest, the hash of the chart archive, for example from OCM v1. OCM still

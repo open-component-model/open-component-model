@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
@@ -122,7 +121,7 @@ func GetV1HelmBlob(ctx context.Context, helmSpec v1.Helm, tmpDir string, opts ..
 		Version:   chart.Version,
 		ChartBlob: chart.ChartBlob,
 		ProvBlob:  chart.ProvBlob,
-	}, layoutPath, time.Now().UTC().Truncate(time.Second))
+	}, layoutPath)
 	if err != nil {
 		return nil, nil, errors.Join(
 			fmt.Errorf("error converting helm chart to OCI layout: %w", err),

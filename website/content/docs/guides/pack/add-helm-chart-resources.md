@@ -174,10 +174,7 @@ on access rather than stored in the component.
 
 To compute the resource digest, the build downloads the chart and its `.prov`
 file, if there is one. It records an `ociArtifactDigest/v1` digest, the digest of
-the OCI artifact a transfer builds from the chart, and stores the creation date
-of that artifact in the resource label `helm.ocm.software/oci-created`. The label
-is signed with the component version (`signing: true`). Without it, download,
-verification, and transfer fail. See
+the OCI artifact a transfer builds from the chart. See
 [Reference: OCI Resource Digests]({{< relref "docs/reference/oci-resource-digests.md" >}}#helm-charts-by-reference).
 
 {{< /step >}}
@@ -264,8 +261,8 @@ ocm get cv ./transport-archive//example.com/my-app:1.0.0 -o yaml
 
 An OCI-referenced chart keeps its `OCIImage/v1` access, an HTTP-referenced chart
 keeps its `Helm/v1` access, and an embedded chart appears with a `localBlob`
-access. An HTTP-referenced chart also carries an `ociArtifactDigest/v1` digest
-and the `helm.ocm.software/oci-created` label. Download an embedded chart to verify it was packaged correctly:
+access. An HTTP-referenced chart also carries an `ociArtifactDigest/v1` digest.
+Download an embedded chart to verify it was packaged correctly:
 
 ```bash
 ocm download resource \

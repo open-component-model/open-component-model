@@ -272,7 +272,6 @@ func TestTransform(t *testing.T) {
 				r.Equal(sha256Hex(prov), puts[1].Checksum)
 				r.Equal(owner, puts[1].Properties)
 				r.Equal(&descriptorv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: ociDigest}, u.out.Digest)
-				r.Equal(uploadtest.OCICreatedLabels(), u.out.Labels)
 			},
 		},
 		{

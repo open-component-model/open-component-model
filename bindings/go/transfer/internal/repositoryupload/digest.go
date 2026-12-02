@@ -64,10 +64,9 @@ func reportedDigest(content blob.ReadOnlyBlob) digest.Digest {
 
 // keepsOCIDigest reports that src is a chart in an HTTP(S) Helm repository whose
 // ociArtifactDigest/v1 digest stays valid when its chart is uploaded to a Helm repository. The
-// digest names the OCI manifest built from the chart, its .prov and the date of the
-// helmv1.LabelOCICreated label (see helm/digest), and the download of src verified it. The
-// upload stores the downloaded chart and .prov unchanged and the published resource keeps the
-// label, so the same manifest is built again from the target repository.
+// digest names the OCI manifest built from the chart and its .prov (see helm/digest), and the
+// download of src verified it. The upload stores the downloaded chart and .prov unchanged, so
+// the same manifest is built again from the target repository.
 func keepsOCIDigest(src *descriptor.Resource) bool {
 	return src.Digest != nil && src.Digest.NormalisationAlgorithm == descriptor.OCIArtifactDigestV1 && chart.FromHTTPRepository(src)
 }

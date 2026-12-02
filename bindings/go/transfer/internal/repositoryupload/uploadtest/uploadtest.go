@@ -82,11 +82,8 @@ func (p *StubRepositoryProvider) GetComponentVersionRepository(context.Context, 
 	return p.Repository, nil
 }
 
-// OCICreated is the creation date the OCI digest of a [HelmHTTPSource] is built with.
-const OCICreated = `"2026-11-30T22:15:04Z"`
-
 // HelmHTTPSource makes the resource a chart in an HTTP Helm repository with a digest of
-// normalisation and value and the helmv1.LabelOCICreated label of [OCICreatedLabels].
+// normalisation and value.
 func HelmHTTPSource(normalisation, value string) func(*descriptorv2.Resource) {
 	return func(res *descriptorv2.Resource) {
 		res.Access = &runtime.Raw{
@@ -94,13 +91,7 @@ func HelmHTTPSource(normalisation, value string) func(*descriptorv2.Resource) {
 			Data: []byte(`{"type":"Helm/v1","helmRepository":"https://charts.example.com","helmChart":"mychart:0.1.0"}`),
 		}
 		res.Digest = &descriptorv2.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: normalisation, Value: value}
-		res.Labels = OCICreatedLabels()
 	}
-}
-
-// OCICreatedLabels returns the labels of a [HelmHTTPSource].
-func OCICreatedLabels() []descriptorv2.Label {
-	return []descriptorv2.Label{{Name: helmaccessv1.LabelOCICreated, Value: []byte(OCICreated)}}
 }
 
 // HelmDownload returns the tar the helm resource repository downloads: chart as

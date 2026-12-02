@@ -84,8 +84,8 @@ The algorithm determines how a resource's content is hashed to produce its diges
 | `ociArtifactDigest/v1` | Digest of the selected OCI manifest or index, used for newly created OCI resources and Helm charts by reference. |
 
 A Helm chart from an HTTP(S) repository has no OCI manifest yet. OCM records the digest of the manifest it builds
-from the chart, so the signature stays valid after `ocm transfer cv --copy-resources`. The resource label
-`helm.ocm.software/oci-created` holds the creation date of that manifest. The label has `signing: true`, so the signature covers it.
+from the chart, so the signature stays valid after `ocm transfer cv --copy-resources`. That manifest has no creation
+date, so the same chart always gives the same digest.
 
 The two normalisations are not interchangeable: their names also contribute to
 the signed descriptor. See [OCI Resource Digests]({{< relref "docs/reference/oci-resource-digests.md" >}})

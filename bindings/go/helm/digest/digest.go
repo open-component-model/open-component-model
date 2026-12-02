@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	godigest "github.com/opencontainers/go-digest"
 	"helm.sh/helm/v4/pkg/getter"
@@ -41,16 +40,12 @@ var _ digestprocessor.BuiltinDigestProcessorPlugin = (*DigestProcessor)(nil)
 //
 // For HTTP/S repositories it records the digest the chart has as an OCI artifact
 // (ociArtifactDigest/v1), so the digest stays valid when a transfer copies the chart into
-// an OCI artifact. The manifest depends on its creation date, which is kept in the
-// resource label helmv1.LabelOCICreated. A recorded genericBlobDigest/v1 is still verified
-// against the chart .tgz the repository index selects.
+// an OCI artifact. That manifest carries no creation date, so the same chart always gives
+// the same digest. A recorded genericBlobDigest/v1 is still verified against the chart .tgz
+// the repository index selects.
 type DigestProcessor struct {
 	tempFolder string
 	httpConfig *httpv1alpha1.Config
-	// now gives the creation date of a new chart manifest. Tests replace it.
-	now func() time.Time
-	// verifyOnly keeps a chart without a recorded digest off the manifest digest. See WithVerifyOnly.
-	verifyOnly bool
 }
 
 // Option configures a [DigestProcessor].
@@ -62,19 +57,10 @@ func WithHTTPConfig(cfg *httpv1alpha1.Config) Option {
 	return func(p *DigestProcessor) { p.httpConfig = cfg }
 }
 
-// WithVerifyOnly is for callers that verify resources of existing component versions, such as
-// the controller, and do not create them. A chart from an HTTP/S repository without a recorded
-// digest then gets the genericBlobDigest/v1 digest of its .tgz, not a new ociArtifactDigest/v1:
-// that digest depends on the current time, so each call would return another one.
-// A recorded ociArtifactDigest/v1 is still verified.
-func WithVerifyOnly() Option {
-	return func(p *DigestProcessor) { p.verifyOnly = true }
-}
-
 // NewDigestProcessor creates a new Helm digest processor.
 // tempFolder specifies a base directory for temporary files; if empty, os.TempDir() is used.
 func NewDigestProcessor(tempFolder string, opts ...Option) *DigestProcessor {
-	p := &DigestProcessor{tempFolder: tempFolder, now: time.Now}
+	p := &DigestProcessor{tempFolder: tempFolder}
 	for _, opt := range opts {
 		opt(p)
 	}
@@ -149,7 +135,7 @@ func (p *DigestProcessor) ProcessResourceDigest(
 				return nil, fmt.Errorf("error converting credentials: %w", err)
 			}
 		}
-		if p.usesManifestDigest(resource.Digest) {
+		if usesManifestDigest(resource.Digest) {
 			return p.processHTTPChartManifest(ctx, resource, helm, helmCreds)
 		}
 		resolvedDigest, resolvedVersion, err = p.resolveHTTPDigest(ctx, helm, helmCreds)
@@ -188,37 +174,19 @@ func pinVersion(ctx context.Context, resource *runtime.Resource, helm helmv1.Hel
 }
 
 // usesManifestDigest reports whether the digest of a chart from an HTTP/S repository is its
-// OCI manifest digest: a new digest, unless the processor only verifies, or a recorded
-// ociArtifactDigest/v1. Any other recorded digest keeps the meaning it had when it was
-// recorded: the hash of the chart .tgz.
-func (p *DigestProcessor) usesManifestDigest(d *runtime.Digest) bool {
-	if d != nil && d.NormalisationAlgorithm == ociArtifactDigestV1 {
-		return true
-	}
-	return !p.verifyOnly && (d == nil || (d.NormalisationAlgorithm == "" && d.Value == ""))
+// OCI manifest digest: a new digest or a recorded ociArtifactDigest/v1. Any other recorded
+// digest keeps the meaning it had when it was recorded: the hash of the chart .tgz.
+func usesManifestDigest(d *runtime.Digest) bool {
+	return d == nil || d.NormalisationAlgorithm == ociArtifactDigestV1 ||
+		(d.NormalisationAlgorithm == "" && d.Value == "")
 }
 
 // processHTTPChartManifest downloads the chart from an HTTP/S repository with its .prov and
-// builds its OCI manifest. A recorded ociArtifactDigest/v1 must match that manifest, rebuilt
-// with the date of the helmv1.LabelOCICreated label. Otherwise the manifest digest is recorded,
-// built with the date of the label if the resource has one, else with the current time, which
-// is then stored in the label. A newly recorded digest marks the label as signed.
+// builds its OCI manifest. A recorded ociArtifactDigest/v1 must match that manifest.
+// Otherwise the manifest digest is recorded.
 func (p *DigestProcessor) processHTTPChartManifest(
 	ctx context.Context, resource *runtime.Resource, helm helmv1.Helm, credentials *helmcredsv1.HelmHTTPCredentials,
 ) (*runtime.Resource, error) {
-	created, hasLabel, err := createdFromLabel(resource.Labels)
-	if err != nil {
-		return nil, err
-	}
-	verify := resource.Digest != nil && resource.Digest.Value != ""
-	if verify && !hasLabel {
-		return nil, fmt.Errorf("resource %q has an %s digest but no label %s with the creation date of its manifest",
-			resource.Name, ociArtifactDigestV1, helmv1.LabelOCICreated)
-	}
-	if !hasLabel {
-		created = p.now().UTC().Truncate(time.Second)
-	}
-
 	version := helm.GetVersion()
 	if version == "" {
 		cv, _, err := p.lookupHTTPChart(ctx, helm, credentials)
@@ -246,14 +214,14 @@ func (p *DigestProcessor) processHTTPChartManifest(
 	resource = resource.DeepCopy()
 	pinVersion(ctx, resource, helm, version)
 
-	if verify {
-		if err := oci.VerifyChartDigest(ctx, chart, created, dir, resource.Digest); err != nil {
+	if resource.Digest != nil && resource.Digest.Value != "" {
+		if err := oci.VerifyChartDigest(ctx, chart, dir, resource.Digest); err != nil {
 			return nil, fmt.Errorf("failed to verify digest of resource: %w", err)
 		}
 		return resource, nil
 	}
 
-	desc, err := oci.ManifestDescriptor(ctx, chart, created, dir)
+	desc, err := oci.ManifestDescriptor(ctx, chart, dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build helm chart OCI manifest: %w", err)
 	}
@@ -263,35 +231,7 @@ func (p *DigestProcessor) processHTTPChartManifest(
 	if err := verifyDigest(resource.Digest, desc.Digest, ociArtifactDigestV1); err != nil {
 		return nil, fmt.Errorf("failed to apply digest to resource: %w", err)
 	}
-	// The label is signed with the digest it belongs to: the digest is only valid with this date.
-	if !hasLabel {
-		resource.Labels = append(resource.Labels, runtime.Label{
-			Name:  helmv1.LabelOCICreated,
-			Value: helminternal.FormatOCICreated(created),
-		})
-	}
-	for i := range resource.Labels {
-		if resource.Labels[i].Name == helmv1.LabelOCICreated {
-			resource.Labels[i].Signing = true
-		}
-	}
 	return resource, nil
-}
-
-// createdFromLabel returns the date of the helmv1.LabelOCICreated label, and whether
-// the labels carry it.
-func createdFromLabel(labels []runtime.Label) (time.Time, bool, error) {
-	for _, l := range labels {
-		if l.Name != helmv1.LabelOCICreated {
-			continue
-		}
-		created, err := helmv1.ParseOCICreated(l.Value)
-		if err != nil {
-			return time.Time{}, false, err
-		}
-		return created, true, nil
-	}
-	return time.Time{}, false, nil
 }
 
 // downloadChart downloads version of the chart helm names, with its .prov, into dir. A .prov

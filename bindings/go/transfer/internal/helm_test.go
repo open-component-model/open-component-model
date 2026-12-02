@@ -24,8 +24,7 @@ const genericBlobDigestV1 = "genericBlobDigest/v1"
 // TestProcessHelm_PlansCopy checks which steps are planned for a chart, both for a local blob
 // target and for the OCI uploader. A chart whose digest the copy cannot keep is still
 // planned: the conversion decides whether it may replace the digest, and learns from its
-// spec whether a signature covers the component version. Only a chart whose date label is
-// missing or broken fails before any transformation is planned.
+// spec whether a signature covers the component version.
 func TestProcessHelm_PlansCopy(t *testing.T) {
 	genericDigest := &descriptorv2.Digest{
 		HashAlgorithm:          "SHA-256",
@@ -43,13 +42,11 @@ func TestProcessHelm_PlansCopy(t *testing.T) {
 		Value:                  "2222222222222222222222222222222222222222222222222222222222222222",
 	}
 	signature := []descriptor.Signature{{Name: "sig"}}
-	created := []descriptorv2.Label{{Name: helmv1.LabelOCICreated, Value: []byte(`"2026-11-30T22:15:04Z"`)}}
 
 	tests := []struct {
 		name         string
 		repository   string
 		digest       *descriptorv2.Digest
-		labels       []descriptorv2.Label
 		signatures   []descriptor.Signature
 		wantErrParts []string
 		// wantLen is the number of planned transformations; 0 means 3 (get, convert, add).
@@ -87,28 +84,10 @@ func TestProcessHelm_PlansCopy(t *testing.T) {
 			repository: "https://charts.example.com",
 		},
 		{
-			name:       "oci artifact digest with its date label and a signature",
+			name:       "oci artifact digest and a signature",
 			repository: "https://charts.example.com",
 			digest:     ociDigest,
-			labels:     created,
 			signatures: signature,
-		},
-		{
-			name:       "oci artifact digest without its date label",
-			repository: "https://charts.example.com",
-			digest:     ociDigest,
-			wantErrParts: []string{
-				`"my-chart"`, "ocm.software/comp:1.0.0", helmv1.LabelOCICreated, "--copy-resources",
-			},
-		},
-		{
-			name:       "oci artifact digest with an invalid date label",
-			repository: "https://charts.example.com",
-			digest:     ociDigest,
-			labels:     []descriptorv2.Label{{Name: helmv1.LabelOCICreated, Value: []byte(`"yesterday"`)}},
-			wantErrParts: []string{
-				`"my-chart"`, "ocm.software/comp:1.0.0", helmv1.LabelOCICreated, "yesterday", "--copy-resources",
-			},
 		},
 		{
 			name:       "oci repository with a generic blob digest and a signature",
@@ -163,7 +142,7 @@ func TestProcessHelm_PlansCopy(t *testing.T) {
 				r.NoError(runtime.NewScheme(runtime.WithAllowUnknown()).Convert(access, &rawAccess))
 				resource := descriptorv2.Resource{
 					ElementMeta: descriptorv2.ElementMeta{
-						ObjectMeta: descriptorv2.ObjectMeta{Name: "my-chart", Version: "1.0.0", Labels: tt.labels},
+						ObjectMeta: descriptorv2.ObjectMeta{Name: "my-chart", Version: "1.0.0"},
 					},
 					Type:     "helmChart",
 					Relation: descriptorv2.ExternalRelation,
