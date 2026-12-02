@@ -40,6 +40,30 @@
     <title>OCM GPOS SRG supplement: controller image</title>
     <set-value idref="xccdf_software.ocm_value_executables">^/(manager|usr/local/bin/cosign)$</set-value>
   </Profile>
+  <Profile id="xccdf_software.ocm_profile_odg" extends="xccdf_software.ocm_profile_supplement">
+    <title>OCM GPOS SRG supplement: Open Delivery Gear service image</title>
+    <set-value idref="xccdf_software.ocm_value_executables">^/odg$</set-value>
+  </Profile>
+  <Profile id="xccdf_software.ocm_profile_odg-trivy-scanner" extends="xccdf_software.ocm_profile_supplement">
+    <title>OCM GPOS SRG supplement: Open Delivery Gear Trivy scanner image</title>
+    <set-value idref="xccdf_software.ocm_value_executables">^/(trivy-scanner|usr/local/bin/trivy)$</set-value>
+  </Profile>
+  <Profile id="xccdf_software.ocm_profile_odg-grype-scanner" extends="xccdf_software.ocm_profile_supplement">
+    <title>OCM GPOS SRG supplement: Open Delivery Gear Grype scanner image</title>
+    <set-value idref="xccdf_software.ocm_value_executables">^/(grype-scanner|usr/local/bin/grype)$</set-value>
+  </Profile>
+  <Profile id="xccdf_software.ocm_profile_odg-license-scanner" extends="xccdf_software.ocm_profile_supplement">
+    <title>OCM GPOS SRG supplement: Open Delivery Gear licence scanner image</title>
+    <set-value idref="xccdf_software.ocm_value_executables">^/license-scanner$</set-value>
+  </Profile>
+  <Profile id="xccdf_software.ocm_profile_odg-blackduck-scanner" extends="xccdf_software.ocm_profile_supplement">
+    <title>OCM GPOS SRG supplement: Open Delivery Gear Black Duck scanner image</title>
+    <set-value idref="xccdf_software.ocm_value_executables">^/blackduck-scanner$</set-value>
+  </Profile>
+  <Profile id="xccdf_software.ocm_profile_odg-apiserver" extends="xccdf_software.ocm_profile_supplement">
+    <title>OCM GPOS SRG supplement: Open Delivery Gear aggregated API server image</title>
+    <set-value idref="xccdf_software.ocm_value_executables">^/odg-apiserver$</set-value>
+  </Profile>
 
   <Value id="xccdf_software.ocm_value_executables" type="string" operator="equals">
     <title>Allowed executables</title>

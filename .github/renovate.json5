@@ -209,6 +209,28 @@
       minimumReleaseAge: '0 days',
     },
     {
+      // Trivy is pinned twice: TRIVY_VERSION in the root .env (the image scan in
+      // CI) and the aquasec/trivy image the Open Delivery Gear Trivy scanner
+      // image copies the binary from (trivy-scanner.Dockerfile). Bump both in
+      // one PR; `task docker-build/trivy-scanner` fails if they diverge.
+      groupName: 'Trivy',
+      groupSlug: 'trivy',
+      matchPackageNames: [
+        'aquasecurity/trivy',
+        'aquasec/trivy',
+      ],
+    },
+    {
+      // Grype likewise: GRYPE_VERSION in the root .env and the anchore/grype
+      // image in grype-scanner.Dockerfile; `task docker-build/grype-scanner`
+      // fails if they diverge.
+      groupName: 'Grype',
+      groupSlug: 'grype',
+      matchPackageNames: [
+        'anchore/grype',
+      ],
+    },
+    {
       // Keep the helm CLI pin (azure/setup-helm `version:` in the workflows,
       // tracked as github-releases helm/helm) and the helm.sh/helm/v4 Go module
       // moving together so CI's helm binary never drifts from the library.

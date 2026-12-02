@@ -348,6 +348,16 @@ jobs:
           "bindings/go/cli/tmp/bin/ocm$EXE" version
       - name: Run Tests
         run: task bindings/go:test
+      # One iteration of every benchmark of the Open Delivery Gear libraries, so
+      # they keep compiling and running. No timing gate: shared runners are too
+      # noisy for one; budgets are measured with `task bench/odg`.
+      - name: Benchmark smoke test (scan, triage)
+        if: ${{ matrix.goos == 'linux' }}
+        working-directory: bindings/go
+        run: |
+          # GOFIPS140 (root .env): as the tests, against the shipped FIPS module.
+          export "$(grep -E '^GOFIPS140=' ../../.env)"
+          go test -run '^$' -bench . -benchtime 1x ./scan/... ./triage/...
       - name: Coverage summary and threshold
         # The floor is calibrated on Linux, which also covers the controller.
         if: ${{ always() && matrix.goos == 'linux' }}

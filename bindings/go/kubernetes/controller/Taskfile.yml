@@ -2,6 +2,13 @@ version: '3'
 
 env:
   CONTROLLER_IMG: '{{ env "CONTROLLER_IMG" | default "ghcr.io/open-component-model/kubernetes/controller:latest" }}'
+  # Open Delivery Gear images (docker-build/odg and the tasks beside it).
+  ODG_IMG: '{{ env "ODG_IMG" | default "ghcr.io/open-component-model/kubernetes/odg:latest" }}'
+  TRIVY_SCANNER_IMG: '{{ env "TRIVY_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-trivy-scanner:latest" }}'
+  GRYPE_SCANNER_IMG: '{{ env "GRYPE_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-grype-scanner:latest" }}'
+  LICENSE_SCANNER_IMG: '{{ env "LICENSE_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-license-scanner:latest" }}'
+  BLACKDUCK_SCANNER_IMG: '{{ env "BLACKDUCK_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-blackduck-scanner:latest" }}'
+  ODG_APISERVER_IMG: '{{ env "ODG_APISERVER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-apiserver:latest" }}'
 
 vars:
   GOBIN:
@@ -171,8 +178,18 @@ tasks:
 
   # Build
   build:
-    desc: "Build the controller manager binary, the odg service and the trivy scanner service"
-    deps: [manifests, generate, fmt, vet, build/odg, build/trivy-scanner]
+    desc: "Build the controller manager binary and the Open Delivery Gear binaries: the service, the scanner services and the aggregated API server"
+    deps:
+      - manifests
+      - generate
+      - fmt
+      - vet
+      - build/odg
+      - build/trivy-scanner
+      - build/grype-scanner
+      - build/license-scanner
+      - build/blackduck-scanner
+      - build/odg-apiserver
     cmd: 'go build -o bin/manager {{.TASKFILE_DIR}}/cmd'
 
   build/odg:
@@ -183,6 +200,22 @@ tasks:
   build/trivy-scanner:
     desc: "Build the trivy scanner service binary"
     cmd: 'go build -o bin/trivy-scanner {{.TASKFILE_DIR}}/cmd/trivy-scanner'
+
+  build/grype-scanner:
+    desc: "Build the grype scanner service binary"
+    cmd: 'go build -o bin/grype-scanner {{.TASKFILE_DIR}}/cmd/grype-scanner'
+
+  build/license-scanner:
+    desc: "Build the licence scanner service binary"
+    cmd: 'go build -o bin/license-scanner {{.TASKFILE_DIR}}/cmd/license-scanner'
+
+  build/blackduck-scanner:
+    desc: "Build the Black Duck scanner service binary"
+    cmd: 'go build -o bin/blackduck-scanner {{.TASKFILE_DIR}}/cmd/blackduck-scanner'
+
+  build/odg-apiserver:
+    desc: "Build the aggregated API server binary of Open Delivery Gear"
+    cmd: 'go build -o bin/odg-apiserver {{.TASKFILE_DIR}}/cmd/odg-apiserver'
 
   # Open Delivery Gear dashboard (sources in ui/, ported from odg-ui, see ui/UPSTREAM.md).
   # Dependencies are installed exactly as locked and without running their scripts.
@@ -256,32 +289,166 @@ tasks:
   # In this setup it is used only with a single platform (the local arch),
   # but it still supports --push / --load flags if desired.
   docker-build/multi-arch:
-    # GOFIPS140 (root .env) is forwarded as a build arg from the environment.
-    dotenv: ['{{.TASKFILE_DIR}}/../../../../.env']
     desc: "Build a multi-architecture Docker image"
     requires:
       vars: [ PLATFORMS, CONTROLLER_IMG ]
+    cmd:
+      task: docker-build/image
+      vars:
+        DOCKERFILE: Dockerfile
+        IMG: '{{.CONTROLLER_IMG}}'
+        TITLE: ocm-k8s-toolkit-controller
+        DESCRIPTION: Open Component Model Kubernetes controller
+        GO_TAGS: '{{.GO_TAGS | default ""}}'
+        PLATFORMS: '{{.PLATFORMS}}'
+        LOAD: '{{.LOAD | default ""}}'
+        PUSH: '{{.PUSH | default ""}}'
+        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
+
+  # Open Delivery Gear images, one task per image. Variables of each (as of docker-build/multi-arch):
+  #   <NAME>_IMG   image reference(s), space-separated for several tags; the tag of the first is the
+  #                image version (ODG_IMG, TRIVY_SCANNER_IMG, GRYPE_SCANNER_IMG, LICENSE_SCANNER_IMG,
+  #                BLACKDUCK_SCANNER_IMG, ODG_APISERVER_IMG; defaults in `env` above)
+  #   PLATFORMS    default linux/arm64,linux/amd64
+  #   LOAD=true    load the image into the local daemon; this takes one image, so with several
+  #                PLATFORMS the image is built for the host architecture only
+  #   PUSH=true    push the image (or the index) to its registry
+  #   OCI_OUTPUT   write an OCI layout tar to this path
+  #   BUILDX       the buildx command, see docker-build/image
+  # Local use, e.g. for kind: `task docker-build/odg LOAD=true`.
+  docker-build/odg:
+    desc: "Build the Open Delivery Gear service image ODG_IMG with the dashboard embedded (PLATFORMS; LOAD=true: host architecture, into the local daemon; PUSH=true; OCI_OUTPUT=<tar>; BUILDX=<buildx command>)"
+    cmd:
+      task: docker-build/image
+      vars:
+        DOCKERFILE: odg.Dockerfile
+        IMG: '{{.ODG_IMG}}'
+        TITLE: ocm-odg
+        DESCRIPTION: Open Delivery Gear service
+        LOAD_HOST_PLATFORM: "true"
+
+  docker-build/trivy-scanner:
+    desc: "Build the Open Delivery Gear Trivy scanner image TRIVY_SCANNER_IMG with the trivy release of TRIVY_VERSION (variables as docker-build/odg)"
+    cmd:
+      task: docker-build/image
+      vars:
+        DOCKERFILE: trivy-scanner.Dockerfile
+        IMG: '{{.TRIVY_SCANNER_IMG}}'
+        TITLE: ocm-odg-trivy-scanner
+        DESCRIPTION: Open Delivery Gear Trivy scanner service
+        LOAD_HOST_PLATFORM: "true"
+        # The image tag of a Trivy release has no "v".
+        TOOL_IMAGE: 'aquasec/trivy:${TRIVY_VERSION#v}'
+
+  docker-build/grype-scanner:
+    desc: "Build the Open Delivery Gear Grype scanner image GRYPE_SCANNER_IMG with the grype release of GRYPE_VERSION (variables as docker-build/odg)"
+    cmd:
+      task: docker-build/image
+      vars:
+        DOCKERFILE: grype-scanner.Dockerfile
+        IMG: '{{.GRYPE_SCANNER_IMG}}'
+        TITLE: ocm-odg-grype-scanner
+        DESCRIPTION: Open Delivery Gear Grype scanner service
+        LOAD_HOST_PLATFORM: "true"
+        TOOL_IMAGE: 'anchore/grype:${GRYPE_VERSION}'
+
+  docker-build/license-scanner:
+    desc: "Build the Open Delivery Gear licence scanner image LICENSE_SCANNER_IMG (variables as docker-build/odg)"
+    cmd:
+      task: docker-build/image
+      vars:
+        DOCKERFILE: license-scanner.Dockerfile
+        IMG: '{{.LICENSE_SCANNER_IMG}}'
+        TITLE: ocm-odg-license-scanner
+        DESCRIPTION: Open Delivery Gear licence scanner service
+        LOAD_HOST_PLATFORM: "true"
+
+  docker-build/blackduck-scanner:
+    desc: "Build the Open Delivery Gear Black Duck scanner image BLACKDUCK_SCANNER_IMG (variables as docker-build/odg)"
+    cmd:
+      task: docker-build/image
+      vars:
+        DOCKERFILE: blackduck-scanner.Dockerfile
+        IMG: '{{.BLACKDUCK_SCANNER_IMG}}'
+        TITLE: ocm-odg-blackduck-scanner
+        DESCRIPTION: Open Delivery Gear Black Duck scanner service
+        LOAD_HOST_PLATFORM: "true"
+
+  docker-build/odg-apiserver:
+    desc: "Build the Open Delivery Gear aggregated API server image ODG_APISERVER_IMG (variables as docker-build/odg)"
+    cmd:
+      task: docker-build/image
+      vars:
+        DOCKERFILE: odg-apiserver.Dockerfile
+        IMG: '{{.ODG_APISERVER_IMG}}'
+        TITLE: ocm-odg-apiserver
+        DESCRIPTION: Open Delivery Gear aggregated API server
+        LOAD_HOST_PLATFORM: "true"
+
+  # The one image build of this Taskfile; the docker-build tasks above set its variables.
+  # Every Dockerfile needs BuildKit, so the build runs through buildx: BUILDX when given
+  # (a command, e.g. the path of a standalone buildx binary), else the buildx plugin of
+  # CONTAINER_TOOL, else a standalone `buildx` binary on PATH. `docker build` without
+  # buildx is the legacy builder and cannot build them.
+  docker-build/image:
+    internal: true
+    # GOFIPS140 (root .env) is forwarded as a build arg from the environment; the
+    # tool versions TOOL_IMAGE refers to come from there, too.
+    dotenv: ['{{.TASKFILE_DIR}}/../../../../.env']
+    requires:
+      vars: [ DOCKERFILE, IMG, TITLE, DESCRIPTION, PLATFORMS ]
     cmd: |
+      if [ -n "{{.BUILDX | default ""}}" ]; then
+        buildx=({{.BUILDX | default ""}})
+      elif {{.CONTAINER_TOOL}} buildx version >/dev/null 2>&1; then
+        buildx=({{.CONTAINER_TOOL}} buildx)
+      elif command -v buildx >/dev/null 2>&1; then
+        buildx=(buildx)
+      else
+        echo "ERROR: no buildx: install the buildx plugin of {{.CONTAINER_TOOL}}, put a standalone buildx binary on PATH, or pass BUILDX=<buildx command>" >&2
+        exit 1
+      fi
+
+      # TOOL_IMAGE: the image the Dockerfile copies a third-party tool from, at the
+      # release pinned in the root .env. The Dockerfile pins the same image by digest;
+      # fail if the two pins name different releases.
+      tool_image="{{.TOOL_IMAGE | default ""}}"
+      if [ -n "$tool_image" ] && ! grep -qF "FROM ${tool_image}@sha256:" '{{.TASKFILE_DIR}}/{{.DOCKERFILE}}'; then
+        echo "ERROR: {{.DOCKERFILE}} does not take its tool from ${tool_image}, the release pinned in the root .env" >&2
+        exit 1
+      fi
+
+      # LOAD_HOST_PLATFORM: --load takes one image, so LOAD=true with several
+      # platforms builds for the host architecture.
+      platforms='{{.PLATFORMS}}'
+      if [ "{{.LOAD_HOST_PLATFORM | default ""}}" = "true" ] && [ "{{.LOAD | default ""}}" = "true" ] && [[ "$platforms" == *,* ]]; then
+        platforms="linux/$(go env GOARCH)"
+      fi
+
       args=(
-        --platform={{.PLATFORMS}}
-        --build-arg GO_TAGS='{{.GO_TAGS | default ""}}'
+        --platform="$platforms"
         --build-arg GOFIPS140
-        -f '{{.TASKFILE_DIR}}/Dockerfile' '{{.TASKFILE_DIR}}/../..'
+        -f '{{.TASKFILE_DIR}}/{{.DOCKERFILE}}' '{{.TASKFILE_DIR}}/../..'
       )
 
-      # Add tags - CONTROLLER_IMG can be space-separated for multiple tags
-      for tag in {{.CONTROLLER_IMG}}; do
+      # GO_TAGS: build tags of the Dockerfiles that take them (the controller's).
+      if [ -n "{{.GO_TAGS | default ""}}" ]; then
+        args+=(--build-arg GO_TAGS='{{.GO_TAGS | default ""}}')
+      fi
+
+      # Add tags - IMG can be space-separated for multiple tags
+      for tag in {{.IMG}}; do
         args+=(-t "$tag")
       done
 
-      # OCI annotations; the version is the tag of the first CONTROLLER_IMG.
+      # OCI annotations; the version is the tag of the first IMG.
       # Single-platform builds have no image index to annotate.
-      first_img="$(echo {{.CONTROLLER_IMG}} | cut -d' ' -f1)"
+      first_img="$(echo {{.IMG}} | cut -d' ' -f1)"
       levels=manifest
-      [[ "{{.PLATFORMS}}" == *,* ]] && levels=manifest,index
+      [[ "$platforms" == *,* ]] && levels=manifest,index
       out="$('{{.PROJECT_ROOT}}/.github/scripts/oci-annotations.sh' \
-        '{{.TASKFILE_DIR}}/Dockerfile' "" "${first_img##*:}" "ocm-k8s-toolkit-controller" \
-        "Open Component Model Kubernetes controller" "$levels")" || exit 1
+        '{{.TASKFILE_DIR}}/{{.DOCKERFILE}}' "" "${first_img##*:}" "{{.TITLE}}" \
+        "{{.DESCRIPTION}}" "$levels")" || exit 1
       while IFS= read -r a; do args+=("$a"); done <<< "$out"
 
       # If LOAD is set, load single-arch image into local daemon
@@ -300,8 +467,8 @@ tasks:
         args+=(--output "type=oci,dest={{.OCI_OUTPUT}},oci-mediatypes=true")
       fi
 
-      # Run docker (or podman) buildx with the constructed args
-      {{.CONTAINER_TOOL}} buildx build "${args[@]}"
+      # Run buildx with the constructed args
+      "${buildx[@]}" build "${args[@]}"
 
   oci/extract:
     desc: "Extract an OCI layout tar archive into a directory"

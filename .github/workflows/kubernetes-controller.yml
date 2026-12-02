@@ -94,7 +94,8 @@ jobs:
   build:
     name: Build Controller
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 20
+    # Seven multi-arch images: the controller's and the Open Delivery Gear ones.
+    timeout-minutes: 45
     needs: verify-chart
     outputs:
       artifact_name: ${{ env.ARTIFACT_NAME }}
@@ -104,7 +105,11 @@ jobs:
       - name: Compute image refs
         env:
           OWNER: ${{ github.repository_owner }}
-        run: echo "IMAGE_NAME=${REGISTRY}/${OWNER,,}/kubernetes/controller" >> "$GITHUB_ENV"
+        run: |
+          {
+            echo "IMAGE_NAME=${REGISTRY}/${OWNER,,}/kubernetes/controller"
+            echo "IMAGE_REPO=${REGISTRY}/${OWNER,,}/kubernetes"
+          } >> "$GITHUB_ENV"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,6 +128,20 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           version: 3.x
+
+      # The Open Delivery Gear dashboard (ui/), which the odg image builds and
+      # embeds, is linted and tested before any image is built. The major is
+      # the one of the node image in odg.Dockerfile.
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+
+      - name: Lint and test the Open Delivery Gear dashboard
+        working-directory: ${{ env.CONTROLLER_DIR }}
+        run: |
+          task ui/lint
+          task ui/test
 
       - name: Setup docker/buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -160,6 +179,30 @@ jobs:
             CONTROLLER_IMG="${IMAGE_NAME}:${VERSION}" \
             OCI_OUTPUT=tmp/oci/controller.tar \
             PLATFORMS="linux/arm64,linux/amd64"
+
+      # One OCI layout per Open Delivery Gear image, named after the image,
+      # beside controller.tar: "<task> <image variable> <image name>". The
+      # builds share the Go build cache of the builder with the one above.
+      - name: Build Open Delivery Gear Multi-Arch Images to OCI Layouts
+        working-directory: ${{ env.CONTROLLER_DIR }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # stdin of the builds is not the list below: a build must not read from it.
+          while read -r name var image; do
+            task "docker-build/${name}" \
+              "${var}=${IMAGE_REPO}/${image}:${VERSION}" \
+              OCI_OUTPUT="tmp/oci/${image}.tar" \
+              PLATFORMS="linux/arm64,linux/amd64" < /dev/null
+          done <<'EOF'
+          odg ODG_IMG odg
+          trivy-scanner TRIVY_SCANNER_IMG odg-trivy-scanner
+          grype-scanner GRYPE_SCANNER_IMG odg-grype-scanner
+          license-scanner LICENSE_SCANNER_IMG odg-license-scanner
+          blackduck-scanner BLACKDUCK_SCANNER_IMG odg-blackduck-scanner
+          odg-apiserver ODG_APISERVER_IMG odg-apiserver
+          EOF
 
       # Package Helm chart without digest for use in PR conformance testing
       - name: Package Helm chart (without digest)

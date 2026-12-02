@@ -1,10 +1,10 @@
 name: Image scan
 
-# Reusable: pipeline.yml scans the CLI (default, slim) and controller images it
-# built, per architecture: for their OCI metadata and SLSA provenance, with
-# Trivy and govulncheck's OpenVEX (findings warn; a broken scan fails), against
-# the DISA GPOS SRG as tailored in .github/stig, and against the CIS Docker
-# Benchmark (dockle). Metadata, STIG and CIS findings fail.
+# Reusable: pipeline.yml scans the CLI (default, slim), the controller and the
+# Open Delivery Gear images it built, per architecture: for their OCI metadata
+# and SLSA provenance, with Trivy and govulncheck's OpenVEX (findings warn; a
+# broken scan fails), against the DISA GPOS SRG as tailored in .github/stig, and
+# against the CIS Docker Benchmark (dockle). Metadata, STIG and CIS findings fail.
 # The controller chart, rendered with its opt-in NetworkPolicy, is checked
 # against the CIS Kubernetes Benchmark (Trivy config) and NSA/CISA and MITRE
 # (Kubescape); the image build files get Trivy's Dockerfile checks. OCM's own
@@ -54,10 +54,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [cli, cli-slim, controller]
+        image:
+          - cli
+          - cli-slim
+          - controller
+          - odg
+          - odg-trivy-scanner
+          - odg-grype-scanner
+          - odg-license-scanner
+          - odg-blackduck-scanner
+          - odg-apiserver
         arch: [arm64, amd64]
         # containerfile: its digest-pinned "certs" stage is the expected source
         # of the image's CA bundle.
+        # non_fips_executables: space-separated paths of third-party executables
+        # in the image that are not OCM builds and not linked against the Go
+        # Cryptographic Module (the upstream Trivy and Grype releases). The
+        # provenance step warns about each instead of failing; every other
+        # check, and the provenance check of the image's own binary, runs.
         include:
           - image: cli
             artifact: ${{ inputs.cli_artifact }}
@@ -71,6 +85,32 @@ jobs:
             artifact: ${{ inputs.controller_artifact }}
             oci_tar: controller.tar
             containerfile: bindings/go/kubernetes/controller/Dockerfile
+          - image: odg
+            artifact: ${{ inputs.controller_artifact }}
+            oci_tar: odg.tar
+            containerfile: bindings/go/kubernetes/controller/odg.Dockerfile
+          - image: odg-trivy-scanner
+            artifact: ${{ inputs.controller_artifact }}
+            oci_tar: odg-trivy-scanner.tar
+            containerfile: bindings/go/kubernetes/controller/trivy-scanner.Dockerfile
+            non_fips_executables: /usr/local/bin/trivy
+          - image: odg-grype-scanner
+            artifact: ${{ inputs.controller_artifact }}
+            oci_tar: odg-grype-scanner.tar
+            containerfile: bindings/go/kubernetes/controller/grype-scanner.Dockerfile
+            non_fips_executables: /usr/local/bin/grype
+          - image: odg-license-scanner
+            artifact: ${{ inputs.controller_artifact }}
+            oci_tar: odg-license-scanner.tar
+            containerfile: bindings/go/kubernetes/controller/license-scanner.Dockerfile
+          - image: odg-blackduck-scanner
+            artifact: ${{ inputs.controller_artifact }}
+            oci_tar: odg-blackduck-scanner.tar
+            containerfile: bindings/go/kubernetes/controller/blackduck-scanner.Dockerfile
+          - image: odg-apiserver
+            artifact: ${{ inputs.controller_artifact }}
+            oci_tar: odg-apiserver.tar
+            containerfile: bindings/go/kubernetes/controller/odg-apiserver.Dockerfile
     env:
       IMAGE: ${{ matrix.image }}
       ARCH: ${{ matrix.arch }}
@@ -212,14 +252,28 @@ jobs:
       # no values from outside the scanned root filesystem.
       - name: Image provenance (FIPS module, CA bundle)
         if: ${{ !cancelled() }}
+        env:
+          NON_FIPS_EXECUTABLES: ${{ matrix.non_fips_executables }}
         run: |
           fail=0
           # Every executable in the image (the supplement limits them to the
           # declared ones), by its Go build information as `go version -m` shows it.
           bins="$(sudo find tmp/rootfs -type f -perm /111)"
           [[ -n "$bins" ]] || { echo "::error::image contains no executable"; exit 1; }
+          # A declared third-party executable has to be there: an exemption for
+          # something the image no longer ships must not stay behind.
+          for path in $NON_FIPS_EXECUTABLES; do
+            grep -qxF "tmp/rootfs$path" <<< "$bins" ||
+              { echo "::error::$path is declared in non_fips_executables but is not an executable of the image"; fail=1; }
+          done
           while IFS= read -r bin; do
             path="${bin#tmp/rootfs}"
+            if [[ " $NON_FIPS_EXECUTABLES " == *" $path "* ]]; then
+              msg="$path in the $IMAGE image (linux/$ARCH) is a third-party executable that is not linked against the Go Cryptographic Module: the FIPS 140-3 statement of the image does not cover it"
+              echo "::warning::$msg"
+              printf '### ⚠️ Image provenance: %s (linux/%s)\n\n%s.\n' "$IMAGE" "$ARCH" "$msg" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             grep -aqP '^build\tGOFIPS140=v\S+$' "$bin" ||
               { echo "::error::$path is not built with GOFIPS140=v<version>"; fail=1; }
             grep -aqP '^build\tDefaultGODEBUG=(.*,)?fips140=(on|only)(,|$)' "$bin" ||
@@ -289,6 +343,7 @@ jobs:
             .env
             bindings/go/kubernetes/controller/chart
             bindings/go/kubernetes/controller/Dockerfile
+            bindings/go/kubernetes/controller/*.Dockerfile
             bindings/go/cli/Containerfile
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -313,6 +368,10 @@ jobs:
             --output-dir tmp/chart
           install -D -m 0644 bindings/go/cli/Containerfile tmp/chart/build/cli/Containerfile
           install -D -m 0644 bindings/go/kubernetes/controller/Dockerfile tmp/chart/build/controller/Dockerfile
+          # The Open Delivery Gear images: <name>.Dockerfile beside the controller's.
+          for file in bindings/go/kubernetes/controller/*.Dockerfile; do
+            install -D -m 0644 "$file" "tmp/chart/build/$(basename "$file" .Dockerfile)/Dockerfile"
+          done
 
       # The "# syntax=" frontend directive is a comment, so no Trivy check sees
       # it, while BuildKit pulls and runs it. OCM-DS-0001 covers every other
@@ -488,7 +547,11 @@ jobs:
           REPORTS_DIR: tmp/reports
           # Every target of the scan matrix above; the report fails on a target
           # whose job uploaded no reports, and on a target that is not listed here.
-          EXPECTED_TARGETS: cli-amd64 cli-arm64 cli-slim-amd64 cli-slim-arm64 controller-amd64 controller-arm64
+          EXPECTED_TARGETS: >-
+            cli-amd64 cli-arm64 cli-slim-amd64 cli-slim-arm64 controller-amd64 controller-arm64
+            odg-amd64 odg-arm64 odg-trivy-scanner-amd64 odg-trivy-scanner-arm64
+            odg-grype-scanner-amd64 odg-grype-scanner-arm64 odg-license-scanner-amd64 odg-license-scanner-arm64
+            odg-blackduck-scanner-amd64 odg-blackduck-scanner-arm64 odg-apiserver-amd64 odg-apiserver-arm64
           OUTPUT: tmp/reports/bsi-it-grundschutz.json
         with:
           script: |

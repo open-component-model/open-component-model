@@ -28,12 +28,15 @@
 !rsa
 !runtime
 !s3
+!scan
 !signing
 !sigstore
 !transfer
 !transform
+!triage
 !wget
 
 **/bin
 **/dist
 **/tmp
+**/node_modules
