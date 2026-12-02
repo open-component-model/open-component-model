@@ -1,0 +1,52 @@
+{
+  "policy_id": "prod-eu-1.team-a.app",
+  "tenant": "prod-eu-1/team-a",
+  "origin": {
+    "cluster": "prod-eu-1",
+    "namespace": "team-a",
+    "name": "app"
+  },
+  "resource_id": 17,
+  "resource": {
+    "id": 17,
+    "resource": {
+      "component_name": "example.org/app",
+      "component_version": "1.1.0",
+      "name": "image",
+      "version": "1.1.0",
+      "type": "ociImage",
+      "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+    },
+    "policies": ["prod-eu-1.team-a.app"],
+    "last_scans": [
+      {
+        "scanner": "trivy",
+        "status": "succeeded",
+        "finished_at": "2026-12-01T10:15:00Z",
+        "succeeded_at": "2026-12-01T10:15:00Z",
+        "db_updated_at": "2026-12-01T06:00:00Z",
+        "platforms": ["linux/amd64", "linux/arm64"]
+      }
+    ],
+    "summary": [
+      {"type": "finding/vulnerability", "datasource": "trivy", "severity": "HIGH", "open": 3}
+    ],
+    "first_seen_at": "2026-11-01T07:00:00Z",
+    "last_seen_at": "2026-12-01T10:00:00Z"
+  },
+  "tasks": [
+    {
+      "id": 99,
+      "kind": "match",
+      "scanner": "grype",
+      "state": "failed",
+      "attempts": 5,
+      "not_before": "2026-12-01T10:20:00Z",
+      "last_error": "scanner answered 500"
+    }
+  ],
+  "open": 3,
+  "worst_severity": "HIGH",
+  "worst_severity_value": 4,
+  "earliest_due_date": "2026-12-31"
+}

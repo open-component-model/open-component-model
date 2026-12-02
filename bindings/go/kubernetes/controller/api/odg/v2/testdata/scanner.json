@@ -1,0 +1,20 @@
+{
+  "name": "blackduck",
+  "endpoint": "http://odg-blackduck-scanner:8080",
+  "healthy": false,
+  "last_error": "connection refused",
+  "version": "2026.1.0",
+  "db_updated_at": "2026-12-01T06:00:00Z",
+  "finding_types": ["finding/vulnerability"],
+  "resource_types": ["ociImage"],
+  "target_kinds": ["sbom"],
+  "sbom_from": "trivy",
+  "change_feed": true,
+  "change_feed_checked_at": "2026-12-01T10:14:00Z",
+  "checked_at": "2026-12-01T10:15:00Z",
+  "succeeded_at": "2026-12-01T10:14:30Z",
+  "pending": 12,
+  "running": 2,
+  "waiting": 1,
+  "failed": 3
+}

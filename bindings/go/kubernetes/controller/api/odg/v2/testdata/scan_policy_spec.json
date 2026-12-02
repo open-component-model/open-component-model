@@ -1,0 +1,27 @@
+{
+  "repository": {
+    "type": "OCIRepository/v1",
+    "baseUrl": "ghcr.io",
+    "subPath": "acme/ocm"
+  },
+  "component": "example.org/app",
+  "versions": {
+    "exact": ["1.0.0", "1.1.0"],
+    "constraint": ">=1.0.0 <2.0.0",
+    "latest": 2,
+    "released_after": "2026-01-01T00:00:00Z"
+  },
+  "resources": {
+    "types": ["ociImage"],
+    "names": ["image"],
+    "identities": [
+      {"name": "image", "architecture": "amd64"}
+    ]
+  },
+  "recursive": false,
+  "scanners": ["trivy", "grype"],
+  "mode": "sbom_with_binary_fallback",
+  "interval": "24h",
+  "resolve_interval": "1h30m",
+  "suspend": true
+}

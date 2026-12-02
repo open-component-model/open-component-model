@@ -1,0 +1,16 @@
+{
+  "id": 5120,
+  "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+  "scanner": "trivy",
+  "kind": "content",
+  "status": "failed",
+  "cause": "expansion",
+  "platforms": ["linux/amd64", "linux/arm64"],
+  "target": "oci_layout",
+  "scanner_version": "0.76.2",
+  "db_updated_at": "2026-12-01T06:00:00Z",
+  "started_at": "2026-12-01T10:14:00Z",
+  "finished_at": "2026-12-01T10:15:00Z",
+  "details": {"unrated_vulnerabilities": "4"},
+  "error": "scanner answered 500"
+}

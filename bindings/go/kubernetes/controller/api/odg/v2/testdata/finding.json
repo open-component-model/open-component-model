@@ -1,0 +1,53 @@
+{
+  "id": 4711,
+  "resource_id": 17,
+  "resource": {
+    "component_name": "example.org/app",
+    "component_version": "1.1.0",
+    "name": "image",
+    "version": "1.1.0",
+    "type": "ociImage",
+    "extra_identity": {"architecture": "amd64"},
+    "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+    "kind": "resource"
+  },
+  "type": "finding/vulnerability",
+  "datasource": "blackduck",
+  "key": "openssl|1.1.1|CVE-2024-0001",
+  "platforms": ["linux/amd64", "linux/arm64"],
+  "state": "resolved",
+  "severity": "CRITICAL",
+  "severity_value": 8,
+  "effective_severity": "MEDIUM",
+  "effective_severity_value": 2,
+  "discovered_at": "2026-11-01",
+  "due_date": "2027-01-30",
+  "rescoring_id": "00000000-0000-4000-8000-000000000001",
+  "external_assessment": {
+    "source": "blackduck",
+    "status": "NOT_AFFECTED",
+    "meaning": "not_affected",
+    "comment": "the vulnerable function is not linked",
+    "automated": false,
+    "applied": false,
+    "source_updated_at": "2026-11-20T08:00:00Z",
+    "observed_at": "2026-11-20T09:30:00Z"
+  },
+  "triage_policy": "e747d12bc278",
+  "first_seen_at": "2026-11-01T07:00:00Z",
+  "last_seen_at": "2026-11-30T07:00:00Z",
+  "resolved_at": "2026-12-01T07:00:00Z",
+  "data": {
+    "package_name": "openssl",
+    "package_version": "1.1.1",
+    "cve": "CVE-2024-0001",
+    "aliases": [],
+    "purl": "pkg:apk/alpine/openssl@1.1.1",
+    "cvss_score": 9.8,
+    "cvss": {"AV": "N", "AC": "L", "PR": "N", "UI": "N", "S": "U", "C": "H", "I": "H", "A": "H"},
+    "rating_source": "blackduck",
+    "summary": "A flaw in openssl",
+    "recommendation": null,
+    "urls": ["https://nvd.nist.gov/vuln/detail/CVE-2024-0001"]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "id": 99,
+  "kind": "resolve",
+  "scanner": "",
+  "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+  "resource": {
+    "component_name": "example.org/app",
+    "component_version": "1.1.0",
+    "name": "chart",
+    "version": "1.1.0",
+    "type": "helmChart"
+  },
+  "mode": "binary",
+  "priority": "critical",
+  "state": "waiting",
+  "cause": "trigger",
+  "attempts": 2,
+  "rerun": true,
+  "enqueued_at": "2026-12-01T10:00:00Z",
+  "not_before": "2026-12-01T10:02:00Z",
+  "lease_owner": "odg-dispatcher-7d9f/4",
+  "lease_expires_at": "2026-12-01T10:07:00Z",
+  "external_id": "scan-81",
+  "last_error": "scanner answered 500"
+}

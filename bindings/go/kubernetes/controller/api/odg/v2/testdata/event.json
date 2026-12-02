@@ -1,0 +1,29 @@
+{
+  "id": 120045,
+  "at": "2026-12-01T10:15:01Z",
+  "kind": "assessment.changed",
+  "actor": "scanner/trivy",
+  "tenant": "prod-eu-1/team-a",
+  "policy_id": "prod-eu-1.team-a.app",
+  "resource_id": 17,
+  "resource": {
+    "component_name": "example.org/app",
+    "component_version": "1.1.0",
+    "name": "image",
+    "version": "1.1.0",
+    "type": "ociImage"
+  },
+  "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+  "finding_id": 4711,
+  "rescoring_id": "00000000-0000-4000-8000-000000000001",
+  "data": {
+    "state": "open",
+    "severity": "CRITICAL",
+    "effective_severity": "MEDIUM",
+    "effective_value": 2,
+    "due_date": "2027-01-30",
+    "rescoring_id": "00000000-0000-4000-8000-000000000001",
+    "triage_policy": "e747d12bc278",
+    "cause": "rescoring"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "resources": 4,
+  "artifacts": 3,
+  "scanned": 3,
+  "pending": 1,
+  "failed": 1,
+  "findings": [
+    {"type": "finding/license", "severity": "CLEAN", "open": 0},
+    {"type": "finding/vulnerability", "severity": "CRITICAL", "open": 4}
+  ],
+  "versions": [
+    {
+      "component": "example.org/app",
+      "version": "1.1.0",
+      "resources": 2,
+      "worst": [
+        {"type": "finding/vulnerability", "severity": "CRITICAL", "open": 2}
+      ]
+    }
+  ],
+  "last_scan_at": "2026-12-01T10:15:00Z",
+  "oldest_pending_at": "2026-12-01T10:16:30Z"
+}

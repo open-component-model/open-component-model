@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/v2.9.0/configuration-schema.json
+package: odgv2
+output: zz_generated.oapi.go
+generate:
+  std-http-server: true
+  client: true
+  models: true
+compatibility:
+  always-prefix-enum-values: true
+output-options:
+  skip-prune: true
+  name-normalizer: ToCamelCaseWithInitialisms
+import-mapping:
+  # The key is matched literally against the file part of each $ref; it is not resolved as a path.
+  ../../../../../scan/service/openapi.yaml: ocm.software/open-component-model/bindings/go/scan/service/v1

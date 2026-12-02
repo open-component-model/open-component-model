@@ -1,0 +1,27 @@
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "tenant": "prod-eu-1/team-a",
+  "finding_type": "finding/vulnerability",
+  "subject": {"package_name": "openssl", "cve": "CVE-2024-0001"},
+  "scope": "single",
+  "resource": {
+    "component_name": "example.org/app",
+    "component_version": "1.1.0",
+    "name": "image",
+    "version": "1.1.0",
+    "type": "ociImage",
+    "extra_identity": {"architecture": "amd64"},
+    "kind": "resource"
+  },
+  "severity": "MEDIUM",
+  "comment": "not reachable from the network",
+  "allowed_processing_time_seconds": 7776000,
+  "due_date": "2027-01-30",
+  "matching_rules": ["custom-rescoring"],
+  "triage_policy": "e747d12bc278",
+  "evidence": {"package_name": "openssl", "package_version": "1.1.1", "cve": "CVE-2024-0001", "cvss_score": 9.8},
+  "author": {"id": "00000000-0000-4000-8000-000000000002", "email": "jane@example.org"},
+  "created_at": "2026-11-02T08:00:00Z",
+  "revoked_at": "2026-11-30T08:00:00Z",
+  "revoked_by": "00000000-0000-4000-8000-000000000003"
+}

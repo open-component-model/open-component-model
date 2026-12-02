@@ -1,0 +1,2632 @@
+openapi: 3.0.3
+info:
+  title: Open Delivery Gear API
+  version: v2
+  description: |
+    The API of the Open Delivery Gear (ODG) service. The service owns the inventory of scanned
+    resources, the scan queue, the findings, their triage and their history. Everything else
+    is a client of this contract: the UI, CI, scanners that push reports, the OCM Kubernetes
+    controller that mirrors `ScanPolicy` custom resources, and the aggregated API server
+    behind `kubectl`.
+
+    ## Terms
+
+    * A **scan policy** says what to scan: versions and resources of one component. The
+      service expands it into resources.
+    * A **resource** is a usage: one resource of one component version. It has a numeric id.
+    * An **artifact** is content, identified by its digest. It is the unit that is scanned:
+      resources with the same digest share one artifact, its scans, its SBOMs and its
+      findings.
+    * A **finding** is what a scanner (its datasource) reported about an artifact. Its
+      assessment, the effective severity and due date, belongs to a usage: the same finding
+      can be assessed differently in two resources. Where this API lists findings, an entry
+      is one finding in one resource.
+    * A **rescoring** is a triage decision of a person: findings with a subject get another
+      severity in the usages its scope covers. A rescoring is revoked, never deleted.
+    * The **triage policy** is the versioned configuration assessments are made under,
+      identified by its hash.
+
+    ## Authentication
+
+    Every operation needs an authenticated principal, either by
+    `Authorization: Bearer <JWT>` with a token of a configured OIDC provider or by the
+    session cookie `bearer_token` the login of the service issues. A request without valid
+    credentials is answered 401 `unauthenticated`. A service that runs with authentication
+    disabled treats every request as the principal `anonymous` with role `admin` for all
+    tenants.
+
+    ## Roles
+
+    A principal has role bindings. A binding is a role and a list of tenant patterns:
+    regular expressions that are matched against a tenant name as a whole. The roles are:
+
+    * `reader`: every `GET`, and the `POST` operations that only read (`queryFindings`,
+      `proposeRescorings`).
+    * `writer`: every operation except `activateTriagePolicy`.
+    * `admin`: every operation.
+    * `scanner`: `ingestScanReport` and `listScanners`.
+
+    Every operation lists the roles that permit it in `x-odg-roles`. A principal none of
+    whose roles permits the operation is answered 403 `permission_denied`.
+
+    ## Tenancy
+
+    Only the bindings of the roles that permit the operation count: their tenant patterns
+    are the patterns of the request.
+
+    * A scan policy belongs to exactly one tenant, a free string (the controller uses
+      `<cluster id>/<namespace>`). It is visible when a pattern matches its tenant.
+    * A resource is visible when a visible scan policy selects it or once selected it. A
+      resource that was uploaded or imported belongs to the empty tenant `""` and is visible
+      when a pattern matches the empty string, as `.*` does.
+    * An artifact, its SBOMs, its scans, its tasks and its findings are visible when a
+      resource with that artifact is visible.
+    * A rescoring belongs to one tenant; the empty tenant means that it applies to every
+      tenant. It is listed, and may be created or revoked, when a pattern matches its tenant.
+    * Operations, triage policies and scanners concern the service as a whole. Operations
+      are visible when a pattern matches the empty tenant; triage policies and scanners are
+      visible to every principal whose role permits the operation.
+
+    What a principal may not see is answered as if it did not exist: 404 `not_found` for a
+    single object, and lists leave it out. 403 `permission_denied` is the answer to a write
+    that names a tenant no pattern of the request matches, and to a write to an object the
+    principal sees only through a role that does not permit the write.
+
+    ## Errors
+
+    Every answer other than 2xx carries an `Error`: 400 `invalid_argument`, 401
+    `unauthenticated`, 403 `permission_denied`, 404 `not_found`, 409 `conflict`, 500
+    `internal`.
+
+    ## Lists
+
+    Lists are paged with `page_size` (1 to 500, default 50; another value is answered 400)
+    and `page_token`. An answer carries `next_page_token`: the token of the next page, and
+    the empty string on the last page. A token is opaque and belongs to the list and the
+    filters it was returned for; anything else is answered 400. A page can hold fewer
+    entries than asked for without being the last.
+
+    ## Compatibility
+
+    * A request body with a member the service does not know is answered 400.
+    * A client ignores members of an answer it does not know. A member that is added to
+      this contract later is optional.
+    * Arrays and objects marked required are never `null`. An optional member that is
+      absent means its default or "none"; the service leaves out optional members that are
+      empty.
+
+    ## Formats
+
+    * Times are RFC 3339 (`date-time`), days are `YYYY-MM-DD` (`date`).
+    * A duration is a string as Go's `time.ParseDuration` reads it, for example `90m` or
+      `24h`. It is never negative.
+    * A digest is `<algorithm>:<hex>`, for example `sha256:…`. An artifact that stands for
+      an upload or import without digest has the digest `upload:<hex>`.
+    * A platform is `os/arch[/variant]`.
+    * A finding type is `finding/<name>`, for example `finding/vulnerability`.
+    * Severities are ids of categorisations of the triage policy, for example `HIGH`; their
+      value orders them, and value 0 means that nothing is to be done.
+security:
+  - bearer: []
+  - session: []
+tags:
+  - name: scan policies
+    description: What to scan
+  - name: inventory
+    description: The resources and artifacts the service tracks
+  - name: findings
+    description: What scanners found, as it is assessed
+  - name: rescorings
+    description: Triage decisions
+  - name: queue
+    description: The scan queue and the scanners that work on it
+  - name: scans
+    description: Executed scans and pushed reports
+  - name: triage policies
+    description: The versioned configuration assessments are made under
+  - name: history
+    description: Events
+  - name: operations
+    description: Long-running work of the service
+  - name: reports
+    description: What scan policies report about their resources
+paths:
+  /api/v2/scan-policies:
+    get:
+      operationId: listScanPolicies
+      tags: [scan policies]
+      summary: List scan policies
+      description: |
+        Lists the scan policies the principal sees, ordered by `summary_revision` and id.
+
+        `since_revision` is how a client follows changes: it remembers the highest
+        `summary_revision` it has seen and asks for the policies with a greater one. A
+        revision is assigned whenever what a client shows of a policy changes (its summary,
+        `last_error`), and revisions become visible in their order, so nothing is missed.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
+        request matches; `tenant` narrows the list to one tenant.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: tenant
+          in: query
+          description: Only the policies of exactly this tenant
+          schema: { type: string }
+        - name: origin_cluster
+          in: query
+          description: Only the policies mirrored from custom resources of this cluster (`origin.cluster`)
+          schema: { type: string }
+        - name: since_revision
+          in: query
+          description: Only the policies whose `summary_revision` is greater
+          schema: { type: integer, format: int64, minimum: 0 }
+        - name: include_deleted
+          in: query
+          description: Also list deleted policies (default false)
+          schema: { type: boolean, default: false }
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        "200":
+          description: One page of scan policies
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanPolicyList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scan-policies/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ScanPolicyID'
+    put:
+      operationId: putScanPolicy
+      tags: [scan policies]
+      summary: Create or replace a scan policy
+      description: |
+        Creates the policy, or replaces the spec and origin of an existing one. The request
+        is idempotent: putting what is stored changes nothing and schedules nothing. A
+        change counts `generation` up and makes the policy due for expansion at once.
+        Putting a deleted policy brings it back with everything that was found for it.
+
+        The tenant of a policy never changes: a put with another tenant than the stored one
+        is answered 409.
+
+        Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
+        of the body (403 otherwise).
+      x-odg-roles: [writer, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PutScanPolicyRequest' }
+      responses:
+        "200":
+          description: The policy as it is stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanPolicy' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "500": { $ref: '#/components/responses/Internal' }
+    get:
+      operationId: getScanPolicy
+      tags: [scan policies]
+      summary: Read a scan policy
+      description: |
+        Returns the policy, also a deleted one (`deleted_at` is then set).
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: a pattern of the request must match the
+        tenant of the policy (404 otherwise).
+      x-odg-roles: [reader, writer, admin]
+      responses:
+        "200":
+          description: The policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanPolicy' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+    delete:
+      operationId: deleteScanPolicy
+      tags: [scan policies]
+      summary: Delete a scan policy
+      description: |
+        Stops the scheduling for the policy and ends its references to resources. Nothing
+        that was found is deleted: resources, findings, assessments, rescorings, scans and
+        events stay and stay readable. Deleting a deleted policy is answered 204 again.
+
+        Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant of
+        the policy (404 for a policy the principal does not see at all, 403 for one it sees
+        only as a reader).
+      x-odg-roles: [writer, admin]
+      responses:
+        "204": { description: The policy is deleted }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/resources:
+    get:
+      operationId: listResources
+      tags: [inventory]
+      summary: List tracked resources
+      description: |
+        Lists resources with the policies that select them, the scan state of their artifact
+        and a summary of their open findings, ordered by id. Every filter that is given
+        narrows the list.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: visible resources; `tenant` narrows the
+        list to what is visible with exactly that tenant.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: policy_id
+          in: query
+          description: Only the resources this policy selects at present
+          schema: { type: string }
+        - name: component_name
+          in: query
+          schema: { type: string }
+        - name: component_version
+          in: query
+          schema: { type: string }
+        - name: name
+          in: query
+          description: The name of the resource
+          schema: { type: string }
+        - name: digest
+          in: query
+          description: Only the resources with this artifact
+          schema: { type: string }
+        - name: tenant
+          in: query
+          description: Only what is visible with exactly this tenant; the empty string selects uploads and imports
+          schema: { type: string }
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        "200":
+          description: One page of resources
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResourceList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/artifacts/{digest}/sbom:
+    get:
+      operationId: getArtifactSbom
+      tags: [inventory]
+      summary: Read a stored SBOM of an artifact
+      description: |
+        Returns one SBOM document of the artifact: CycloneDX JSON (top-level member
+        `bomFormat`) or SPDX JSON (`spdxVersion`). SBOMs are stored per source and platform;
+        a source is the name of the scanner that took the inventory, or `ocm` for SBOMs that
+        were attached to the resource and cover every platform. The platforms a scanner
+        covered are the `platforms` of its entry in the `last_scans` of a resource.
+
+        Without `platform`, an artifact that has SBOMs of several platforms from the source
+        is answered 400 with a message naming them. 404 when the artifact is unknown or the
+        source has no SBOM (of that platform) for it.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: a resource with this artifact must be
+        visible (404 otherwise).
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: digest
+          in: path
+          required: true
+          description: The digest of the artifact
+          schema: { type: string }
+        - name: source
+          in: query
+          description: |
+            The source of the SBOM. Default: the first of the configured scanners, in the
+            order of the configuration, that has one for the artifact, then `ocm`.
+          schema: { type: string }
+        - name: platform
+          in: query
+          description: The platform whose SBOM is wanted
+          schema: { type: string }
+      responses:
+        "200":
+          description: The SBOM document
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SBOMDocument' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/findings/query:
+    post:
+      operationId: queryFindings
+      tags: [findings]
+      summary: Query findings with their assessment
+      description: |
+        Returns findings as they are assessed in resources: one entry per finding and
+        resource. At least one of `resources`, `components` and `policy_id` is required;
+        several of them select what all of them select.
+
+        Without `as_of` the present state is returned, ordered by `due_date` (findings
+        without one last), then `effective_severity_value` descending, then `resource_id`
+        and `id`.
+
+        With `as_of` the state at that instant is returned, ordered by `resource_id` and
+        `id`: severities, due date, rescoring and external assessment are the ones in force
+        then, and a finding that was resolved later is open. `data` and `platforms` are the
+        present ones. A finding that was not assessed in a resource by then is left out, and
+        so is history that retention has removed.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: findings in visible resources; a
+        resource, component or policy the principal does not see selects nothing.
+      x-odg-roles: [reader, writer, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QueryFindingsRequest' }
+      responses:
+        "200":
+          description: One page of findings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FindingList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/rescorings/proposals:
+    post:
+      operationId: proposeRescorings
+      tags: [rescorings]
+      summary: Propose rescorings for the open findings of resources
+      description: |
+        Returns, for every given resource, its open findings grouped by what a rescoring
+        would be about (the finding subject: for a vulnerability the package and the id),
+        each with the severity in force, a proposed severity and the rescorings that apply.
+
+        The proposed severity is that of the rescoring in force when there is one. Otherwise,
+        for a vulnerability with a CVSS vector in a resource with a risk profile, it is what
+        the rescoring rule set of the triage policy gives; otherwise it is the severity of
+        the scanner.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: a resource the principal does not see
+        has no proposals.
+      x-odg-roles: [reader, writer, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProposeRescoringsRequest' }
+      responses:
+        "200":
+          description: The proposals
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProposalList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/rescorings:
+    get:
+      operationId: listRescorings
+      tags: [rescorings]
+      summary: List rescorings
+      description: |
+        Lists rescorings, newest first. The answer can be given to `ocm scan --rescorings`
+        as it is.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: rescorings whose tenant a pattern of the
+        request matches; those of the empty tenant (they apply to every tenant) are listed
+        for patterns that match the empty string. A rescoring that is not listed can still
+        decide a finding the principal sees: it is then named by the finding's
+        `rescoring_id` and returned among the `applicable_rescorings` of a proposal.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: finding_type
+          in: query
+          description: Only rescorings for these finding types; repeatable
+          schema:
+            type: array
+            items: { type: string }
+        - name: component_name
+          in: query
+          description: Only rescorings whose scope is bound to this component
+          schema: { type: string }
+        - name: include_revoked
+          in: query
+          description: Also list revoked rescorings (default false)
+          schema: { type: boolean, default: false }
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        "200":
+          description: One page of rescorings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RescoringList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: createRescorings
+      tags: [rescorings]
+      summary: Create rescorings
+      description: |
+        Creates the rescorings in one transaction, all or none, and applies them: the
+        assessments they decide change at once. Each is checked against the triage policy in
+        force (400 otherwise): the policy must configure the finding type; `severity` must
+        be a categorisation of that type that may be chosen by a person (its `rescoring`
+        contains `manual`); a categorisation whose allowed processing time is `input` needs
+        a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
+
+        Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
+        of every rescoring (403 otherwise); the empty tenant, which applies to every tenant,
+        needs a pattern that matches the empty string.
+      x-odg-roles: [writer, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRescoringsRequest' }
+      responses:
+        "201":
+          description: The created rescorings, in the order of the request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RescoringBatch' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/rescorings/{id}:
+    delete:
+      operationId: revokeRescoring
+      tags: [rescorings]
+      summary: Revoke a rescoring
+      description: |
+        Sets `revoked_at`: the rescoring stops to apply and the assessments it decided
+        change at once. The rescoring itself is kept. Revoking a revoked rescoring returns
+        it unchanged.
+
+        Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant of
+        the rescoring (404 for a rescoring the principal does not see at all, 403 for one it
+        sees only as a reader).
+      x-odg-roles: [writer, admin]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the rescoring, a UUID; anything else is answered 404
+          schema: { type: string }
+      responses:
+        "200":
+          description: The revoked rescoring
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RescoringResult' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scan-tasks:
+    get:
+      operationId: listScanTasks
+      tags: [queue]
+      summary: List the tasks of the scan queue
+      description: |
+        Lists the queue, ordered by id. A task exists while there is work to do or work has
+        failed; a task that finished is gone, and what it did is a scan (`listScans`).
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: tasks of visible artifacts, and resolve
+        tasks of visible resources.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: scanner
+          in: query
+          description: Only the tasks for this scanner
+          schema: { type: string }
+        - name: kind
+          in: query
+          schema: { $ref: '#/components/schemas/TaskKind' }
+        - name: state
+          in: query
+          description: Only tasks in one of these states; repeatable
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/TaskState' }
+        - name: digest
+          in: query
+          description: Only the tasks of this artifact
+          schema: { type: string }
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        "200":
+          description: One page of tasks
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanTaskList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+    post:
+      operationId: triggerScans
+      tags: [queue]
+      summary: Ask for scans of resources
+      description: |
+        Enqueues scans for the given resources with cause `trigger`. Every resource must
+        match exactly one visible resource (400 when it matches several). For a resource
+        whose artifact is known, one task per scanner is asked for: a `content` task when
+        the scanner never scanned the artifact successfully, a `match` task otherwise. For
+        a resource without digest a `resolve` task is asked for.
+
+        There is one task per scanner and artifact: a request for a task that exists is
+        merged into it (the higher priority wins, a failed task becomes pending again), and
+        the existing task is returned.
+
+        409 when a resource matches no visible resource, or its artifact has no usage whose
+        content can be fetched (only uploads or imports use it): such a resource is not
+        covered by a scan policy.
+
+        Roles: `writer`, `admin`. Tenancy: the resources must be visible.
+      x-odg-roles: [writer, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TriggerScansRequest' }
+      responses:
+        "201":
+          description: The tasks as they are queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanTaskBatch' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scan-tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ScanTaskID'
+    get:
+      operationId: getScanTask
+      tags: [queue]
+      summary: Read a task of the scan queue
+      description: |
+        Roles: `reader`, `writer`, `admin`. Tenancy: the artifact of the task, or the
+        resource it resolves, must be visible (404 otherwise).
+      x-odg-roles: [reader, writer, admin]
+      responses:
+        "200":
+          description: The task
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanTaskResult' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+    patch:
+      operationId: updateScanTask
+      tags: [queue]
+      summary: Change the priority of a task
+      description: |
+        Roles: `writer`, `admin`. Tenancy: the artifact of the task, or the resource it
+        resolves, must be visible (404 for a task the principal does not see at all, 403 for
+        one it sees only as a reader).
+      x-odg-roles: [writer, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateScanTaskRequest' }
+      responses:
+        "200":
+          description: The task with its new priority
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanTaskResult' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+    delete:
+      operationId: deleteScanTask
+      tags: [queue]
+      summary: Remove a task from the scan queue
+      description: |
+        Removes the task whatever its state. A scan that is running for it is given up: its
+        result is not committed. Nothing else is deleted; a later expansion of a scan policy
+        may ask for the task again.
+
+        Roles: `writer`, `admin`. Tenancy: as for `updateScanTask`.
+      x-odg-roles: [writer, admin]
+      responses:
+        "204": { description: The task is removed }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scan-tasks/{id}/retry:
+    parameters:
+      - $ref: '#/components/parameters/ScanTaskID'
+    post:
+      operationId: retryScanTask
+      tags: [queue]
+      summary: Run a failed task again
+      description: |
+        Makes a failed task pending again with its attempts reset and cause `retry`. 409 for
+        a task that is not in state `failed`.
+
+        Roles: `writer`, `admin`. Tenancy: as for `updateScanTask`.
+      x-odg-roles: [writer, admin]
+      responses:
+        "200":
+          description: The task, pending again
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanTaskResult' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scans:
+    get:
+      operationId: listScans
+      tags: [scans]
+      summary: List executed scans
+      description: |
+        Lists the history of scans, newest first by `finished_at`: every scan a scanner ran
+        for a task, every report that was pushed and every scan information that was
+        uploaded, whatever its outcome.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: scans of visible artifacts.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: digest
+          in: query
+          description: Only the scans of this artifact
+          schema: { type: string }
+        - name: scanner
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          description: Only scans that finished at or after this time
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Only scans that finished before this time
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        "200":
+          description: One page of scans
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scan-reports:
+    post:
+      operationId: ingestScanReport
+      tags: [scans]
+      summary: Push a scan report
+      description: |
+        For scanners that learn something without being asked, or later: the report is
+        committed like the report of a scan the service asked for, as a scan of kind `push`
+        with the findings under the datasource `scanner`. The report has the form and the
+        rules of the scanner contract (400 otherwise); its `target` is the kind of input
+        the scanner worked on.
+
+        A report that is not `partial` says everything the scanner knows about the artifact:
+        open findings of the scanner that it does not contain are resolved. A `partial`
+        report only adds and changes findings.
+
+        404 when no artifact with that digest is known: reports are accepted for artifacts
+        of tracked resources only.
+
+        Roles: `scanner`, `writer`, `admin`. Tenancy: a resource with this artifact must be
+        visible (404 otherwise).
+      x-odg-roles: [scanner, writer, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IngestScanReportRequest' }
+      responses:
+        "202": { description: The report is committed }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scanners:
+    get:
+      operationId: listScanners
+      tags: [queue]
+      summary: List the configured scanners
+      description: |
+        Lists the scanners of the service configuration, in its order, each with what it
+        declared when it was last asked for its capabilities and with the size of its lane
+        of the queue. Health and capabilities are those the answering replica of the
+        service observed.
+
+        Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
+        the whole queue.
+      x-odg-roles: [reader, writer, admin, scanner]
+      responses:
+        "200":
+          description: The scanners
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScannerList' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/triage-policies:
+    get:
+      operationId: listTriagePolicies
+      tags: [triage policies]
+      summary: List the stored triage policies
+      description: |
+        Lists every triage policy that was ever proposed, oldest first, and says which one
+        is in force.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: none.
+      x-odg-roles: [reader, writer, admin]
+      responses:
+        "200":
+          description: The triage policies
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TriagePolicyList' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/triage-policies/{hash}/activate:
+    post:
+      operationId: activateTriagePolicy
+      tags: [triage policies]
+      summary: Put a stored triage policy in force
+      description: |
+        Creates the operation that puts the policy in force and assesses every finding in
+        every resource again under it. The answer does not wait for that: the operation
+        (`getOperation`) shows how far it is. While it runs, assessments carry the hash of
+        the old or of the new policy. Activating the policy that is in force assesses
+        everything again.
+
+        404 when no policy with that hash is stored. 409 while another activation is pending
+        or running.
+
+        Roles: `admin`. Tenancy: none.
+      x-odg-roles: [admin]
+      parameters:
+        - name: hash
+          in: path
+          required: true
+          description: The hash of the triage policy
+          schema: { type: string }
+      responses:
+        "202":
+          description: The operation that activates the policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationResult' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/events:
+    get:
+      operationId: listEvents
+      tags: [history]
+      summary: List the history
+      description: |
+        Lists events, newest first. Every change of a finding, an assessment, a rescoring, a
+        scan policy, a task that a client asked for, the triage policy in force and an
+        operation is an event; events are never changed.
+
+        The resource filters (`resource_id`, `component_name`, `component_version`, `name`)
+        select the history of the resources they match: the events about these resources
+        (their assessments) together with the events about the findings of their artifacts.
+
+        A principal that does not see every tenant must bound the list (400 otherwise): by a
+        resource filter, by `policy_id`, or by a time window of at most 31 days (`from`, and
+        `to` when the window does not end now).
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
+        event that names a resource is visible with that resource. An event that names an
+        artifact and no resource (a finding that was opened, changed or resolved, what its
+        source says about it) is visible with any visible resource that has the artifact.
+        Every other event is visible when a pattern of the request matches the tenant it
+        carries: that of the scan policy or rescoring it is about, and the empty tenant for
+        what concerns the service as a whole.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: kind
+          in: query
+          description: Only events of these kinds (see `Event.kind`); repeatable
+          schema:
+            type: array
+            items: { type: string }
+        - name: policy_id
+          in: query
+          description: Only the events about this scan policy
+          schema: { type: string }
+        - name: resource_id
+          in: query
+          description: Only the history of the resources with these ids; repeatable
+          schema:
+            type: array
+            items: { type: integer, format: int64 }
+        - name: finding_id
+          in: query
+          description: Only the events about this finding
+          schema: { type: integer, format: int64 }
+        - name: component_name
+          in: query
+          description: Only the history of the resources of this component
+          schema: { type: string }
+        - name: component_version
+          in: query
+          description: Narrows `component_name` to one version
+          schema: { type: string }
+        - name: name
+          in: query
+          description: Only the history of the resources with this name
+          schema: { type: string }
+        - name: from
+          in: query
+          description: Only events at or after this time
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Only events before this time
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        "200":
+          description: One page of events
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/operations:
+    get:
+      operationId: listOperations
+      tags: [operations]
+      summary: List long-running operations
+      description: |
+        Lists operations, newest first: the activation of a triage policy, the import of
+        legacy data and the re-match wave after a scanner refreshed its vulnerability
+        database. Operations are kept as history.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: operations concern the service as a
+        whole; they are listed when a pattern of the request matches the empty tenant, and
+        the list is empty otherwise.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: kind
+          in: query
+          description: Only operations of these kinds; repeatable
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/OperationKind' }
+        - name: state
+          in: query
+          description: Only operations in one of these states; repeatable
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/OperationState' }
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        "200":
+          description: One page of operations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/operations/{id}:
+    get:
+      operationId: getOperation
+      tags: [operations]
+      summary: Read an operation
+      description: |
+        Roles: `reader`, `writer`, `admin`. Tenancy: a pattern of the request must match the
+        empty tenant (404 otherwise).
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The operation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationResult' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/resource-reports:
+    get:
+      operationId: listResourceReports
+      tags: [reports]
+      summary: List what scan policies report about their resources
+      description: |
+        A resource report is one resource a scan policy selects at present, with the scan
+        state of its artifact, its tasks and a summary of its open findings. Reports are
+        ordered by `policy_id` and `resource_id`. Deleted policies have no reports. The
+        findings themselves are read with `queryFindings` (`policy_id` and the `resource`
+        of the report).
+
+        At least one of `policy_id` and `origin_cluster` is required.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: reports of visible scan policies.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: policy_id
+          in: query
+          description: Only the reports of this scan policy
+          schema: { type: string }
+        - name: origin_cluster
+          in: query
+          description: Only the reports of policies mirrored from this cluster (`origin.cluster`)
+          schema: { type: string }
+        - name: origin_namespace
+          in: query
+          description: Narrows `origin_cluster` to one namespace (`origin.namespace`)
+          schema: { type: string }
+        - name: origin_name
+          in: query
+          description: Narrows `origin_cluster` to custom resources of this name (`origin.name`)
+          schema: { type: string }
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        "200":
+          description: One page of reports
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResourceReportList' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/resource-reports/{policy_id}/{resource_id}:
+    get:
+      operationId: getResourceReport
+      tags: [reports]
+      summary: Read the report of one resource of a scan policy
+      description: |
+        404 when the policy does not select the resource at present.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: a pattern of the request must match the
+        tenant of the policy (404 otherwise).
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: policy_id
+          in: path
+          required: true
+          description: The id of the scan policy
+          schema: { type: string }
+        - name: resource_id
+          in: path
+          required: true
+          description: The id of the resource
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResourceReportResult' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        A JWT of a configured OIDC provider, verified against the provider's keys and the
+        configured audiences. The roles come from the role bindings whose subject pattern
+        matches the `sub` claim. This is how machine clients authenticate: the controller,
+        the aggregated API server, CI and scanners that push reports (a Kubernetes service
+        account token is such a JWT once the cluster's issuer is a configured provider).
+    session:
+      type: apiKey
+      in: cookie
+      name: bearer_token
+      description: |
+        The session token the service issues after an OIDC login (`/auth/oidc/login`), a
+        short-lived JWT signed by the service, renewed with `POST /auth/refresh`.
+  parameters:
+    PageSize:
+      name: page_size
+      in: query
+      description: The largest number of entries to return, 1 to 500 (default 50)
+      schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
+    PageToken:
+      name: page_token
+      in: query
+      description: The `next_page_token` of the previous page; absent or empty for the first page
+      schema: { type: string }
+    ScanPolicyID:
+      name: id
+      in: path
+      required: true
+      description: |
+        The id of the scan policy, chosen by the client: lower-case letters, digits, `.`,
+        `_` and `-`, starting and ending with a letter or digit, at most 253 characters.
+        The controller uses `<cluster id>.<namespace>.<name>`.
+      schema:
+        type: string
+        pattern: '^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$'
+    ScanTaskID:
+      name: id
+      in: path
+      required: true
+      description: The id of the task
+      schema: { type: integer, format: int64 }
+  responses:
+    InvalidArgument:
+      description: The request is malformed or breaks a rule of the operation (`invalid_argument`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthenticated:
+      description: The request carries no valid credentials (`unauthenticated`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PermissionDenied:
+      description: No role of the principal permits the request (`permission_denied`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: What the request names does not exist or is not visible to the principal (`not_found`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: The request contradicts the state of what it names (`conflict`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Internal:
+      description: The service failed (`internal`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Role:
+      type: string
+      description: |
+        A built-in role. `reader` reads; `writer` also changes scan policies, rescorings and
+        the queue and pushes reports; `admin` also activates triage policies; `scanner` only
+        pushes reports and lists scanners.
+      enum: [reader, writer, admin, scanner]
+    ErrorCode:
+      type: string
+      description: |
+        `invalid_argument` (400), `unauthenticated` (401), `permission_denied` (403),
+        `not_found` (404), `conflict` (409), `internal` (500)
+      enum: [invalid_argument, unauthenticated, permission_denied, not_found, conflict, internal]
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code: { $ref: '#/components/schemas/ErrorCode' }
+        message:
+          type: string
+          description: What went wrong, for a person
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/ErrorDetail' }
+    Duration:
+      type: string
+      description: |
+        A duration as Go's `time.ParseDuration` reads it: decimal numbers, each with a unit
+        `ns`, `us`, `ms`, `s`, `m` or `h`, for example `30s`, `90m`, `24h` or `1h30m`.
+        Never negative.
+      pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
+    ScanMode:
+      type: string
+      description: |
+        What a content scan is given. `binary`: the content of the artifact, every platform
+        of it. `sbom`: SBOMs attached to the resource, which must cover every platform; the
+        scan fails when they do not, and content is never fetched. `sbom_with_binary_fallback`:
+        attached SBOMs when they cover every platform, the content otherwise.
+      enum: [binary, sbom, sbom_with_binary_fallback]
+    Priority:
+      type: string
+      description: |
+        The priority of a task. Workers take the highest priority first, and every fourth
+        task by age alone, so that low priorities are not starved.
+      enum: [low, medium, high, critical]
+    TaskKind:
+      type: string
+      description: |
+        `resolve`: find the digest of a resource that declares none, by fetching it.
+        `content`: the first scan of an artifact by a scanner, from its content or attached
+        SBOMs. `match`: a later scan from the SBOMs stored for the artifact.
+      enum: [resolve, content, match]
+    TaskState:
+      type: string
+      description: |
+        `pending`: waiting for a worker (not before `not_before`). `running`: a worker holds
+        it. `waiting`: an asynchronous scanner has accepted the scan and is asked for its
+        report later. `failed`: it failed as often as attempts are allowed and stays until
+        it is retried, asked for again or deleted.
+      enum: [pending, running, waiting, failed]
+    TaskCause:
+      type: string
+      description: |
+        Why a task was asked for. `expansion`: a scan policy selected a resource whose
+        artifact the scanner had not scanned. `resolve`: the digest of a resource was
+        resolved. `rematch`: the scanner refreshed its vulnerability database. `resync`: the
+        interval of the policy or scanner has passed. `change_feed`: the scanner announced a
+        change. `trigger`: a client asked (`triggerScans`). `retry`: a client retried it.
+      enum: [expansion, resolve, rematch, resync, change_feed, trigger, retry]
+    ScanKind:
+      type: string
+      description: |
+        `content` and `match`: the scan of a task of that kind. `push`: a report a scanner
+        pushed (`ingestScanReport`). `upload`: scan information uploaded through the legacy
+        API or imported.
+      enum: [content, match, push, upload]
+    ScanStatus:
+      type: string
+      description: |
+        `succeeded`: the scanner reported. `failed`: the scan failed. `skipped`: there was
+        nothing to scan for this scanner (unsupported input, a resource that opts out, no
+        SBOM for a scanner that only reads SBOMs).
+      enum: [succeeded, failed, skipped]
+    OperationKind:
+      type: string
+      description: |
+        `triage_policy_activation`: a triage policy is put in force and everything is
+        assessed again (subject: the policy hash). `legacy_import`: data of the legacy
+        database is imported (subject: a fingerprint of the source). `rematch_wave`: every
+        tracked artifact of a scanner is matched again after its vulnerability database was
+        refreshed (subject: the scanner name).
+      enum: [triage_policy_activation, legacy_import, rematch_wave]
+    OperationState:
+      type: string
+      description: |
+        `pending`: not started. `running`: in progress. `succeeded`, `failed`: finished.
+        `superseded`: a re-match wave that had not finished when the next one began.
+      enum: [pending, running, succeeded, failed, superseded]
+    RescoringScope:
+      type: string
+      description: |
+        How widely a rescoring applies. `global`: every resource. `component`: every
+        resource of every version of a component. `artefact`: every version of one resource
+        of a component. `single`: one version of one resource in one component version.
+        Where several rescorings apply, the most specific scope decides, then the newest.
+      enum: [global, component, artefact, single]
+    AssessmentState:
+      type: string
+      description: |
+        `open`: the finding is reported for the resource, also when its effective severity
+        has value 0. `resolved`: it no longer is: the source stopped reporting it or it was
+        deleted (`resolved_at` is then set), the resource is no longer linked to the
+        artifact, or the triage policy no longer reports findings of this kind.
+      enum: [open, resolved]
+    ExternalMeaning:
+      type: string
+      description: |
+        What the status literal of an external source means under the triage policy. A
+        literal the policy does not list means `open`.
+      enum: [open, not_affected, fixed, suppressed]
+    Origin:
+      type: object
+      description: |
+        The custom resource a scan policy is mirrored from; every member is absent for a
+        policy that was created through this API directly.
+      properties:
+        cluster:
+          type: string
+          description: The stable name of the cluster (the `clusterID` of the controller)
+          x-go-type-skip-optional-pointer: true
+        namespace:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        name:
+          type: string
+          x-go-type-skip-optional-pointer: true
+    VersionSelector:
+      type: object
+      description: |
+        Which versions of the component a scan policy covers. With `exact` exactly those
+        versions are covered, and `constraint` and `latest` are not looked at. Otherwise the
+        versions the repository lists are narrowed by `constraint` and cut to the newest
+        `latest`; with none of the three the newest version alone is covered. `released_after`
+        narrows either result.
+      properties:
+        exact:
+          type: array
+          description: The versions to cover
+          items: { type: string, minLength: 1 }
+          x-go-type-skip-optional-pointer: true
+        constraint:
+          type: string
+          description: A semantic version range, for example `>=1.2.0 <2.0.0`
+          x-go-type-skip-optional-pointer: true
+        latest:
+          type: integer
+          minimum: 1
+          description: Only this many of the newest versions
+        released_after:
+          type: string
+          format: date-time
+          description: Only versions whose descriptor was created at or after this time
+    ResourceSelector:
+      type: object
+      description: |
+        Which resources of the covered component versions a scan policy selects. A resource
+        is selected when it matches every list that is not empty; without any list every
+        resource is selected.
+      properties:
+        types:
+          type: array
+          description: Resource types, for example `ociImage`
+          items: { type: string, minLength: 1 }
+          x-go-type-skip-optional-pointer: true
+        names:
+          type: array
+          description: Resource names
+          items: { type: string, minLength: 1 }
+          x-go-type-skip-optional-pointer: true
+        identities:
+          type: array
+          description: |
+            Resource identities. An identity matches a resource when every attribute it has
+            equals that attribute of the resource; `name` and `version` are attributes
+            beside those of the extra identity.
+          items:
+            type: object
+            additionalProperties: { type: string }
+          x-go-type-skip-optional-pointer: true
+    ScanPolicySpec:
+      type: object
+      description: |
+        What a scan policy scans. The service stores the spec and expands it periodically
+        into resources. A member that is absent has its default, for every reader of a
+        stored spec.
+      required: [repository, component]
+      properties:
+        repository:
+          type: object
+          description: |
+            The OCM repository specification the component is resolved from, for example
+            `{"type": "OCIRepository/v1", "baseUrl": "ghcr.io", "subPath": "acme/ocm"}`.
+            Credentials, resolvers and transport settings are those of the service.
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+        component:
+          type: string
+          minLength: 1
+          description: The name of the component
+        versions:
+          allOf:
+            - $ref: '#/components/schemas/VersionSelector'
+          description: Which versions are covered. Default the newest version alone.
+          x-go-type-skip-optional-pointer: true
+        resources:
+          allOf:
+            - $ref: '#/components/schemas/ResourceSelector'
+          description: Which resources of the covered versions are selected. Default all of them.
+          x-go-type-skip-optional-pointer: true
+        recursive:
+          type: boolean
+          default: true
+          description: Also cover the component versions that are referenced, transitively (default true)
+        scanners:
+          type: array
+          description: |
+            The names of the scanners to scan with. Default: every configured scanner that
+            scans the type of a resource and reports a finding type the triage policy
+            configures for that resource.
+          items: { type: string, minLength: 1 }
+          x-go-type-skip-optional-pointer: true
+        mode:
+          allOf:
+            - $ref: '#/components/schemas/ScanMode'
+          default: binary
+          description: What content scans of the policy are given (default `binary`)
+          x-go-type-skip-optional-pointer: true
+        interval:
+          allOf:
+            - $ref: '#/components/schemas/Duration'
+          default: 0s
+          description: |
+            How often every artifact is scanned again whether or not anything announced a
+            change. Default `0s`: the resync interval the service configures for the
+            scanner, and without one only when the scanner refreshes its vulnerability
+            database or announces a change.
+          x-go-type-skip-optional-pointer: true
+        resolve_interval:
+          allOf:
+            - $ref: '#/components/schemas/Duration'
+          description: |
+            How often the policy is expanded again: new versions are found, and resources
+            that declare no digest are fetched again to see whether they changed. Default:
+            the `resolveInterval` of the service configuration.
+          x-go-type-skip-optional-pointer: true
+        suspend:
+          type: boolean
+          default: false
+          description: |
+            A suspended policy is kept with everything that was found, but is not expanded:
+            no versions are resolved and no scans are scheduled for it (default false).
+    PutScanPolicyRequest:
+      type: object
+      required: [spec]
+      properties:
+        tenant:
+          type: string
+          description: The tenant the policy belongs to (default the empty tenant)
+          x-go-type-skip-optional-pointer: true
+        origin:
+          allOf:
+            - $ref: '#/components/schemas/Origin'
+          description: Absent for a policy that is no mirror of a custom resource
+          x-go-type-skip-optional-pointer: true
+        spec: { $ref: '#/components/schemas/ScanPolicySpec' }
+    FindingSummary:
+      type: object
+      description: The open findings of one type
+      required: [type, severity, open]
+      properties:
+        type:
+          type: string
+          description: The finding type
+        severity:
+          type: string
+          description: The worst effective severity among the open findings; `CLEAN` when `open` is 0
+        open:
+          type: integer
+          minimum: 0
+          description: The number of open findings whose effective severity has a value above 0, counted per resource
+    VersionSummary:
+      type: object
+      description: What a scan policy found for one component version
+      required: [component, version, resources, worst]
+      properties:
+        component: { type: string }
+        version: { type: string }
+        resources:
+          type: integer
+          minimum: 0
+          description: The number of resources of the component version the policy selects
+        worst:
+          type: array
+          description: Their open findings, one entry per finding type, ordered by type
+          items: { $ref: '#/components/schemas/FindingSummary' }
+    PolicySummary:
+      type: object
+      description: |
+        What a scan policy has found and how far its scans are, computed by the service a
+        few seconds after something changed. All counts are counts of resources the policy
+        selects at present; a resource can count as `pending` and `failed` at once (tasks
+        of different scanners).
+      required: [resources, artifacts, scanned, pending, failed, findings, versions]
+      properties:
+        resources:
+          type: integer
+          minimum: 0
+          description: The number of resources the policy selects
+        artifacts:
+          type: integer
+          minimum: 0
+          description: The number of distinct artifacts among them; a resource whose digest is not known yet has none
+        scanned:
+          type: integer
+          minimum: 0
+          description: The number of resources whose artifact has at least one scanner whose last scan of it succeeded
+        pending:
+          type: integer
+          minimum: 0
+          description: The number of resources with a task that is pending, running or waiting
+        failed:
+          type: integer
+          minimum: 0
+          description: The number of resources with a task in state `failed`
+        findings:
+          type: array
+          description: The open findings of all resources, one entry per finding type, ordered by type
+          items: { $ref: '#/components/schemas/FindingSummary' }
+        versions:
+          type: array
+          description: |
+            The same per component version, for at most the 50 component versions that were
+            seen last, ordered by component and version
+          maxItems: 50
+          items: { $ref: '#/components/schemas/VersionSummary' }
+        last_scan_at:
+          type: string
+          format: date-time
+          description: When a scanner last finished a scan of one of the artifacts; absent before the first
+        oldest_pending_at:
+          type: string
+          format: date-time
+          description: When the oldest pending task of the resources was enqueued; absent when none is pending
+    ScanPolicy:
+      type: object
+      required: [id, tenant, origin, spec, generation, last_expanded_at, summary_revision, created_at, updated_at, deleted_at]
+      properties:
+        id: { type: string }
+        tenant:
+          type: string
+          description: The tenant the policy belongs to; it never changes
+        origin: { $ref: '#/components/schemas/Origin' }
+        spec: { $ref: '#/components/schemas/ScanPolicySpec' }
+        generation:
+          type: integer
+          format: int64
+          description: Counts the changes of spec and origin, starting at 1
+        last_expanded_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the policy was last expanded successfully; null before the first time
+        last_error:
+          type: string
+          description: Why the last expansion failed; absent when it succeeded
+          x-go-type-skip-optional-pointer: true
+        summary:
+          allOf:
+            - $ref: '#/components/schemas/PolicySummary'
+          description: Absent until the first summary was computed
+        summary_revision:
+          type: integer
+          format: int64
+          description: |
+            Orders the policies by when their `summary` or `last_error` last changed; 0
+            before the first change (see `listScanPolicies`)
+        created_at: { type: string, format: date-time }
+        updated_at:
+          type: string
+          format: date-time
+          description: When spec or origin last changed, or the policy was deleted or brought back
+        deleted_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the policy was deleted; null while it is not
+    ScanPolicyList:
+      type: object
+      required: [policies, next_page_token]
+      properties:
+        policies:
+          type: array
+          items: { $ref: '#/components/schemas/ScanPolicy' }
+        next_page_token: { type: string }
+    ArtifactScanState:
+      type: object
+      description: What one scanner last did with an artifact
+      required: [scanner, status, finished_at, succeeded_at, db_updated_at, platforms]
+      properties:
+        scanner: { type: string }
+        status: { $ref: '#/components/schemas/ScanStatus' }
+        finished_at:
+          type: string
+          format: date-time
+          description: When the last scan finished, whatever its outcome
+        succeeded_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            When the last successful scan finished: the open findings of the scanner were
+            seen then. Null as long as the scanner never scanned the artifact successfully.
+        db_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: The state of the vulnerability database of the last successful scan; null when the scanner has none
+        platforms:
+          type: array
+          description: The platforms the last successful scan covered; empty for an artifact without platforms
+          items: { type: string }
+    ResourceFindingSummary:
+      type: object
+      description: The open findings of one resource for one finding type and datasource
+      required: [type, datasource, severity, open]
+      properties:
+        type: { type: string }
+        datasource: { type: string }
+        severity:
+          type: string
+          description: The worst effective severity among the open findings; `CLEAN` when `open` is 0
+        open:
+          type: integer
+          minimum: 0
+          description: The number of open findings whose effective severity has a value above 0
+    TrackedResource:
+      type: object
+      description: A resource the service tracks, with its scan state and a summary of its findings
+      required: [id, resource, policies, last_scans, summary, first_seen_at, last_seen_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: The id of the resource (`resource_id` elsewhere)
+        resource:
+          allOf:
+            - $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource'
+          description: The identity of the usage; `digest` is absent while the digest is not known
+        policies:
+          type: array
+          description: The ids of the visible scan policies that select the resource at present, sorted
+          items: { type: string }
+        last_scans:
+          type: array
+          description: The scan state of the resource's artifact, one entry per scanner, sorted by scanner
+          items: { $ref: '#/components/schemas/ArtifactScanState' }
+        summary:
+          type: array
+          description: Its open findings, one entry per finding type and datasource, sorted by both
+          items: { $ref: '#/components/schemas/ResourceFindingSummary' }
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at:
+          type: string
+          format: date-time
+          description: When an expansion, upload or import last saw the resource
+    ResourceList:
+      type: object
+      required: [resources, next_page_token]
+      properties:
+        resources:
+          type: array
+          items: { $ref: '#/components/schemas/TrackedResource' }
+        next_page_token: { type: string }
+    SBOMDocument:
+      type: object
+      description: An SBOM document, CycloneDX JSON or SPDX JSON
+      additionalProperties: true
+      x-go-type: jsontext.Value
+      x-go-type-import: { path: encoding/json/jsontext }
+    ComponentVersion:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: The name of the component
+        version:
+          type: string
+          description: The version; absent for every version of the component
+          x-go-type-skip-optional-pointer: true
+    QueryFindingsRequest:
+      type: object
+      description: |
+        Which findings to return. A `Resource` here is a filter: it selects the resources
+        that equal it in every member it gives (`component_name`, `component_version`,
+        `name`, `version`, `type`, `extra_identity`, `kind`, `digest`); members it does not
+        give do not narrow. `name` and `type` are required.
+      properties:
+        resources:
+          type: array
+          description: The findings in the resources these select
+          items: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+          x-go-type-skip-optional-pointer: true
+        components:
+          type: array
+          description: The findings in the resources of these component versions
+          items: { $ref: '#/components/schemas/ComponentVersion' }
+          x-go-type-skip-optional-pointer: true
+        policy_id:
+          type: string
+          description: The findings in the resources this scan policy selects at present
+          x-go-type-skip-optional-pointer: true
+        types:
+          type: array
+          description: Only findings of these types
+          items: { type: string }
+          x-go-type-skip-optional-pointer: true
+        datasources:
+          type: array
+          description: Only findings these datasources (scanners) reported
+          items: { type: string }
+          x-go-type-skip-optional-pointer: true
+        min_severity_value:
+          type: integer
+          minimum: 0
+          description: Only findings whose `effective_severity_value` is at least this
+        due_before:
+          type: string
+          format: date
+          description: Only findings that are due before this day
+        include_resolved:
+          type: boolean
+          default: false
+          description: Also return findings in state `resolved` (default false)
+        as_of:
+          type: string
+          format: date-time
+          description: Return the state at this instant instead of the present one
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 50
+        page_token:
+          type: string
+          x-go-type-skip-optional-pointer: true
+    ExternalAssessment:
+      type: object
+      description: |
+        What the source of a finding itself says about it, for example a Black Duck
+        remediation. It belongs to the finding of that source alone and is never turned
+        into a rescoring.
+      required: [source, status, meaning, automated, applied, source_updated_at, observed_at]
+      properties:
+        source:
+          type: string
+          description: The datasource of the finding
+        status:
+          type: string
+          description: The source's own status literal
+        meaning: { $ref: '#/components/schemas/ExternalMeaning' }
+        comment:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        automated:
+          type: boolean
+          description: The status was set by the source's automation, not by a person
+        applied:
+          type: boolean
+          description: |
+            The effective severity of the finding comes from this assessment: the triage
+            policy accepts it and no rescoring applies
+        source_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the source says the status was set; null when it gives none
+        observed_at:
+          type: string
+          format: date-time
+          description: When the service first saw this state
+    Finding:
+      type: object
+      description: One finding as it is assessed in one resource
+      required:
+        - id
+        - resource_id
+        - resource
+        - type
+        - datasource
+        - key
+        - platforms
+        - state
+        - severity
+        - severity_value
+        - effective_severity
+        - effective_severity_value
+        - discovered_at
+        - due_date
+        - rescoring_id
+        - external_assessment
+        - triage_policy
+        - first_seen_at
+        - last_seen_at
+        - resolved_at
+        - data
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: The id of the finding; the same finding has the same id in every resource with its artifact
+        resource_id:
+          type: integer
+          format: int64
+          description: The id of the resource the finding is assessed in
+        resource: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+        type:
+          type: string
+          description: The finding type
+        datasource:
+          type: string
+          description: The scanner, or uploader, that reported the finding
+        key:
+          type: string
+          description: Identifies the finding among those of its type and datasource for the artifact
+        platforms:
+          type: array
+          description: The platforms the finding was reported for, sorted; empty when the source attributes none
+          items: { type: string }
+        state: { $ref: '#/components/schemas/AssessmentState' }
+        severity:
+          type: string
+          description: The severity of the finding as its source reports it, categorised under `triage_policy`
+        severity_value: { type: integer }
+        effective_severity:
+          type: string
+          description: The severity that counts, after rescorings and accepted external assessments
+        effective_severity_value:
+          type: integer
+          description: 0 means that nothing is to be done
+        discovered_at:
+          type: string
+          format: date
+          description: |
+            The day the finding was first discovered for this resource or an earlier version
+            of it; due dates count from it
+        due_date:
+          type: string
+          format: date
+          nullable: true
+          description: |
+            The day by which the finding is to be dealt with, fixed when it was assessed;
+            null when `effective_severity_value` is 0 or there is no deadline
+        rescoring_id:
+          type: string
+          nullable: true
+          description: The id of the rescoring that decides the effective severity; null when none applies
+        external_assessment:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/ExternalAssessment'
+          nullable: true
+          description: Null when the source says nothing about the finding
+        triage_policy:
+          type: string
+          description: |
+            The hash of the triage policy the assessment was made under. A finding in state
+            `resolved` keeps the hash it had when it was last open.
+        first_seen_at:
+          type: string
+          format: date-time
+          description: When the finding was first reported for the artifact
+        last_seen_at:
+          type: string
+          format: date-time
+          description: |
+            When the finding was last reported: for an open finding the end of the last
+            successful scan of its datasource
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            When the finding was resolved, because its source no longer reports it or it
+            was deleted; null while the source reports it. The service never concludes from
+            it that the finding was fixed.
+        data:
+          type: object
+          description: |
+            The finding in the shape of its type, as the scanner contract describes it
+            (for `finding/vulnerability`: `package_name`, `package_version`, `cve`,
+            `aliases`, `purl`, `cvss_score`, `cvss` (the vector as an object of its
+            attributes, or null), `rating_source`, `summary`, `recommendation`, `urls`, and
+            `severity` when there is no score)
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+    FindingList:
+      type: object
+      required: [findings, next_page_token]
+      properties:
+        findings:
+          type: array
+          items: { $ref: '#/components/schemas/Finding' }
+        next_page_token: { type: string }
+    RescoringResource:
+      type: object
+      description: |
+        The coordinates a rescoring is bound to. To create a rescoring, give the usage the
+        decision was made for; the service keeps what the scope binds: nothing for `global`;
+        `component_name` for `component`; in addition `name`, `kind` and `extra_identity`
+        (without its `version` attribute) for `artefact`; in addition `version` and
+        `component_version` for `single`. A returned rescoring has exactly those members.
+      properties:
+        component_name:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        component_version:
+          type: string
+          x-go-type-skip-optional-pointer: true
+        name:
+          type: string
+          description: The name of the resource
+          x-go-type-skip-optional-pointer: true
+        version:
+          type: string
+          description: The version of the resource
+          x-go-type-skip-optional-pointer: true
+        type:
+          type: string
+          description: The type of the resource. It is accepted and never compared; it is not returned.
+          x-go-type-skip-optional-pointer: true
+        extra_identity:
+          type: object
+          description: |
+            The extra identity of the resource, without `name`. In a returned rescoring
+            absent means that the rescoring applies whatever the extra identity.
+          additionalProperties: { type: string }
+          x-go-type-skip-optional-pointer: true
+        kind:
+          type: string
+          description: |
+            The kind of artefact: `resource`, `source` or `runtime`; absent means
+            `resource` when a rescoring is created. In a returned rescoring absent means
+            that it applies whatever the kind (rescorings imported without one).
+          enum: [resource, source, runtime]
+          x-go-type-skip-optional-pointer: true
+    NewRescoring:
+      type: object
+      required: [finding_type, subject, scope, severity, comment]
+      properties:
+        tenant:
+          type: string
+          description: The tenant the rescoring belongs to. Default the empty tenant, with which it applies to every tenant.
+          x-go-type-skip-optional-pointer: true
+        finding_type:
+          type: string
+          minLength: 1
+          description: The type of the findings the rescoring is about
+        subject:
+          type: object
+          description: |
+            Which findings of that type it is about: a reduced finding. For
+            `finding/vulnerability`: `{"package_name", "cve"}`, optionally with `purl` and
+            `aliases`; a finding matches when it is the package (by purl without version, or
+            by name) and has the id or one of the aliases. For `finding/license`:
+            `{"package_name", "license": {"name"}}`. For other types the members that make
+            up the key of the finding.
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+        scope: { $ref: '#/components/schemas/RescoringScope' }
+        resource:
+          allOf:
+            - $ref: '#/components/schemas/RescoringResource'
+          description: Required for every scope but `global`
+          x-go-type-skip-optional-pointer: true
+        severity:
+          type: string
+          minLength: 1
+          description: The id of the categorisation the findings get
+        comment:
+          type: string
+          minLength: 1
+          description: Why
+        allowed_processing_time_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Replaces the allowed processing time of the categorisation; the due date is the discovery date plus this
+        due_date:
+          type: string
+          format: date
+          description: The due date, whatever the discovery date
+        matching_rules:
+          type: array
+          description: The rules the rescoring follows (default `["custom-rescoring"]`, a decision of a person)
+          items: { type: string }
+          x-go-type-skip-optional-pointer: true
+    CreateRescoringsRequest:
+      type: object
+      required: [rescorings]
+      properties:
+        rescorings:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/NewRescoring' }
+    Rescoring:
+      type: object
+      required:
+        - id
+        - tenant
+        - finding_type
+        - subject
+        - scope
+        - resource
+        - severity
+        - comment
+        - matching_rules
+        - triage_policy
+        - evidence
+        - author
+        - created_at
+        - revoked_at
+      properties:
+        id:
+          type: string
+          description: The id of the rescoring, a UUID
+        tenant:
+          type: string
+          description: The tenant the rescoring belongs to; empty when it applies to every tenant
+        finding_type: { type: string }
+        subject:
+          type: object
+          description: The reduced finding the rescoring was created with (see `NewRescoring.subject`)
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+        scope: { $ref: '#/components/schemas/RescoringScope' }
+        resource: { $ref: '#/components/schemas/RescoringResource' }
+        severity: { type: string }
+        comment: { type: string }
+        allowed_processing_time_seconds:
+          type: integer
+          format: int64
+          description: Absent when the rescoring sets none
+        due_date:
+          type: string
+          format: date
+          description: Absent when the rescoring sets none
+        matching_rules:
+          type: array
+          items: { type: string }
+        triage_policy:
+          type: string
+          description: The hash of the triage policy in force when the rescoring was made
+        evidence:
+          type: object
+          description: |
+            The data of the finding the decision was made on: of the findings the rescoring
+            applied to when it was created, the one seen first most recently. `{}` when it
+            applied to none.
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+        author:
+          type: object
+          description: |
+            Who made the rescoring. For a rescoring made through the service:
+            `{"id", "issuer", "subject", "email", "display_name"}` of the user; for an
+            imported rescoring whatever the legacy data held. `{}` when unknown.
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+        created_at: { type: string, format: date-time }
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the rescoring was revoked; null while it applies
+        revoked_by:
+          type: string
+          description: The id of the user who revoked it; absent when not revoked or unknown
+          x-go-type-skip-optional-pointer: true
+    RescoringList:
+      type: object
+      required: [rescorings, next_page_token]
+      properties:
+        rescorings:
+          type: array
+          items: { $ref: '#/components/schemas/Rescoring' }
+        next_page_token: { type: string }
+    RescoringBatch:
+      type: object
+      required: [rescorings]
+      properties:
+        rescorings:
+          type: array
+          items: { $ref: '#/components/schemas/Rescoring' }
+    RescoringResult:
+      type: object
+      required: [rescoring]
+      properties:
+        rescoring: { $ref: '#/components/schemas/Rescoring' }
+    ProposeRescoringsRequest:
+      type: object
+      required: [resources]
+      properties:
+        resources:
+          type: array
+          description: |
+            The resources to propose for. Each selects resources as in
+            `QueryFindingsRequest`; one that matches several is answered 400, one that
+            matches none has no proposals.
+          minItems: 1
+          items: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+        types:
+          type: array
+          description: Only findings of these types; default every type the triage policy configures
+          items: { type: string }
+          x-go-type-skip-optional-pointer: true
+    Proposal:
+      type: object
+      description: The open findings of one resource that one rescoring would be about
+      required:
+        - resource
+        - finding_type
+        - finding
+        - package_versions
+        - current_severity
+        - proposed_severity
+        - matching_rules
+        - applicable_rescorings
+        - discovered_at
+        - due_date
+      properties:
+        resource: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+        finding_type: { type: string }
+        finding:
+          type: object
+          description: The data of one of the findings of the group; a rescoring for the group takes its `subject` from it
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+        package_versions:
+          type: array
+          description: The distinct package versions of the findings of the group, sorted; empty for types without packages
+          items: { type: string }
+        current_severity:
+          type: string
+          description: The effective severity in force
+        proposed_severity:
+          type: string
+          description: The severity a rescoring is proposed with
+        matching_rules:
+          type: array
+          description: |
+            Why that severity is proposed: the `matching_rules` of the rescoring in force,
+            the names of the rules of the rescoring rule set that matched, or
+            `["original-severity"]` for the severity of the scanner
+          items: { type: string }
+        applicable_rescorings:
+          type: array
+          description: The rescorings that apply to the group in this resource, the one that decides first
+          items: { $ref: '#/components/schemas/Rescoring' }
+        discovered_at: { type: string, format: date }
+        due_date:
+          type: string
+          format: date
+          nullable: true
+    ProposalList:
+      type: object
+      required: [proposals]
+      properties:
+        proposals:
+          type: array
+          description: Ordered by resource in the order of the request, then by finding type and subject
+          items: { $ref: '#/components/schemas/Proposal' }
+    ScanTask:
+      type: object
+      required: [id, kind, scanner, mode, priority, state, attempts, rerun, enqueued_at, not_before, lease_expires_at]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { $ref: '#/components/schemas/TaskKind' }
+        scanner:
+          type: string
+          description: The scanner the task is for; empty for a `resolve` task
+        digest:
+          type: string
+          description: The digest of the artifact; absent for a `resolve` task
+          x-go-type-skip-optional-pointer: true
+        resource:
+          allOf:
+            - $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource'
+          description: The resource a `resolve` task resolves; absent for other tasks
+        mode: { $ref: '#/components/schemas/ScanMode' }
+        priority: { $ref: '#/components/schemas/Priority' }
+        state: { $ref: '#/components/schemas/TaskState' }
+        cause:
+          allOf:
+            - $ref: '#/components/schemas/TaskCause'
+          description: Why the task was asked for last; absent when unknown
+          x-go-type-skip-optional-pointer: true
+        attempts:
+          type: integer
+          description: How often the work was started and counted; a scanner that was busy does not count
+        rerun:
+          type: boolean
+          description: The task was asked for again while it was running and runs once more afterwards
+        enqueued_at:
+          type: string
+          format: date-time
+          description: Since when the task has been asked for
+        not_before:
+          type: string
+          format: date-time
+          description: The earliest time a worker takes the task
+        lease_owner:
+          type: string
+          description: The worker that holds the task; absent when none does
+          x-go-type-skip-optional-pointer: true
+        lease_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the task is taken from that worker unless it reports progress; null when no worker holds it
+        external_id:
+          type: string
+          description: The id an asynchronous scanner gave the scan; absent when there is none
+          x-go-type-skip-optional-pointer: true
+        last_error:
+          type: string
+          description: The error of the last attempt; absent when there is none
+          x-go-type-skip-optional-pointer: true
+    ScanTaskList:
+      type: object
+      required: [tasks, next_page_token]
+      properties:
+        tasks:
+          type: array
+          items: { $ref: '#/components/schemas/ScanTask' }
+        next_page_token: { type: string }
+    ScanTaskBatch:
+      type: object
+      required: [tasks]
+      properties:
+        tasks:
+          type: array
+          description: Ordered by id; a task that several resources of the request share is listed once
+          items: { $ref: '#/components/schemas/ScanTask' }
+    ScanTaskResult:
+      type: object
+      required: [task]
+      properties:
+        task: { $ref: '#/components/schemas/ScanTask' }
+    TriggerScansRequest:
+      type: object
+      required: [resources]
+      properties:
+        resources:
+          type: array
+          description: |
+            The resources to scan. Each selects resources as in `QueryFindingsRequest` and
+            must match exactly one.
+          minItems: 1
+          items: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource' }
+        scanners:
+          type: array
+          description: |
+            The scanners to scan with (400 for a name that is not configured). Default:
+            every configured scanner that scans the type of the resource and reports a
+            finding type the triage policy configures for it.
+          items: { type: string, minLength: 1 }
+          x-go-type-skip-optional-pointer: true
+        priority:
+          allOf:
+            - $ref: '#/components/schemas/Priority'
+          default: critical
+          description: The priority of the tasks (default `critical`)
+          x-go-type-skip-optional-pointer: true
+        mode:
+          allOf:
+            - $ref: '#/components/schemas/ScanMode'
+          default: binary
+          description: |
+            What a `content` scan that is asked for is given (default `binary`). A task
+            that is a `content` task already keeps its mode.
+          x-go-type-skip-optional-pointer: true
+    UpdateScanTaskRequest:
+      type: object
+      required: [priority]
+      properties:
+        priority: { $ref: '#/components/schemas/Priority' }
+    Scan:
+      type: object
+      description: One executed scan of an artifact by a scanner
+      required: [id, digest, scanner, kind, status, platforms, db_updated_at, started_at, finished_at, details]
+      properties:
+        id: { type: integer, format: int64 }
+        digest:
+          type: string
+          description: The digest of the artifact
+        scanner: { type: string }
+        kind: { $ref: '#/components/schemas/ScanKind' }
+        status: { $ref: '#/components/schemas/ScanStatus' }
+        cause:
+          type: string
+          description: The cause of the task that ran the scan (see `TaskCause`); absent for scans without a task
+          x-go-type-skip-optional-pointer: true
+        platforms:
+          type: array
+          description: The platforms the scan covered
+          items: { type: string }
+        target:
+          type: string
+          description: |
+            The kind of input that was scanned: `sbom`, `oci_layout`, `archive` or `file`;
+            absent when nothing was scanned
+          x-go-type-skip-optional-pointer: true
+        scanner_version:
+          type: string
+          description: The version of the scanner that ran the scan; absent when unknown
+          x-go-type-skip-optional-pointer: true
+        db_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: The state of the vulnerability database the scan ran with; null when the scanner has none
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        details:
+          type: object
+          description: |
+            Scanner-specific facts about the scan (the `details` of its report); for an
+            uploaded scan information its data. `{}` when there are none.
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+        error:
+          type: string
+          description: Why the scan failed or was skipped; absent for a scan that succeeded
+          x-go-type-skip-optional-pointer: true
+    ScanList:
+      type: object
+      required: [scans, next_page_token]
+      properties:
+        scans:
+          type: array
+          items: { $ref: '#/components/schemas/Scan' }
+        next_page_token: { type: string }
+    IngestScanReportRequest:
+      type: object
+      required: [scanner, digest, report]
+      properties:
+        scanner:
+          type: string
+          minLength: 1
+          description: |
+            The name of the scanner; it is the datasource of the findings. For a scanner of
+            the service configuration, the finding types it declares are the ones a report
+            that is not `partial` resolves missing findings of; for any other name these
+            are all findings of the datasource.
+        digest:
+          type: string
+          minLength: 1
+          description: The digest of the artifact the report is about
+        partial:
+          type: boolean
+          default: false
+          description: The report holds only some of the findings of the artifact (default false)
+        report: { $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/ScanReport' }
+    Scanner:
+      type: object
+      required:
+        - name
+        - endpoint
+        - healthy
+        - version
+        - db_updated_at
+        - finding_types
+        - change_feed
+        - change_feed_checked_at
+        - checked_at
+        - succeeded_at
+        - pending
+        - running
+        - waiting
+        - failed
+      properties:
+        name:
+          type: string
+          description: The name of the scanner; it is the datasource of its findings
+        endpoint:
+          type: string
+          description: The base URL of the scanner service
+        healthy:
+          type: boolean
+          description: The scanner answered when it was last asked for its capabilities
+        last_error:
+          type: string
+          description: Why it did not; absent when it answered
+          x-go-type-skip-optional-pointer: true
+        version:
+          type: string
+          description: The version the scanner declared last; empty when it never answered
+        db_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: The state of its vulnerability database; null when it has none or never answered
+        finding_types:
+          type: array
+          description: The finding types the scanner declared last; empty when it never answered
+          items: { type: string }
+        resource_types:
+          type: array
+          description: The resource types the scanner scans; absent means any
+          items: { type: string }
+          x-go-type-skip-optional-pointer: true
+        target_kinds:
+          type: array
+          description: The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`); absent means any
+          items: { type: string }
+          x-go-type-skip-optional-pointer: true
+        sbom_from:
+          type: string
+          description: The scanner whose stored SBOMs this scanner is given instead of content; absent for a scanner that is given content
+          x-go-type-skip-optional-pointer: true
+        change_feed:
+          type: boolean
+          description: The scanner announces changes of findings itself
+        change_feed_checked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When its change feed was last read successfully; null when it has none or that is not known
+        checked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the scanner was last asked for its capabilities; null before the first time
+        succeeded_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When it last answered; null when it never did
+        pending:
+          type: integer
+          format: int64
+          description: The number of tasks for the scanner in state `pending`
+        running: { type: integer, format: int64 }
+        waiting: { type: integer, format: int64 }
+        failed: { type: integer, format: int64 }
+    ScannerList:
+      type: object
+      required: [scanners]
+      properties:
+        scanners:
+          type: array
+          items: { $ref: '#/components/schemas/Scanner' }
+    TriagePolicy:
+      type: object
+      required: [hash, created_at, activated_at, active]
+      properties:
+        hash:
+          type: string
+          description: Identifies the policy, the SHA-256 of its canonical document in lower-case hex
+        created_at:
+          type: string
+          format: date-time
+          description: When the policy was first proposed
+        activated_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the policy was last put in force; null when it never was
+        active:
+          type: boolean
+          description: The policy is the one in force
+    TriagePolicyList:
+      type: object
+      required: [policies]
+      properties:
+        policies:
+          type: array
+          items: { $ref: '#/components/schemas/TriagePolicy' }
+    Event:
+      type: object
+      required: [id, at, kind, actor, tenant, data]
+      properties:
+        id: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
+        kind:
+          type: string
+          description: |
+            What happened. About findings (they name `finding_id` and `digest`):
+            `finding.opened`, `finding.changed` (data: the previous `data` and `platforms`),
+            `finding.resolved` (data: `cause`, `source_absent` when the source no longer
+            reports it), `finding.reopened`, `finding.deleted`, `external_assessment.changed`
+            (data: `source`, `status`, `comment`, `automated`, `source_updated_at` and the
+            `previous` ones). About a finding in a resource (they name `resource_id` and
+            `finding_id`): `assessment.changed` (data: `state`, `severity`, `severity_value`,
+            `effective_severity`, `effective_value`, `discovered_at`, `due_date`,
+            `rescoring_id`, `triage_policy`, `external_applied` and `cause`: `scan`, `link`,
+            `rescoring`, `policy`, `upload`, `external` or `delete`), `import.legacy_effective`.
+            Others: `rescoring.created`, `rescoring.revoked`, `scan_policy.put`,
+            `scan_policy.deleted`, `triage_policy.activated`, `scan_task.triggered`,
+            `scan_task.priority_changed`, `scan_task.retried`, `scan_task.deleted`,
+            `metadata.put`, `metadata.deleted`, `auth.login`, `auth.logout`,
+            `operation.created`, `operation.finished` (data: `kind`, `subject`, `state`,
+            `processed`, `total`, `error`). Kinds may be added.
+        actor:
+          type: string
+          description: Who did it, the id of a user, `scanner/<name>` or `system`
+        tenant:
+          type: string
+          description: |
+            The tenant of the scan policy or rescoring the event is about; empty for events
+            about findings, assessments and the service as a whole
+        policy_id:
+          type: string
+          description: The scan policy the event is about
+          x-go-type-skip-optional-pointer: true
+        resource_id:
+          type: integer
+          format: int64
+          description: The resource the event is about
+        resource:
+          allOf:
+            - $ref: '../../../../../scan/service/openapi.yaml#/components/schemas/Resource'
+          description: The identity of that resource
+        digest:
+          type: string
+          description: The artifact the event is about
+          x-go-type-skip-optional-pointer: true
+        finding_id:
+          type: integer
+          format: int64
+          description: The finding the event is about
+        rescoring_id:
+          type: string
+          description: The rescoring the event is about
+          x-go-type-skip-optional-pointer: true
+        data:
+          type: object
+          description: What the kind adds; `{}` when it adds nothing
+          additionalProperties: true
+          x-go-type: jsontext.Value
+          x-go-type-import: { path: encoding/json/jsontext }
+    EventList:
+      type: object
+      required: [events, next_page_token]
+      properties:
+        events:
+          type: array
+          items: { $ref: '#/components/schemas/Event' }
+        next_page_token: { type: string }
+    Operation:
+      type: object
+      description: Long-running work of the service, with its progress
+      required: [id, kind, subject, state, processed, total, actor, created_at, started_at, finished_at]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { $ref: '#/components/schemas/OperationKind' }
+        subject:
+          type: string
+          description: What the operation works on (see `OperationKind`)
+        state: { $ref: '#/components/schemas/OperationState' }
+        processed:
+          type: integer
+          format: int64
+          description: How much is done, in the unit of `total`
+        total:
+          type: integer
+          format: int64
+          nullable: true
+          description: How much there is to do; null when that is not known
+        actor:
+          type: string
+          description: Who asked for it, the id of a user or `system`
+        created_at: { type: string, format: date-time }
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+        error:
+          type: string
+          description: Why the operation failed; absent otherwise
+          x-go-type-skip-optional-pointer: true
+    OperationList:
+      type: object
+      required: [operations, next_page_token]
+      properties:
+        operations:
+          type: array
+          items: { $ref: '#/components/schemas/Operation' }
+        next_page_token: { type: string }
+    OperationResult:
+      type: object
+      required: [operation]
+      properties:
+        operation: { $ref: '#/components/schemas/Operation' }
+    ReportTask:
+      type: object
+      description: A task of the scan queue that concerns a resource
+      required: [id, kind, scanner, state, attempts, not_before]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { $ref: '#/components/schemas/TaskKind' }
+        scanner:
+          type: string
+          description: Empty for a `resolve` task
+        state: { $ref: '#/components/schemas/TaskState' }
+        attempts: { type: integer }
+        not_before: { type: string, format: date-time }
+        last_error:
+          type: string
+          x-go-type-skip-optional-pointer: true
+    ResourceReport:
+      type: object
+      description: One resource a scan policy selects at present, and what is known about it
+      required:
+        - policy_id
+        - tenant
+        - origin
+        - resource_id
+        - resource
+        - tasks
+        - open
+        - worst_severity
+        - worst_severity_value
+        - earliest_due_date
+      properties:
+        policy_id: { type: string }
+        tenant:
+          type: string
+          description: The tenant of the policy
+        origin: { $ref: '#/components/schemas/Origin' }
+        resource_id: { type: integer, format: int64 }
+        resource: { $ref: '#/components/schemas/TrackedResource' }
+        tasks:
+          type: array
+          description: The tasks of the resource's artifact and the task resolving its digest, ordered by id
+          items: { $ref: '#/components/schemas/ReportTask' }
+        open:
+          type: integer
+          minimum: 0
+          description: The number of open findings of the resource whose effective severity has a value above 0
+        worst_severity:
+          type: string
+          description: The worst effective severity among them; `CLEAN` when `open` is 0
+        worst_severity_value:
+          type: integer
+          description: Its value; 0 when `open` is 0
+        earliest_due_date:
+          type: string
+          format: date
+          nullable: true
+          description: The earliest due date among the open findings; null when none has one
+    ResourceReportList:
+      type: object
+      required: [reports, next_page_token]
+      properties:
+        reports:
+          type: array
+          items: { $ref: '#/components/schemas/ResourceReport' }
+        next_page_token: { type: string }
+    ResourceReportResult:
+      type: object
+      required: [report]
+      properties:
+        report: { $ref: '#/components/schemas/ResourceReport' }
