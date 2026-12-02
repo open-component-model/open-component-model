@@ -399,6 +399,8 @@ function initDemo(demo) {
         state.active = id;
     };
 
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
     // Each invocation claims a run id; a later one (tab switch, Replay) changes
     // it, so the running transcript hits ckpt() and unwinds.
     const play = (id) => {
@@ -408,6 +410,9 @@ function initDemo(demo) {
             return;
         }
         showPanel(id);
+        if (reduceMotion) {
+            return; // panel switched; skip animation in reduced-motion mode
+        }
         const runId = state.runId + 1;
         state.runId = runId;
         const cancelled = () => state.runId !== runId;
@@ -434,8 +439,11 @@ function initDemo(demo) {
         setReplayState(demo, false);
     };
 
+    let userInteracted = false;
+
     tabs.forEach((tab, index) => {
         tab.addEventListener("click", () => {
+            userInteracted = true;
             play(tab.dataset.cliTab);
         });
         tab.addEventListener("keydown", (event) => {
@@ -450,6 +458,7 @@ function initDemo(demo) {
             event.preventDefault();
             const next = tabs[(index + delta + tabs.length) % tabs.length];
             next.focus();
+            userInteracted = true;
             play(next.dataset.cliTab);
         });
     });
@@ -468,15 +477,14 @@ function initDemo(demo) {
     const defaultId = demo.dataset.cliDefault || (tabs[0] && tabs[0].dataset.cliTab);
     showPanel(defaultId);
 
-    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduceMotion) {
-        return; // leave the terminal empty; the copyable commands stand on their own
+        return; // play() already skips animation; observer would only auto-start it
     }
 
     let started = false;
     const observer = new IntersectionObserver((entries) => {
         for (const entry of entries) {
-            if (entry.isIntersecting && !started) {
+            if (entry.isIntersecting && !started && !userInteracted) {
                 started = true;
                 play(defaultId);
             }
