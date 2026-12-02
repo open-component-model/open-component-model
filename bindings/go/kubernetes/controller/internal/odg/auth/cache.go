@@ -123,6 +123,15 @@ func (c *cached[T]) get(ctx context.Context) (T, error) {
 	return c.value, nil
 }
 
+// peek returns the value when it is known, and whether it is. It neither waits nor
+// has anything read: whoever only wants to know what is known costs the provider
+// nothing.
+func (c *cached[T]) peek() (T, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.value, c.known
+}
+
 // renew asks for the value to be read again and waits for that read. It returns the
 // value as it is known afterwards, and whether it was read anew since the request
 // asked: not when the last read is less than the pause ago, when the read failed, or

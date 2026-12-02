@@ -364,3 +364,69 @@ func TestAuthLoginCookie(t *testing.T) {
 	assert.Empty(t, events)
 	assert.Equal(t, 1, other.idp.Requests(authtest.PathDiscovery), "nor does it cost the provider anything")
 }
+
+// TestAuthProviderOfTokensOnly: a provider whose discovery document names keys and no
+// endpoint for a login is one that issues tokens to machine clients and logs nobody
+// in. The service-account issuer of a Kubernetes cluster is such a provider: its
+// document is what the one here is cut down to. Its tokens are accepted as the ones
+// of any provider are, nobody is offered a login with it, and nobody is sent to it.
+func TestAuthProviderOfTokensOnly(t *testing.T) {
+	const (
+		audience = "https://kubernetes.default.svc.cluster.local"
+		manager  = "system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-controller-manager"
+	)
+	h := newHarness(t, withPartner(), withConfig(func(cfg *odgv1alpha1.Config) {
+		cluster := &cfg.Auth.OIDC[1]
+		cluster.Audiences = []string{audience}
+		cluster.RoleBindings = []odgv1alpha1.RoleBinding{
+			{Subjects: []odgv1alpha1.Subject{subject(manager)}, Roles: []string{odgv1alpha1.AccessWriter}, Tenants: []string{"kind/.*"}},
+		}
+	}))
+	h.partner.MutateDiscovery(func(document map[string]any) {
+		for member := range document {
+			switch member {
+			case "issuer", "jwks_uri", "response_types_supported", "subject_types_supported", "id_token_signing_alg_values_supported":
+			default:
+				delete(document, member)
+			}
+		}
+	})
+	script := h.script()
+	token := func(subject string, audiences ...string) []string {
+		return bearer(h.partner.Token(h.partner.Claims(subject, audiences...)))
+	}
+
+	// Until the cluster was asked about itself nothing says that it logs nobody in, and
+	// the list of logins asks nobody: it names both providers.
+	require.Len(t, decode[[]auth.AuthConfig](t, script.get(auth.PathConfigs)), 2)
+	require.Zero(t, h.partner.Requests(authtest.PathDiscovery))
+
+	// A workload of the cluster presents its token and is who the role bindings say.
+	answered := script.get("/api/v2/resources", token(manager, audience)...)
+	require.Equal(t, http.StatusOK, answered.Status, "%s", answered.Body)
+	who := decode[caller](t, answered)
+	assert.Equal(t, []string{h.partner.Issuer(), manager, "writer:kind/.*"}, []string{who.Issuer, who.Subject, strings.Join(who.Bindings, " ")})
+	// One nobody bound to a role is known and may do nothing; a token for somebody
+	// else's ears is no token here.
+	assert.Equal(t, http.StatusForbidden, script.get("/api/v2/resources", token("system:serviceaccount:default:default", audience)...).Status)
+	assert.Equal(t, http.StatusUnauthorized, script.get("/api/v2/resources", token(manager, "vault")...).Status)
+	assert.Equal(t, http.StatusUnauthorized, script.get("/api/v2/resources", token(manager)...).Status)
+
+	// Nobody logs in with it: the dashboard is not told of it, and a browser that asks
+	// anyway is not sent anywhere.
+	assert.Equal(t, []auth.AuthConfig{
+		{Name: providerName, Type: "oidc", LoginURL: h.URL + "/auth/oidc/login?provider=corp"},
+	}, decode[[]auth.AuthConfig](t, script.get(auth.PathConfigs)))
+	browser := h.browser()
+	refused := browser.get(auth.PathLogin + "?provider=" + partnerName)
+	require.Equal(t, http.StatusNotFound, refused.Status, "%s", refused.Body)
+	assert.Contains(t, refused.Body, "logs nobody in")
+	assert.False(t, refused.sets(auth.CookieState), "no login was started")
+	assert.Equal(t, http.StatusBadRequest, browser.get(auth.CallbackPath(partnerName)+"?state=x&code=y").Status,
+		"its callback finds no login to finish: none can be started")
+	assert.Zero(t, h.partner.Requests(authtest.PathAuthorize)+h.partner.Requests(authtest.PathToken))
+
+	// The provider users log in with is not touched by any of this.
+	h.idp.SetUser("alice", nil)
+	require.Equal(t, http.StatusFound, h.browser().login("alice", "").Status)
+}

@@ -1,0 +1,110 @@
+# Code generated from the odg values of values.yaml by task helm/defaults. DO NOT EDIT.
+# What ocm-k8s-toolkit.odg.defaults (templates/odg/_odg.tpl) gives a release whose values
+# lack a key, as after helm upgrade --reuse-values from a release older than the key.
+enabled: false
+clusterID: ""
+image:
+  repository: ghcr.io/open-component-model/kubernetes/odg
+  tag: latest
+  pullPolicy: IfNotPresent
+replicas: 1
+resources: {}
+dispatcher:
+  replicas: 1
+  resources: {}
+  tempVolume:
+    sizeLimit: 20Gi
+config: {}
+scan: {}
+triage: {}
+telemetry: {}
+extraConfigurations: []
+ocmConfigSecretRef:
+  name: ""
+  key: ".ocmconfig"
+service:
+  port: 80
+tlsSecretName: ""
+migrationJob:
+  enabled: true
+legacyImport:
+  enabled: false
+  from: ""
+  ocmConfigSecretRef:
+    name: ""
+    key: ".ocmconfig"
+alerts:
+  scanTaskStuckSeconds: 3600
+  rematchWaveOverdueSeconds: 21600
+  expansionLagSeconds: 900
+  summaryStaleSeconds: 300
+  maintenanceStaleSeconds: 900
+  operationStuckSeconds: 86400
+  changeFeedStaleSeconds: 900
+apiserver:
+  enabled: true
+  image:
+    repository: ghcr.io/open-component-model/kubernetes/odg-apiserver
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 2
+  resources: {}
+  ocmConfigSecretRef:
+    name: ""
+    key: ".ocmconfig"
+scanners:
+  trivy:
+    enabled: true
+    image:
+      repository: ghcr.io/open-component-model/kubernetes/odg-trivy-scanner
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicas: 1
+    config:
+      maxConcurrentScans: 2
+    resources: {}
+    cache:
+      persistence:
+        enabled: false
+        size: 10Gi
+  grype:
+    enabled: false
+    image:
+      repository: ghcr.io/open-component-model/kubernetes/odg-grype-scanner
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicas: 1
+    config:
+      maxConcurrentScans: 2
+    sbomFrom: ""
+    resources: {}
+    cache:
+      persistence:
+        enabled: false
+        size: 10Gi
+  license:
+    enabled: false
+    image:
+      repository: ghcr.io/open-component-model/kubernetes/odg-license-scanner
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicas: 1
+    config:
+      maxConcurrentScans: 8
+    sbomFrom: trivy
+    resources: {}
+  blackduck:
+    enabled: false
+    image:
+      repository: ghcr.io/open-component-model/kubernetes/odg-blackduck-scanner
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicas: 1
+    config:
+      maxConcurrentScans: 4
+    sbomFrom: trivy
+    ocmConfigSecretRef:
+      name: ""
+      key: ".ocmconfig"
+    resources: {}
+  extra: []

@@ -526,6 +526,25 @@ tasks:
     generates:
       - chart/values.schema.json
 
+  # values.yaml is the one place the defaults of the Open Delivery Gear values are written.
+  # The templates need them a second time, for a release whose values lack a key
+  # (ocm-k8s-toolkit.odg.defaults in chart/templates/odg/_odg.tpl): that copy is this file.
+  # helm/package writes it again after it pinned the images, so a packaged chart falls
+  # back to the images of its release, not to a floating tag.
+  helm/defaults:
+    desc: "Generate chart/files/odg-defaults.yaml, the defaults the templates fall back to for a release without the odg values, from chart/values.yaml"
+    silent: true
+    deps: [yq]
+    cmd: |
+      set -eu
+      {
+        echo "# Code generated from the odg values of values.yaml by task helm/defaults. DO NOT EDIT."
+        echo "# What ocm-k8s-toolkit.odg.defaults (templates/odg/_odg.tpl) gives a release whose values"
+        echo "# lack a key, as after helm upgrade --reuse-values from a release older than the key."
+        '{{.YQ}}' '.odg | ... comments=""' chart/values.yaml
+      } > chart/files/odg-defaults.yaml.tmp
+      mv chart/files/odg-defaults.yaml.tmp chart/files/odg-defaults.yaml
+
   helm/lint:
     desc: "Lint the Helm chart"
     cmd: 'helm lint chart/'
@@ -536,11 +555,12 @@ tasks:
     cmd: 'helm unittest -f "tests/**/*_test.yaml" chart/'
 
   helm/validate:
-    desc: "Validate the Helm chart (regenerate, then lint, unit-test, template, and verify CRDs/RBAC/schema/docs are in sync)"
+    desc: "Validate the Helm chart (regenerate, then lint, unit-test, template, and verify CRDs/RBAC/schema/defaults/docs are in sync)"
     silent: true
     cmds:
       - task: helm/generate
       - task: helm/schema
+      - task: helm/defaults
       - task: helm/docs
       - task: helm/lint
       - task: helm/unittest
@@ -556,7 +576,7 @@ tasks:
 
 
   helm/package:
-    desc: "Package the Helm chart with the specified version. IMAGE_REPOSITORY, VERSION and IMAGE_DIGEST name and pin the controller image. ODG_IMAGE_DIGESTS pins the six Open Delivery Gear images to <VERSION>@<digest>: '<image>=<digest>' pairs separated by spaces, for odg, odg-trivy-scanner, odg-grype-scanner, odg-license-scanner, odg-blackduck-scanner and odg-apiserver, all six or none; ODG_IMAGE_REPOSITORY_PREFIX names where they are (<prefix>/<image>)."
+    desc: "Package the Helm chart with the specified version. IMAGE_REPOSITORY, VERSION and IMAGE_DIGEST name and pin the controller image. ODG_IMAGE_DIGESTS pins the six Open Delivery Gear images to <VERSION>@<digest>: '<image>=<digest>' pairs separated by spaces, for odg, odg-trivy-scanner, odg-grype-scanner, odg-license-scanner, odg-blackduck-scanner and odg-apiserver, all six or none; ODG_IMAGE_REPOSITORY_PREFIX names where they are (<prefix>/<image>). The pins go into values.yaml and, through helm/defaults, into the defaults of the templates."
     deps: [yq]
     vars:
       # The Open Delivery Gear images and where the values name each: <image>=<path of its image values>.
@@ -605,6 +625,8 @@ tasks:
           '{{.YQ}}' -i "${values}.tag = \"{{.VERSION}}@${digest}\"" chart/values.yaml
         done
         {{ end }}
+      # After the pins: the defaults the templates fall back to are the values just written.
+      - task: helm/defaults
       - helm package chart/ --destination dist/ {{if .VERSION}}--version {{.VERSION}}{{end}} {{if .APP_VERSION}}--app-version {{.APP_VERSION}}{{end}}
 
   helm/push:
@@ -622,7 +644,7 @@ tasks:
       - helm template ocm-k8s-toolkit chart/ --namespace ocm-k8s-toolkit-system -f chart/test-values.yaml > dist/generated.yaml
 
   helm/install:
-    desc: "Install the Helm chart into a namespace that enforces the restricted Pod Security Standard. VALUES and KUBE_CONTEXT override the values file and the target context; TIMEOUT (120s) bounds the hooks and the wait for the workloads; WAIT=false returns once the release is applied, for callers that watch the rollouts themselves."
+    desc: "Install the Helm chart into a namespace that enforces the restricted Pod Security Standard. VALUES and KUBE_CONTEXT override the values file (several, separated by commas: later ones win) and the target context; TIMEOUT (120s) bounds the hooks and the wait for the workloads; WAIT=false returns once the release is applied, for callers that watch the rollouts themselves."
     vars:
       VALUES: '{{.VALUES | default "chart/test-values.yaml"}}'
       # kubectl and Helm must target the same cluster, or the namespace lands on the current context.
@@ -657,8 +679,9 @@ tasks:
   # The names are fixed and shared with the files under hack/odg: cluster `ocm-odg` (context
   # `kind-ocm-odg`), registry container `ocm-odg-registry` (localhost:5557 on the host).
   odg/kind/up:
-    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there. BUILDX=<buildx command> as for docker-build; ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
+    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there, and restarts only what runs an image that changed. BUILDX=<buildx command> as for docker-build; AUTH=true turns authentication on (see odg/kind/install); ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
     vars:
+      AUTH: '{{.AUTH | default "false"}}'
       ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT | default "45m"}}'
     cmds:
       # One after the other: six builds at once need more memory than a small Docker VM
@@ -673,16 +696,41 @@ tasks:
       # pre-install hook of the release.
       - 'kubectl --context kind-ocm-odg apply -f hack/odg/postgres.yaml'
       - 'kubectl --context kind-ocm-odg rollout status deployment/odg-postgres --namespace ocm-k8s-toolkit-system --timeout 5m'
+      - task: odg/kind/install
+        vars:
+          AUTH: '{{.AUTH}}'
+          ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT}}'
+      - task: odg/kind/demo
+
+  odg/kind/install:
+    desc: "Install or upgrade the chart in the 'ocm-odg' cluster with hack/odg/values.yaml and wait for its workloads. Without AUTH authentication is off: every request is the administrator. AUTH=true adds hack/odg/values-auth.yaml: the service authenticates every request, with the cluster as its identity provider (service-account tokens; hack/odg/auth.yaml and a Secret with a session key made on the spot). Run it alone to switch a running cluster between the two. ROLLOUT_TIMEOUT as for odg/kind/up."
+    vars:
+      AUTH: '{{.AUTH | default "false"}}'
+      ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT | default "45m"}}'
+    cmds:
+      - task: odg/kind/auth-prerequisites
+        vars:
+          AUTH: '{{.AUTH}}'
       # No --wait: Helm would wait in silence. The rollouts are watched below, which names
       # the workload that is not ready yet.
       - task: helm/install
         vars:
-          VALUES: hack/odg/values.yaml
+          VALUES: 'hack/odg/values.yaml{{if eq .AUTH "true"}},hack/odg/values-auth.yaml{{end}}'
           KUBE_CONTEXT: kind-ocm-odg
           WAIT: "false"
       - 'kubectl --context kind-ocm-odg rollout status deployment --namespace ocm-k8s-toolkit-system --selector app.kubernetes.io/instance=ocm-k8s-toolkit --timeout {{.ROLLOUT_TIMEOUT}}'
       - 'kubectl --context kind-ocm-odg wait --for=condition=Available apiservice/v1alpha1.scan.delivery.ocm.software --timeout 2m'
-      - task: odg/kind/demo
+
+  # What the release with hack/odg/values-auth.yaml finds in the cluster. The objects stay
+  # when authentication is turned off again; nothing reads them then.
+  odg/kind/auth-prerequisites:
+    internal: true
+    status:
+      - '[ "{{.AUTH}}" != "true" ]'
+    cmds:
+      - task: yq
+      - 'kubectl --context kind-ocm-odg apply -f hack/odg/auth.yaml'
+      - 'YQ="{{.YQ}}" bash hack/odg/auth-secret.sh ocm-odg ocm-k8s-toolkit-system'
 
   odg/kind/demo:
     desc: "Publish the demo component (hack/odg/component-constructor.yaml) to the registry of the 'ocm-odg' cluster, apply its Repository, Component and ScanPolicy (hack/odg/demo.yaml) and wait until the ScanPolicy is ready, that is, scanned by every scanner. READY_TIMEOUT (15m) bounds the wait."

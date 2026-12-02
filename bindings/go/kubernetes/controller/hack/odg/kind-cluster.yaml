@@ -1,0 +1,17 @@
+# The kind cluster of the Open Delivery Gear workflow (hack/odg/setup.sh creates it).
+#
+# One setting differs from a default kind cluster, and only the authentication variant
+# (hack/odg/values-auth.yaml) needs it: the kube-apiserver says that the keys of its
+# service-account tokens are at its in-cluster name. By default it names the address of
+# the node (https://<node IP>:6443/openid/v1/jwks), which is another one in every cluster
+# and which the configuration of the service would have to name to trust its certificate.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          extraArgs:
+            service-account-jwks-uri: https://kubernetes.default.svc.cluster.local/openid/v1/jwks

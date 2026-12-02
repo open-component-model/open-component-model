@@ -68,6 +68,10 @@ var signingAlgorithms = []jose.SignatureAlgorithm{
 // refused.
 var errProviderUnavailable = errors.New("the identity provider cannot be reached")
 
+// errNoLogin is matched by the error for a login with a provider that logs nobody in:
+// it issues tokens to machine clients and has no endpoints for a browser.
+var errNoLogin = errors.New("the identity provider logs nobody in")
+
 // identity is who a verified token is about.
 type identity struct {
 	// userID is the id of the stored user, empty for a token that was verified without
@@ -111,6 +115,13 @@ type provider struct {
 
 // discovery is what a provider said about itself.
 type discovery struct {
+	// logsIn says that the provider has the endpoints a browser logs in at. One that
+	// names neither an authorisation nor a token endpoint issues tokens and nothing
+	// else, as the service-account issuer of a Kubernetes cluster does: its tokens are
+	// accepted from machine clients, and nobody is sent to it.
+	logsIn bool
+	// endpoint is where a browser logs in and where its code is redeemed. Empty for a
+	// provider that logs nobody in.
 	endpoint oauth2.Endpoint
 	// keys are the keys the provider signs with.
 	keys *keySet
@@ -257,14 +268,26 @@ type metadata struct {
 	NamesItself bool     `json:"authorization_response_iss_parameter_supported"`
 }
 
-// document reads a JSON document of a provider that is at most limit bytes long. An
-// answer that is no 200 is an error, a redirect included: the client follows none.
-func document(ctx context.Context, client *http.Client, address string, limit int) ([]byte, error) {
+// The media types the documents of a provider are asked for.
+const (
+	// acceptDiscovery asks for the discovery document.
+	acceptDiscovery = "application/json"
+	// acceptKeys asks for the key set, which has a media type of its own (RFC 7517,
+	// section 8.5.1). A provider that takes the Accept header at its word serves its
+	// keys only to a client that names that type: the kube-apiserver answers 406 to
+	// one that asks for application/json alone.
+	acceptKeys = "application/jwk-set+json, application/json"
+)
+
+// document reads a JSON document of a provider that is at most limit bytes long, asking
+// for the media types of accept. An answer that is no 200 is an error, a redirect
+// included: the client follows none.
+func document(ctx context.Context, client *http.Client, address, accept string, limit int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -285,8 +308,13 @@ func document(ctx context.Context, client *http.Client, address string, limit in
 // fetch reads the discovery document of the provider. The issuer it names has to be
 // the configured one, character for character, and its endpoints must not be less
 // protected than the issuer.
+//
+// The keys are what every provider has to name. The endpoints of a login come as a
+// pair or not at all: a document with neither is the one of a provider that only
+// issues tokens ([discovery.logsIn]), a document with one of the two is not taken for
+// either kind.
 func (p *provider) fetch(ctx context.Context) (*discovery, error) {
-	body, err := document(ctx, p.client, strings.TrimSuffix(p.issuer, "/")+discoveryPath, maxDiscoveryDocument)
+	body, err := document(ctx, p.client, strings.TrimSuffix(p.issuer, "/")+discoveryPath, acceptDiscovery, maxDiscoveryDocument)
 	if err != nil {
 		return nil, err
 	}
@@ -297,9 +325,14 @@ func (p *provider) fetch(ctx context.Context) (*discovery, error) {
 	if found.Issuer != p.issuer {
 		return nil, fmt.Errorf("the discovery document names the issuer %q, not %q", found.Issuer, p.issuer)
 	}
-	for _, endpoint := range [][2]string{
-		{"authorization_endpoint", found.AuthURL}, {"token_endpoint", found.TokenURL}, {"jwks_uri", found.KeysURL},
-	} {
+	endpoints := [][2]string{{"jwks_uri", found.KeysURL}}
+	logsIn := found.AuthURL != "" || found.TokenURL != ""
+	if logsIn {
+		endpoints = [][2]string{
+			{"authorization_endpoint", found.AuthURL}, {"token_endpoint", found.TokenURL}, {"jwks_uri", found.KeysURL},
+		}
+	}
+	for _, endpoint := range endpoints {
 		if err := p.checkEndpoint(endpoint[1]); err != nil {
 			return nil, fmt.Errorf("%s %q: %w", endpoint[0], endpoint[1], err)
 		}
@@ -322,6 +355,7 @@ func (p *provider) fetch(ctx context.Context) (*discovery, error) {
 		p.keys = newKeySet(found.KeysURL, p.client, p.now)
 	}
 	return &discovery{
+		logsIn:      logsIn,
 		endpoint:    endpoint,
 		keys:        p.keys,
 		login:       oidc.NewVerifier(p.issuer, p.keys, &oidc.Config{ClientID: p.clientID, SupportedSigningAlgs: algorithms, Now: p.now}),
@@ -380,13 +414,25 @@ func (p *provider) oauth(d *discovery) *oauth2.Config {
 	}
 }
 
+// offersLogin reports whether a browser can log in with the provider, as far as the
+// service knows: it says no only for a provider that said it logs nobody in. The
+// provider is not asked: one that was not read yet (no login and no token of it was
+// seen since the service started) is taken for one that logs in.
+func (p *provider) offersLogin() bool {
+	d, known := p.metadata.peek()
+	return !known || d.logsIn
+}
+
 // authorizationURL returns where a browser is sent to log in: the authorisation
 // endpoint with the state, the nonce the ID token has to repeat, and the S256 challenge
-// of the PKCE verifier.
+// of the PKCE verifier. Its error matches errNoLogin for a provider that logs nobody in.
 func (p *provider) authorizationURL(ctx context.Context, state, nonce, verifier string) (string, error) {
 	d, err := p.discover(ctx)
 	if err != nil {
 		return "", err
+	}
+	if !d.logsIn {
+		return "", fmt.Errorf("%w: provider %q names no authorisation endpoint", errNoLogin, p.name)
 	}
 	return p.oauth(d).AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), nil
 }
@@ -403,11 +449,15 @@ type tokenClaims struct {
 // exchange redeems the authorisation code of a login and returns who logged in. The
 // code is sent with the PKCE verifier (and the client secret, when the client has one);
 // the ID token that comes back has to be signed by the provider, issued by it for this
-// client, not expired, and has to repeat the nonce of the login.
+// client, not expired, and has to repeat the nonce of the login. Its error matches
+// errNoLogin for a provider that logs nobody in: no code is sent anywhere.
 func (p *provider) exchange(ctx context.Context, code, verifier, nonce string) (identity, error) {
 	d, err := p.discover(ctx)
 	if err != nil {
 		return identity{}, err
+	}
+	if !d.logsIn {
+		return identity{}, fmt.Errorf("%w: provider %q names no token endpoint", errNoLogin, p.name)
 	}
 	ctx, cancel := context.WithTimeout(ctx, providerTimeout)
 	defer cancel()
@@ -619,7 +669,7 @@ func (k *keySet) load(ctx context.Context) ([]jose.JSONWebKey, error) {
 // a symmetric key or a private key in the document is never used, and a key the
 // service cannot read (a type it does not know) does not make it refuse the others.
 func (k *keySet) fetch(ctx context.Context) ([]jose.JSONWebKey, error) {
-	body, err := document(ctx, k.client, k.url, maxKeysDocument)
+	body, err := document(ctx, k.client, k.url, acceptKeys, maxKeysDocument)
 	if err != nil {
 		return nil, err
 	}

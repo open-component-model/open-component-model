@@ -23,7 +23,8 @@ done
 if kind get clusters | grep -qx "${cluster_name}"; then
   echo "Kind cluster '${cluster_name}' already exists."
 else
-  kind create cluster --name "${cluster_name}" --image "kindest/node:v${KIND_NODE_IMAGE_VERSION}"
+  kind create cluster --name "${cluster_name}" --image "kindest/node:v${KIND_NODE_IMAGE_VERSION}" \
+    --config "$(dirname "$0")/kind-cluster.yaml"
 fi
 
 # The registry runs outside Kind, on the network of the cluster: the host publishes the

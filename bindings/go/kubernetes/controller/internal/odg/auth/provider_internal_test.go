@@ -806,3 +806,82 @@ func TestAuthClientSecret(t *testing.T) {
 		assert.Equalf(t, want, anchored.bindings[0].Matches(tenant), "%q", tenant)
 	}
 }
+
+// TestAuthProviderWithoutLogin: the endpoints of a login come as a pair or not at all.
+// A provider that names neither issues tokens and logs nobody in: it is read, its
+// tokens are verified, and no browser and no authorisation code is sent to it. A
+// provider that names one of the two is taken for neither kind.
+func TestAuthProviderWithoutLogin(t *testing.T) {
+	t.Run("neither endpoint", func(t *testing.T) {
+		idp := authtest.New(t)
+		idp.MutateDiscovery(func(document map[string]any) {
+			delete(document, "authorization_endpoint")
+			delete(document, "token_endpoint")
+		})
+		p := testProvider(t, idp, newClock())
+		assert.True(t, p.offersLogin(), "a provider that was not read yet is not known to log nobody in")
+		assert.Zero(t, idp.Requests(authtest.PathDiscovery), "and it is not asked to find out")
+		d, err := p.discover(t.Context())
+		require.NoError(t, err)
+		assert.False(t, d.logsIn)
+		assert.False(t, p.offersLogin())
+
+		who, err := p.verifyBearer(t.Context(), idp.Token(idp.Claims("admin", "odg-api")))
+		require.NoError(t, err)
+		assert.Equal(t, "admin", who.subject)
+		_, err = p.authorizationURL(t.Context(), "state", "nonce", "verifier")
+		require.ErrorIs(t, err, errNoLogin)
+		_, err = p.exchange(t.Context(), "code", "verifier", "nonce")
+		require.ErrorIs(t, err, errNoLogin)
+		assert.Zero(t, idp.Requests(authtest.PathToken), "no code is sent to a provider that names no token endpoint")
+	})
+	t.Run("both endpoints", func(t *testing.T) {
+		p := testProvider(t, authtest.New(t), newClock())
+		d, err := p.discover(t.Context())
+		require.NoError(t, err)
+		assert.True(t, d.logsIn)
+		assert.True(t, p.offersLogin())
+	})
+	for missing, wantErr := range map[string]string{
+		"authorization_endpoint": `authorization_endpoint "": must be an absolute URL`,
+		"token_endpoint":         `token_endpoint "": must be an absolute URL`,
+	} {
+		t.Run("only without "+missing, func(t *testing.T) {
+			idp := authtest.New(t)
+			idp.MutateDiscovery(func(document map[string]any) { delete(document, missing) })
+			p := testProvider(t, idp, newClock())
+			_, err := p.discover(t.Context())
+			require.ErrorIs(t, err, errProviderUnavailable)
+			require.ErrorContains(t, err, wantErr)
+		})
+	}
+}
+
+// TestAuthProviderDocumentsAreAskedForByTheirMediaType: a provider that takes the
+// Accept header at its word serves its key set as application/jwk-set+json and nothing
+// else, as the kube-apiserver does for the keys of service-account tokens. The provider
+// of the tests is one of those, so every test that verifies a token says that the
+// service asks for the keys the right way; this one says what happens otherwise.
+func TestAuthProviderDocumentsAreAskedForByTheirMediaType(t *testing.T) {
+	idp := authtest.New(t)
+	client := providerClient(&http.Client{Timeout: time.Minute})
+	keys, discovered := idp.Issuer()+authtest.PathKeys, idp.Issuer()+authtest.PathDiscovery
+
+	_, err := document(t.Context(), client, keys, "application/json", maxKeysDocument)
+	require.ErrorContains(t, err, "status 406", "what the service asked for before, and what a cluster refuses")
+	body, err := document(t.Context(), client, keys, acceptKeys, maxKeysDocument)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"keys"`)
+
+	_, err = document(t.Context(), client, discovered, authtest.MediaTypeKeys, maxDiscoveryDocument)
+	require.ErrorContains(t, err, "status 406")
+	body, err = document(t.Context(), client, discovered, acceptDiscovery, maxDiscoveryDocument)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"jwks_uri"`)
+
+	// And through the provider: its keys are read, and a token is verified with them.
+	p := testProvider(t, idp, newClock())
+	who, err := p.verifyBearer(t.Context(), idp.Token(idp.Claims("admin", testClient)))
+	require.NoError(t, err)
+	assert.Equal(t, "admin", who.subject)
+}

@@ -1,0 +1,78 @@
+# What the authentication variant of the Open Delivery Gear kind workflow needs in the
+# cluster besides the chart (task odg/kind/install AUTH=true applies it; the values are
+# hack/odg/values-auth.yaml). Nothing here is a secret: the one secret of the variant, the
+# session key of the service, is made by hack/odg/auth-secret.sh when the task runs.
+#
+# The identity provider of the variant is the cluster itself: the service accepts the
+# service-account tokens the kube-apiserver issues. To verify them the service reads the
+# discovery document and the keys of the issuer from the kube-apiserver
+# (https://kubernetes.default.svc.cluster.local/.well-known/openid-configuration and
+# /openid/v1/jwks). Its pods carry no service-account token, on purpose, so it asks without
+# one, and Kubernetes lets only service accounts read the two documents by default. This
+# binding lets everybody: they hold public keys and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: odg-service-account-issuer-discovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:service-account-issuer-discovery
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:unauthenticated
+---
+# What manager.ocmConfigSecretRef names: where the controller manager finds the token it
+# presents to the service. It is the service-account token Kubernetes mounts into the pod
+# and renews there; the file is read for every request.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: odg-manager-ocmconfig
+  namespace: ocm-k8s-toolkit-system
+stringData:
+  .ocmconfig: |
+    type: generic.config.ocm.software/v1
+    configurations:
+      - type: credentials.config.ocm.software
+        consumers:
+          - identity:
+              type: ODG/v1
+              hostname: ocm-k8s-toolkit-odg
+              port: "80"
+            credentials:
+              - type: Credentials/v1
+                properties:
+                  bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+---
+# What odg.apiserver.ocmConfigSecretRef names: the same for the aggregated API server.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: odg-apiserver-ocmconfig
+  namespace: ocm-k8s-toolkit-system
+stringData:
+  .ocmconfig: |
+    type: generic.config.ocm.software/v1
+    configurations:
+      - type: credentials.config.ocm.software
+        consumers:
+          - identity:
+              type: ODG/v1
+              hostname: ocm-k8s-toolkit-odg
+              port: "80"
+            credentials:
+              - type: Credentials/v1
+                properties:
+                  bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+---
+# Who you are when you call the API yourself: hack/odg/values-auth.yaml binds this service
+# account to the role admin for every tenant.
+#
+#   kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system create token odg-admin
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: odg-admin
+  namespace: ocm-k8s-toolkit-system

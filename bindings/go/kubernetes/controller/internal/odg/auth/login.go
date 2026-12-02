@@ -269,11 +269,20 @@ func loginEvent(who identity, provider, method string) (store.Event, error) {
 	return store.Event{Kind: store.EventAuthLogin, Data: data}, nil
 }
 
+// noLogin is what a login with a provider that logs nobody in is answered.
+const noLogin = "this identity provider issues tokens to machine clients and logs nobody in; " + PathConfigs + " lists the ones users log in with"
+
 // configs lists the providers a user can log in with. A service without authentication
-// has none: nobody needs to log in.
+// has none: nobody needs to log in. A provider that said it logs nobody in (the
+// service-account issuer of a cluster, whose tokens machine clients present) is left
+// out. No provider is asked for this list: one that was not read yet is listed, since
+// nothing says it is one of those, and a login with it is answered as it deserves.
 func (s *Service) configs(w http.ResponseWriter, _ *http.Request) {
 	configs := make([]AuthConfig, 0, len(s.providers))
 	for _, p := range s.providers {
+		if !p.offersLogin() {
+			continue
+		}
 		configs = append(configs, AuthConfig{Name: p.name, Type: loginOIDC, LoginURL: s.loginURL(p.name)})
 	}
 	writeJSON(w, http.StatusOK, configs)
@@ -309,6 +318,10 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	}
 	verifier := oauth2.GenerateVerifier()
 	target, err := p.authorizationURL(r.Context(), state, nonce, verifier)
+	if errors.Is(err, errNoLogin) {
+		refuse(w, r, http.StatusNotFound, noLogin)
+		return
+	}
 	if err != nil {
 		s.failed(w, r, "starting a login", err)
 		return
@@ -398,6 +411,10 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	d, err := p.discover(r.Context())
 	if err != nil {
 		s.failed(w, r, "finishing a login", err)
+		return
+	}
+	if !d.logsIn {
+		refuse(w, r, http.StatusNotFound, noLogin)
 		return
 	}
 	if err := p.checkResponseIssuer(d, query["iss"]); err != nil {

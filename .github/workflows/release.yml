@@ -402,6 +402,7 @@ jobs:
   #   CLI binaries (cli-release.yml)
   #   CLI OCI image (cli-release.yml)
   #   Controller image (controller-release.yml)
+  #   Open Delivery Gear images (pipeline.yml, publish_controller)
   #   Controller chart (controller-release.yml)
   verify_attestations:
     name: Verify RC Attestations
@@ -458,6 +459,26 @@ jobs:
           IMAGE_DIGEST: ${{ needs.build_and_test.outputs.controller_image_digest }}
         run: |
           gh attestation verify "oci://$CONTROLLER_IMAGE@${IMAGE_DIGEST}" --repo "$GH_REPO"
+
+      # The six Open Delivery Gear images of the RC become the images of the release:
+      # promote_and_release_final gives them the release tags and the final chart names
+      # them by these digests. Each has to carry the attestation of the build, like the
+      # controller image, and none of the six may be missing.
+      - name: Verify Open Delivery Gear image attestations
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ODG_IMAGE_DIGESTS: ${{ needs.build_and_test.outputs.controller_odg_image_digests }}
+        run: |
+          set -euo pipefail
+          for image in odg odg-trivy-scanner odg-grype-scanner odg-license-scanner odg-blackduck-scanner odg-apiserver; do
+            digest=""
+            for pair in ${ODG_IMAGE_DIGESTS}; do
+              if [ "${pair%%=*}" = "${image}" ]; then digest="${pair#*=}"; fi
+            done
+            [ -n "${digest}" ] || { echo "::error::the build published no digest for the image ${image}"; exit 1; }
+            echo "Verifying ${image}@${digest}..."
+            gh attestation verify "oci://${CONTROLLER_IMAGE%/controller}/${image}@${digest}" --repo "$GH_REPO"
+          done
 
       - name: Verify chart attestation
         env:

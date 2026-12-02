@@ -84,6 +84,65 @@ versions of certain components, please read the [Discovery Controller Documentat
 | `task test/e2e` | Run e2e tests against the running cluster (4 parallel Ginkgo processes). Pass Ginkgo CLI flags after `--`, e.g. `task test/e2e -- --focus=helm-simple` |
 | `task test/e2e/fresh` | Tear down + setup + run in one shot. Accepts the same ginkgo flags |
 
+### Open Delivery Gear on kind
+
+One command builds the images and brings up Open Delivery Gear (the scanning service of the
+chart, `odg.enabled`) in a local kind cluster, then scans a demo component. Run the tasks from
+the repository root; they need Docker with buildx, kind, kubectl and Helm.
+
+```bash
+task bindings/go/kubernetes/controller:odg/kind/up
+```
+
+A first run takes about five minutes on a fast network: Trivy and Grype download their
+vulnerability databases before they are ready. Without the buildx plugin, pass the path of a
+standalone buildx binary as `BUILDX=<path>`. Running the task again updates what is there and
+restarts only what runs an image that changed.
+
+| What it starts | |
+|---|---|
+| kind cluster `ocm-odg` (context `kind-ocm-odg`) | from `hack/odg/kind-cluster.yaml` |
+| registry container `ocm-odg-registry` | `localhost:5557` on the host, `ocm-odg-registry:5000` in the cluster |
+| a development PostgreSQL | `hack/odg/postgres.yaml`; its data is gone with its pod |
+| the chart with `hack/odg/values.yaml` | controller manager, the service and its dispatcher, the Trivy, Grype and licence scanners, the aggregated API server; authentication off |
+| the demo | component `ocm.software/odg/demo:1.0.0` (one image) in the registry, and a `Repository`, `Component` and `ScanPolicy` named `odg-demo` in namespace `default` (`hack/odg/demo.yaml`) |
+
+The task ends when the `ScanPolicy` is ready, that is, scanned by every scanner.
+
+| Task or command | |
+|---|---|
+| `task bindings/go/kubernetes/controller:odg/kind/port-forward` | The dashboard at <http://localhost:8082>, the API below `/api/v2`. It ends when the service pod is replaced: start it again after an `up` or `install` |
+| `kubectl --context kind-ocm-odg get scanpolicy,resourcereports -A` | The policies and, through the aggregated API, a report per scanned resource |
+| `kubectl --context kind-ocm-odg get scanners,scantasks,operations` | The scanners, the scan queue and long-running work of the service |
+| `kubectl --context kind-ocm-odg apply -f bindings/go/kubernetes/controller/hack/odg/demo-second-tenant.yaml` | A second tenant: the same component, selected by a `ScanPolicy` of namespace `team-b`. The image is not scanned again; the tenant gets its own report and assessments |
+| `task bindings/go/kubernetes/controller:odg/kind/install AUTH=true` | Turn authentication on (below); without `AUTH` the task turns it off again. Neither builds anything |
+| `task bindings/go/kubernetes/controller:odg/kind/down` | Delete the cluster and the registry container |
+
+**Metrics.** Every process serves `/metrics` on its own port. The counter of executed scans,
+`ocm_system_ocm_k8s_toolkit_scans_total`, is counted where scans are run: by the dispatcher,
+not by the service the port-forward above reaches.
+
+```bash
+kubectl --context kind-ocm-odg -n ocm-k8s-toolkit-system port-forward deploy/ocm-k8s-toolkit-odg-dispatcher 8083:8082 &
+curl -s localhost:8083/metrics | grep scans_total
+```
+
+**Authentication.** With `AUTH=true` (on `odg/kind/up` or `odg/kind/install`) the chart is
+installed with `hack/odg/values-auth.yaml` on top: the service authenticates every request, and
+its identity provider is the cluster. The controller manager and the aggregated API server
+present their service account tokens; `hack/odg/auth.yaml` holds what they and the service need
+in the cluster, and the session key of the service is generated into a Secret when the task
+runs. A cluster issues tokens and has no login page, so nobody can log in to the dashboard in
+this variant. Call the API with a token:
+
+```bash
+token="$(kubectl --context kind-ocm-odg -n ocm-k8s-toolkit-system create token odg-admin)"
+curl -H "Authorization: Bearer ${token}" http://localhost:8082/api/v2/scan-policies
+```
+
+What a cluster outside development needs for the same is in the
+[chart README](chart/README.md#the-cluster-as-an-identity-provider).
+
 ## Contributing
 
 Code contributions, feature requests, bug reports, and help requests are very welcome. Please refer to our

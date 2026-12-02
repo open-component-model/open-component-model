@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +40,15 @@ const (
 	PathKeys      = "/keys"
 	PathAuthorize = "/authorize"
 	PathToken     = "/token"
+)
+
+// The media types of the documents of the provider. It serves a document only to a
+// client that accepts its type, as a provider that takes the Accept header at its word
+// does: the kube-apiserver, which is the issuer of service-account tokens, answers 406
+// to a client that asks for its keys as application/json.
+const (
+	MediaTypeDiscovery = "application/json"
+	MediaTypeKeys      = "application/jwk-set+json"
 )
 
 // keyBits is the size of the keys of the provider.
@@ -442,14 +452,43 @@ func signToken(algorithm jose.SignatureAlgorithm, key any, keyID string, claims 
 
 // reply writes a JSON document.
 func reply(w http.ResponseWriter, status int, document any) {
+	replyAs(w, status, "application/json", document)
+}
+
+// replyAs writes a JSON document of the given media type.
+func replyAs(w http.ResponseWriter, status int, mediaType string, document any) {
 	body, err := json.Marshal(document, ocmruntime.JSONOptions)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", mediaType)
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// accepts reports whether a request accepts a media type: its Accept header names the
+// type, a range that holds it, or nothing at all.
+func accepts(r *http.Request, mediaType string) bool {
+	header := strings.Join(r.Header.Values("Accept"), ",")
+	if strings.TrimSpace(header) == "" {
+		return true
+	}
+	family, _, _ := strings.Cut(mediaType, "/")
+	for accepted := range strings.SplitSeq(header, ",") {
+		accepted, _, _ = strings.Cut(accepted, ";")
+		switch strings.ToLower(strings.TrimSpace(accepted)) {
+		case mediaType, family + "/*", "*/*":
+			return true
+		}
+	}
+	return false
+}
+
+// notAcceptable answers a request for a document in a media type the client does not
+// accept.
+func notAcceptable(w http.ResponseWriter, mediaType string) {
+	http.Error(w, "only "+mediaType+" is served here", http.StatusNotAcceptable)
 }
 
 // refused answers a token request the way RFC 6749 says.
@@ -457,7 +496,11 @@ func refused(w http.ResponseWriter, status int, code, description string) {
 	reply(w, status, map[string]string{"error": code, "error_description": description})
 }
 
-func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
+func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
+	if !accepts(r, MediaTypeDiscovery) {
+		notAcceptable(w, MediaTypeDiscovery)
+		return
+	}
 	p.mu.Lock()
 	issuer, namesItself, change := p.issuer, p.namesItself, p.discovered
 	p.mu.Unlock()
@@ -484,7 +527,11 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, document)
 }
 
-func (p *Provider) keys(w http.ResponseWriter, _ *http.Request) {
+func (p *Provider) keys(w http.ResponseWriter, r *http.Request) {
+	if !accepts(r, MediaTypeKeys) {
+		notAcceptable(w, MediaTypeKeys)
+		return
+	}
 	p.mu.Lock()
 	published := append([]signingKey(nil), p.published...)
 	extra := append([]map[string]any(nil), p.extraKeys...)
@@ -502,7 +549,7 @@ func (p *Provider) keys(w http.ResponseWriter, _ *http.Request) {
 			"n": encode(key.private.N.Bytes()), "e": encode(big.NewInt(int64(key.private.E)).Bytes()),
 		})
 	}
-	reply(w, http.StatusOK, map[string]any{"keys": append(listed, extra...)})
+	replyAs(w, http.StatusOK, MediaTypeKeys, map[string]any{"keys": append(listed, extra...)})
 }
 
 // authorization is the authorisation endpoint: the user of the provider is logged in

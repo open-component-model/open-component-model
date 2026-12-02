@@ -1,8 +1,11 @@
 suite: odg defaults without the keys of values.yaml
 # A release that was installed before the odg keys existed has none of them, and
 # helm upgrade --reuse-values keeps it that way. The templates then read the defaults
-# of the helper ocm-k8s-toolkit.odg.defaults, which must say what values.yaml says:
-# every expectation here is the one the other suites have with the values of the chart.
+# of the helper ocm-k8s-toolkit.odg.defaults, which are files/odg-defaults.yaml: the odg
+# block of values.yaml as `task helm/defaults` copies it. Every expectation here is the
+# one the other suites have with the values of the chart, so a copy that is out of date
+# fails here; the image of every component is among them, because `task helm/package`
+# pins the images in values.yaml and the copy has to follow.
 templates:
   - odg/configmap.yaml
   - odg/deployment.yaml
@@ -228,4 +231,28 @@ tests:
       - matchRegex:
           path: data["service.yaml"]
           pattern: "  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-grype-scanner:8080\\n    name: grype\\n    timeout: 30m\\n  - concurrency: 8\\n    endpoint: http://ocm-k8s-toolkit-odg-license-scanner:8080\\n    name: license\\n    sbomFrom: trivy\\n    timeout: 15m\\n"
+        template: odg/configmap.yaml
+
+  - it: renders the default image of the Black Duck scanner when only what it must have is set
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.blackduck.image: null
+      odg.scanners.blackduck.replicas: null
+      odg.scanners.blackduck.sbomFrom: null
+      odg.scanners.blackduck.resources: null
+      odg.scanners.blackduck.enabled: true
+      odg.scanners.blackduck.config.url: https://blackduck.example.com
+      odg.scanners.blackduck.ocmConfigSecretRef.name: blackduck-token
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-blackduck-scanner:latest
+        template: odg/blackduck-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 4\\n    endpoint: http://ocm-k8s-toolkit-odg-blackduck-scanner:8080\\n    name: blackduck\\n    resyncInterval: 24h\\n    sbomFrom: trivy\\n    timeout: 30m\\n"
         template: odg/configmap.yaml

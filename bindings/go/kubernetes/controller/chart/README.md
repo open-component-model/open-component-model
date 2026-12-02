@@ -111,8 +111,9 @@ value of the chart.
      restart.
 6. **Role bindings and tokens for the clients of the chart**, when authentication is on. They
    present service account tokens of the cluster, so the service-account issuer of the cluster
-   is one of the providers, with the audience of those tokens in `audiences`. The service must
-   be able to read the discovery document and the keys of that issuer.
+   is one of the providers, with the audience of those tokens in `audiences` (see
+   [The cluster as an identity provider](#the-cluster-as-an-identity-provider) for what the
+   service needs to verify them).
 
    | Client | Subject (`oidc-sub`) | Role | Tenants |
    |---|---|---|---|
@@ -136,9 +137,77 @@ value of the chart.
 
    `values.yaml` shows a complete `odg.config` with these bindings, and the notes of an
    install print the subjects and redirect URIs of the release.
+
+   The token Kubernetes mounts into a pod is meant for the kube-apiserver: the service is
+   handed a token the kube-apiserver accepts, too. The chart mounts no token with an
+   audience of its own.
 7. **For Black Duck** (`odg.scanners.blackduck.enabled`): `config.url` and a Secret, named by
    its `ocmConfigSecretRef`, with the credential `{type: BlackDuck/v1, scheme: https, hostname: <host of the URL>}`
    and the property `apiToken`.
+
+### The cluster as an identity provider
+
+The entry of `odg.config.auth.oidc` for the service-account issuer of the cluster:
+
+- `issuer`: the `iss` claim of the cluster's service account tokens, character for character.
+  `kubectl get --raw /.well-known/openid-configuration` prints it (`issuer`) together with
+  where the keys are (`jwks_uri`).
+- `audiences`: the audience of the tokens the clients present. For the token Kubernetes mounts
+  into a pod that is the audience of the kube-apiserver: the issuer, unless the kube-apiserver
+  was started with `--api-audiences`.
+- `clientID`: required, and without meaning here: nobody logs in through this provider. The
+  discovery document of a cluster names no login endpoints, so the service lists the provider
+  on no login page and accepts its tokens only. Users need a provider of their own.
+
+The service reads `<issuer>/.well-known/openid-configuration` and the `jwks_uri` named there,
+without credentials (its pods carry no service account token). What that takes depends on who
+serves the two documents:
+
+- **An issuer with a public URL** (what managed Kubernetes offerings configure) serves them to
+  anybody, with a certificate of a public CA: the service needs the network path and nothing else.
+- **The kube-apiserver itself** (the default of kubeadm and kind:
+  `https://kubernetes.default.svc.cluster.local`) needs three things:
+  1. Anonymous requests may read the two documents. Kubernetes lets only service accounts:
+
+     ```yaml
+     apiVersion: rbac.authorization.k8s.io/v1
+     kind: ClusterRoleBinding
+     metadata:
+       name: odg-service-account-issuer-discovery
+     roleRef:
+       apiGroup: rbac.authorization.k8s.io
+       kind: ClusterRole
+       name: system:service-account-issuer-discovery
+     subjects:
+       - apiGroup: rbac.authorization.k8s.io
+         kind: Group
+         name: system:unauthenticated
+     ```
+
+     (The kube-apiserver must accept anonymous requests at all, which is its default.)
+  2. The service trusts the cluster CA for that host, in `odg.extraConfigurations`:
+
+     ```yaml
+     odg:
+       extraConfigurations:
+         - type: http.config.ocm.software/v1alpha1
+           hosts:
+             "kubernetes.default.svc.cluster.local":
+               rootCAsPEM: |
+                 <the ca.crt of the ConfigMap kube-root-ca.crt>
+     ```
+
+     (`rootCAsPEMFile` names a file instead, for example a further key of the Secret of
+     `odg.ocmConfigSecretRef`, which is mounted at `/etc/ocm-secret`.)
+  3. The `jwks_uri` is a host the service reaches and trusts. By default the kube-apiserver
+     names its own address there (`https://<address>:6443/openid/v1/jwks`), not its in-cluster
+     name. Either start it with
+     `--service-account-jwks-uri=https://kubernetes.default.svc.cluster.local/openid/v1/jwks`,
+     or give that address a `hosts` entry with the same CA.
+
+A service that cannot read the documents answers every token of the cluster with 503 and says
+why in its log (`the identity provider cannot be reached`, with the cause); the manager logs
+the 503 at every poll.
 
 ### Restricting what tenants may read
 
@@ -403,14 +472,20 @@ This checks:
 - Chart linting passes
 - The [helm-unittest](https://github.com/helm-unittest/helm-unittest) suites in `tests/` pass (`task helm/unittest` runs them alone)
 - Templates render successfully
-- CRDs, manager-role, schema, and docs are up to date
+- CRDs, manager-role, schema, the Open Delivery Gear defaults and docs are up to date
 
 ### Regenerating artifacts after values.yaml changes
 
 ```bash
 task helm/schema    # Regenerate values.schema.json
+task helm/defaults  # Regenerate files/odg-defaults.yaml
 task helm/docs      # Regenerate README.md
 ```
+
+`files/odg-defaults.yaml` is the `odg` block of `values.yaml` once more, for the templates: a
+release upgraded with `helm upgrade --reuse-values` from a chart that did not have a value yet
+keeps the values of the old chart, defaults included, and the templates then fall back to this
+file. `values.yaml` is where a default is written; the file is generated from it.
 
 ### Packaging the chart
 
@@ -436,6 +511,10 @@ task helm/package VERSION=1.0.0 APP_VERSION=1.0.0 \
   ODG_IMAGE_REPOSITORY_PREFIX=ghcr.io/open-component-model/kubernetes \
   ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-apiserver=sha256:..."
 ```
+
+The pins are written into `values.yaml`, and `files/odg-defaults.yaml` is generated again from
+it before the chart is packaged: a release that lacks the image values falls back to the pinned
+images of the packaged chart, never to a floating tag.
 
 ### Other useful tasks
 
