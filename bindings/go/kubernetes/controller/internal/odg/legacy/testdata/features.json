@@ -1,0 +1,32 @@
+{
+  "features": [
+    {"name": "addressbook", "state": "unavailable"},
+    {"name": "cluster-access", "state": "available", "namespace": null, "kubeconfig_path": null},
+    {"name": "delivery-db", "state": "available"},
+    {"name": "dora", "state": "unavailable"},
+    {"name": "extensions-configuration", "state": "available", "extensions_cfg": {"trivy": {"enabled": true}}},
+    {"name": "finding-configurations", "state": "available", "finding_cfgs": "<any>"},
+    {"name": "licenses", "state": "unavailable", "licenses": []},
+    {
+      "name": "ocm-repository-cfgs",
+      "state": "available",
+      "ocm_repository_cfgs": [
+        {
+          "type": "oci",
+          "repository": "registry.example.org/ocm",
+          "prefix": null,
+          "prefixes": [],
+          "component_filter": null,
+          "labels": null,
+          "version_filter": "any",
+          "repositories": ["registry.example.org/ocm"]
+        }
+      ]
+    },
+    {"name": "profiles", "state": "unavailable", "profiles": []},
+    {"name": "special-components", "state": "unavailable", "specialComponents": []},
+    {"name": "sprints", "state": "unavailable"},
+    {"name": "tests", "state": "unavailable", "components_with_tests": []},
+    {"name": "upgrade-prs", "state": "unavailable"}
+  ]
+}

@@ -1,0 +1,62 @@
+[
+  {
+    "finding": {
+      "severity": "CRITICAL",
+      "package_name": "openssl",
+      "package_versions": ["1.1.1"],
+      "cve": "CVE-2024-0001",
+      "cvss_score": 9.8,
+      "cvss_v3_score": 9.8,
+      "cvss": "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "rating_source": null,
+      "summary": "a vulnerability of the tests",
+      "recommendation": null,
+      "urls": ["https://nvd.nist.gov/vuln/detail/CVE-2024-0001"],
+      "filesystem_paths": []
+    },
+    "finding_type": "finding/vulnerability",
+    "severity": "NONE",
+    "matching_rules": ["custom-rescoring"],
+    "applicable_rescorings": [
+      {
+        "id": "<any>",
+        "artefact": {
+          "component_name": "example.org/app",
+          "component_version": null,
+          "artefact_kind": "resource",
+          "artefact": {
+            "artefact_name": "img",
+            "artefact_type": null,
+            "artefact_version": null,
+            "artefact_extra_id": {}
+          },
+          "references": []
+        },
+        "meta": {
+          "datasource": "delivery-dashboard",
+          "type": "rescorings",
+          "creation_date": "<any>",
+          "last_update": "<any>",
+          "responsibles": null,
+          "assignee_mode": null
+        },
+        "data": {
+          "finding": {"package_name": "openssl", "cve": "CVE-2024-0001"},
+          "referenced_type": "finding/vulnerability",
+          "severity": "NONE",
+          "user": {"username": "anonymous", "type": "user"},
+          "matching_rules": ["custom-rescoring"],
+          "comment": "not reachable",
+          "allowed_processing_time": null,
+          "due_date": null
+        },
+        "discovery_date": null,
+        "allowed_processing_time": null
+      }
+    ],
+    "discovery_date": "2026-11-01",
+    "due_date": null,
+    "sprint": null,
+    "pending_scanner_writebacks": null
+  }
+]

@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "artefact": {
+        "component_name": "example.org/app",
+        "component_version": null,
+        "artefact_kind": "resource",
+        "artefact": {
+          "artefact_name": "img",
+          "artefact_version": null,
+          "artefact_type": "ociImage",
+          "artefact_extra_id": {}
+        },
+        "references": []
+      },
+      "meta": {
+        "datasource": "delivery-dashboard",
+        "type": "rescorings"
+      },
+      "data": {
+        "finding": {"package_name": "openssl", "cve": "CVE-2024-0001"},
+        "referenced_type": "finding/vulnerability",
+        "severity": "NONE",
+        "matching_rules": ["custom-rescoring"],
+        "comment": "not reachable",
+        "allowed_processing_time": null,
+        "due_date": null,
+        "user": {"username": "somebody-else", "type": "user"}
+      }
+    }
+  ]
+}

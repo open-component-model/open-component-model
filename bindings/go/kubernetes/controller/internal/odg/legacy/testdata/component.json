@@ -1,0 +1,22 @@
+{
+  "meta": {"schemaVersion": "v2"},
+  "component": {
+    "name": "example.org/app",
+    "version": "1.1.0",
+    "provider": "example.org",
+    "repositoryContexts": [],
+    "resources": [
+      {
+        "name": "img",
+        "version": "1.1.0",
+        "type": "ociImage",
+        "relation": "external",
+        "access": {"type": "OCIImage/v1", "imageReference": "registry.example.org/img:1.1.0"}
+      }
+    ],
+    "sources": [],
+    "componentReferences": [
+      {"name": "lib", "version": "2.0.0", "componentName": "example.org/lib"}
+    ]
+  }
+}

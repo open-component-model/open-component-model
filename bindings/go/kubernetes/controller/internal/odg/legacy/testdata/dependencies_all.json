@@ -1,0 +1,47 @@
+{
+  "componentDependencies": [
+    {
+      "name": "example.org/app",
+      "version": "1.1.0",
+      "provider": "example.org",
+      "repositoryContexts": [],
+      "resources": [
+        {
+          "name": "img",
+          "version": "1.1.0",
+          "type": "ociImage",
+          "relation": "external",
+          "access": {"type": "OCIImage/v1", "imageReference": "registry.example.org/img:1.1.0"}
+        }
+      ],
+      "sources": [],
+      "componentReferences": [
+        {"name": "lib", "version": "2.0.0", "componentName": "example.org/lib"}
+      ],
+      "comp_ref": [
+        {"name": "example.org/app", "version": "1.1.0", "repositoryContexts": []}
+      ]
+    },
+    {
+      "name": "example.org/lib",
+      "version": "2.0.0",
+      "provider": "example.org",
+      "repositoryContexts": [],
+      "resources": [
+        {
+          "name": "runtime",
+          "version": "2.0.0",
+          "type": "ociImage",
+          "relation": "external",
+          "access": {"type": "OCIImage/v1", "imageReference": "registry.example.org/runtime:2.0.0"}
+        }
+      ],
+      "sources": [],
+      "componentReferences": [],
+      "comp_ref": [
+        {"name": "example.org/app", "version": "1.1.0", "repositoryContexts": []},
+        {"name": "example.org/lib", "version": "2.0.0", "repositoryContexts": []}
+      ]
+    }
+  ]
+}

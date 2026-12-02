@@ -1,0 +1,21 @@
+{
+  "componentDependencies": [
+    {
+      "name": "example.org/app",
+      "version": "1.1.0",
+      "repositoryContexts": [],
+      "comp_ref": [
+        {"name": "example.org/app", "version": "1.1.0", "repositoryContexts": []}
+      ]
+    },
+    {
+      "name": "example.org/lib",
+      "version": "2.0.0",
+      "repositoryContexts": [],
+      "comp_ref": [
+        {"name": "example.org/app", "version": "1.1.0", "repositoryContexts": []},
+        {"name": "example.org/lib", "version": "2.0.0", "repositoryContexts": []}
+      ]
+    }
+  ]
+}

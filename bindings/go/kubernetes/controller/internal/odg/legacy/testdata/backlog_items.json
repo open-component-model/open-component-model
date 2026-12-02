@@ -1,0 +1,22 @@
+[
+  {
+    "metadata": {"uid": "<any>", "name": "<any>"},
+    "spec": {
+      "priority": 4,
+      "timestamp": "<any>",
+      "artefact": {
+        "component_name": "example.org/app",
+        "component_version": "1.0.0",
+        "artefact_kind": "resource",
+        "artefact": {
+          "artefact_name": "img",
+          "artefact_type": "ociImage",
+          "artefact_version": "1.0.0",
+          "artefact_extra_id": {}
+        },
+        "references": []
+      }
+    },
+    "status": {"phase": "Pending", "claimed_at": null, "claimed_by": null, "error": null}
+  }
+]
