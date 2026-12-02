@@ -12,15 +12,18 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest/komega"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
@@ -38,10 +41,16 @@ const (
 )
 
 var (
-	k8sClient client.Client
-	testEnv   *envtest.Environment
-	service   *fakeService
-	events    *eventLog
+	k8sClient  client.Client
+	testEnv    *envtest.Environment
+	restConfig *rest.Config
+	// suiteCtx ends with the suite.
+	suiteCtx context.Context
+	// clusterUID is the UID of the cluster of the test environment.
+	clusterUID string
+	service    *fakeService
+	api        odgv2.ClientWithResponsesInterface
+	events     *eventLog
 )
 
 func TestControllers(t *testing.T) {
@@ -106,6 +115,7 @@ var _ = BeforeSuite(func() {
 	cfg, err := testEnv.Start()
 	Expect(err).NotTo(HaveOccurred())
 	Expect(cfg).NotTo(BeNil())
+	restConfig = cfg
 
 	Expect(v1alpha1.AddToScheme(scheme.Scheme)).Should(Succeed())
 
@@ -115,51 +125,73 @@ var _ = BeforeSuite(func() {
 
 	komega.SetClient(k8sClient)
 
-	gracefulTimeout := 5 * time.Second
-	k8sManager, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:                  scheme.Scheme,
-		GracefulShutdownTimeout: &gracefulTimeout,
-		Metrics: metricserver.Options{
-			BindAddress: "0",
-		},
-	})
+	suiteCtx = GinkgoT().Context()
+	clusterUID, err = ClusterUID(suiteCtx, k8sClient)
 	Expect(err).ToNot(HaveOccurred())
-
-	ctx, cancel := context.WithCancel(GinkgoT().Context())
+	Expect(clusterUID).NotTo(BeEmpty())
 
 	By("starting the fake of the Open Delivery Gear service")
-	fake, api, stopService, err := newFakeService()
+	fake, serviceClient, stopService, err := newFakeService()
 	Expect(err).ToNot(HaveOccurred())
-	service = fake
+	service, api = fake, serviceClient
 	events = &eventLog{}
 
-	poller, err := NewPoller(api, testCluster, testPollInterval)
-	Expect(err).ToNot(HaveOccurred())
-	Expect(k8sManager.Add(poller)).To(Succeed())
-
-	Expect((&Reconciler{
-		BaseReconciler: &ocm.BaseReconciler{
-			Client:        k8sManager.GetClient(),
-			Scheme:        testEnv.Scheme,
-			EventRecorder: events,
-		},
-		API:       api,
-		ClusterID: testCluster,
-		Events:    poller.Events(),
-	}).SetupWithManager(ctx, k8sManager, 2)).To(Succeed())
-
-	mgrDone := make(chan struct{})
-	go func() {
-		defer GinkgoRecover()
-		defer close(mgrDone)
-		Expect(k8sManager.Start(ctx)).To(Or(Succeed(), MatchError(ContainSubstring("grace period"))))
-	}()
+	stopManager := startManager(events)
 
 	DeferCleanup(func() {
-		cancel()
-		<-mgrDone
+		stopManager()
 		// The service outlives everything that calls it.
 		stopService()
 		Expect(testEnv.Stop()).To(Succeed())
 	})
 })
+
+// startManager runs a manager with the controller and its poller, set up as the manager
+// binary sets them up, and returns what stops it. The suite runs one for all specs; a
+// spec that needs to see a controller start runs another one beside it, as after a
+// restart or a change of the leader.
+func startManager(recorder record.EventRecorder) (stop func()) {
+	GinkgoHelper()
+	gracefulTimeout := 5 * time.Second
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
+		Scheme:                  scheme.Scheme,
+		GracefulShutdownTimeout: &gracefulTimeout,
+		Metrics: metricserver.Options{
+			BindAddress: "0",
+		},
+		// A second manager of the test process has a controller of the same name.
+		Controller: config.Controller{SkipNameValidation: new(true)},
+	})
+	Expect(err).ToNot(HaveOccurred())
+
+	ctx, cancel := context.WithCancel(suiteCtx)
+
+	poller, err := NewPoller(api, testCluster, testPollInterval,
+		WithClusterUID(clusterUID), WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()))
+	Expect(err).ToNot(HaveOccurred())
+	Expect(mgr.Add(poller)).To(Succeed())
+
+	Expect((&Reconciler{
+		BaseReconciler: &ocm.BaseReconciler{
+			Client:        mgr.GetClient(),
+			Scheme:        testEnv.Scheme,
+			EventRecorder: recorder,
+		},
+		API:        api,
+		ClusterID:  testCluster,
+		ClusterUID: clusterUID,
+		Poller:     poller,
+	}).SetupWithManager(ctx, mgr, 2)).To(Succeed())
+
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		Expect(mgr.Start(ctx)).To(Or(Succeed(), MatchError(ContainSubstring("grace period"))))
+	}()
+
+	return func() {
+		cancel()
+		<-done
+	}
+}

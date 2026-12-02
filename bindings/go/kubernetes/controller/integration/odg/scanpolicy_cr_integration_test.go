@@ -1,0 +1,276 @@
+package odg_test
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/scanpolicy"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
+)
+
+// Test_Integration_ScanPolicyCR runs the ScanPolicy controller of the manager against
+// the service: a control plane (envtest), the reconciler and its poller, the service in
+// the test process with the roles api, scheduler and dispatcher on a PostgreSQL, a
+// scanner that answers what the test tells it to, and a registry with a component.
+//
+// It follows one ScanPolicy object from its creation to its deletion: the policy the
+// controller stores for it, the expansion and the scans of the service arriving in its
+// status, a change of its spec, findings showing up, and what its deletion leaves
+// behind. Nothing between the object and the database is replaced by a test double.
+//
+// The test needs the control plane binaries of envtest and is skipped without them; the
+// message of the skip says how to run it.
+func Test_Integration_ScanPolicyCR(t *testing.T) {
+	crRequireControlPlane(t)
+
+	const (
+		namespace = "team-a"
+		name      = "app-scan"
+	)
+	key := client.ObjectKey{Namespace: namespace, Name: name}
+	id := scanpolicy.PolicyID(crCluster, namespace, name)
+	require.Equal(t, "kind.team-a.app-scan", id)
+
+	db := storetest.New(t)
+	registry := rtStartRegistry(t)
+	publisher := rtNewPublisher(t, registry)
+	publisher.component(rtAppComponent, "1.0.0").blob("img", "the image of 1.0.0", true).blob("base", "the base both share", true).publish()
+	publisher.component(rtAppComponent, "1.1.0").blob("img", "the image of 1.1.0", true).blob("base", "the base both share", true).publish()
+
+	// The scanner finds nothing at first.
+	trivy := rtNewStub(t, "trivy")
+	trivy.refresh(time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC))
+
+	running := rtStartScanning(t, db, rtQuickScheduler, rtQuickDispatcher, []string{"api", "scheduler", "dispatcher"},
+		rtScanEntry(nil, rtScannerEntry("trivy", trivy.URL, nil)), rtPlainHTTPEntry(registry.address))
+	env := crStartController(t, running.URL)
+	env.namespace(namespace)
+	env.follow(namespace)
+
+	// The Component resolved version 1.0.0 from the repository of the registry. Its
+	// status carries the specification of its Repository object, which names the
+	// repository with the type Repository objects usually have.
+	repository := fmt.Appendf(nil, `{"type":"OCIRegistry","baseUrl":"http://%s","subPath":"components"}`, registry.address)
+	component := env.component(namespace, "app", repository, rtAppComponent, "1.0.0")
+
+	require.NoError(t, env.cluster.Create(t.Context(), &v1alpha1.ScanPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec:       v1alpha1.ScanPolicySpec{ComponentRef: &corev1.LocalObjectReference{Name: "app"}},
+	}))
+
+	// ready waits until the object is ready with the given number of resources.
+	ready := func(t *testing.T, resources int32) *v1alpha1.ScanPolicy {
+		t.Helper()
+		return env.until(key, "the object did not become ready", func(c *assert.CollectT, policy *v1alpha1.ScanPolicy) {
+			isReady, reason, message := crReady(policy)
+			require.True(c, isReady, "%s: %s", reason, message)
+			require.Equal(c, resources, policy.Status.Resources)
+			require.Equal(c, resources, policy.Status.Scanned)
+		})
+	}
+	critical := func(open int32) []v1alpha1.FindingSummary {
+		return []v1alpha1.FindingSummary{{Type: "finding/vulnerability", Severity: "CRITICAL", Open: open}}
+	}
+
+	t.Run("the object is mirrored as a scan policy with its id, tenant and origin", func(t *testing.T) {
+		var stored *odgv2.ScanPolicy
+		eventually(t, func(c *assert.CollectT) {
+			response, err := env.api.GetScanPolicyWithResponse(t.Context(), id)
+			require.NoError(c, err)
+			require.Equal(c, http.StatusOK, response.StatusCode(), "%s", response.Body)
+			stored = response.JSON200
+		}, "the policy was not put")
+
+		assert.Equal(t, id, stored.ID)
+		assert.Equal(t, "kind/team-a", stored.Tenant)
+		assert.Equal(t, odgv2.Origin{Cluster: crCluster, ClusterUID: env.uid, Namespace: namespace, Name: name}, stored.Origin)
+		assert.NotEmpty(t, env.uid, "the UID of the kube-system namespace tells the cluster from another with the same id")
+		assert.Nil(t, stored.DeletedAt)
+		assert.Equal(t, rtAppComponent, stored.Spec.Component)
+		assert.Equal(t, []string{"1.0.0"}, stored.Spec.Versions.Exact, "the policy follows the version the Component resolved")
+		assert.JSONEq(t, string(registry.specification()), string(stored.Spec.Repository), "the repository is put with the type the service reads")
+
+		policy, err := env.get(key)
+		require.NoError(t, err)
+		assert.Contains(t, policy.Finalizers, v1alpha1.ScanPolicyFinalizer)
+		assert.Equal(t, v1alpha1.ScanModeBinary, policy.Spec.Mode)
+	})
+
+	t.Run("expansion, scans and summary of the service arrive in the status", func(t *testing.T) {
+		policy := ready(t, 2)
+		assert.Equal(t, id, policy.Status.PolicyID)
+		assert.Zero(t, policy.Status.Pending)
+		assert.Zero(t, policy.Status.Failed)
+		assert.Equal(t, policy.Generation, policy.Status.ObservedGeneration)
+		assert.Positive(t, policy.Status.SummaryRevision)
+		require.NotNil(t, policy.Status.LastExpandedAt)
+		require.NotNil(t, policy.Status.LastScanAt)
+		assert.Nil(t, policy.Status.OldestPendingSince)
+		for _, finding := range policy.Status.Findings {
+			assert.Zero(t, finding.Open, "the scanner found nothing")
+		}
+		require.Len(t, policy.Status.Versions, 1)
+		assert.Equal(t, rtAppComponent, policy.Status.Versions[0].Component)
+		assert.Equal(t, "1.0.0", policy.Status.Versions[0].Version)
+		assert.Equal(t, int32(2), policy.Status.Versions[0].Resources)
+
+		assert.Equal(t, 2, rtCount(t, db, `SELECT count(*) FROM scans WHERE kind = 'content' AND status = 'succeeded'`))
+		assert.Len(t, trivy.seen(), 2, "every artifact was scanned once")
+
+		// The object went through pending before it was ready, and was never shown ready
+		// for a generation the service had not resolved.
+		states := env.seen()
+		pending := false
+		for _, state := range states {
+			pending = pending || (!state.ready && state.reason == v1alpha1.ScanPendingReason)
+			if state.ready {
+				assert.True(t, pending, "ready before it was pending: %+v", states)
+				assert.Equal(t, state.generation, state.observed)
+			}
+		}
+		// One put stores the policy; the status then follows what the poller lists. A
+		// second put is what the controller does when the first one overlapped a poll,
+		// rather than trust what that poll listed. More would mean that it puts for every
+		// change in the service.
+		assert.LessOrEqual(t, env.requests.of(http.MethodPut), 2, "the status follows what the poller lists, without a put per change")
+	})
+
+	t.Run("reconciliations that change nothing write nothing and emit no event", func(t *testing.T) {
+		eventually(t, func(c *assert.CollectT) {
+			assert.Equal(c, 1, env.events.of(v1alpha1.ScanSucceededReason))
+		}, "the object did not say that it is ready")
+		before, err := env.get(key)
+		require.NoError(t, err)
+		generation := env.policy(id).Generation
+
+		// Three reconciliations caused by the Component, each of which puts what is
+		// stored already.
+		puts := env.requests.of(http.MethodPut)
+		for i := range 3 {
+			env.touch(component, i)
+			eventually(t, func(c *assert.CollectT) {
+				assert.Equal(c, puts+i+1, env.requests.of(http.MethodPut))
+			}, "the change of the Component did not have the object reconciled")
+		}
+		env.polls()
+
+		after, err := env.get(key)
+		require.NoError(t, err)
+		assert.Equal(t, before.ResourceVersion, after.ResourceVersion, "the object was written although nothing changed")
+		assert.Equal(t, 1, env.events.of(v1alpha1.ScanSucceededReason), "ready all along is one event")
+		assert.Equal(t, puts+3, env.requests.of(http.MethodPut))
+		stored := env.policy(id)
+		assert.Equal(t, generation, stored.Generation, "putting what is stored changes nothing")
+		assert.Equal(t, stored.Generation, stored.ExpandedGeneration)
+	})
+
+	t.Run("findings show up in the status without the policy being put", func(t *testing.T) {
+		puts := env.requests.of(http.MethodPut)
+		trivy.change(func(s *rtStub) { s.findings = rtEverywhere(rtCVE) })
+		trivy.refresh(time.Date(2026, 11, 2, 6, 0, 0, 0, time.UTC))
+
+		policy := env.until(key, "the findings did not arrive", func(c *assert.CollectT, policy *v1alpha1.ScanPolicy) {
+			isReady, reason, message := crReady(policy)
+			require.True(c, isReady, "%s: %s", reason, message)
+			require.Equal(c, critical(2), policy.Status.Findings)
+		})
+		require.Len(t, policy.Status.Versions, 1)
+		assert.Equal(t, critical(2), policy.Status.Versions[0].Worst)
+		assert.Equal(t, int32(2), policy.Status.Scanned)
+		assert.Equal(t, puts, env.requests.of(http.MethodPut), "what the poller listed was enough")
+		assert.Equal(t, 2, rtCount(t, db, `SELECT count(*) FROM findings`))
+	})
+
+	t.Run("a changed spec is pending until the service resolved it", func(t *testing.T) {
+		from := len(env.seen())
+		puts := env.requests.of(http.MethodPut)
+		eventually(t, func(c *assert.CollectT) {
+			policy, err := env.get(key)
+			require.NoError(c, err)
+			policy.Spec.Versions = &v1alpha1.ScanVersionSelector{Latest: 2}
+			require.NoError(c, env.cluster.Update(t.Context(), policy))
+		}, "the object could not be changed")
+
+		policy := env.until(key, "the object did not become ready for its new spec", func(c *assert.CollectT, policy *v1alpha1.ScanPolicy) {
+			isReady, reason, message := crReady(policy)
+			require.True(c, isReady, "%s: %s", reason, message)
+			require.Equal(c, int64(2), policy.Status.ObservedGeneration)
+			require.Equal(c, int32(4), policy.Status.Resources)
+			require.Equal(c, int32(4), policy.Status.Scanned)
+			require.Equal(c, critical(4), policy.Status.Findings)
+		})
+		assert.Equal(t, int64(2), policy.Generation)
+		assert.Len(t, policy.Status.Versions, 2)
+		assert.GreaterOrEqual(t, env.requests.of(http.MethodPut), puts+1)
+
+		stored := env.policy(id)
+		require.NotNil(t, stored.Spec.Versions.Latest)
+		assert.Equal(t, 2, *stored.Spec.Versions.Latest)
+		assert.Empty(t, stored.Spec.Versions.Exact)
+		assert.Equal(t, stored.Generation, stored.ExpandedGeneration)
+		assert.Equal(t, 3, rtCount(t, db, `SELECT count(*) FROM scans WHERE kind = 'content' AND status = 'succeeded'`),
+			"the one artifact the new version brought was scanned; the one both versions share was not scanned again")
+
+		// Between the change and the expansion of the service the object was pending, and
+		// its status did not claim the new generation before that.
+		states := env.seen()[from:]
+		pendingAt, observedAt := -1, -1
+		for i, state := range states {
+			if state.generation != 2 {
+				continue
+			}
+			if pendingAt < 0 && !state.ready && state.reason == v1alpha1.ScanPendingReason && state.observed == 1 {
+				pendingAt = i
+			}
+			if observedAt < 0 && state.observed == 2 {
+				observedAt = i
+			}
+		}
+		require.GreaterOrEqual(t, pendingAt, 0, "the object was never pending for its changed spec: %+v", states)
+		require.Greater(t, observedAt, pendingAt, "the status described the new generation before the service had resolved it: %+v", states)
+	})
+
+	t.Run("deleting the object ends the policy and keeps what was found", func(t *testing.T) {
+		findings := rtCount(t, db, `SELECT count(*) FROM findings`)
+		assessments := rtCount(t, db, `SELECT count(*) FROM assessments`)
+		scans := rtCount(t, db, `SELECT count(*) FROM scans`)
+		require.Positive(t, findings)
+
+		policy, err := env.get(key)
+		require.NoError(t, err)
+		require.NoError(t, env.cluster.Delete(t.Context(), policy))
+		eventually(t, func(c *assert.CollectT) {
+			_, err := env.get(key)
+			assert.True(c, apierrors.IsNotFound(err), "the object is still there: %v", err)
+		}, "the finalizer was not removed")
+
+		stored := env.policy(id)
+		require.NotNil(t, stored.DeletedAt, "the policy is deleted in the service, and kept")
+		assert.Equal(t, env.uid, stored.Origin.ClusterUID)
+		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM policy_resources WHERE policy_id = $1 AND ended_at IS NULL`, id))
+		assert.Equal(t, findings, rtCount(t, db, `SELECT count(*) FROM findings`))
+		assert.Equal(t, assessments, rtCount(t, db, `SELECT count(*) FROM assessments`))
+		assert.Equal(t, scans, rtCount(t, db, `SELECT count(*) FROM scans`))
+
+		// The controller mirrors objects and creates none: no Job and no Pod per scan.
+		pods, jobs, policies := &corev1.PodList{}, &batchv1.JobList{}, &v1alpha1.ScanPolicyList{}
+		require.NoError(t, env.cluster.List(t.Context(), pods))
+		require.NoError(t, env.cluster.List(t.Context(), jobs))
+		require.NoError(t, env.cluster.List(t.Context(), policies))
+		assert.Empty(t, pods.Items)
+		assert.Empty(t, jobs.Items)
+		assert.Empty(t, policies.Items)
+	})
+}

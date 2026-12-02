@@ -9,21 +9,55 @@
 //
 // A [Reconciler] puts the policy whenever the object or what it references changes. A
 // [Poller] asks the service which summaries changed and wakes the reconciler for those,
-// so that no object is requeued on a timer.
+// so that no object is requeued on a timer. What the poller listed of a policy is handed
+// to the reconciliation it wakes: a policy the service already stores as the object
+// wants it is not put again.
+//
+// # What a ScanPolicy shows
+//
+// Ready is true when the service has resolved the spec of the object as it is now and
+// every selected resource was scanned. Otherwise the reason of the Ready condition says
+// why not:
+//
+//   - ScanPending: the service has not resolved the spec yet (also after a change of the
+//     object or of the version it follows), or scans are queued or running.
+//   - ScanFailed: resolving the resources failed, or the scan of a resource did.
+//   - Suspended: the object is suspended.
+//   - ResourceIsNotAvailable, GetReferenceFailed: the referenced Component or Resource is
+//     missing, not ready, or its status cannot be used. The service keeps scanning what
+//     was put last.
+//   - ScanServiceFailed: the service cannot be reached, does not know the controller
+//     (401), does not let it change the policy (403) or fails (5xx). Retried with
+//     backoff.
+//   - ScanPolicyRejected, with the Stalled condition: the service refuses the policy for
+//     what it says (400, 422), or its id is taken by another tenant or by another cluster
+//     with the same cluster id (409), or the id is longer than the service accepts. Not
+//     retried: the object is reconciled again when it, or what it references, changes.
+//   - DeletionFailed: the object is being deleted and the service could not be told.
+//
+// # Which policies belong to this cluster
+//
+// A policy is found by its id, <clusterID>.<namespace>.<name>. Two clusters configured
+// with the same cluster id would overwrite and delete each other's policies; the origin
+// of a policy therefore carries the UID of the kube-system namespace of the cluster
+// that put it ([ClusterUID]), and the service refuses a put with another one. The
+// controller deletes a policy only when the object records its id in its status, or
+// when the stored origin is its own.
 package scanpolicy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -40,7 +74,6 @@ import (
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/util"
 )
 
@@ -50,6 +83,10 @@ const (
 	componentRefIndex = "spec.componentRef.name"
 	resourceRefIndex  = "spec.resourceRef.name"
 )
+
+// maxPolicyIDLength is the length of the longest id of a scan policy the service
+// accepts.
+const maxPolicyIDLength = 253
 
 // requestTimeout bounds one request to the service. The HTTP settings of the client may
 // set no deadline at all, and a service that accepts a connection and never answers
@@ -65,9 +102,25 @@ type Reconciler struct {
 	// ClusterID is the stable name of this cluster. It is a part of the id and of the
 	// tenant of every scan policy the controller puts.
 	ClusterID string
+	// ClusterUID tells this cluster from another one that is configured with the same
+	// ClusterID: the UID of its kube-system namespace (see ClusterUID). It is put as a
+	// part of the origin of every policy. Empty: the origin carries none, and the
+	// controller takes every policy with its ClusterID for its own.
+	ClusterUID string
 	// Events are the ScanPolicy objects whose scan policy changed in the service, as a
-	// Poller sends them. Without it the controller only reacts to changes in the cluster.
+	// Poller sends them. Without Events and without a Poller the controller only reacts
+	// to changes in the cluster.
 	Events <-chan event.GenericEvent
+	// Poller, when set, is the poller of this controller: one that is added to the
+	// same manager and whose Events wake this controller (they are used when Events is
+	// not set). A reconciliation then waits for the first poll and uses what the poller
+	// listed of the policy, so that a policy the service already stores as the object
+	// wants it is not put again. That is what keeps a start of the controller, which
+	// reconciles every object, from putting every policy.
+	Poller *Poller
+
+	// timeout bounds one request to the service; 0 is requestTimeout.
+	timeout time.Duration
 }
 
 var _ ocm.Reconciler = (*Reconciler)(nil)
@@ -121,60 +174,82 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, con
 		})
 	}
 
+	events := r.Events
+	if r.Poller != nil {
+		// From here on every reconciliation waits for the first poll and takes what it
+		// listed: the poller need not wake the controller for what that poll lists.
+		r.Poller.handOver()
+		if events == nil {
+			events = r.Poller.Events()
+		}
+	}
+
 	build := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.ScanPolicy{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1alpha1.Component{}, referencing(componentRefIndex), builder.WithPredicates(ocm.ComponentInfoChangedPredicate{})).
-		Watches(&v1alpha1.Resource{}, referencing(resourceRefIndex), builder.WithPredicates(resourceInfoChangedPredicate{})).
+		Watches(&v1alpha1.Resource{}, referencing(resourceRefIndex), builder.WithPredicates(ocm.ResourceInfoChangedPredicate{})).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: concurrency,
 			RateLimiter:             r.RateLimit.Limiter(),
 		})
-	if r.Events != nil {
-		build = build.WatchesRawSource(source.Channel(r.Events, &handler.EnqueueRequestForObject{}))
+	if events != nil {
+		build = build.WatchesRawSource(source.Channel(events, &handler.EnqueueRequestForObject{}))
 	}
 	return build.Complete(r)
 }
 
-// resourceInfoChangedPredicate lets Resource updates through only when what a scan
-// policy is built from changed: the resource and component version the Resource
-// resolved to, its readiness, or that it is being deleted.
-type resourceInfoChangedPredicate struct {
-	predicate.Funcs
+// ClusterUID returns what tells a cluster from every other one, whatever cluster id it
+// is configured with: the UID of its kube-system namespace. It is read once, when the
+// controller starts.
+func ClusterUID(ctx context.Context, reader client.Reader) (string, error) {
+	namespace := &corev1.Namespace{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, namespace); err != nil {
+		return "", fmt.Errorf("failed to read the UID of namespace %s: %w", metav1.NamespaceSystem, err)
+	}
+	if namespace.GetUID() == "" {
+		return "", fmt.Errorf("namespace %s has no UID", metav1.NamespaceSystem)
+	}
+	return string(namespace.GetUID()), nil
 }
 
-func (resourceInfoChangedPredicate) Update(e event.UpdateEvent) bool {
-	before, ok := e.ObjectOld.(*v1alpha1.Resource)
-	if !ok {
-		return true
-	}
-	after, ok := e.ObjectNew.(*v1alpha1.Resource)
-	if !ok {
-		return true
-	}
-	return !reflect.DeepEqual(before.Status.Component, after.Status.Component) ||
-		!reflect.DeepEqual(before.Status.Resource, after.Status.Resource) ||
-		apimeta.IsStatusConditionTrue(before.GetConditions(), v1alpha1.ReadyCondition) != apimeta.IsStatusConditionTrue(after.GetConditions(), v1alpha1.ReadyCondition) ||
-		before.GetDeletionTimestamp().IsZero() != after.GetDeletionTimestamp().IsZero()
-}
-
+// The namespace kube-system is read for its UID alone (see ClusterUID).
+//
 // +kubebuilder:rbac:groups=delivery.ocm.software,resources=scanpolicies,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=delivery.ocm.software,resources=scanpolicies/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=delivery.ocm.software,resources=scanpolicies/finalizers,verbs=update
+// +kubebuilder:rbac:groups="",resources=namespaces,resourceNames=kube-system,verbs=get
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
+	id := PolicyID(r.ClusterID, req.Namespace, req.Name)
 
 	policy := &v1alpha1.ScanPolicy{}
 	if err := r.Get(ctx, req.NamespacedName, policy); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			// What the poller listed of the policy of an object that is gone is taken
+			// by no reconciliation.
+			r.forget(id)
+
+			return ctrl.Result{}, nil
+		}
+
+		return ctrl.Result{}, err
 	}
-	id := PolicyID(r.ClusterID, policy.GetNamespace(), policy.GetName())
 
 	// old is what the status is compared with and patched against when the
 	// reconciliation ends.
 	old := policy.DeepCopy()
 	defer func() {
-		err = errors.Join(err, r.patchStatus(ctx, policy, old))
+		if patchErr := r.patchStatus(ctx, policy, old); patchErr != nil {
+			// A status that was not written is written by the next attempt, also the
+			// status of an error that would not be retried by itself: the error the
+			// reconciliation ended with is only told, so that it does not make this
+			// one terminal.
+			if err != nil {
+				patchErr = fmt.Errorf("%w (the reconciliation ended with: %s)", patchErr, err.Error())
+			}
+			err = patchErr
+		}
 	}()
 
 	if !policy.GetDeletionTimestamp().IsZero() {
@@ -182,11 +257,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 			return ctrl.Result{}, nil
 		}
 		logger.Info("scan policy object is marked for deletion, deleting its scan policy", "policy", id)
-		if err := r.deletePolicy(ctx, id); err != nil {
-			markNotReady(policy, v1alpha1.DeletionFailedReason, err.Error())
+		if err := r.release(ctx, policy, id); err != nil {
+			setNotReady(policy, v1alpha1.DeletionFailedReason, err.Error())
 
 			return ctrl.Result{}, err
 		}
+		r.forget(id)
 		controllerutil.RemoveFinalizer(policy, v1alpha1.ScanPolicyFinalizer)
 		if err := r.Patch(ctx, policy, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{})); client.IgnoreNotFound(err) != nil {
 			// The object as it is in the cluster still has the finalizer.
@@ -210,44 +286,72 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		old = policy.DeepCopy()
 	}
 
+	// The custom resource definition bounds the name so that this cannot happen; an
+	// object that was stored before it did is told so, and the service is not asked.
+	if len(id) > maxPolicyIDLength {
+		err := fmt.Errorf("the id of the scan policy, %s, has %d characters and the service accepts %d: "+
+			"the object needs a shorter name", id, len(id), maxPolicyIDLength)
+		setStalled(policy, v1alpha1.ScanPolicyRejectedReason, err.Error())
+
+		return ctrl.Result{}, reconcile.TerminalError(err)
+	}
+
 	spec, reason, err := r.desiredSpec(ctx, policy)
 	if err != nil {
-		markNotReady(policy, reason, err.Error())
+		setNotReady(policy, reason, err.Error())
 
 		// The error makes controller-runtime retry with backoff: a watch event of the
 		// referenced object can be missed, and there is no other requeue.
 		return ctrl.Result{}, err
 	}
 
-	response, err := r.putPolicy(ctx, id, odgv2.PutScanPolicyRequest{
+	remote, err := r.mirror(ctx, id, &odgv2.PutScanPolicyRequest{
 		Tenant: Tenant(r.ClusterID, policy.GetNamespace()),
-		Origin: odgv2.Origin{Cluster: r.ClusterID, Namespace: policy.GetNamespace(), Name: policy.GetName()},
+		Origin: odgv2.Origin{Cluster: r.ClusterID, ClusterUID: r.ClusterUID, Namespace: policy.GetNamespace(), Name: policy.GetName()},
 		Spec:   spec,
 	})
-	if err == nil && response.JSON200 == nil {
-		err = responseError(response.StatusCode(), response.Body)
-	}
-	if err != nil {
+	switch {
+	case err != nil && ctx.Err() != nil:
+		// The controller is stopping: nothing is known, and nothing is said.
+		return ctrl.Result{}, err
+	case rejected(err):
+		// The same request would be refused again: the object is reconciled when it,
+		// or what it references, changes.
 		err = fmt.Errorf("failed to put scan policy %s: %w", id, err)
-		markNotReady(policy, v1alpha1.ScanServiceFailedReason, err.Error())
+		setStalled(policy, v1alpha1.ScanPolicyRejectedReason, err.Error())
+
+		return ctrl.Result{}, reconcile.TerminalError(err)
+	case err != nil:
+		err = fmt.Errorf("failed to put scan policy %s: %w", id, err)
+		setNotReady(policy, v1alpha1.ScanServiceFailedReason, err.Error())
 
 		return ctrl.Result{}, err
 	}
 
+	// An object that was mirrored under another id (the cluster id of the controller
+	// was changed) leaves the policy with the old id behind. It is deleted once the
+	// policy with the new id is stored; until that worked, the status keeps the old id.
+	if previous := policy.Status.PolicyID; previous != "" && previous != id {
+		logger.Info("the id of the scan policy changed, deleting the scan policy with the old id", "policy", id, "previous", previous)
+		if err := r.deletePolicy(ctx, previous); err != nil {
+			err = fmt.Errorf("the scan policy is %s now: %w", id, err)
+			setNotReady(policy, v1alpha1.ScanServiceFailedReason, err.Error())
+
+			return ctrl.Result{}, err
+		}
+	}
+
 	// There is no requeue: when the summary changes, the poller says so.
-	applyPolicy(policy, response.JSON200)
+	applyPolicy(policy, remote)
 
 	return ctrl.Result{}, nil
 }
 
-// patchStatus ends a reconciliation: it records the generation a Ready object was
-// reconciled for and writes the status, but only when it differs from the one the object
-// was read with, and then emits the event of a changed Ready reason. The event comes
-// after the write, so that a write that has to be repeated does not repeat the event.
+// patchStatus ends a reconciliation: it writes the status, but only when it differs
+// from the one the object was read with, and then emits the event of a changed Ready
+// reason. The event comes after the write, so that a write that has to be repeated does
+// not repeat the event.
 func (r *Reconciler) patchStatus(ctx context.Context, policy, old *v1alpha1.ScanPolicy) error {
-	if status.IsReady(policy) {
-		policy.SetObservedGeneration(policy.GetGeneration())
-	}
 	if equality.Semantic.DeepEqual(policy.Status, old.Status) {
 		return nil
 	}
@@ -300,19 +404,139 @@ func (r *Reconciler) desiredSpec(ctx context.Context, policy *v1alpha1.ScanPolic
 	return spec, "", nil
 }
 
-// putPolicy puts the scan policy, bounded by requestTimeout.
-func (r *Reconciler) putPolicy(ctx context.Context, id string, request odgv2.PutScanPolicyRequest) (*odgv2.PutScanPolicyResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+// mirror makes the service store the policy as the request says and returns it as the
+// service stores it.
+//
+// What the poller listed of the policy since the last reconciliation is used first:
+// when the service already stores what the request says and has expanded it, nothing is
+// put. In every other case the policy is put, which also returns its latest state.
+func (r *Reconciler) mirror(ctx context.Context, id string, request *odgv2.PutScanPolicyRequest) (*odgv2.ScanPolicy, error) {
+	if r.Poller != nil {
+		listed, err := r.Poller.take(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if listed != nil && upToDate(listed, request) {
+			return listed, nil
+		}
+	}
+
+	// Whatever comes of the put, what a poll that has started by now lists of the
+	// policy may be older than it.
+	if r.Poller != nil {
+		defer r.Poller.wasPut(id)
+	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.timeout, requestTimeout))
 	defer cancel()
-	return r.API.PutScanPolicyWithResponse(ctx, id, request)
+	response, err := r.API.PutScanPolicyWithResponse(ctx, id, *request)
+	if err == nil && response.JSON200 == nil {
+		err = responseError(response.StatusCode(), response.Body)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return response.JSON200, nil
+}
+
+// upToDate reports whether a policy as the service stores it is what a put of the
+// request would leave behind, and its spec was expanded: a put would change nothing and
+// return nothing newer.
+func upToDate(stored *odgv2.ScanPolicy, request *odgv2.PutScanPolicyRequest) bool {
+	return stored.DeletedAt == nil &&
+		stored.Tenant == request.Tenant &&
+		stored.Origin == request.Origin &&
+		stored.ExpandedGeneration >= stored.Generation &&
+		sameSpec(&request.Spec, &stored.Spec)
+}
+
+// rejected reports whether the error is an answer of the service that refuses the
+// request for what it says, so that the same request would be refused again: it is
+// invalid (400, 422) or conflicts with what is stored (409). An answer that is about
+// who asks (401, 403), a failure of the service (5xx) and an answer that never came
+// are not: those requests are repeated.
+func rejected(err error) bool {
+	var answered *ResponseError
+	if !errors.As(err, &answered) {
+		return false
+	}
+	switch answered.Status {
+	case http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
+// forget drops what the poller listed of a policy.
+func (r *Reconciler) forget(id string) {
+	if r.Poller != nil {
+		r.Poller.forget(id)
+	}
+}
+
+// release deletes what the object left in the service: the policy whose id its status
+// records, and the policy with the id the object has now when that is another one or
+// none is recorded. The second was never confirmed to be the object's own (a put may
+// have succeeded without the status being written, or may have been refused because
+// the id belongs to another cluster), so it is deleted only when its origin says so.
+func (r *Reconciler) release(ctx context.Context, policy *v1alpha1.ScanPolicy, id string) error {
+	recorded := policy.Status.PolicyID
+	if recorded != "" {
+		if err := r.deletePolicy(ctx, recorded); err != nil {
+			return err
+		}
+	}
+	if recorded == id || len(id) > maxPolicyIDLength {
+		return nil
+	}
+
+	stored, err := r.getPolicy(ctx, id)
+	if err != nil {
+		return err
+	}
+	if stored == nil || stored.DeletedAt != nil || !r.owns(stored, policy) {
+		return nil
+	}
+	return r.deletePolicy(ctx, id)
+}
+
+// owns reports whether a stored policy is the mirror of the object in this cluster.
+func (r *Reconciler) owns(stored *odgv2.ScanPolicy, policy *v1alpha1.ScanPolicy) bool {
+	origin := stored.Origin
+	return origin.Cluster == r.ClusterID &&
+		origin.Namespace == policy.GetNamespace() &&
+		origin.Name == policy.GetName() &&
+		(origin.ClusterUID == "" || r.ClusterUID == "" || origin.ClusterUID == r.ClusterUID)
+}
+
+// getPolicy returns the policy as the service stores it, nil when it knows none.
+func (r *Reconciler) getPolicy(ctx context.Context, id string) (*odgv2.ScanPolicy, error) {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.timeout, requestTimeout))
+	defer cancel()
+	response, err := r.API.GetScanPolicyWithResponse(ctx, id)
+	switch {
+	case err != nil:
+	case response.StatusCode() == http.StatusNotFound:
+		return nil, nil
+	case response.JSON200 == nil:
+		err = responseError(response.StatusCode(), response.Body)
+	default:
+		return response.JSON200, nil
+	}
+	return nil, fmt.Errorf("failed to get scan policy %s: %w", id, err)
 }
 
 // deletePolicy deletes the scan policy in the service. A policy the service does not
 // know is as good as deleted.
 func (r *Reconciler) deletePolicy(ctx context.Context, id string) error {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	return deletePolicy(ctx, r.API, id, cmp.Or(r.timeout, requestTimeout))
+}
+
+// deletePolicy deletes a scan policy, bounded by the timeout.
+func deletePolicy(ctx context.Context, api odgv2.ClientWithResponsesInterface, id string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	response, err := r.API.DeleteScanPolicyWithResponse(ctx, id)
+	response, err := api.DeleteScanPolicyWithResponse(ctx, id)
 	if err == nil && response.StatusCode() != http.StatusNoContent && response.StatusCode() != http.StatusNotFound {
 		err = responseError(response.StatusCode(), response.Body)
 	}

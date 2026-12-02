@@ -138,3 +138,32 @@ configurations:
 		r.Equal(seen{Path: "/api/v2/scan-policies", UserAgent: scanPolicyUserAgent}, <-requests)
 	})
 }
+
+// TestUnusedClientConfig pins what the manager warns about at startup: credentials and
+// HTTP settings of the startup configuration are read for the client of the Open
+// Delivery Gear service only, so that without the configuration of that client they
+// are read by nothing.
+func TestUnusedClientConfig(t *testing.T) {
+	r := require.New(t)
+	r.Empty(unusedClientConfig(nil))
+
+	load := func(body string) []string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		r.NoError(os.WriteFile(path, []byte("type: generic.config.ocm.software/v1\nconfigurations:\n"+body), 0o600))
+		startupConfig, err := setup.LoadStartupConfig(path)
+		r.NoError(err)
+		// The warning is for a configuration without the client.
+		_, err = clientv1alpha1.LookupConfig(startupConfig)
+		r.ErrorIs(err, clientv1alpha1.ErrNotConfigured)
+		return unusedClientConfig(startupConfig)
+	}
+
+	r.Empty(load("  - type: oci.cache.config.ocm.software/v1alpha1\n"), "a configuration the manager reads by itself")
+	r.Equal([]string{"credentials.config.ocm.software", "http.config.ocm.software"}, load(
+		"  - type: credentials.config.ocm.software/v1\n"+
+			"  - type: http.config.ocm.software/v1alpha1\n"+
+			"  - type: credentials.config.ocm.software\n"+
+			"  - type: oci.cache.config.ocm.software/v1alpha1\n"),
+		"each type is named once, however it is spelled")
+}

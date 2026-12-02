@@ -22,9 +22,11 @@ import (
 // with the options of the repository. An operation it does not implement panics.
 //
 // It behaves as the contract says where the controller depends on it: a put of what is
-// stored changes nothing, a tenant never changes, a summary revision is assigned whenever
-// a summary or last error changes, a deleted policy is no longer listed, and the list is
-// ordered by revision and paged.
+// stored changes nothing, a tenant never changes, a cluster UID is kept and another one
+// refused, a changed spec counts the generation up and is expanded later, a summary
+// revision is assigned whenever a summary, a last error or the expanded generation
+// changes, a deleted policy is no longer listed, and the list is ordered by revision and
+// paged.
 type fakeService struct {
 	odgv2.ServerInterface
 
@@ -34,13 +36,24 @@ type fakeService struct {
 	// pageSize caps the size of a page below what a request asks for.
 	pageSize int
 	// failures are the errors put and delete answer for an id instead of doing anything.
-	failures map[string]odgv2.Error
+	failures map[string]failed
 	// unavailable makes every list fail.
 	unavailable bool
 
+	// afterList runs after a list was answered, while the fake is locked: what the
+	// service does between two pages of a poll.
+	afterList func(call listCall)
+
 	puts    []putCall
+	gets    []string
 	deletes []string
 	lists   []listCall
+}
+
+// failed is an error the fake is told to answer.
+type failed struct {
+	status int
+	body   odgv2.Error
 }
 
 type putCall struct {
@@ -58,7 +71,7 @@ type listCall struct {
 // newFakeService starts the fake and returns it with a client of it. stop closes the
 // server; it must run after everything that still calls it.
 func newFakeService() (fake *fakeService, client odgv2.ClientWithResponsesInterface, stop func(), err error) {
-	fake = &fakeService{policies: map[string]*odgv2.ScanPolicy{}, failures: map[string]odgv2.Error{}}
+	fake = &fakeService{policies: map[string]*odgv2.ScanPolicy{}, failures: map[string]failed{}}
 	server := httptest.NewServer(odgv2.HandlerWithOptions(fake, odgv2.StdHTTPServerOptions{
 		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			answer(w, http.StatusBadRequest, failure(odgv2.ErrorCodeInvalidArgument, err.Error()))
@@ -116,7 +129,7 @@ func (f *fakeService) PutScanPolicy(w http.ResponseWriter, r *http.Request, id o
 	defer f.mu.Unlock()
 	f.puts = append(f.puts, putCall{ID: id, Request: request, At: time.Now()})
 	if failed, ok := f.failures[id]; ok {
-		answer(w, statusOf(failed.Error.Code), failed)
+		answer(w, failed.status, failed.body)
 		return
 	}
 
@@ -129,16 +142,25 @@ func (f *fakeService) PutScanPolicy(w http.ResponseWriter, r *http.Request, id o
 	case policy.Tenant != request.Tenant:
 		answer(w, http.StatusConflict, failure(odgv2.ErrorCodeConflict, fmt.Sprintf("scan policy %s belongs to tenant %q", id, policy.Tenant)))
 		return
-	case policy.DeletedAt != nil || !sameSpec(policy, &request):
-		policy.Spec, policy.Origin, policy.DeletedAt = request.Spec, request.Origin, nil
-		policy.Generation++
-		policy.UpdatedAt = now
+	case policy.Origin.ClusterUID != "" && request.Origin.ClusterUID != "" && policy.Origin.ClusterUID != request.Origin.ClusterUID:
+		answer(w, http.StatusConflict, failure(odgv2.ErrorCodeConflict, fmt.Sprintf("scan policy %s is mirrored from another cluster with the cluster id %q", id, policy.Origin.Cluster)))
+		return
+	default:
+		// A put that names no cluster UID keeps the stored one.
+		if request.Origin.ClusterUID == "" {
+			request.Origin.ClusterUID = policy.Origin.ClusterUID
+		}
+		if policy.DeletedAt != nil || !samePut(policy, &request) {
+			policy.Spec, policy.Origin, policy.DeletedAt = request.Spec, request.Origin, nil
+			policy.Generation++
+			policy.UpdatedAt = now
+		}
 	}
 	answer(w, http.StatusOK, policy)
 }
 
-// sameSpec compares what a put changes in the one form the generated types give it.
-func sameSpec(policy *odgv2.ScanPolicy, request *odgv2.PutScanPolicyRequest) bool {
+// samePut compares what a put changes in the one form the generated types give it.
+func samePut(policy *odgv2.ScanPolicy, request *odgv2.PutScanPolicyRequest) bool {
 	stored, err := json.Marshal(odgv2.PutScanPolicyRequest{Origin: policy.Origin, Spec: policy.Spec}, runtime.JSONOptions)
 	if err != nil {
 		return false
@@ -150,12 +172,24 @@ func sameSpec(policy *odgv2.ScanPolicy, request *odgv2.PutScanPolicyRequest) boo
 	return bytes.Equal(stored, given)
 }
 
+func (f *fakeService) GetScanPolicy(w http.ResponseWriter, _ *http.Request, id odgv2.ScanPolicyID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gets = append(f.gets, id)
+	policy, ok := f.policies[id]
+	if !ok {
+		answer(w, http.StatusNotFound, failure(odgv2.ErrorCodeNotFound, "no scan policy "+id))
+		return
+	}
+	answer(w, http.StatusOK, policy)
+}
+
 func (f *fakeService) DeleteScanPolicy(w http.ResponseWriter, _ *http.Request, id odgv2.ScanPolicyID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes = append(f.deletes, id)
 	if failed, ok := f.failures[id]; ok {
-		answer(w, statusOf(failed.Error.Code), failed)
+		answer(w, failed.status, failed.body)
 		return
 	}
 	policy, ok := f.policies[id]
@@ -230,6 +264,9 @@ func (f *fakeService) ListScanPolicies(w http.ResponseWriter, _ *http.Request, p
 	}
 	list.Policies = append(list.Policies, matching...)
 	answer(w, http.StatusOK, list)
+	if f.afterList != nil {
+		f.afterList(call)
+	}
 }
 
 // change changes a stored policy as the scheduler of the service does, and assigns it
@@ -260,6 +297,7 @@ func expanded(summary odgv2.PolicySummary) func(policy *odgv2.ScanPolicy) {
 			policy.LastExpandedAt = new(time.Now().UTC())
 		}
 		policy.LastError = ""
+		policy.ExpandedGeneration = policy.Generation
 		policy.Summary = &summary
 	}
 }
@@ -281,9 +319,14 @@ func (f *fakeService) forget(id string) {
 }
 
 func (f *fakeService) fail(id string, code odgv2.ErrorCode, message string) {
+	f.failWith(id, statusOf(code), code, message)
+}
+
+// failWith makes put and delete of an id answer an error with the given status.
+func (f *fakeService) failWith(id string, status int, code odgv2.ErrorCode, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.failures[id] = failure(code, message)
+	f.failures[id] = failed{status: status, body: failure(code, message)}
 }
 
 func (f *fakeService) heal(id string) {
@@ -339,6 +382,27 @@ func (f *fakeService) deletesOf(id string) int {
 		}
 	}
 	return n
+}
+
+// getsOf returns how often a policy was asked for.
+func (f *fakeService) getsOf(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, got := range f.gets {
+		if got == id {
+			n++
+		}
+	}
+	return n
+}
+
+// bump assigns a stored policy the next summary revision. It is for hooks, which run
+// while the fake is locked.
+func (f *fakeService) bump(id string) int64 {
+	f.revision++
+	f.policies[id].SummaryRevision = f.revision
+	return f.revision
 }
 
 // listed returns the list requests so far.

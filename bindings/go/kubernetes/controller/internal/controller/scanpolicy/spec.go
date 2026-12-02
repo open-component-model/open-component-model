@@ -2,6 +2,7 @@ package scanpolicy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -135,16 +136,15 @@ func commonSpec(spec *v1alpha1.ScanPolicySpec, component *v1alpha1.ComponentInfo
 		return odgv2.ScanPolicySpec{}, fmt.Errorf("unknown mode %q", spec.Mode)
 	}
 
-	// The names differ: the API's `interval` is how often the policy is expanded, which
-	// the custom resource calls resolveInterval, and the custom resource's interval, how
-	// often artifacts are scanned again, is the API's `rescan_interval`.
+	// The names are those of the API: interval is how often the policy is expanded,
+	// rescanInterval how often artifacts are scanned again.
 	result := odgv2.ScanPolicySpec{
 		Repository:     repository,
 		Component:      component.Component,
 		Scanners:       slices.Clone(spec.Scanners),
 		Mode:           mode,
-		Interval:       duration(spec.ResolveInterval),
-		RescanInterval: duration(spec.Interval),
+		Interval:       duration(spec.Interval),
+		RescanInterval: duration(spec.RescanInterval),
 	}
 	// Absent means false: the flag is only written when it is set, so that the spec of
 	// a policy has one form.
@@ -161,6 +161,76 @@ func duration(d *metav1.Duration) odgv2.Duration {
 		return ""
 	}
 	return d.Duration.String()
+}
+
+// sameSpec reports whether the spec the service stores for a policy says what the spec
+// the controller would put says, so that putting it would change nothing.
+//
+// A member that is absent equals its default, a duration equals the same duration
+// spelled otherwise, and a repository specification equals the same specification with
+// its members in another order. Everything else is compared as it is written, lists in
+// their order: where the two differ only in a way the service would not count as a
+// change, the answer is "not the same" and the policy is put, which costs a request and
+// changes nothing.
+func sameSpec(desired, stored *odgv2.ScanPolicySpec) bool {
+	return desired.Component == stored.Component &&
+		sameRepository(desired.Repository, stored.Repository) &&
+		desired.Versions.Constraint == stored.Versions.Constraint &&
+		slices.Equal(desired.Versions.Exact, stored.Versions.Exact) &&
+		valueOr(desired.Versions.Latest, 0) == valueOr(stored.Versions.Latest, 0) &&
+		valueOr(desired.Versions.ReleasedAfter, time.Time{}).Equal(valueOr(stored.Versions.ReleasedAfter, time.Time{})) &&
+		slices.Equal(desired.Resources.Types, stored.Resources.Types) &&
+		slices.Equal(desired.Resources.Names, stored.Resources.Names) &&
+		slices.EqualFunc(desired.Resources.Identities, stored.Resources.Identities, maps.Equal) &&
+		valueOr(desired.Recursive, true) == valueOr(stored.Recursive, true) &&
+		slices.Equal(desired.Scanners, stored.Scanners) &&
+		cmp.Or(desired.Mode, odgv2.ScanModeBinary) == cmp.Or(stored.Mode, odgv2.ScanModeBinary) &&
+		sameDuration(desired.Interval, stored.Interval) &&
+		sameDuration(desired.RescanInterval, stored.RescanInterval) &&
+		valueOr(desired.Suspend, false) == valueOr(stored.Suspend, false)
+}
+
+// valueOr returns what an optional member holds, or its default when it is absent.
+func valueOr[T any](value *T, absent T) T {
+	if value == nil {
+		return absent
+	}
+	return *value
+}
+
+// sameDuration compares two durations of the contract. An absent one is the default of
+// the service and equals only an absent one.
+func sameDuration(a, b odgv2.Duration) bool {
+	if a == b {
+		return true
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	first, err := time.ParseDuration(a)
+	if err != nil {
+		return false
+	}
+	second, err := time.ParseDuration(b)
+	return err == nil && first == second
+}
+
+// sameRepository compares two repository specifications in the form the controller puts
+// them in.
+func sameRepository(a, b jsontext.Value) bool {
+	canonical := func(raw jsontext.Value) (jsontext.Value, bool) {
+		value, err := repositorySpecification(raw)
+		if err != nil {
+			return nil, false
+		}
+		return value, value.Canonicalize() == nil
+	}
+	first, ok := canonical(a)
+	if !ok {
+		return false
+	}
+	second, ok := canonical(b)
+	return ok && bytes.Equal(first, second)
 }
 
 // repositorySpecification returns the repository specification of a Repository object

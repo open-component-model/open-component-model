@@ -77,17 +77,17 @@ func TestSpecForComponent(t *testing.T) {
 		{
 			name: "everything set",
 			spec: v1alpha1.ScanPolicySpec{
-				Versions:        &v1alpha1.ScanVersionSelector{Constraint: ">=1.0.0", Latest: 3, ReleasedAfter: new(metav1.NewTime(releasedAfter))},
-				Resources:       &v1alpha1.ScanResourceSelector{Types: []string{"ociImage"}, Names: []string{"web", "worker"}},
-				Recursive:       new(false),
-				Scanners:        []string{"trivy", "grype"},
-				Mode:            v1alpha1.ScanModeSBOMWithBinaryFallback,
-				Interval:        &metav1.Duration{Duration: 24 * time.Hour},
-				ResolveInterval: &metav1.Duration{Duration: 90 * time.Minute},
-				Suspend:         true,
+				Versions:       &v1alpha1.ScanVersionSelector{Constraint: ">=1.0.0", Latest: 3, ReleasedAfter: new(metav1.NewTime(releasedAfter))},
+				Resources:      &v1alpha1.ScanResourceSelector{Types: []string{"ociImage"}, Names: []string{"web", "worker"}},
+				Recursive:      new(false),
+				Scanners:       []string{"trivy", "grype"},
+				Mode:           v1alpha1.ScanModeSBOMWithBinaryFallback,
+				Interval:       &metav1.Duration{Duration: 90 * time.Minute},
+				RescanInterval: &metav1.Duration{Duration: 24 * time.Hour},
+				Suspend:        true,
 			},
-			// The API calls the interval of expansions `interval` and that of rescans
-			// `rescan_interval`; the custom resource calls them resolveInterval and interval.
+			// The names are those of the API: interval is how often the policy is
+			// expanded, rescanInterval how often artifacts are scanned again.
 			want: odgv2.ScanPolicySpec{
 				Versions:       odgv2.VersionSelector{Constraint: ">=1.0.0", Latest: new(3), ReleasedAfter: new(releasedAfter.UTC())},
 				Resources:      odgv2.ResourceSelector{Types: []string{"ociImage"}, Names: []string{"web", "worker"}},
@@ -110,7 +110,7 @@ func TestSpecForComponent(t *testing.T) {
 		},
 		{
 			name: "an interval of zero is the default of the service",
-			spec: v1alpha1.ScanPolicySpec{Interval: &metav1.Duration{}, ResolveInterval: &metav1.Duration{}},
+			spec: v1alpha1.ScanPolicySpec{Interval: &metav1.Duration{}, RescanInterval: &metav1.Duration{}},
 			want: odgv2.ScanPolicySpec{
 				Versions:  odgv2.VersionSelector{Exact: []string{"1.2.3"}},
 				Mode:      odgv2.ScanModeBinary,
@@ -301,4 +301,106 @@ func TestTimeOf(t *testing.T) {
 	got := timeOf(&at)
 	r.NotNil(got)
 	r.True(got.Time.Equal(time.Date(2026, 5, 6, 6, 8, 9, 0, time.UTC)), "whole seconds, as the cluster stores a time")
+}
+
+func TestSameSpec(t *testing.T) {
+	releasedAfter := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	full := func() odgv2.ScanPolicySpec {
+		return odgv2.ScanPolicySpec{
+			Repository: jsontext.Value(repositoryJSON),
+			Component:  "example.org/app",
+			Versions:   odgv2.VersionSelector{Constraint: ">=1.0.0", Exact: []string{"1.2.3"}, Latest: new(3), ReleasedAfter: &releasedAfter},
+			Resources: odgv2.ResourceSelector{
+				Types: []string{"ociImage"}, Names: []string{"web", "worker"},
+				Identities: []map[string]string{{"name": "web", "architecture": "arm64"}},
+			},
+			Recursive:      new(false),
+			Scanners:       []string{"trivy", "grype"},
+			Mode:           odgv2.ScanModeSbom,
+			Interval:       "1h30m0s",
+			RescanInterval: "24h0m0s",
+			Suspend:        new(true),
+		}
+	}
+
+	t.Run("what says the same", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			change func(spec *odgv2.ScanPolicySpec)
+		}{
+			{name: "the spec itself", change: func(*odgv2.ScanPolicySpec) {}},
+			{name: "a duration spelled otherwise", change: func(spec *odgv2.ScanPolicySpec) { spec.Interval, spec.RescanInterval = "90m", "24h" }},
+			{name: "the repository with its members in another order", change: func(spec *odgv2.ScanPolicySpec) {
+				spec.Repository = jsontext.Value(`{ "subPath": "acme/ocm", "baseUrl": "ghcr.io", "type": "OCIRepository/v1" }`)
+			}},
+			{name: "the repository with a legacy type", change: func(spec *odgv2.ScanPolicySpec) {
+				spec.Repository = jsontext.Value(`{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/ocm"}`)
+			}},
+			{name: "the same instant in another zone", change: func(spec *odgv2.ScanPolicySpec) {
+				spec.Versions.ReleasedAfter = new(releasedAfter.In(time.FixedZone("CET", 3600)))
+			}},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				desired, stored := full(), full()
+				tc.change(&stored)
+				require.True(t, sameSpec(&desired, &stored))
+				require.True(t, sameSpec(&stored, &desired))
+			})
+		}
+	})
+
+	t.Run("an absent member is its default", func(t *testing.T) {
+		r := require.New(t)
+		absent := odgv2.ScanPolicySpec{Repository: jsontext.Value(repositoryJSON), Component: "example.org/app"}
+		defaults := odgv2.ScanPolicySpec{
+			Repository: jsontext.Value(repositoryJSON), Component: "example.org/app",
+			Mode: odgv2.ScanModeBinary, Recursive: new(true), Suspend: new(false),
+			Versions:  odgv2.VersionSelector{Exact: []string{}},
+			Resources: odgv2.ResourceSelector{Types: []string{}, Names: []string{}, Identities: []map[string]string{}},
+			Scanners:  []string{},
+		}
+		r.True(sameSpec(&absent, &defaults))
+		r.True(sameSpec(&defaults, &absent))
+	})
+
+	t.Run("what differs", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			change func(spec *odgv2.ScanPolicySpec)
+		}{
+			{name: "the component", change: func(spec *odgv2.ScanPolicySpec) { spec.Component = "example.org/other" }},
+			{name: "the repository", change: func(spec *odgv2.ScanPolicySpec) {
+				spec.Repository = jsontext.Value(`{"type":"OCIRepository/v1","baseUrl":"ghcr.io","subPath":"acme/other"}`)
+			}},
+			{name: "a repository that is no specification", change: func(spec *odgv2.ScanPolicySpec) { spec.Repository = jsontext.Value(`"ghcr.io"`) }},
+			{name: "the constraint", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.Constraint = ">=2.0.0" }},
+			{name: "the versions", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.Exact = []string{"1.2.4"} }},
+			{name: "latest", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.Latest = new(4) }},
+			{name: "no latest", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.Latest = nil }},
+			{name: "released after", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.ReleasedAfter = new(releasedAfter.Add(time.Second)) }},
+			{name: "no released after", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.ReleasedAfter = nil }},
+			{name: "the types", change: func(spec *odgv2.ScanPolicySpec) { spec.Resources.Types = []string{"blob"} }},
+			{name: "the order of the names", change: func(spec *odgv2.ScanPolicySpec) { spec.Resources.Names = []string{"worker", "web"} }},
+			{name: "an identity", change: func(spec *odgv2.ScanPolicySpec) {
+				spec.Resources.Identities = []map[string]string{{"name": "web", "architecture": "amd64"}}
+			}},
+			{name: "recursive", change: func(spec *odgv2.ScanPolicySpec) { spec.Recursive = nil }},
+			{name: "the scanners", change: func(spec *odgv2.ScanPolicySpec) { spec.Scanners = []string{"trivy"} }},
+			{name: "the mode", change: func(spec *odgv2.ScanPolicySpec) { spec.Mode = "" }},
+			{name: "the interval", change: func(spec *odgv2.ScanPolicySpec) { spec.Interval = "2h" }},
+			{name: "no interval", change: func(spec *odgv2.ScanPolicySpec) { spec.Interval = "" }},
+			{name: "an interval that is none", change: func(spec *odgv2.ScanPolicySpec) { spec.Interval = "often" }},
+			{name: "the rescan interval", change: func(spec *odgv2.ScanPolicySpec) { spec.RescanInterval = "48h" }},
+			{name: "suspend", change: func(spec *odgv2.ScanPolicySpec) { spec.Suspend = nil }},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				desired, stored := full(), full()
+				tc.change(&stored)
+				require.False(t, sameSpec(&desired, &stored))
+				require.False(t, sameSpec(&stored, &desired))
+			})
+		}
+	})
 }

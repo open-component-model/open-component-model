@@ -53,3 +53,46 @@ func (ComponentInfoChangedPredicate) Update(e event.UpdateEvent) bool {
 
 	return false
 }
+
+// ResourceInfoChangedPredicate filters Resource Update events to only those
+// where Status.Component (ComponentInfo), Status.Resource (ResourceInfo), the
+// readiness condition, or the termination state changed: what a dependent
+// that follows the resource a Resource resolved to is built from.
+// Create, Delete, and Generic events always pass through.
+type ResourceInfoChangedPredicate struct {
+	predicate.Funcs
+}
+
+func (ResourceInfoChangedPredicate) Update(e event.UpdateEvent) bool {
+	if e.ObjectOld == nil || e.ObjectNew == nil {
+		return true
+	}
+
+	oldResource, ok := e.ObjectOld.(*v1alpha1.Resource)
+	if !ok {
+		return false
+	}
+
+	newResource, ok := e.ObjectNew.(*v1alpha1.Resource)
+	if !ok {
+		return false
+	}
+
+	if !reflect.DeepEqual(oldResource.Status.Component, newResource.Status.Component) {
+		return true
+	}
+
+	if !reflect.DeepEqual(oldResource.Status.Resource, newResource.Status.Resource) {
+		return true
+	}
+
+	if apimeta.IsStatusConditionTrue(oldResource.GetConditions(), v1alpha1.ReadyCondition) != apimeta.IsStatusConditionTrue(newResource.GetConditions(), v1alpha1.ReadyCondition) {
+		return true
+	}
+
+	if oldResource.GetDeletionTimestamp().IsZero() != newResource.GetDeletionTimestamp().IsZero() {
+		return true
+	}
+
+	return false
+}

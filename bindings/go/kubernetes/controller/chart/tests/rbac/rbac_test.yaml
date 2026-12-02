@@ -232,12 +232,19 @@ tests:
           value: ocm-k8s-toolkit-aggregate-to-view
         template: rbac/aggregate-to-view-role.yaml
       # Every CRD kind must be listed; a missing one silently drops out of admin/edit/view.
+      # The one exception is scanpolicies in admin/edit: creating a ScanPolicy makes the Open
+      # Delivery Gear service read with its own credentials, so that permission is granted on
+      # purpose (scanpolicy-editor-role) and never through the built-in roles.
       - equal:
           path: rules
           value:
             - apiGroups: [delivery.ocm.software]
-              resources: [components, deployers, discoveries, namespaceddeployers, replications, repositories, resources, scanpolicies]
+              resources: [components, deployers, discoveries, namespaceddeployers, replications, repositories, resources]
               verbs: [create, delete, deletecollection, patch, update]
+        template: rbac/aggregate-to-edit-role.yaml
+      - notContains:
+          path: rules[0].resources
+          content: scanpolicies
         template: rbac/aggregate-to-edit-role.yaml
       - equal:
           path: rules

@@ -33,6 +33,11 @@ func defaults() *clientspec.Controller {
 	}
 }
 
+// serverDefaults is the apiserver section of a configuration that sets none of it.
+func serverDefaults() *clientspec.APIServer {
+	return &clientspec.APIServer{BindAddress: ":8443", HealthBindAddress: ":8082"}
+}
+
 func TestLookupConfig(t *testing.T) {
 	t.Run("without an entry there is no client", func(t *testing.T) {
 		_, err := clientspec.LookupConfig(nil)
@@ -60,7 +65,7 @@ configurations:
     endpoint: http://ocm-k8s-toolkit-odg:80
     clusterID: prod-eu-1
 `,
-			want: clientspec.Config{Endpoint: "http://ocm-k8s-toolkit-odg:80", ClusterID: "prod-eu-1", Controller: defaults()},
+			want: clientspec.Config{Endpoint: "http://ocm-k8s-toolkit-odg:80", ClusterID: "prod-eu-1", Controller: defaults(), APIServer: serverDefaults()},
 		},
 		{
 			name: "everything set, with the unversioned type",
@@ -84,6 +89,7 @@ configurations:
 					RateLimit:    &clientspec.RateLimit{QPS: 0.5, Burst: 3},
 					PollInterval: typesv1.NewDuration(5 * time.Second),
 				},
+				APIServer: serverDefaults(),
 			},
 		},
 		{
@@ -114,6 +120,7 @@ configurations:
 					RateLimit:    &clientspec.RateLimit{QPS: 1, Burst: 7},
 					PollInterval: typesv1.NewDuration(time.Minute),
 				},
+				APIServer: serverDefaults(),
 			},
 		},
 	}
@@ -157,6 +164,16 @@ func TestLookupConfigRejects(t *testing.T) {
 			wantErr: `invalid endpoint "ftp://odg"`,
 		},
 	}
+	tests = append(tests, []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{name: "api server address without port", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    apiserver:\n      bindAddress: localhost\n"), wantErr: `invalid apiserver.bindAddress "localhost"`},
+		{name: "health address without port", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    apiserver:\n      healthBindAddress: \"8082\"\n"), wantErr: `invalid apiserver.healthBindAddress "8082"`},
+		{name: "one address for the API and the probes", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    apiserver:\n      bindAddress: \":8082\"\n"), wantErr: `invalid apiserver.healthBindAddress ":8082": it is the address the API is served on`},
+		{name: "half a key pair", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    apiserver:\n      tls:\n        keyFile: tls.key\n"), wantErr: "invalid apiserver.tls: certFile and keyFile must be set together"},
+	}...)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := lookup(t, tc.yaml)
@@ -182,12 +199,22 @@ func TestMerge(t *testing.T) {
 	first := &clientspec.Config{
 		Endpoint: "http://odg:80", ClusterID: "kind",
 		Controller: &clientspec.Controller{PollInterval: typesv1.NewDuration(time.Second)},
+		APIServer:  &clientspec.APIServer{BindAddress: ":8443", TLS: &clientspec.TLS{CertFile: "first.crt", KeyFile: "first.key"}},
 	}
-	merged := clientspec.Merge(first, &clientspec.Config{Controller: &clientspec.Controller{Concurrency: 3}})
+	merged := clientspec.Merge(first, &clientspec.Config{
+		Controller: &clientspec.Controller{Concurrency: 3},
+		APIServer:  &clientspec.APIServer{HealthBindAddress: ":9082", TLS: &clientspec.TLS{CertFile: "second.crt"}},
+	})
 	r.Equal(&clientspec.Config{
 		Type: configType, Endpoint: "http://odg:80", ClusterID: "kind",
 		Controller: &clientspec.Controller{Concurrency: 3, PollInterval: typesv1.NewDuration(time.Second)},
+		APIServer: &clientspec.APIServer{
+			BindAddress: ":8443", HealthBindAddress: ":9082",
+			TLS: &clientspec.TLS{CertFile: "second.crt", KeyFile: "first.key"},
+		},
 	}, merged)
+	merged.APIServer.TLS.KeyFile = "changed.key"
+	r.Equal("first.key", first.APIServer.TLS.KeyFile)
 
 	// The result shares nothing with what was merged.
 	*merged.Controller.PollInterval = typesv1.Duration(time.Hour)
@@ -199,10 +226,11 @@ func TestURL(t *testing.T) {
 	require.Equal(t, "http://odg:80", (&clientspec.Config{Endpoint: "http://odg:80"}).URL())
 }
 
-// TestSectionsOfOtherClients pins what lets the configuration grow by one section per
-// client: a client reads the section it knows. One file can then configure the controller
-// and a client with a section of its own, and neither needs the section of the other.
-func TestSectionsOfOtherClients(t *testing.T) {
+// TestSections pins what lets one file configure every client of the service that runs
+// in a cluster: each client reads the section it knows, the controller the section
+// controller and the aggregated API server the section apiserver, and neither needs the
+// section of the other.
+func TestSections(t *testing.T) {
 	r := require.New(t)
 	cfg, err := lookup(t, `
 type: generic.config.ocm.software/v1
@@ -211,13 +239,31 @@ configurations:
     endpoint: http://odg:80
     clusterID: kind
     apiserver:
-      bindAddress: ":8443"
+      bindAddress: "127.0.0.1:9443"
+      tls:
+        certFile: /etc/odg-apiserver/tls/tls.crt
+  - type: odg.client.config.ocm.software/v1alpha1
+    apiserver:
+      healthBindAddress: ":9082"
+      tls:
+        keyFile: /etc/odg-apiserver/tls/tls.key
 `)
 	r.NoError(err)
-	r.Equal(&clientspec.Config{Type: configType, Endpoint: "http://odg:80", ClusterID: "kind", Controller: defaults()}, cfg)
+	r.Equal(&clientspec.Config{
+		Type: configType, Endpoint: "http://odg:80", ClusterID: "kind", Controller: defaults(),
+		APIServer: &clientspec.APIServer{
+			BindAddress:       "127.0.0.1:9443",
+			HealthBindAddress: ":9082",
+			TLS:               &clientspec.TLS{CertFile: "/etc/odg-apiserver/tls/tls.crt", KeyFile: "/etc/odg-apiserver/tls/tls.key"},
+		},
+	}, cfg)
+	r.True(cfg.APIServer.TLS.Enabled())
+	r.NoError(cfg.Validate())
 
-	// A configuration without the section of the controller is complete for another client.
+	// A configuration without a section is complete: every section has its defaults.
 	r.NoError((&clientspec.Config{Endpoint: "http://odg:80", ClusterID: "kind"}).Validate())
+	r.False((*clientspec.TLS)(nil).Enabled())
+	r.False((&clientspec.TLS{CertFile: "tls.crt"}).Enabled())
 }
 
 func keys(m map[string]any) []string {
@@ -233,5 +279,5 @@ func TestSchema(t *testing.T) {
 	require.NoError(t, json.Unmarshal(clientspec.Config{}.JSONSchema(), &schema))
 	properties, ok := schema["properties"].(map[string]any)
 	require.True(t, ok)
-	require.ElementsMatch(t, []string{"type", "endpoint", "clusterID", "controller"}, keys(properties))
+	require.ElementsMatch(t, []string{"type", "endpoint", "clusterID", "controller", "apiserver"}, keys(properties))
 }

@@ -98,14 +98,25 @@ const (
 
 // ScanPolicy condition reasons.
 const (
-	// ScanPendingReason is used while scans of a ScanPolicy are queued or running, or its resources are not resolved yet.
+	// ScanPendingReason is used while scans of a ScanPolicy are queued or running, or the service has not
+	// resolved its resources, or what it selects since it was changed, yet.
 	ScanPendingReason = "ScanPending"
 
 	// ScanFailedReason is used when resolving the resources of a ScanPolicy or scanning one of them failed.
 	ScanFailedReason = "ScanFailed"
 
-	// ScanServiceFailedReason is used when the Open Delivery Gear service cannot be reached or refuses the ScanPolicy.
+	// ScanServiceFailedReason is used when the Open Delivery Gear service cannot be reached or does not
+	// let the controller in. The request is repeated.
 	ScanServiceFailedReason = "ScanServiceFailed"
+
+	// ScanPolicyRejectedReason is used when the Open Delivery Gear service refuses the scan policy for
+	// what it says: it is invalid, or its id belongs to another tenant or to another cluster. The
+	// ScanPolicy is stalled; it is tried again when it, or what it references, changes.
+	ScanPolicyRejectedReason = "ScanPolicyRejected"
+
+	// SuspendedReason is used while a ScanPolicy is suspended: the service keeps what was found and
+	// resolves and scans nothing.
+	SuspendedReason = "Suspended"
 
 	// ScanSucceededReason is the reason of the event a ScanPolicy emits when it becomes Ready.
 	ScanSucceededReason = "ScanSucceeded"

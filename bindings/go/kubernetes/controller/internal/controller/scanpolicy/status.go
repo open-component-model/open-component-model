@@ -26,6 +26,14 @@ const (
 
 // applyPolicy copies what the service says about a scan policy into the status of the
 // ScanPolicy object: counts and worst severities, never findings.
+//
+// The policy is the one the service stores for the spec of the object as it is now. The
+// service expands a changed spec some time after it was put; until then the error, the
+// time of the last expansion and the counts it returns are those of the spec before,
+// and the object is pending whatever they say. The observed generation follows only
+// when the service has expanded the spec of this generation: it says which generation
+// the status describes. It stays behind while the object is suspended, because nothing
+// is resolved for a suspended policy.
 func applyPolicy(policy *v1alpha1.ScanPolicy, remote *odgv2.ScanPolicy) {
 	var summary odgv2.PolicySummary
 	if remote.Summary != nil {
@@ -56,23 +64,32 @@ func applyPolicy(policy *v1alpha1.ScanPolicy, remote *odgv2.ScanPolicy) {
 	st.LastScanAt = timeOf(summary.LastScanAt)
 	st.OldestPendingSince = timeOf(summary.OldestPendingAt)
 
+	expanded := remote.ExpandedGeneration >= remote.Generation
 	switch {
+	case policy.Spec.Suspend:
+		setNotReady(policy, v1alpha1.SuspendedReason, "the scan policy is suspended: the service resolves and scans nothing until it is resumed")
+		return
+	case !expanded && remote.ExpandedGeneration == 0:
+		setNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to resolve the resources")
+	case !expanded:
+		setNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to resolve the resources of the changed scan policy")
 	case remote.LastError != "":
-		markNotReady(policy, v1alpha1.ScanFailedReason, remote.LastError)
-	case remote.LastExpandedAt == nil && policy.Spec.Suspend:
-		markNotReady(policy, v1alpha1.ScanPendingReason, "the scan policy is suspended and its resources were never resolved")
+		setNotReady(policy, v1alpha1.ScanFailedReason, remote.LastError)
 	case remote.LastExpandedAt == nil:
-		markNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to resolve the resources")
+		setNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to resolve the resources")
 	case remote.Summary == nil:
-		markNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to summarise the resources")
+		setNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to summarise the resources")
 	case summary.Pending > 0:
-		markNotReady(policy, v1alpha1.ScanPendingReason,
+		setNotReady(policy, v1alpha1.ScanPendingReason,
 			fmt.Sprintf("%d of %d resource(s) are waiting for a scan", summary.Pending, summary.Resources))
 	case summary.Failed > 0:
-		markNotReady(policy, v1alpha1.ScanFailedReason,
+		setNotReady(policy, v1alpha1.ScanFailedReason,
 			fmt.Sprintf("scans of %d of %d resource(s) failed", summary.Failed, summary.Resources))
 	default:
-		markReady(policy, fmt.Sprintf("scanned %d of %d resource(s)", summary.Scanned, summary.Resources))
+		setReady(policy, fmt.Sprintf("scanned %d of %d resource(s)", summary.Scanned, summary.Resources))
+	}
+	if expanded {
+		policy.SetObservedGeneration(policy.GetGeneration())
 	}
 }
 
@@ -98,30 +115,21 @@ func count(n int) int32 {
 	return int32(n)
 }
 
-// markReady sets the Ready condition to true. Unlike status.MarkReady it emits no
-// event: the events of a ScanPolicy are emitted where its reconciliation ends, and only
-// when the reason changed (see recordTransition).
-func markReady(policy *v1alpha1.ScanPolicy, message string) {
-	status.RemoveCondition(policy, v1alpha1.ReconcilingCondition)
-	status.RemoveCondition(policy, v1alpha1.StalledCondition)
-	status.SetCondition(policy, metav1.Condition{
-		Type:    v1alpha1.ReadyCondition,
-		Status:  metav1.ConditionTrue,
-		Reason:  v1alpha1.SucceededReason,
-		Message: truncate(message),
-	})
+// The conditions of a ScanPolicy are set with the setters of the status package that
+// emit no event: the events of a ScanPolicy are emitted where its reconciliation ends,
+// and only when the reason changed (see recordTransition). Messages are cut to what a
+// condition should hold.
+
+func setReady(policy *v1alpha1.ScanPolicy, message string) {
+	status.SetReady(policy, truncate(message))
 }
 
-// markNotReady sets the Ready condition to false, without an event (see markReady).
-func markNotReady(policy *v1alpha1.ScanPolicy, reason, message string) {
-	status.RemoveCondition(policy, v1alpha1.ReconcilingCondition)
-	status.RemoveCondition(policy, v1alpha1.StalledCondition)
-	status.SetCondition(policy, metav1.Condition{
-		Type:    v1alpha1.ReadyCondition,
-		Status:  metav1.ConditionFalse,
-		Reason:  reason,
-		Message: truncate(message),
-	})
+func setNotReady(policy *v1alpha1.ScanPolicy, reason, message string) {
+	status.SetNotReady(policy, reason, truncate(message))
+}
+
+func setStalled(policy *v1alpha1.ScanPolicy, reason, message string) {
+	status.SetStalled(policy, reason, truncate(message))
 }
 
 // truncate cuts a message to what a condition should hold, at a character boundary.
@@ -140,7 +148,8 @@ func truncate(message string) string {
 // the reason of the Ready condition differs from the one the object was read with: a
 // policy is reconciled whenever its summary changes, and a scanner that flaps would
 // otherwise write an event for every policy every time. That scans are pending is the
-// normal state between a change and its result and is no event.
+// normal state between a change and its result, and that a policy is suspended is what
+// its spec asks for: neither is an event.
 func recordTransition(recorder record.EventRecorder, policy, old *v1alpha1.ScanPolicy) {
 	ready := status.FindCondition(policy, v1alpha1.ReadyCondition)
 	if ready == nil {
@@ -152,7 +161,7 @@ func recordTransition(recorder record.EventRecorder, policy, old *v1alpha1.ScanP
 	switch {
 	case ready.Status == metav1.ConditionTrue:
 		recorder.AnnotatedEventf(policy, policy.GetVID(), corev1.EventTypeNormal, v1alpha1.ScanSucceededReason, "%s", ready.Message)
-	case ready.Reason == v1alpha1.ScanPendingReason:
+	case ready.Reason == v1alpha1.ScanPendingReason, ready.Reason == v1alpha1.SuspendedReason:
 	default:
 		recorder.AnnotatedEventf(policy, policy.GetVID(), corev1.EventTypeWarning, ready.Reason, "%s", ready.Message)
 	}

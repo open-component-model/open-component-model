@@ -158,3 +158,70 @@ var _ = Describe("ComponentInfoChangedPredicate", func() {
 		})
 	})
 })
+
+var _ = Describe("ResourceInfoChangedPredicate", func() {
+	var (
+		predicate                ocm.ResourceInfoChangedPredicate
+		oldResource, newResource *v1alpha1.Resource
+	)
+
+	BeforeEach(func() {
+		predicate = ocm.ResourceInfoChangedPredicate{}
+		oldResource = &v1alpha1.Resource{}
+		newResource = &v1alpha1.Resource{}
+	})
+
+	It("always allows Create, Delete and Generic events", func() {
+		Expect(predicate.Create(event.CreateEvent{})).To(BeTrue())
+		Expect(predicate.Delete(event.DeleteEvent{})).To(BeTrue())
+		Expect(predicate.Generic(event.GenericEvent{})).To(BeTrue())
+	})
+
+	It("allows the event when an object is nil", func() {
+		Expect(predicate.Update(event.UpdateEvent{ObjectOld: nil, ObjectNew: newResource})).To(BeTrue())
+		Expect(predicate.Update(event.UpdateEvent{ObjectOld: oldResource, ObjectNew: nil})).To(BeTrue())
+	})
+
+	It("rejects the event when objects are not Resources", func() {
+		Expect(predicate.Update(event.UpdateEvent{
+			ObjectOld: &v1alpha1.Component{},
+			ObjectNew: &v1alpha1.Component{},
+		})).To(BeFalse())
+	})
+
+	It("filters the event when nothing relevant changed", func() {
+		ready := metav1.Condition{Type: v1alpha1.ReadyCondition, Status: metav1.ConditionTrue, LastTransitionTime: metav1.Now(), Reason: "Ready"}
+		oldResource.Status.Conditions = []metav1.Condition{ready}
+		newResource.Status.Conditions = []metav1.Condition{
+			ready,
+			{Type: "SomeOtherCondition", Status: metav1.ConditionTrue, LastTransitionTime: metav1.Now(), Reason: "Reason"},
+		}
+		newResource.Status.ObservedGeneration = 2
+		Expect(predicate.Update(event.UpdateEvent{ObjectOld: oldResource, ObjectNew: newResource})).To(BeFalse())
+	})
+
+	It("allows the event when Status.Component changed", func() {
+		oldResource.Status.Component = &v1alpha1.ComponentInfo{Component: "example.org/app", Version: "1.0.0"}
+		newResource.Status.Component = &v1alpha1.ComponentInfo{Component: "example.org/app", Version: "1.1.0"}
+		Expect(predicate.Update(event.UpdateEvent{ObjectOld: oldResource, ObjectNew: newResource})).To(BeTrue())
+	})
+
+	It("allows the event when Status.Resource changed", func() {
+		oldResource.Status.Resource = &v1alpha1.ResourceInfo{Name: "web", Version: "1.0.0"}
+		newResource.Status.Resource = &v1alpha1.ResourceInfo{Name: "web", Version: "1.0.1"}
+		Expect(predicate.Update(event.UpdateEvent{ObjectOld: oldResource, ObjectNew: newResource})).To(BeTrue())
+	})
+
+	It("allows the event when readiness changes", func() {
+		newResource.Status.Conditions = []metav1.Condition{
+			{Type: v1alpha1.ReadyCondition, Status: metav1.ConditionTrue, LastTransitionTime: metav1.Now(), Reason: "Ready"},
+		}
+		Expect(predicate.Update(event.UpdateEvent{ObjectOld: oldResource, ObjectNew: newResource})).To(BeTrue())
+	})
+
+	It("allows the event when the resource starts terminating", func() {
+		now := metav1.Now()
+		newResource.SetDeletionTimestamp(&now)
+		Expect(predicate.Update(event.UpdateEvent{ObjectOld: oldResource, ObjectNew: newResource})).To(BeTrue())
+	})
+})

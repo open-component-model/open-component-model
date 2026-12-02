@@ -29,6 +29,14 @@ rules:
       - get
   - apiGroups:
       - ""
+    resourceNames:
+      - kube-system
+    resources:
+      - namespaces
+    verbs:
+      - get
+  - apiGroups:
+      - ""
     resources:
       - serviceaccounts/token
     verbs:

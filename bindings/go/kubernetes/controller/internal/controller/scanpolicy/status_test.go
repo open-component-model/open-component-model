@@ -30,56 +30,86 @@ func TestApplyPolicyConditions(t *testing.T) {
 		wantReady   bool
 		wantReason  string
 		wantMessage string
+		// wantObserved says that the status describes the generation of the object.
+		wantObserved bool
 	}{
 		{
 			name:        "never expanded",
-			remote:      odgv2.ScanPolicy{},
+			remote:      odgv2.ScanPolicy{Generation: 1},
 			wantReason:  v1alpha1.ScanPendingReason,
 			wantMessage: "waiting for the service to resolve the resources",
 		},
 		{
+			name:        "suspended, whatever else the service says",
+			suspend:     true,
+			remote:      odgv2.ScanPolicy{Generation: 2, ExpandedGeneration: 2, LastExpandedAt: &expandedAt, Summary: summary(0, 0)},
+			wantReason:  v1alpha1.SuspendedReason,
+			wantMessage: "the scan policy is suspended: the service resolves and scans nothing until it is resumed",
+		},
+		{
 			name:        "never expanded and suspended",
 			suspend:     true,
-			remote:      odgv2.ScanPolicy{},
+			remote:      odgv2.ScanPolicy{Generation: 1},
+			wantReason:  v1alpha1.SuspendedReason,
+			wantMessage: "the scan policy is suspended: the service resolves and scans nothing until it is resumed",
+		},
+		{
+			name:        "changed and not expanded again: what the service says is about the spec before",
+			remote:      odgv2.ScanPolicy{Generation: 3, ExpandedGeneration: 2, LastExpandedAt: &expandedAt, Summary: summary(0, 0)},
 			wantReason:  v1alpha1.ScanPendingReason,
-			wantMessage: "the scan policy is suspended and its resources were never resolved",
+			wantMessage: "waiting for the service to resolve the resources of the changed scan policy",
 		},
 		{
-			name:        "the expansion failed, whatever the summary says",
-			remote:      odgv2.ScanPolicy{LastError: "no such component", LastExpandedAt: &expandedAt, Summary: summary(0, 0)},
-			wantReason:  v1alpha1.ScanFailedReason,
-			wantMessage: "no such component",
-		},
-		{
-			name:        "expanded, not summarised yet",
-			remote:      odgv2.ScanPolicy{LastExpandedAt: &expandedAt},
+			name:        "changed and not expanded again: the error is that of the spec before",
+			remote:      odgv2.ScanPolicy{Generation: 3, ExpandedGeneration: 2, LastError: "no such component"},
 			wantReason:  v1alpha1.ScanPendingReason,
-			wantMessage: "waiting for the service to summarise the resources",
+			wantMessage: "waiting for the service to resolve the resources of the changed scan policy",
 		},
 		{
-			name:        "pending comes before failed: a result is still to come",
-			remote:      odgv2.ScanPolicy{LastExpandedAt: &expandedAt, Summary: summary(2, 1)},
-			wantReason:  v1alpha1.ScanPendingReason,
-			wantMessage: "2 of 4 resource(s) are waiting for a scan",
+			name:         "the expansion failed, whatever the summary says",
+			remote:       odgv2.ScanPolicy{Generation: 2, ExpandedGeneration: 2, LastError: "no such component", LastExpandedAt: &expandedAt, Summary: summary(0, 0)},
+			wantReason:   v1alpha1.ScanFailedReason,
+			wantMessage:  "no such component",
+			wantObserved: true,
 		},
 		{
-			name:        "failed",
-			remote:      odgv2.ScanPolicy{LastExpandedAt: &expandedAt, Summary: summary(0, 1)},
-			wantReason:  v1alpha1.ScanFailedReason,
-			wantMessage: "scans of 1 of 4 resource(s) failed",
+			name:         "expanded, not summarised yet",
+			remote:       odgv2.ScanPolicy{Generation: 1, ExpandedGeneration: 1, LastExpandedAt: &expandedAt},
+			wantReason:   v1alpha1.ScanPendingReason,
+			wantMessage:  "waiting for the service to summarise the resources",
+			wantObserved: true,
 		},
 		{
-			name:        "ready",
-			remote:      odgv2.ScanPolicy{LastExpandedAt: &expandedAt, Summary: summary(0, 0)},
-			wantReady:   true,
-			wantReason:  v1alpha1.SucceededReason,
-			wantMessage: "scanned 3 of 4 resource(s)",
+			name:         "pending comes before failed: a result is still to come",
+			remote:       odgv2.ScanPolicy{Generation: 1, ExpandedGeneration: 1, LastExpandedAt: &expandedAt, Summary: summary(2, 1)},
+			wantReason:   v1alpha1.ScanPendingReason,
+			wantMessage:  "2 of 4 resource(s) are waiting for a scan",
+			wantObserved: true,
+		},
+		{
+			name:         "failed",
+			remote:       odgv2.ScanPolicy{Generation: 1, ExpandedGeneration: 1, LastExpandedAt: &expandedAt, Summary: summary(0, 1)},
+			wantReason:   v1alpha1.ScanFailedReason,
+			wantMessage:  "scans of 1 of 4 resource(s) failed",
+			wantObserved: true,
+		},
+		{
+			name:         "ready",
+			remote:       odgv2.ScanPolicy{Generation: 4, ExpandedGeneration: 4, LastExpandedAt: &expandedAt, Summary: summary(0, 0)},
+			wantReady:    true,
+			wantReason:   v1alpha1.SucceededReason,
+			wantMessage:  "scanned 3 of 4 resource(s)",
+			wantObserved: true,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			policy := &v1alpha1.ScanPolicy{Spec: v1alpha1.ScanPolicySpec{Suspend: tc.suspend}}
+			policy := &v1alpha1.ScanPolicy{
+				ObjectMeta: metav1.ObjectMeta{Generation: 7},
+				Spec:       v1alpha1.ScanPolicySpec{Suspend: tc.suspend},
+				Status:     v1alpha1.ScanPolicyStatus{ObservedGeneration: 6},
+			}
 			// What an earlier state left behind does not survive.
 			conditions.SetCondition(policy, metav1.Condition{Type: v1alpha1.StalledCondition, Status: metav1.ConditionTrue, Reason: "Old"})
 
@@ -91,6 +121,11 @@ func TestApplyPolicyConditions(t *testing.T) {
 			r.Equal(tc.wantReason, ready.Reason)
 			r.Equal(tc.wantMessage, ready.Message)
 			r.False(conditions.IsStalled(policy))
+			if tc.wantObserved {
+				r.Equal(int64(7), policy.Status.ObservedGeneration, "the service expanded the spec of this generation")
+			} else {
+				r.Equal(int64(6), policy.Status.ObservedGeneration, "the status does not describe this generation yet")
+			}
 		})
 	}
 }
@@ -186,12 +221,17 @@ func TestTruncate(t *testing.T) {
 func TestRecordTransition(t *testing.T) {
 	ready := func(message string) *v1alpha1.ScanPolicy {
 		policy := &v1alpha1.ScanPolicy{}
-		markReady(policy, message)
+		setReady(policy, message)
 		return policy
 	}
 	notReady := func(reason, message string) *v1alpha1.ScanPolicy {
 		policy := &v1alpha1.ScanPolicy{}
-		markNotReady(policy, reason, message)
+		setNotReady(policy, reason, message)
+		return policy
+	}
+	stalled := func(reason, message string) *v1alpha1.ScanPolicy {
+		policy := &v1alpha1.ScanPolicy{}
+		setStalled(policy, reason, message)
 		return policy
 	}
 
@@ -210,6 +250,10 @@ func TestRecordTransition(t *testing.T) {
 		{name: "failed with another message", old: notReady(v1alpha1.ScanFailedReason, "one"), now: notReady(v1alpha1.ScanFailedReason, "two")},
 		{name: "the service is away", old: ready("done"), now: notReady(v1alpha1.ScanServiceFailedReason, "connection refused"), want: "Warning ScanServiceFailed connection refused"},
 		{name: "the referenced object is away", old: &v1alpha1.ScanPolicy{}, now: notReady(v1alpha1.ResourceIsNotAvailable, "object is not ready"), want: "Warning ResourceIsNotAvailable object is not ready"},
+		{name: "suspended is no event", old: ready("done"), now: notReady(v1alpha1.SuspendedReason, "the scan policy is suspended")},
+		{name: "resumed and ready", old: notReady(v1alpha1.SuspendedReason, "the scan policy is suspended"), now: ready("done"), want: "Normal ScanSucceeded done"},
+		{name: "refused by the service", old: notReady(v1alpha1.ScanPendingReason, "waiting"), now: stalled(v1alpha1.ScanPolicyRejectedReason, "the service answered 409"), want: "Warning ScanPolicyRejected the service answered 409"},
+		{name: "refused again", old: stalled(v1alpha1.ScanPolicyRejectedReason, "the service answered 409"), now: stalled(v1alpha1.ScanPolicyRejectedReason, "the service answered 400")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

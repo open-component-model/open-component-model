@@ -10,6 +10,11 @@ metadata:
         rbac.authorization.k8s.io/aggregate-to-admin: "true"
         rbac.authorization.k8s.io/aggregate-to-edit: "true"
     name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "aggregate-to-edit" "context" $) }}
+# scanpolicies is left out on purpose. The Open Delivery Gear service resolves and
+# downloads what a ScanPolicy selects with its own credentials, so that whoever may
+# create one can have the service read whatever a descriptor names. Creating them is
+# granted where it is wanted, with the scanpolicy-editor-role (rbacHelpers.enable) or a
+# role of your own; reading them is part of the aggregated view role.
 rules:
     - apiGroups:
         - delivery.ocm.software
@@ -21,7 +26,6 @@ rules:
         - replications
         - repositories
         - resources
-        - scanpolicies
       verbs:
         - create
         - delete

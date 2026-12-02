@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -32,6 +33,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
+	credentialsv1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
+	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/component"
@@ -410,6 +413,11 @@ func main() {
 		}
 	} else {
 		setupLog.Info("controller disabled", "controller", v1alpha1.KindScanPolicy, "reason", "the startup configuration has no "+clientv1alpha1.ConfigType+" entry")
+		// The logger has no level for a warning: the message says that it is one.
+		if unused := unusedClientConfig(startupConfig); len(unused) > 0 {
+			setupLog.Info("warning: startup configuration entries are ignored: they configure the client of the Open Delivery Gear service, "+
+				"and the startup configuration has no "+clientv1alpha1.ConfigType+" entry", "types", unused)
+		}
 	}
 
 	downloadCache := cache.NewMemoryDigestObjectCache[string, []*unstructured.Unstructured]("deployer_download_cache", deployerDownloadCacheSize, func(k string, v []*unstructured.Unstructured) {
@@ -508,7 +516,17 @@ func setupScanPolicy(
 		return err
 	}
 
-	poller, err := scanpolicy.NewPoller(api, cfg.ClusterID, time.Duration(*cfg.Controller.PollInterval))
+	// The UID tells this cluster from another one that is configured with the same cluster id. It is read
+	// from the cluster itself, not from the cache: the manager has not started yet.
+	clusterUID, err := scanpolicy.ClusterUID(ctx, mgr.GetAPIReader())
+	if err != nil {
+		return err
+	}
+
+	poller, err := scanpolicy.NewPoller(api, cfg.ClusterID, time.Duration(*cfg.Controller.PollInterval),
+		scanpolicy.WithClusterUID(clusterUID),
+		scanpolicy.WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()),
+	)
 	if err != nil {
 		return err
 	}
@@ -523,10 +541,32 @@ func setupScanPolicy(
 			EventRecorder: recorder,
 			RateLimit:     ocm.RateLimit{QPS: cfg.Controller.RateLimit.QPS, Burst: cfg.Controller.RateLimit.Burst},
 		},
-		API:       api,
-		ClusterID: cfg.ClusterID,
-		Events:    poller.Events(),
+		API:        api,
+		ClusterID:  cfg.ClusterID,
+		ClusterUID: clusterUID,
+		Poller:     poller,
 	}).SetupWithManager(ctx, mgr, cfg.Controller.Concurrency)
+}
+
+// clientOnlyConfigTypes are the startup configuration types that are read for the client of the Open
+// Delivery Gear service and for nothing else.
+var clientOnlyConfigTypes = []string{credentialsv1.ConfigType, httpv1alpha1.ConfigType}
+
+// unusedClientConfig returns the types of the startup configuration entries nothing reads because the
+// configuration does not name the Open Delivery Gear service: credentials and HTTP settings without the
+// client they are for. Reconciliations of objects never see them, so that such an entry is most likely a
+// mistake (the client configuration was forgotten, or the entry was meant for spec.ocmConfig).
+func unusedClientConfig(startupConfig *genericv1.Config) []string {
+	if startupConfig == nil {
+		return nil
+	}
+	var unused []string
+	for _, entry := range startupConfig.Configurations {
+		if name := entry.GetType().GetName(); slices.Contains(clientOnlyConfigTypes, name) && !slices.Contains(unused, name) {
+			unused = append(unused, name)
+		}
+	}
+	return unused
 }
 
 // newScanPolicyClient returns the client of the Open Delivery Gear service the startup configuration names.

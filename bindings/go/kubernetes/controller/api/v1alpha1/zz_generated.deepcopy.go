@@ -1190,8 +1190,8 @@ func (in *ScanPolicySpec) DeepCopyInto(out *ScanPolicySpec) {
 		*out = new(metav1.Duration)
 		**out = **in
 	}
-	if in.ResolveInterval != nil {
-		in, out := &in.ResolveInterval, &out.ResolveInterval
+	if in.RescanInterval != nil {
+		in, out := &in.RescanInterval, &out.RescanInterval
 		*out = new(metav1.Duration)
 		**out = **in
 	}

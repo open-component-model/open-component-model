@@ -38,7 +38,34 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ScanPolicy is the Schema for the scanpolicies API.
+        description: |-
+          ScanPolicy is the Schema for the scanpolicies API.
+
+          A ScanPolicy makes the Open Delivery Gear service scan the resources of a Component,
+          or one Resource, of its namespace. The controller mirrors the object into the service
+          as the scan policy <clusterID>.<namespace>.<name> of the tenant
+          <clusterID>/<namespace> and copies counts and worst severities back into the status;
+          the findings themselves are read from the service. The name is at most 63 characters
+          long, so that the id is one the service accepts.
+
+          Trust boundary: the service resolves component versions and downloads the content of
+          their resources with its own credentials, not with those of the namespace. Whoever
+          may create a ScanPolicy can therefore have the service read whatever a descriptor of
+          that namespace's Component names, and read the package inventory and the findings of
+          it afterwards. For that reason the permission to create ScanPolicy objects is not
+          part of the aggregated admin and edit roles; it is granted on purpose, with the
+          scanpolicy-editor-role. What a tenant may have the service read is restricted in the
+          service: the tenants list of odg.config.ocm.software names, per tenant, the
+          repositories and registries the tenant's policies may be resolved and downloaded
+          from.
+
+          Deletion: the object carries the finalizer finalizers.ocm.software/scanpolicy until
+          the service has ended the scan policy (everything that was found is kept). While the
+          service cannot be reached, or while the controller runs without a client
+          configuration of the service, the finalizer therefore holds the object and the
+          deletion of its namespace. The way out is to remove the finalizer by hand; the scan
+          policy then stays in the service and keeps being scanned until the controller, when
+          it starts the next time, finds that its object is gone and deletes it.
         properties:
           apiVersion:
             description: |-
@@ -62,10 +89,18 @@ spec:
               ScanPolicySpec defines what the Open Delivery Gear service scans for a ScanPolicy.
               The controller mirrors it into the service; what is found is kept there and is not
               deleted with the object.
+
+              A ScanPolicy that references a Resource scans exactly that resource: versions,
+              resources and recursive select among the resources of a Component and are refused
+              with resourceRef.
             properties:
               componentRef:
-                description: ComponentRef scans resources of the referenced Component
-                  (same namespace).
+                description: |-
+                  ComponentRef scans resources of the referenced Component (same namespace).
+
+                  When the Component is deleted or stops being ready, the ScanPolicy is not ready
+                  (ResourceIsNotAvailable) and the service keeps scanning what the Component
+                  resolved to last, until the ScanPolicy is changed, suspended or deleted.
                 properties:
                   name:
                     default: ""
@@ -78,12 +113,21 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+                x-kubernetes-validations:
+                - message: componentRef.name must be set
+                  rule: self.name != ''
               interval:
                 description: |-
-                  Interval is how often every artifact is scanned again whether or not anything
-                  announced a change. Empty: the service decides (when a scanner refreshes its
-                  vulnerability database or announces a change).
+                  Interval is how often the service resolves the ScanPolicy again: it looks for new
+                  versions, and for changed content of resources that declare no digest. At least
+                  1m. Empty: the default of the service.
+
+                  It is what interval means on a Component: how often the repository is asked. How
+                  often artifacts are scanned again is rescanInterval.
                 type: string
+                x-kubernetes-validations:
+                - message: interval must be at least 1m
+                  rule: duration(self) >= duration('1m')
               mode:
                 default: Binary
                 description: |-
@@ -97,19 +141,27 @@ spec:
                 - SBOMWithBinaryFallback
                 type: string
               recursive:
-                default: true
                 description: |-
                   Recursive also covers the component versions that are referenced, transitively
-                  (componentRef only).
+                  (componentRef only). Default: true.
                 type: boolean
-              resolveInterval:
+              rescanInterval:
                 description: |-
-                  ResolveInterval is how often the service looks for new versions and for changed
-                  content of resources that declare no digest. Empty: the default of the service.
+                  RescanInterval is how often every artifact is scanned again whether or not
+                  anything announced a change. At least 1h. Empty: the service decides (the
+                  interval it configures for a scanner, and otherwise when a scanner refreshes its
+                  vulnerability database or announces a change).
                 type: string
+                x-kubernetes-validations:
+                - message: rescanInterval must be at least 1h
+                  rule: duration(self) >= duration('1h')
               resourceRef:
-                description: ResourceRef scans exactly the referenced Resource (same
-                  namespace).
+                description: |-
+                  ResourceRef scans exactly the referenced Resource (same namespace).
+
+                  When the Resource is deleted or stops being ready, the ScanPolicy is not ready
+                  (ResourceIsNotAvailable) and the service keeps scanning what the Resource
+                  resolved to last, until the ScanPolicy is changed, suspended or deleted.
                 properties:
                   name:
                     default: ""
@@ -122,6 +174,9 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+                x-kubernetes-validations:
+                - message: resourceRef.name must be set
+                  rule: self.name != ''
               resources:
                 description: 'Resources selects resources (componentRef only). Empty:
                   all.'
@@ -129,25 +184,36 @@ spec:
                   names:
                     description: Names are resource names.
                     items:
+                      minLength: 1
                       type: string
+                    maxItems: 256
                     type: array
+                    x-kubernetes-list-type: set
                   types:
                     description: Types are resource types, for example ociImage.
                     items:
+                      minLength: 1
                       type: string
+                    maxItems: 64
                     type: array
+                    x-kubernetes-list-type: set
                 type: object
               scanners:
                 description: |-
                   Scanners are the names of the scanners to scan with. Empty: every scanner the
                   service configures for the type of a resource.
                 items:
+                  minLength: 1
                   type: string
+                maxItems: 32
                 type: array
+                x-kubernetes-list-type: set
               suspend:
                 description: |-
-                  Suspend tells the service to keep everything that was found but to schedule no
-                  further scans for this ScanPolicy.
+                  Suspend tells the service to keep everything that was found but to resolve
+                  nothing and to schedule no further scans for this ScanPolicy. A suspended
+                  ScanPolicy is not ready, with the reason Suspended, and its status keeps the
+                  counts the service had when it was suspended.
                 type: boolean
               versions:
                 description: |-
@@ -157,6 +223,7 @@ spec:
                   constraint:
                     description: Constraint is a semantic version range, for example
                       ">=1.2.0 <2.0.0".
+                    maxLength: 256
                     type: string
                   latest:
                     description: Latest covers only this many of the newest versions.
@@ -164,22 +231,40 @@ spec:
                     minimum: 1
                     type: integer
                   releasedAfter:
-                    description: ReleasedAfter covers only versions that were created
-                      at or after this time.
+                    description: |-
+                      ReleasedAfter covers only versions that were created at or after this time. It
+                      narrows what constraint or latest select and is refused without one of them: the
+                      one version a Component resolves to would either pass it or leave the ScanPolicy
+                      with nothing to scan.
                     format: date-time
                     type: string
                 type: object
+                x-kubernetes-validations:
+                - message: releasedAfter narrows the versions that constraint or latest
+                    select and cannot be set alone
+                  rule: '!has(self.releasedAfter) || (has(self.constraint) && self.constraint.size()
+                    > 0) || has(self.latest)'
             type: object
             x-kubernetes-validations:
             - message: exactly one of componentRef or resourceRef must be set
               rule: has(self.componentRef) != has(self.resourceRef)
+            - message: 'versions, resources and recursive cannot be set with resourceRef:
+                a referenced Resource is scanned as exactly that resource'
+              rule: '!has(self.resourceRef) || (!has(self.versions) && !has(self.resources)
+                && !has(self.recursive))'
           status:
             description: |-
               ScanPolicyStatus defines the observed state of ScanPolicy: counts and worst
               severities. The findings themselves are read from the Open Delivery Gear service.
             properties:
               conditions:
-                description: Conditions holds the conditions for the ScanPolicy.
+                description: |-
+                  Conditions holds the conditions for the ScanPolicy. Ready is true when the
+                  service has resolved the spec and scanned every selected resource; its reason
+                  says why not otherwise (ScanPending, ScanFailed, Suspended,
+                  ResourceIsNotAvailable, ScanServiceFailed, ScanPolicyRejected, DeletionFailed).
+                  Stalled is true when the service refuses the scan policy for what it says: the
+                  object is tried again when it, or what it references, changes.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -276,8 +361,12 @@ spec:
                 format: date-time
                 type: string
               observedGeneration:
-                description: ObservedGeneration is the last observed generation of
-                  the ScanPolicy object.
+                description: |-
+                  ObservedGeneration is the generation of the ScanPolicy object the status
+                  describes: the last one whose spec the service has resolved. After a change of
+                  the object it stays behind, and the object is not ready (ScanPending), until the
+                  service has resolved the changed spec; it also stays behind while the object is
+                  suspended.
                 format: int64
                 type: integer
               oldestPendingSince:
@@ -292,8 +381,9 @@ spec:
                 format: int32
                 type: integer
               policyID:
-                description: PolicyID is the id of the scan policy in the Open Delivery
-                  Gear service.
+                description: |-
+                  PolicyID is the id of the scan policy in the Open Delivery Gear service. It is
+                  the policy that is deleted when the object is.
                 type: string
               resources:
                 description: Resources is the number of resources that are selected.
@@ -365,6 +455,9 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be at most 63 characters long
+          rule: self.metadata.name.size() <= 63
     served: true
     storage: true
     subresources:
