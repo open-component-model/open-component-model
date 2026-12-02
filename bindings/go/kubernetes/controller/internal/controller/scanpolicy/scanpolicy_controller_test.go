@@ -135,7 +135,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 	It("mirrors a componentRef policy and copies its summary into the status", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")
 		policy := policyFor(ctx, "app-scan", "app", nil)
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 
 		By("putting the policy with the id, tenant and origin of the object")
 		call := put(ctx, id, 1)
@@ -177,7 +177,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 		By("failing when a scan failed")
 		scannedAt := time.Now()
 		service.change(id, expanded(odgv2.PolicySummary{Resources: 2, Artifacts: 2, Scanned: 1, Failed: 1, LastScanAt: &scannedAt}))
-		notReady(ctx, policy, v1alpha1.ScanFailedReason, "scans of 1 of 2 resource(s) failed")
+		notReady(ctx, policy, v1alpha1.ScanFailedReason, "1 of 2 resource(s) failed: a scan of the resource failed, or the resource cannot be scanned")
 		Expect(policy.Status.OldestPendingSince).To(BeNil())
 
 		By("being ready with the counts and worst severities of the service")
@@ -240,7 +240,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 	It("is pending after a change until the service resolved what the object says now", func(ctx SpecContext) {
 		referenced := component(ctx, "app", "1.0.0")
 		policy := policyFor(ctx, "app-scan", "app", nil)
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 		Expect(put(ctx, id, 1).Request.Spec.Versions.Exact).To(Equal([]string{"1.0.0"}))
 		service.change(id, expanded(clean))
 		test.WaitForReadyObject(ctx, k8sClient, policy, nil)
@@ -280,7 +280,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 	It("shows that it is suspended", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")
 		policy := policyFor(ctx, "app-scan", "app", func(spec *v1alpha1.ScanPolicySpec) { spec.Suspend = true })
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 
 		Expect(put(ctx, id, 1).Request.Spec.Suspend).To(HaveValue(BeTrue()))
 		notReady(ctx, policy, v1alpha1.SuspendedReason, "the scan policy is suspended")
@@ -304,7 +304,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 
 	It("waits for a Component that is not there and puts once it is ready", func(ctx SpecContext) {
 		policy := policyFor(ctx, "app-scan", "app", nil)
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 
 		notReady(ctx, policy, v1alpha1.ResourceIsNotAvailable, "failed to get ready component")
 		Expect(service.putsOf(id)).To(BeEmpty())
@@ -343,10 +343,10 @@ var _ = Describe("ScanPolicy Controller", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, policy)).To(Succeed())
-		id := PolicyID(testCluster, namespace.Name, "web-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "web-scan")
 
 		call := put(ctx, id, 1)
-		Expect(call.Request.Tenant).To(Equal(Tenant(testCluster, namespace.Name)))
+		Expect(call.Request.Tenant).To(Equal(odgv2.Tenant(testCluster, namespace.Name)))
 		Expect(call.Request.Origin).To(Equal(origin("web-scan")))
 		Expect(string(call.Request.Spec.Repository)).To(MatchJSON(legacyRepository))
 		call.Request.Spec.Repository = nil
@@ -383,7 +383,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 
 	It("reports a failing service and retries with backoff", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 		service.fail(id, odgv2.ErrorCodePermissionDenied, "the tenant is not yours")
 		policy := policyFor(ctx, "app-scan", "app", nil)
 
@@ -409,7 +409,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 	DescribeTable("stalls when the service refuses the policy for what it says, and tries again when something changes",
 		func(ctx SpecContext, status int, code odgv2.ErrorCode, message, want string) {
 			referenced := component(ctx, "app", "1.2.3")
-			id := PolicyID(testCluster, namespace.Name, "app-scan")
+			id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 			service.failWith(id, status, code, message)
 			policy := policyFor(ctx, "app-scan", "app", nil)
 
@@ -462,7 +462,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 	It("waits for the summary of an expanded spec before it is ready", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")
 		policy := policyFor(ctx, "app-scan", "app", nil)
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 		put(ctx, id, 1)
 		service.change(id, expanded(clean))
 		test.WaitForReadyObject(ctx, k8sClient, policy, nil)
@@ -483,7 +483,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 	It("writes the status only when the summary changed and emits one event per transition", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")
 		policy := policyFor(ctx, "app-scan", "app", nil)
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 		put(ctx, id, 1)
 
 		service.change(id, expanded(clean))
@@ -535,7 +535,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 
 	It("deletes the policy in the service before the object goes", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 
 		By("keeping the object while the service refuses")
 		policy := policyFor(ctx, "app-scan", "app", nil)
@@ -575,7 +575,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 
 	It("deletes the policy its status records under another id too", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 		// The policy the object was mirrored as while the controller ran with another
 		// cluster id.
 		previous := mirrored("renamed", namespace.Name, "app-scan")
@@ -626,7 +626,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 
 	It("leaves the policy of another cluster with the same cluster id alone", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")
-		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		id := odgv2.PolicyID(testCluster, namespace.Name, "app-scan")
 		foreign := mirrored(testCluster, namespace.Name, "app-scan")
 		foreign.Origin.ClusterUID = "the-uid-of-another-cluster"
 		service.add(foreign)
@@ -665,7 +665,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 		}
 		versions := map[string]string{}
 		for _, policy := range policies {
-			id := PolicyID(testCluster, namespace.Name, policy.Name)
+			id := odgv2.PolicyID(testCluster, namespace.Name, policy.Name)
 			put(ctx, id, 1)
 			service.change(id, expanded(clean))
 		}
@@ -676,7 +676,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 		for _, policy := range policies {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
 			versions[policy.Name] = policy.ResourceVersion
-			Expect(service.putsOf(PolicyID(testCluster, namespace.Name, policy.Name))).To(HaveLen(1))
+			Expect(service.putsOf(odgv2.PolicyID(testCluster, namespace.Name, policy.Name))).To(HaveLen(1))
 		}
 
 		By("policies without object: this cluster's own, one without a cluster UID and one of another cluster")
@@ -703,7 +703,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 		settle(ctx)
 
 		for _, policy := range policies {
-			id := PolicyID(testCluster, namespace.Name, policy.Name)
+			id := odgv2.PolicyID(testCluster, namespace.Name, policy.Name)
 			Expect(service.putsOf(id)).To(HaveLen(1), "%s was put again although the service stores it as the object wants it", id)
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
 			Expect(policy.ResourceVersion).To(Equal(versions[policy.Name]), "%s was written although nothing changed", id)
@@ -716,9 +716,9 @@ var _ = Describe("ScanPolicy Controller", func() {
 		Expect(service.deletesOf(own.ID)).To(Equal(1))
 
 		By("the controller that started follows a change like the one that was running")
-		id := PolicyID(testCluster, namespace.Name, policies[0].Name)
+		id := odgv2.PolicyID(testCluster, namespace.Name, policies[0].Name)
 		revision := service.change(id, expanded(odgv2.PolicySummary{Resources: 2, Artifacts: 2, Scanned: 1, Failed: 1}))
-		notReady(ctx, policies[0], v1alpha1.ScanFailedReason, "scans of 1 of 2 resource(s) failed")
+		notReady(ctx, policies[0], v1alpha1.ScanFailedReason, "1 of 2 resource(s) failed")
 		Expect(policies[0].Status.SummaryRevision).To(Equal(revision))
 		settle(ctx)
 		Expect(service.putsOf(id)).To(HaveLen(1))

@@ -260,7 +260,7 @@ func (p *Poller) poll(ctx context.Context) error {
 func (p *Poller) mirrorOf(policy *odgv2.ScanPolicy) (mirror, bool) {
 	origin := policy.Origin
 	if origin.Cluster != p.clusterID || origin.Namespace == "" || origin.Name == "" ||
-		policy.ID != PolicyID(origin.Cluster, origin.Namespace, origin.Name) {
+		policy.ID != odgv2.PolicyID(origin.Cluster, origin.Namespace, origin.Name) {
 		return mirror{}, false
 	}
 	if origin.ClusterUID != "" && p.clusterUID != "" && origin.ClusterUID != p.clusterUID {

@@ -361,11 +361,17 @@ func (c *core) summarise(ctx context.Context, resources []store.Resource) ([]Res
 	for _, row := range rows {
 		byResource[row.ResourceID] = append(byResource[row.ResourceID], row)
 	}
-	// datasources holds, per finding type, who reports it.
+	// datasources holds, per finding type, who reports it. A scanner that is down
+	// since this process started still reports what it declared before: its stored
+	// findings count.
+	declared, err := c.declaredScanners(ctx)
+	if err != nil {
+		return nil, err
+	}
 	datasources := map[scan.FindingType][]string{}
 	for _, config := range policy.Findings {
 		sources := slices.Clone(legacyDatasources[config.Type])
-		for _, listed := range c.scanners.List() {
+		for _, listed := range declared {
 			if slices.Contains(listed.Status.Capabilities.FindingTypes, config.Type) {
 				sources = append(sources, listed.Name)
 			}

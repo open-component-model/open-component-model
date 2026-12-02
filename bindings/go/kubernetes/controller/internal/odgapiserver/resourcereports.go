@@ -17,18 +17,33 @@ import (
 // report with more says so in status.findingsTruncated.
 const MaxFindings = MaxPageSize
 
+// notLinked is what the table shows as the worst severity of a resource that is not
+// linked to its artifact and has nothing open: nothing is known about it, which is not
+// the same as clean.
+const notLinked = "NotLinked"
+
 // resourceReports serves resourcereports: what the scan policies of a namespace report
 // about the resources they select.
 //
 // The scan policies of namespace N of this cluster are those of the tenant
-// "<cluster id>/N"; their ids are "<cluster id>.N.<name>". Those two rules of the
-// contract are all that ties a report to a namespace: the name of the namespace and the
-// name of the policy are read from the tenant and the policy id of a report, and a
-// report whose tenant is not one of this cluster is never shown, whatever the service
-// answers.
+// "<cluster id>/N"; their ids are "<cluster id>.N.<name>" (the rules of the contract,
+// package odgv2). They are all that ties a report to a namespace: the name of the
+// namespace and the name of the policy are read from the tenant and the policy id of a
+// report, and a report whose tenant is not one of this cluster is never shown, whatever
+// the service answers.
+//
+// Two clusters may be configured with the same cluster id by mistake. The controller
+// of a cluster puts the UID of its kube-system namespace with the origin of every
+// policy it mirrors, and a report of a policy whose origin carries another UID than
+// the one of this cluster is of the other cluster: it is never shown either. A policy
+// whose origin carries no UID (put by hand, or by a controller that knew none) is
+// shown.
 type resourceReports struct {
 	upstream
 	clusterID string
+	// clusterUID is the UID of the kube-system namespace of this cluster; empty when
+	// it is not known, and nothing is told apart by it then.
+	clusterUID string
 }
 
 var _ Adapter = (*resourceReports)(nil)
@@ -40,13 +55,13 @@ func (a *resourceReports) SingularName() string    { return "resourcereport" }
 
 // tenant returns the tenant of the scan policies of a namespace.
 func (a *resourceReports) tenant(namespace string) string {
-	return a.clusterID + "/" + namespace
+	return odgv2.Tenant(a.clusterID, namespace)
 }
 
 // policyID returns the id of the scan policy a ScanPolicy object of a namespace is
 // mirrored as.
 func (a *resourceReports) policyID(namespace, policy string) string {
-	return a.clusterID + "." + namespace + "." + policy
+	return odgv2.PolicyID(a.clusterID, namespace, policy)
 }
 
 // Get returns the report with its findings.
@@ -198,15 +213,19 @@ func (a *resourceReports) List(ctx context.Context, req ListRequest) (runtime.Ob
 
 // convert returns a report as an object of its namespace. ok is false for a report that
 // does not belong to a namespace of this cluster: its tenant is not
-// "<cluster id>/<namespace>", or the id of its policy is not
-// "<cluster id>.<namespace>.<name>".
+// "<cluster id>/<namespace>", the id of its policy is not
+// "<cluster id>.<namespace>.<name>", or the origin of its policy carries the UID of
+// another cluster.
 func (a *resourceReports) convert(report *odgv2.ResourceReport) (_ *scanv1alpha1.ResourceReport, ok bool) {
-	namespace, ok := strings.CutPrefix(report.Tenant, a.clusterID+"/")
-	if !ok || namespace == "" || strings.Contains(namespace, "/") {
+	namespace, ok := odgv2.NamespaceOfTenant(a.clusterID, report.Tenant)
+	if !ok {
 		return nil, false
 	}
-	policy, ok := strings.CutPrefix(report.PolicyID, a.policyID(namespace, ""))
-	if !ok || policy == "" {
+	policy, ok := odgv2.PolicyName(a.clusterID, namespace, report.PolicyID)
+	if !ok {
+		return nil, false
+	}
+	if uid := report.Origin.ClusterUID; uid != "" && a.clusterUID != "" && uid != a.clusterUID {
 		return nil, false
 	}
 
@@ -234,6 +253,7 @@ func (a *resourceReports) convert(report *odgv2.ResourceReport) (_ *scanv1alpha1
 				ExtraIdentity: usage.ExtraIdentity,
 			},
 			Digest:          usage.Digest,
+			LinkError:       tracked.LinkError,
 			FirstSeenAt:     timeOf(tracked.FirstSeenAt),
 			LastSeenAt:      timeOf(tracked.LastSeenAt),
 			Open:            int64(report.Open),
@@ -285,11 +305,20 @@ func (a *resourceReports) Columns() []metav1.TableColumnDefinition {
 		{Name: "Component", Type: "string", Description: "The component the resource belongs to"},
 		{Name: "Version", Type: "string", Description: "The version of the component"},
 		{Name: "Resource", Type: "string", Description: "The name of the resource"},
-		{Name: "Worst", Type: "string", Description: "The worst effective severity among the open findings"},
+		{
+			Name: "Worst", Type: "string",
+			Description: "The worst effective severity among the open findings; " + notLinked +
+				" for a resource that is not linked to its artifact (the wide output says why)",
+		},
 		{Name: "Open", Type: "integer", Description: "The number of open findings that ask for something to be done"},
 		{Name: "Due", Type: "string", Description: "The earliest due date among them"},
 		{Name: "Pending", Type: "integer", Description: "The number of tasks of the resource that are still to be done"},
 		{Name: "Last Scan", Type: "string", Description: "How long ago the last scan of the resource finished"},
+		{
+			Name: "Reason", Type: "string", Priority: 1,
+			Description: "Why the resource is not scanned: why it is not linked to its artifact (status.linkError), " +
+				"else the error of its first failed task",
+		},
 	}
 }
 
@@ -303,10 +332,15 @@ func (a *resourceReports) Cells(obj runtime.Object) []any {
 		pending  int64
 		lastScan *metav1.Time
 		due      any
+		reason   any
 	)
 	for i := range status.Tasks {
-		if status.Tasks[i].State != string(odgv2.TaskStateFailed) {
+		task := &status.Tasks[i]
+		switch {
+		case task.State != string(odgv2.TaskStateFailed):
 			pending++
+		case reason == nil && task.LastError != "":
+			reason = strings.TrimPrefix(task.Scanner+": ", ": ") + task.LastError
 		}
 	}
 	for i := range status.LastScans {
@@ -317,8 +351,15 @@ func (a *resourceReports) Cells(obj runtime.Object) []any {
 	if status.EarliestDueDate != "" {
 		due = status.EarliestDueDate
 	}
+	worst := status.WorstSeverity
+	if status.LinkError != "" {
+		reason = status.LinkError
+		if status.Open == 0 {
+			worst = notLinked
+		}
+	}
 	return []any{
-		report.Name, status.Component, status.Version, status.Resource.Name, status.WorstSeverity, status.Open,
-		due, pending, age(lastScan),
+		report.Name, status.Component, status.Version, status.Resource.Name, worst, status.Open,
+		due, pending, age(lastScan), reason,
 	}
 }

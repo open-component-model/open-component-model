@@ -41,6 +41,11 @@ type ResourceReportStatus struct {
 	// Digest is the digest of the artifact the resource is, as "<algorithm>:<hex>".
 	// Empty while it is not known.
 	Digest string `json:"digest,omitempty"`
+	// LinkError says why the resource is not linked to the artifact its component
+	// version names, and is therefore not scanned: the configuration of the service
+	// does not allow the tenant of the namespace to read the location the resource is
+	// read from. Empty when nothing forbids the link.
+	LinkError string `json:"linkError,omitempty"`
 	// FirstSeenAt is when the service first saw the resource.
 	// +optional
 	FirstSeenAt *metav1.Time `json:"firstSeenAt,omitempty"`

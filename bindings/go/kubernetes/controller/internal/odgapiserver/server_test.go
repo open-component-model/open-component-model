@@ -203,7 +203,11 @@ func itemNames(list *unstructured.UnstructuredList) []string {
 }
 
 func TestServer(t *testing.T) {
-	for name, kube := range map[string]kubernetes.Interface{"with a kube client": fake.NewClientset(), "without a kube client": nil} {
+	for name, kube := range map[string]kubernetes.Interface{
+		// The server reads the UID of the cluster from its kube-system namespace.
+		"with a kube client":    fake.NewClientset(kubeSystem(testClusterUID)),
+		"without a kube client": nil,
+	} {
 		t.Run(name, func(t *testing.T) {
 			exercise(t, start(t, kube))
 		})
@@ -411,12 +415,12 @@ func exercise(t *testing.T, f fixture) {
 		}{
 			{
 				path:    base + "/namespaces/team-a/resourcereports",
-				columns: []string{"Name", "Component", "Version", "Resource", "Worst", "Open", "Due", "Pending", "Last Scan"},
+				columns: []string{"Name", "Component", "Version", "Resource", "Worst", "Open", "Due", "Pending", "Last Scan", "Reason"},
 				rows:    2, first: []any{"app.7", "example.org/app", "1.2.0", "img", "CRITICAL", float64(3), "2026-12-29", float64(1)},
 			},
 			{
 				path:    base + "/namespaces/team-b/resourcereports/app.9",
-				columns: []string{"Name", "Component", "Version", "Resource", "Worst", "Open", "Due", "Pending", "Last Scan"},
+				columns: []string{"Name", "Component", "Version", "Resource", "Worst", "Open", "Due", "Pending", "Last Scan", "Reason"},
 				rows:    1, first: []any{"app.9"},
 			},
 			{

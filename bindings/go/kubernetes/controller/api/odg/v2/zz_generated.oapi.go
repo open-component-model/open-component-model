@@ -1601,7 +1601,10 @@ type TrackedResource struct {
 	// loses the link with the next expansion of a policy that selects it: its
 	// findings are then resolved (`assessment.changed` events with the cause
 	// `link`), and the SBOMs and scans of the artifact are no longer visible through
-	// it. The expansion itself succeeds.
+	// it. The expansion itself succeeds. The same holds when the refusal is found
+	// only by the task that finds out the digest of a resource whose component
+	// version names none (a `resolve` task): the reason is set, a link the resource
+	// had is taken away, and the task ends without having failed.
 	LinkError string `json:"link_error,omitempty"`
 
 	// Policies The ids of the scan policies that select the resource at present, sorted. They

@@ -8,6 +8,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
+	"ocm.software/open-component-model/bindings/go/scan"
 )
 
 // TriagePolicies are the stored triage policies and the one in force.
@@ -87,11 +88,18 @@ type Scanners struct{ *core }
 
 // Scanner is a configured scanner with what this process observed of it, what the
 // processes of the service recorded about it, and the size of its lane of the queue.
+//
+// A scanner that has not answered this process yet (Status.Known is false: the process
+// started while it was down) carries in Status.Capabilities the version, finding
+// types, resource types and target kinds that are recorded for it, when a process of
+// the service ever was answered by it. Status.Healthy stays false and
+// Status.SucceededAt zero. That is for reading only: nothing is scheduled on it.
 type Scanner struct {
 	scanners.Listed
 
-	// State is what the scheduler recorded: the vulnerability database a re-match wave
-	// was started for, and when the change feed was last read.
+	// State is what the processes of the service recorded: the vulnerability database
+	// a re-match wave was started for, when the change feed was last read, and what
+	// the scanner declared last.
 	State store.ScannerState
 	// Pending, Running, Waiting and Failed count the tasks for the scanner by state,
 	// over the whole queue.
@@ -117,6 +125,7 @@ func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error)
 		if scanner.State, err = s.store.GetScannerState(ctx, entry.Name); err != nil {
 			return nil, err
 		}
+		recorded(&scanner.Status, scanner.State)
 		for _, count := range counts {
 			if count.Scanner != entry.Name {
 				continue
@@ -135,6 +144,40 @@ func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error)
 		result = append(result, scanner)
 	}
 	return result, nil
+}
+
+// recorded gives the status of a scanner that has not answered this process yet what
+// is recorded as its declaration. The capabilities of a status are shared: they are
+// replaced, not modified.
+func recorded(status *scanners.Status, state store.ScannerState) {
+	if status.Known() || state.Declared == nil {
+		return
+	}
+	status.Capabilities = scan.Capabilities{
+		Version:       state.Declared.Version,
+		FindingTypes:  state.Declared.FindingTypes,
+		ResourceTypes: state.Declared.ResourceTypes,
+		TargetKinds:   state.Declared.TargetKinds,
+	}
+}
+
+// declaredScanners returns the scanners of the configuration with what each declared
+// last: what it answered this process, or, for one that has not answered it yet, what
+// is recorded for it (see Scanner). It is for saying what stored findings are findings
+// of, never for choosing a scanner for a scan.
+func (c *core) declaredScanners(ctx context.Context) ([]scanners.Listed, error) {
+	listed := c.scanners.List()
+	for i := range listed {
+		if listed[i].Status.Known() {
+			continue
+		}
+		state, err := c.store.GetScannerState(ctx, listed[i].Name)
+		if err != nil {
+			return nil, err
+		}
+		recorded(&listed[i].Status, state)
+	}
+	return listed, nil
 }
 
 // ResourceReports are what scan policies report about the resources they select.

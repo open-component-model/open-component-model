@@ -22,8 +22,8 @@ const waitBound = 30 * time.Second
 // mirrored returns a policy as the controller of the given cluster puts it.
 func mirrored(cluster, namespace, name string) odgv2.ScanPolicy {
 	return odgv2.ScanPolicy{
-		ID:     PolicyID(cluster, namespace, name),
-		Tenant: Tenant(cluster, namespace),
+		ID:     odgv2.PolicyID(cluster, namespace, name),
+		Tenant: odgv2.Tenant(cluster, namespace),
 		Origin: odgv2.Origin{Cluster: cluster, Namespace: namespace, Name: name},
 	}
 }
@@ -96,7 +96,7 @@ func TestPollerSendsOneEventPerChangedPolicy(t *testing.T) {
 	// A policy that changed five times since the last poll is one event.
 	var last int64
 	for range 5 {
-		last = fake.change(PolicyID("kind", "team-a", "web"), func(*odgv2.ScanPolicy) {})
+		last = fake.change(odgv2.PolicyID("kind", "team-a", "web"), func(*odgv2.ScanPolicy) {})
 	}
 	go func() { polled <- poller.poll(t.Context()) }()
 	r.Equal([]string{"team-a/web"}, receive(t, poller.Events(), 1))
@@ -167,11 +167,11 @@ func TestPollerRuns(t *testing.T) {
 	r.Equal([]string{"team-a/web"}, receive(t, poller.Events(), 1))
 
 	// A later change arrives without anything asking for it.
-	fake.change(PolicyID("kind", "team-a", "web"), func(*odgv2.ScanPolicy) {})
+	fake.change(odgv2.PolicyID("kind", "team-a", "web"), func(*odgv2.ScanPolicy) {})
 	r.Equal([]string{"team-a/web"}, receive(t, poller.Events(), 1))
 
 	// Nobody takes the next event: the poller waits with it, and still stops when told to.
-	fake.change(PolicyID("kind", "team-a", "web"), func(*odgv2.ScanPolicy) {})
+	fake.change(odgv2.PolicyID("kind", "team-a", "web"), func(*odgv2.ScanPolicy) {})
 	before := len(fake.listed())
 	r.Eventually(func() bool { return len(fake.listed()) > before }, waitBound, 5*time.Millisecond)
 	cancel()
@@ -301,7 +301,7 @@ func TestPollerWakesAfterAFailedFirstPoll(t *testing.T) {
 	})
 
 	// The reconciliation goes on although nothing could be listed.
-	policy, err := poller.take(t.Context(), PolicyID("kind", "team-a", "web"))
+	policy, err := poller.take(t.Context(), odgv2.PolicyID("kind", "team-a", "web"))
 	r.NoError(err)
 	r.Nil(policy)
 
@@ -406,7 +406,7 @@ func TestPollerPagesWhileRevisionsAreAssigned(t *testing.T) {
 		switch call.PageToken {
 		case "":
 			if call.SinceRevision == 0 {
-				fake.bump(PolicyID("kind", "team-a", "a")) // revision 4
+				fake.bump(odgv2.PolicyID("kind", "team-a", "a")) // revision 4
 			}
 		case "2":
 			d := mirrored("kind", "team-a", "d")
@@ -427,7 +427,7 @@ func TestPollerPagesWhileRevisionsAreAssigned(t *testing.T) {
 
 	// What the reconciliation of a finds is the newest listing of it.
 	poller.endFirst()
-	policy, err := poller.take(t.Context(), PolicyID("kind", "team-a", "a"))
+	policy, err := poller.take(t.Context(), odgv2.PolicyID("kind", "team-a", "a"))
 	r.NoError(err)
 	r.Equal(int64(4), policy.SummaryRevision)
 

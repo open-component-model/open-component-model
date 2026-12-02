@@ -246,11 +246,6 @@ func (d *Dispatcher) settle(r *run, err error) error {
 		settled = d.release(ctx, r, d.o.SBOMWait, false, telemetry.ReasonBusy, err.Error())
 	case errors.Is(err, errNeedsContent):
 		settled = d.upgrade(ctx, r)
-	case errors.Is(err, ocmaccess.ErrNotAllowed) && task.Kind == store.TaskResolve:
-		// The tenant of the resource may not read where its content is: the resource is
-		// not linked to an artifact, and the task, which has no scan to record, keeps the
-		// reason.
-		settled = d.fail(ctx, r, err, false)
 	default:
 		switch classify(err) {
 		case busy:

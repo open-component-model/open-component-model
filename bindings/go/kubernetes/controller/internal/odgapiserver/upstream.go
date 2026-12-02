@@ -78,9 +78,18 @@ func refused(ctx context.Context, response *http.Response, body []byte, resource
 	switch {
 	case status == http.StatusNotFound && name != "":
 		return apierrors.NewNotFound(resource, name)
-	case status == http.StatusBadRequest:
-		if message == "" {
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		// 422 is how the service says that it understood a request and refuses what it
+		// names (a repository a tenant may not read, for example). For the reader that
+		// is a request that cannot be answered as it was asked, with the reason of the
+		// service: BadRequest. The Invalid of Kubernetes, which shares the status 422,
+		// is about the fields of an object a client submitted, and a reader submits
+		// none; kubectl would print it as "The <kind> <name> is invalid".
+		switch {
+		case message == "":
 			message = "the Open Delivery Gear service refused the request"
+		case status == http.StatusUnprocessableEntity && code != "":
+			message = string(code) + ": " + message
 		}
 		return apierrors.NewBadRequest(message)
 	case status == http.StatusTooManyRequests:

@@ -88,8 +88,13 @@ func applyPolicy(policy *v1alpha1.ScanPolicy, remote *odgv2.ScanPolicy) {
 		setNotReady(policy, v1alpha1.ScanPendingReason,
 			fmt.Sprintf("%d of %d resource(s) are waiting for a scan", summary.Pending, summary.Resources))
 	case summary.Failed > 0:
-		setNotReady(policy, v1alpha1.ScanFailedReason,
-			fmt.Sprintf("scans of %d of %d resource(s) failed", summary.Failed, summary.Resources))
+		// The summary counts and does not say why, and nothing more is asked of the
+		// service per reconciliation: the reports of the resources hold the reasons.
+		setNotReady(policy, v1alpha1.ScanFailedReason, fmt.Sprintf(
+			"%d of %d resource(s) failed: a scan of the resource failed, or the resource cannot be scanned "+
+				"(for example because the service may not read where its content is for this namespace); "+
+				"\"kubectl get resourcereports -n %s -o wide\" shows the reason",
+			summary.Failed, summary.Resources, policy.GetNamespace()))
 	default:
 		setReady(policy, fmt.Sprintf("scanned %d of %d resource(s)", summary.Scanned, summary.Resources))
 	}

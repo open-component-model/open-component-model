@@ -33,19 +33,6 @@ var modes = map[v1alpha1.ScanMode]odgv2.ScanMode{
 	v1alpha1.ScanModeSBOMWithBinaryFallback: odgv2.ScanModeSbomWithBinaryFallback,
 }
 
-// PolicyID returns the id of the scan policy that mirrors the ScanPolicy object with the
-// given namespace and name of the cluster with the given id.
-func PolicyID(clusterID, namespace, name string) string {
-	return clusterID + "." + namespace + "." + name
-}
-
-// Tenant returns the tenant of the scan policies that mirror the ScanPolicy objects of a
-// namespace of the cluster with the given id. Who may read a namespace in the cluster
-// and who may read its tenant in the service are thereby the same question.
-func Tenant(clusterID, namespace string) string {
-	return clusterID + "/" + namespace
-}
-
 // specForComponent returns what the service scans for a ScanPolicy that references a
 // Component: the selected versions and resources of the component, resolved from the
 // repository the Component was resolved from.

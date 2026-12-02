@@ -94,10 +94,12 @@ func TestApplyPolicyConditions(t *testing.T) {
 			wantObserved: true,
 		},
 		{
-			name:         "failed",
-			remote:       odgv2.ScanPolicy{Generation: 1, ExpandedGeneration: 1, SummaryGeneration: 1, LastExpandedAt: &expandedAt, Summary: summary(0, 1)},
-			wantReason:   v1alpha1.ScanFailedReason,
-			wantMessage:  "scans of 1 of 4 resource(s) failed",
+			name:       "failed: the count, what it counts and where the reason is, with no further request",
+			remote:     odgv2.ScanPolicy{Generation: 1, ExpandedGeneration: 1, SummaryGeneration: 1, LastExpandedAt: &expandedAt, Summary: summary(0, 1)},
+			wantReason: v1alpha1.ScanFailedReason,
+			wantMessage: "1 of 4 resource(s) failed: a scan of the resource failed, or the resource cannot be scanned " +
+				"(for example because the service may not read where its content is for this namespace); " +
+				"\"kubectl get resourcereports -n team-a -o wide\" shows the reason",
 			wantObserved: true,
 		},
 		{
@@ -113,7 +115,7 @@ func TestApplyPolicyConditions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
 			policy := &v1alpha1.ScanPolicy{
-				ObjectMeta: metav1.ObjectMeta{Generation: 7},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Generation: 7},
 				Spec:       v1alpha1.ScanPolicySpec{Suspend: tc.suspend},
 				Status:     v1alpha1.ScanPolicyStatus{ObservedGeneration: 6},
 			}

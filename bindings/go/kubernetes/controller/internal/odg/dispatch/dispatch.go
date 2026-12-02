@@ -168,6 +168,9 @@ func newDispatcher(rt *server.Runtime, o Options) (*Dispatcher, error) {
 	if d.metrics, err = newMetrics(d); err != nil {
 		return nil, err
 	}
+	// What the scanners answer this process is kept for a process that starts while
+	// one of them is down.
+	rt.Scanners.RecordDeclarations(rt.Store)
 	return d, nil
 }
 

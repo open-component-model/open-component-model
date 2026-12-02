@@ -26,8 +26,8 @@ func componentInfo(repository string) *v1alpha1.ComponentInfo {
 }
 
 func TestIDAndTenant(t *testing.T) {
-	require.Equal(t, "prod-eu-1.team-a.web", PolicyID("prod-eu-1", "team-a", "web"))
-	require.Equal(t, "prod-eu-1/team-a", Tenant("prod-eu-1", "team-a"))
+	require.Equal(t, "prod-eu-1.team-a.web", odgv2.PolicyID("prod-eu-1", "team-a", "web"))
+	require.Equal(t, "prod-eu-1/team-a", odgv2.Tenant("prod-eu-1", "team-a"))
 }
 
 func TestSpecForComponent(t *testing.T) {

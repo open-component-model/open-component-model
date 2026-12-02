@@ -17,7 +17,10 @@ import {
   retryAfterSeconds,
   serviceMessage,
 } from './serviceError'
-import { isSessionEnded } from './session'
+import {
+  isSessionEnded,
+  mayForceRefresh,
+} from './session'
 import { distinctTenants } from './tenant'
 
 
@@ -43,6 +46,9 @@ const REFRESH_RACE_GRACE_MS = 30 * 1000
 
 let lastRefreshRace = 0
 
+// when a refresh was last attempted although the session metadata said it was not due
+let lastForcedRefresh = 0
+
 
 // the session cannot be renewed (anymore): the user logs in again
 const endSession = () => {
@@ -57,12 +63,18 @@ const endSession = () => {
 /**
  * Renews the session. Resolves to `true` if the refresh lost a race against another one (409):
  * that is no logout, the caller sends its request again with the cookies the browser holds now.
+ *
+ * `refusedWith` is the session metadata a request was sent with that the service answered 401. If
+ * that metadata is still the stored one and says the session token has not expired, the browser
+ * and the service disagree (stale cookies, or clocks that differ): one refresh is attempted all
+ * the same, see `mayForceRefresh`.
  */
-const refreshToken = async () => {
+const refreshToken = async (refusedWith) => {
   let raced = false
 
   await navigator.locks.request(REFRESH_LOCK, async () => {
-    const token = JSON.parse(localStorage.getItem(TOKEN_KEY))
+    const stored = localStorage.getItem(TOKEN_KEY)
+    const token = JSON.parse(stored)
 
     if (!token) {
       // this is the case if another request has also triggered a token refresh but the request token
@@ -72,8 +84,15 @@ const refreshToken = async () => {
 
     if (ACCEPTED_JWT_VERSIONS.includes(token.version) && !isTokenExpired(token)) {
       // this is the case if another request has also triggered a token refresh and the token has
-      // already been updated -> nothing to do here
-      return
+      // already been updated -> nothing to do here, unless the service refused a request that was
+      // sent with exactly this session
+      if (!mayForceRefresh({
+        refusedWith,
+        stored,
+        lastForcedAt: lastForcedRefresh,
+      })) return
+
+      lastForcedRefresh = Date.now()
     }
 
     // a session that has reached its end is not renewed: asking would only be refused
@@ -128,12 +147,13 @@ const withAuth = async (url, config) => {
     ...config,
     credentials: 'include',
   }
+  const sentWith = localStorage.getItem(TOKEN_KEY)
   const resp = await fetch(url, cfg)
 
   // if the user is logged in but the server responds 401, it means the credentials are not valid
   // anymore -> try to refresh (login does not use `withAuth`, so it is never re-sent)
   if (resp.status === 401) {
-    const raced = await refreshToken()
+    const raced = await refreshToken(sentWith)
     const retried = await fetch(url, cfg)
 
     // the answer to the refresh that won the race never reached this browser: nothing it holds

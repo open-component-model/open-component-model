@@ -47,6 +47,10 @@ type fakeReport struct {
 	id                                          int64
 	// open findings of the usage, as queryFindings returns them.
 	findings int
+	// clusterUID is the cluster_uid of the origin of the policy, when it has one.
+	clusterUID string
+	// linkError makes the report one of a resource that is not linked to its artifact.
+	linkError string
 }
 
 // fakeTask is a task of the fake service.
@@ -281,6 +285,28 @@ func (r fakeReport) json() string {
 	origin := `{}`
 	if r.originCluster != "" {
 		origin = fmt.Sprintf(`{"cluster":%q,"namespace":%q,"name":%q}`, r.originCluster, namespace, r.originName)
+		if r.clusterUID != "" {
+			origin = fmt.Sprintf(`{"cluster":%q,"cluster_uid":%q,"namespace":%q,"name":%q}`, r.originCluster, r.clusterUID, namespace, r.originName)
+		}
+	}
+	if r.linkError != "" {
+		// As the service writes a resource its tenant may not read: no digest, no scan
+		// state, no task, nothing open.
+		return fmt.Sprintf(`{
+  "policy_id": %[1]q, "tenant": %[2]q, "origin": %[3]s, "resource_id": %[4]d,
+  "resource": {
+    "id": %[4]d,
+    "resource": {
+      "tenant": %[2]q, "component_name": "example.org/app", "component_version": "1.2.0", "kind": "resource",
+      "name": "secret", "version": "1.2.0", "type": "ociImage", "extra_identity": {}
+    },
+    "link_error": %[5]q,
+    "policies": [%[1]q], "last_scans": [], "summary": [],
+    "first_seen_at": "2026-11-29T08:00:00Z", "last_seen_at": "2026-11-30T09:30:00Z"
+  },
+  "tasks": [],
+  "open": 0, "worst_severity": "CLEAN", "worst_severity_value": 0, "earliest_due_date": null
+}`, r.policyID, r.tenant, origin, r.id, r.linkError)
 	}
 	return fmt.Sprintf(`{
   "policy_id": %[1]q, "tenant": %[2]q, "origin": %[3]s, "resource_id": %[4]d,

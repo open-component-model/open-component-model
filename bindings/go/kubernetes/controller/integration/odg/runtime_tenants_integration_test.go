@@ -450,23 +450,41 @@ func Test_Integration_AllowList(t *testing.T) {
 		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scans WHERE artifact_id = $1 AND status <> 'succeeded'`, secret))
 	})
 
-	t.Run("a resource without digest is not fetched for a tenant that may not read it", func(t *testing.T) {
-		ref, err := db.Store.UpsertResource(t.Context(), "team-d", scan.Resource{
-			ComponentName: "example.org/loose", ComponentVersion: "1.0.0", Name: "data", Version: "1.0.0", Type: "blob",
-		}, store.OriginPolicy, registry.specification(), nil)
+	t.Run("a resource without digest is not fetched for a tenant that may not read it, and says why", func(t *testing.T) {
+		usage := scan.Resource{ComponentName: "example.org/loose", ComponentVersion: "1.0.0", Name: "data", Version: "1.0.0", Type: "blob"}
+		// What the task that finds out the digest comes to is what an expansion comes
+		// to: the usage says why it is not linked, and nothing failed.
+		refused := func(t *testing.T, resource int64) {
+			t.Helper()
+			task, err := db.Store.Enqueue(t.Context(), store.NewTask{
+				Kind: store.TaskResolve, ResourceID: resource, Priority: store.PriorityMedium, Cause: store.CauseResolve,
+			})
+			require.NoError(t, err)
+			eventually(t, func(c *assert.CollectT) {
+				_, err := db.Store.GetTask(t.Context(), task.ID)
+				require.ErrorIs(c, err, store.ErrNotFound, "the task ended")
+				current, err := db.Store.GetResource(t.Context(), resource)
+				require.NoError(c, err)
+				assert.Contains(c, current.LinkError, rtNotAllowed)
+				assert.Nil(c, current.ArtifactID, "the resource is not linked")
+				assert.Empty(c, current.Digest)
+			}, "the task did not end with the reason on the resource")
+			assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scan_tasks WHERE resource_id = $1`, resource), "no task is left, failed or other")
+		}
+
+		ref, err := db.Store.UpsertResource(t.Context(), "team-d", usage, store.OriginPolicy, registry.specification(), nil)
 		require.NoError(t, err)
-		task, err := db.Store.Enqueue(t.Context(), store.NewTask{
-			Kind: store.TaskResolve, ResourceID: ref.ID, Priority: store.PriorityMedium, Cause: store.CauseResolve,
-		})
-		require.NoError(t, err)
-		eventually(t, func(c *assert.CollectT) {
-			current, err := db.Store.GetTask(t.Context(), task.ID)
-			require.NoError(c, err)
-			assert.Equal(c, store.TaskFailed, current.State)
-			assert.Equal(c, 1, current.Attempts, "another attempt would end the same way")
-			assert.Contains(c, current.LastError, rtNotAllowed)
-		}, "the task did not fail with the reason")
+		refused(t, ref.ID)
 		assert.Equal(t, []string{"data"}, usages(t, "team-d", false), "the resource is not linked")
+
+		// A usage that was linked before the tenant was restricted loses the link.
+		usage.Digest = "sha256:" + strings.Repeat("5d", 32)
+		linked, err := db.Store.UpsertResource(t.Context(), "team-d", usage, store.OriginPolicy, registry.specification(), nil)
+		require.NoError(t, err)
+		require.Equal(t, ref.ID, linked.ID)
+		require.NotNil(t, linked.ArtifactID)
+		refused(t, ref.ID)
+		assert.Equal(t, []string{"data"}, usages(t, "team-d", false), "the resource is not linked any more")
 	})
 }
 

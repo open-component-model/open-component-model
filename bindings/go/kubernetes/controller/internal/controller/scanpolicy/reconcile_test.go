@@ -99,7 +99,7 @@ func TestReconcileRefusesAnIDTheServiceCannotAccept(t *testing.T) {
 	name := strings.Repeat("n", 200)
 	policy := scanPolicy("team-a", name)
 	reconciler := reconcilerFor(t, api, strings.Repeat("c", 63), interceptor.Funcs{}, policy, readyComponent("team-a", "app"))
-	id := PolicyID(reconciler.ClusterID, "team-a", name)
+	id := odgv2.PolicyID(reconciler.ClusterID, "team-a", name)
 	r.Greater(len(id), maxPolicyIDLength)
 
 	after, err := reconcileOnce(t, reconciler, policy)
@@ -190,7 +190,7 @@ func TestAStatusThatWasNotWrittenIsRetried(t *testing.T) {
 
 	policy := scanPolicy("team-a", "web")
 	policy.Finalizers = []string{v1alpha1.ScanPolicyFinalizer}
-	id := PolicyID("kind", "team-a", "web")
+	id := odgv2.PolicyID("kind", "team-a", "web")
 	service.fail(id, odgv2.ErrorCodeInvalidArgument, "spec.component is required")
 
 	written := errors.New("the cluster is away")
@@ -299,7 +299,7 @@ func TestReconcileWithoutPoller(t *testing.T) {
 	policy := scanPolicy("team-a", "web")
 	reconciler := reconcilerFor(t, api, "kind", interceptor.Funcs{}, policy, readyComponent("team-a", "app"))
 	reconciler.ClusterUID = "uid-1"
-	id := PolicyID("kind", "team-a", "web")
+	id := odgv2.PolicyID("kind", "team-a", "web")
 
 	after, err := reconcileOnce(t, reconciler, policy)
 	r.NoError(err)

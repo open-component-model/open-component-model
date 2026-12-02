@@ -228,7 +228,7 @@ func ClusterUID(ctx context.Context, reader client.Reader) (string, error) {
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
-	id := PolicyID(r.ClusterID, req.Namespace, req.Name)
+	id := odgv2.PolicyID(r.ClusterID, req.Namespace, req.Name)
 
 	policy := &v1alpha1.ScanPolicy{}
 	if err := r.Get(ctx, req.NamespacedName, policy); err != nil {
@@ -313,7 +313,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	remote, err := r.mirror(ctx, id, &odgv2.PutScanPolicyRequest{
-		Tenant: Tenant(r.ClusterID, policy.GetNamespace()),
+		Tenant: odgv2.Tenant(r.ClusterID, policy.GetNamespace()),
 		Origin: odgv2.Origin{Cluster: r.ClusterID, ClusterUID: r.ClusterUID, Namespace: policy.GetNamespace(), Name: policy.GetName()},
 		Spec:   spec,
 	})

@@ -115,6 +115,47 @@ type Registry struct {
 	polled     chan struct{}
 	polledOnce sync.Once
 	pending    sync.WaitGroup
+
+	// recorders keep what the scanners declare (RecordDeclarations).
+	recordersMu sync.RWMutex
+	recorders   []Recorder
+}
+
+// recordTimeout bounds one call of a Recorder.
+const recordTimeout = 5 * time.Second
+
+// Recorder keeps what scanners declare beyond the life of a process. The store of the
+// service is one.
+type Recorder interface {
+	// RecordScannerDeclaration keeps the capabilities the named scanner answered
+	// with. It must not modify them.
+	RecordScannerDeclaration(ctx context.Context, scanner string, declared scan.Capabilities) error
+}
+
+// RecordDeclarations makes the registry hand every answer of a scanner to recorder,
+// from then on. That is how what a scanner declared is still known to a process that
+// starts while the scanner is down, for reading: a list of the scanners can say what
+// the findings stored for such a scanner are findings of.
+//
+// The registry itself never reads a record. Its [Status], [Registry.Select] and
+// everything else that decides which scanner is asked about which resource know only
+// what the scanner answered this process: nothing is scheduled on a declaration that
+// may be stale.
+//
+// A recorder that is registered again is kept once. A failure to record is logged and
+// changes nothing; the next answer is recorded again.
+func (r *Registry) RecordDeclarations(recorder Recorder) {
+	if recorder == nil {
+		return
+	}
+	r.recordersMu.Lock()
+	defer r.recordersMu.Unlock()
+	for _, known := range r.recorders {
+		if known == recorder {
+			return
+		}
+	}
+	r.recorders = append(r.recorders, recorder)
 }
 
 type entry struct {
@@ -249,6 +290,18 @@ func (r *Registry) poll(ctx context.Context, e *entry) Status {
 	e.status = next
 	e.mu.Unlock()
 	e.first.Do(r.pending.Done)
+	if err == nil {
+		r.recordersMu.RLock()
+		recorders := r.recorders
+		r.recordersMu.RUnlock()
+		for _, recorder := range recorders {
+			recordCtx, cancel := context.WithTimeout(ctx, recordTimeout)
+			if recordErr := recorder.RecordScannerDeclaration(recordCtx, e.Name, next.Capabilities); recordErr != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "what a scanner declared could not be recorded", "scanner", e.Name, "error", recordErr.Error())
+			}
+			cancel()
+		}
+	}
 
 	switch {
 	case next.Healthy && (!previous.Healthy || previous.CheckedAt.IsZero()):

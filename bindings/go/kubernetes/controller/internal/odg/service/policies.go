@@ -7,9 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
@@ -19,25 +17,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
-
-// dnsLabel is a DNS label: lower-case letters, digits and '-', at most 63 characters,
-// beginning and ending with a letter or digit.
-const dnsLabel = `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?`
-
-var (
-	// policyID is the form of the id of a scan policy.
-	policyID = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$`)
-	// label is one DNS label.
-	label = regexp.MustCompile(`^` + dnsLabel + `$`)
-	// subdomain is a DNS subdomain: labels joined by dots.
-	subdomain = regexp.MustCompile(`^` + dnsLabel + `(\.` + dnsLabel + `)*$`)
-	// policyTenant is the form of the tenant of a scan policy: empty, one label, or two
-	// labels joined by '/'.
-	policyTenant = regexp.MustCompile(`^(` + dnsLabel + `(/` + dnsLabel + `)?)?$`)
-)
-
-// maxClusterUID is the longest cluster uid an origin carries.
-const maxClusterUID = 63
 
 // Policies are the scan policies: what to scan.
 type Policies struct{ *core }
@@ -62,73 +41,31 @@ type PolicyInput struct {
 	Spec   odgv2.ScanPolicySpec
 }
 
-// ValidPolicyID reports whether id has the form of the id of a scan policy. A policy
-// that is put has an id of one of the narrower forms of ValidatePolicyIdentity.
+// ValidPolicyID reports whether id has the form of the id of a scan policy
+// ([odgv2.ValidPolicyID]). A policy that is put has an id of one of the narrower forms
+// of ValidatePolicyIdentity.
 func ValidPolicyID(id string) bool {
-	return policyID.MatchString(id)
+	return odgv2.ValidPolicyID(id)
 }
 
-// ValidPolicyTenant reports whether tenant has the form of the tenant of a scan policy:
-// empty, one DNS label, or two DNS labels joined by '/'.
+// ValidPolicyTenant reports whether tenant has the form of the tenant of a scan policy
+// ([odgv2.ValidTenant]): empty, one DNS label, or two DNS labels joined by '/'.
 func ValidPolicyTenant(tenant string) bool {
-	return policyTenant.MatchString(tenant)
+	return odgv2.ValidTenant(tenant)
 }
 
 // ValidatePolicyIdentity checks that the id, the tenant and the origin of a scan policy
-// belong together. There are three forms, and with them an id belongs to one tenant:
-//
-//   - with an origin (cluster, namespace and name all given; cluster and namespace DNS
-//     labels, name a DNS subdomain): the tenant is "<cluster>/<namespace>" and the id
-//     "<cluster>.<namespace>.<name>";
-//   - without an origin, a tenant other than the empty one: the id is the tenant with
-//     '/' written as '.', followed by '.' and one DNS label;
-//   - without an origin, the empty tenant: the id is one DNS label.
-//
-// A cluster uid is given only with an origin.
+// belong together. The rule is the one of the contract and lives beside it
+// ([odgv2.ValidatePolicyIdentity]); what breaks it is an invalid argument.
 func ValidatePolicyIdentity(id, tenant string, origin store.PolicyOrigin) error {
-	if !ValidPolicyID(id) {
-		return invalidf("%q is not the id of a scan policy: lower-case letters, digits, '.' and '-', "+
-			"starting and ending with a letter or digit, at most 253 characters", id)
-	}
-	if !ValidPolicyTenant(tenant) {
-		return invalidf("%q is not the tenant of a scan policy: it is empty, one DNS label (lower-case letters, digits and '-', "+
-			"at most 63 characters), or two of them joined by '/'", tenant)
-	}
-	if origin.Cluster == "" && origin.Namespace == "" && origin.Name == "" {
-		if origin.ClusterUID != "" {
-			return invalidf("origin.cluster_uid is given without an origin: cluster, namespace and name are given together")
-		}
-		if tenant == "" {
-			if !label.MatchString(id) {
-				return invalidf("a scan policy of the empty tenant has an id that is one DNS label (lower-case letters, digits "+
-					"and '-', at most 63 characters, no '.'); %q is not", id)
-			}
-			return nil
-		}
-		prefix := strings.ReplaceAll(tenant, "/", ".") + "."
-		if name, ok := strings.CutPrefix(id, prefix); !ok || !label.MatchString(name) {
-			return invalidf("a scan policy of tenant %q without origin has an id that is %q followed by one DNS label "+
-				"(lower-case letters, digits and '-', at most 63 characters, no '.'); %q is not", tenant, prefix, id)
-		}
-		return nil
-	}
-	switch {
-	case origin.Cluster == "" || origin.Namespace == "" || origin.Name == "":
-		return invalidf("origin is complete or absent: cluster, namespace and name are given together")
-	case !label.MatchString(origin.Cluster):
-		return invalidf("origin.cluster %q is not a DNS label", origin.Cluster)
-	case !label.MatchString(origin.Namespace):
-		return invalidf("origin.namespace %q is not a DNS label", origin.Namespace)
-	case !subdomain.MatchString(origin.Name):
-		return invalidf("origin.name %q is not a DNS subdomain", origin.Name)
-	case len(origin.ClusterUID) > maxClusterUID:
-		return invalidf("origin.cluster_uid is longer than %d characters", maxClusterUID)
-	}
-	if wanted := origin.Cluster + "/" + origin.Namespace; tenant != wanted {
-		return invalidf("a scan policy with an origin has the tenant <cluster>/<namespace>: %q, not %q", wanted, tenant)
-	}
-	if wanted := origin.Cluster + "." + origin.Namespace + "." + origin.Name; id != wanted {
-		return invalidf("a scan policy with an origin has the id <cluster>.<namespace>.<name>: %q, not %q", wanted, id)
+	err := odgv2.ValidatePolicyIdentity(id, tenant, odgv2.Origin{
+		Cluster:    origin.Cluster,
+		ClusterUID: origin.ClusterUID,
+		Namespace:  origin.Namespace,
+		Name:       origin.Name,
+	})
+	if err != nil {
+		return invalidf("%s", err.Error())
 	}
 	return nil
 }

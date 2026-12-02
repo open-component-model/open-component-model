@@ -1,6 +1,7 @@
 package odgapiserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apiserver/pkg/util/compatibility"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	scanv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/scan/v1alpha1"
@@ -34,6 +36,9 @@ const (
 
 	// openAPITitle is the title of the OpenAPI documents the server publishes.
 	openAPITitle = "Open Delivery Gear"
+
+	// clusterUIDTimeout bounds the one read of the kube-system namespace at start.
+	clusterUIDTimeout = 15 * time.Second
 )
 
 // Options configures the aggregated API server.
@@ -45,6 +50,18 @@ type Options struct {
 	// mirrors ScanPolicy objects is configured with: the reports of namespace N are
 	// those of the tenant "<ClusterID>/N". Required.
 	ClusterID string
+	// ClusterUID tells this cluster from another one that is configured with the same
+	// ClusterID: the UID of its kube-system namespace, which the controller puts with
+	// the origin of every policy it mirrors. A report of a policy whose origin carries
+	// another UID is never shown; one whose origin carries none is.
+	//
+	// When it is empty, New reads it from the cluster once ([ClusterUID]): with
+	// KubeClient when that is set, else, unless the delegation is replaced
+	// (Authenticator, Authorizer), with the configuration the server asks the
+	// kube-apiserver with. New fails when it cannot be read: the identity of the
+	// server needs "get" on the namespace kube-system. Only a server with the
+	// delegation replaced and no KubeClient (tests) runs without it.
+	ClusterUID string
 	// UpstreamTimeout bounds one request to the service. Default:
 	// [DefaultUpstreamTimeout].
 	UpstreamTimeout time.Duration
@@ -60,7 +77,8 @@ type Options struct {
 	Listener net.Listener
 
 	// KubeClient is optional. When set, an informer factory on it is handed to the
-	// generic server; nothing in this server asks it for an informer.
+	// generic server; nothing in this server asks it for an informer. The UID of the
+	// cluster is read with it (see ClusterUID).
 	KubeClient kubernetes.Interface
 
 	// Authenticator and Authorizer replace the delegation to the kube-apiserver
@@ -82,10 +100,10 @@ type Options struct {
 // Unless Authenticator and Authorizer are set, authentication and authorization are
 // delegated to the kube-apiserver. That needs the kube-apiserver at start: New fails
 // when the ConfigMap extension-apiserver-authentication in kube-system cannot be read,
-// and the process is expected to end and to be started again.
+// or the UID of that namespace ([Options.ClusterUID]), and the process is expected to
+// end and to be started again.
 func New(o Options) (_ *genericapiserver.GenericAPIServer, err error) {
-	storage, err := newStorage(o)
-	if err != nil {
+	if err := validate(o); err != nil {
 		return nil, err
 	}
 
@@ -136,6 +154,16 @@ func New(o Options) (_ *genericapiserver.GenericAPIServer, err error) {
 		}
 	}
 
+	// After the delegation: a server that cannot reach its kube-apiserver says so in
+	// the terms of the delegation.
+	if o.ClusterUID, err = clusterUID(o); err != nil {
+		return nil, err
+	}
+	storage, err := newStorage(o)
+	if err != nil {
+		return nil, err
+	}
+
 	// Without a factory the hook that starts informers and the readiness check that
 	// waits for them are not installed.
 	var factory informers.SharedInformerFactory
@@ -155,24 +183,76 @@ func New(o Options) (_ *genericapiserver.GenericAPIServer, err error) {
 	return server, nil
 }
 
-// newStorage returns the storage of every resource of the group.
-func newStorage(o Options) (map[string]rest.Storage, error) {
+// validate checks what the storage needs, before anything is taken or asked.
+func validate(o Options) error {
 	switch {
 	case o.Client == nil:
-		return nil, errors.New("the client of the Open Delivery Gear service is required")
+		return errors.New("the client of the Open Delivery Gear service is required")
 	case o.ClusterID == "":
-		return nil, errors.New("the cluster id is required")
+		return errors.New("the cluster id is required")
+	}
+	return nil
+}
+
+// newStorage returns the storage of every resource of the group.
+func newStorage(o Options) (map[string]rest.Storage, error) {
+	if err := validate(o); err != nil {
+		return nil, err
 	}
 	service := upstream{client: o.Client, timeout: o.UpstreamTimeout}
 	if service.timeout <= 0 {
 		service.timeout = DefaultUpstreamTimeout
 	}
 	return map[string]rest.Storage{
-		scanv1alpha1.ResourceReports: NewStorage(&resourceReports{upstream: service, clusterID: o.ClusterID}),
+		scanv1alpha1.ResourceReports: NewStorage(&resourceReports{upstream: service, clusterID: o.ClusterID, clusterUID: o.ClusterUID}),
 		scanv1alpha1.ScanTasks:       NewStorage(&scanTasks{upstream: service}),
 		scanv1alpha1.Scanners:        NewStorage(&scanners{upstream: service}),
 		scanv1alpha1.Operations:      NewStorage(&operations{upstream: service}),
 	}, nil
+}
+
+// ClusterUID returns what tells a cluster from every other one, whatever cluster id it
+// is configured with: the UID of its kube-system namespace. It is the value the
+// controller that mirrors ScanPolicy objects puts as origin.cluster_uid.
+func ClusterUID(ctx context.Context, kube kubernetes.Interface) (string, error) {
+	namespace, err := kube.CoreV1().Namespaces().Get(ctx, metav1.NamespaceSystem, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("read the UID of namespace %s (the server needs \"get\" on that namespace): %w", metav1.NamespaceSystem, err)
+	}
+	if namespace.GetUID() == "" {
+		return "", fmt.Errorf("namespace %s has no UID", metav1.NamespaceSystem)
+	}
+	return string(namespace.GetUID()), nil
+}
+
+// clusterUID returns the UID of the cluster the server runs in, as [Options.ClusterUID]
+// says where it comes from.
+func clusterUID(o Options) (string, error) {
+	kube := o.KubeClient
+	switch {
+	case o.ClusterUID != "":
+		return o.ClusterUID, nil
+	case kube != nil:
+	case o.Authenticator != nil && o.Authorizer != nil:
+		// No cluster is asked anything.
+		return "", nil
+	default:
+		// As the delegation: the named kubeconfig, or the configuration of the pod.
+		cfg, err := clientcmd.BuildConfigFromFlags("", o.AuthKubeconfig)
+		if err != nil {
+			return "", fmt.Errorf("cluster uid: %w", err)
+		}
+		if kube, err = kubernetes.NewForConfig(cfg); err != nil {
+			return "", fmt.Errorf("cluster uid: %w", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), clusterUIDTimeout)
+	defer cancel()
+	uid, err := ClusterUID(ctx, kube)
+	if err != nil {
+		return "", fmt.Errorf("cluster uid: %w", err)
+	}
+	return uid, nil
 }
 
 // servingOptions returns how the API is served: on the listener or the address of the

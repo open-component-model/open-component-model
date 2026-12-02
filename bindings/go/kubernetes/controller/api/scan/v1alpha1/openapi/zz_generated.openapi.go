@@ -3368,6 +3368,13 @@ func schema_controller_api_scan_v1alpha1_ResourceReportStatus(ref common.Referen
 							Format:      "",
 						},
 					},
+					"linkError": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LinkError says why the resource is not linked to the artifact its component version names, and is therefore not scanned: the configuration of the service does not allow the tenant of the namespace to read the location the resource is read from. Empty when nothing forbids the link.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"firstSeenAt": {
 						SchemaProps: spec.SchemaProps{
 							Description: "FirstSeenAt is when the service first saw the resource.",

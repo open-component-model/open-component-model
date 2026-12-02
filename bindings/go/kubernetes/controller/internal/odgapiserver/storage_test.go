@@ -618,6 +618,18 @@ func TestUpstreamErrors(t *testing.T) {
 			is: apierrors.IsBadRequest, contains: "invalid page_token",
 		},
 		{
+			// The service understood the request and refuses what it names. A reader
+			// submitted no object that could be "invalid": it is told that its request
+			// cannot be answered, with the code and the reason of the service.
+			name: "a request the service understands and refuses", status: http.StatusUnprocessableEntity, code: "repository_not_allowed",
+			message: "tenant prod/team-a may not read registry.example/secret",
+			is:      apierrors.IsBadRequest, contains: "repository_not_allowed: tenant prod/team-a may not read registry.example/secret",
+		},
+		{
+			name: "a 422 of a proxy", status: http.StatusUnprocessableEntity,
+			is: apierrors.IsBadRequest, contains: "the Open Delivery Gear service refused the request",
+		},
+		{
 			name: "the identity of the server is not known", status: http.StatusUnauthorized, code: "unauthenticated", message: "the token is expired",
 			is: apierrors.IsInternalError, contains: "401 unauthenticated: the token is expired",
 		},
@@ -773,8 +785,9 @@ func TestTables(t *testing.T) {
 	}{
 		{
 			resource: scanv1alpha1.ResourceReports, namespace: "team-a",
-			columns: []string{"Name", "Component", "Version", "Resource", "Worst", "Open", "Due", "Pending", "Last Scan"},
-			row:     []any{"app.7", "example.org/app", "1.2.0", "img", "CRITICAL", int64(3), "2026-12-29", int64(1), nil},
+			columns: []string{"Name", "Component", "Version", "Resource", "Worst", "Open", "Due", "Pending", "Last Scan", "Reason"},
+			wide:    []string{"Reason"},
+			row:     []any{"app.7", "example.org/app", "1.2.0", "img", "CRITICAL", int64(3), "2026-12-29", int64(1), nil, "grype: scanner failed"},
 			ages:    []int{8},
 		},
 		{

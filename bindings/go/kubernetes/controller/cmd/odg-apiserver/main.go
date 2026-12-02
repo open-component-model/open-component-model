@@ -22,8 +22,12 @@
 // The server runs in a cluster. It delegates authentication and authorization to the
 // kube-apiserver with the service account of its pod, which needs the cluster role
 // system:auth-delegator and, in kube-system, the role
-// extension-apiserver-authentication-reader. While the kube-apiserver cannot be asked
-// the process does not start; it ends and is started again.
+// extension-apiserver-authentication-reader. With the same service account it reads
+// the namespace kube-system once, for its UID: that is what tells this cluster from
+// another one that is configured with the same clusterID, and the reports of that
+// other cluster are never shown. The service account therefore needs "get" on the
+// namespace kube-system. While the kube-apiserver cannot be asked, or does not allow
+// that, the process does not start; it ends and is started again.
 //
 // It listens twice: on apiserver.bindAddress (default :8443) it serves the API over
 // HTTPS, with /readyz, /livez and /healthz; on apiserver.healthBindAddress (default

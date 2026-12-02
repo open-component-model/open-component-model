@@ -16,7 +16,6 @@ import (
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/scanpolicy"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
 )
 
@@ -40,7 +39,7 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		name      = "app-scan"
 	)
 	key := client.ObjectKey{Namespace: namespace, Name: name}
-	id := scanpolicy.PolicyID(crCluster, namespace, name)
+	id := odgv2.PolicyID(crCluster, namespace, name)
 	require.Equal(t, "kind.team-a.app-scan", id)
 
 	db := storetest.New(t)

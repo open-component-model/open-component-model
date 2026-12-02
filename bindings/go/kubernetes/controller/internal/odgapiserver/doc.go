@@ -37,7 +37,23 @@
 // The reports of one namespace are listed by tenant; a list across all namespaces asks
 // for the policies mirrored from this cluster (origin_cluster). In both cases a report
 // is shown only when its tenant is one of this cluster, "<cluster id>/<namespace>", and
-// the namespace of the object is taken from that tenant.
+// the namespace of the object is taken from that tenant. The rules that tie a policy id
+// and a tenant to a cluster, a namespace and a name are those of the contract (package
+// odgv2: PolicyID, Tenant, NamespaceOfTenant, PolicyName).
+//
+// Two clusters that are configured with the same cluster id by mistake would read each
+// other's reports. The controller of a cluster puts the UID of its kube-system
+// namespace with the origin of the policies it mirrors (origin.cluster_uid). This
+// server reads that UID once, when it starts, and never shows a report of a policy
+// whose origin carries another one; a policy whose origin carries none is shown. The
+// service account of the server therefore needs "get" on the namespace kube-system,
+// and the server does not start without it.
+//
+// A report of a resource that is not linked to its artifact, because the service may
+// not read where its content is for the tenant of the namespace, says why in
+// status.linkError. The table shows such a resource with the worst severity "NotLinked"
+// instead of "CLEAN", and the reason in the wide output (column REASON, which holds the
+// error of the first failed task for a resource that is linked).
 //
 // limit and continue of a list are the page size and the page token of the service (a
 // page holds at most [MaxPageSize] entries). An equality or set requirement of a label
@@ -51,6 +67,7 @@
 //	service                         answer to the Kubernetes client
 //	404 on a get                    404 NotFound of the resource asked for
 //	400                             400 BadRequest with the message of the service
+//	422                             400 BadRequest with the code and the message of the service
 //	429                             429 TooManyRequests with the Retry-After of the service
 //	5xx                             503 ServiceUnavailable
 //	no answer                       503 ServiceUnavailable

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"ocm.software/open-component-model/bindings/go/scan"
 )
 
 // Keys of the settings table.
@@ -51,21 +53,98 @@ type ScannerState struct {
 	// CursorCheckedAt is when the change feed was last read: when SetScannerCursor was
 	// last called for the scanner, whatever became of the cursor. Nil before the first.
 	CursorCheckedAt *time.Time
+	// Declared is what the scanner declared when a process of the service last asked
+	// it for its capabilities and got an answer (RecordScannerDeclaration). Nil when
+	// no process ever did.
+	Declared *ScannerDeclaration
+}
+
+// ScannerDeclaration is the part of the capabilities of a scanner that says what it is:
+// what does not change while the scanner is merely unreachable. The state of its
+// vulnerability database is not part of it.
+//
+// It is kept so that a process that starts while the scanner is down can still say
+// what the findings stored for the scanner are findings of. It is for reading only:
+// which scanner is asked about which resource is decided from what the scanner
+// answers the deciding process, never from this record.
+type ScannerDeclaration struct {
+	// Version is the version the scanner declared.
+	Version string
+	// FindingTypes are the finding types the scanner reports.
+	FindingTypes []scan.FindingType
+	// ResourceTypes are the resource types the scanner scans; empty means any.
+	ResourceTypes []string
+	// TargetKinds are the kinds of input the scanner accepts; empty means any.
+	TargetKinds []scan.TargetKind
 }
 
 // GetScannerState returns the record of a scanner, the zero value when there is none.
 func (q Queries) GetScannerState(ctx context.Context, scanner string) (ScannerState, error) {
-	var state ScannerState
+	var (
+		state                                    ScannerState
+		declared                                 bool
+		version                                  string
+		findingTypes, resourceTypes, targetKinds []string
+	)
 	err := q.db.QueryRow(ctx, `
-		SELECT (value->>'db_updated_at')::timestamptz, COALESCE(value->>'cursor', ''), (value->>'cursor_checked_at')::timestamptz
-		FROM settings WHERE key = $1`, settingScannerPrefix+scanner).Scan(&state.DBUpdatedAt, &state.Cursor, &state.CursorCheckedAt)
+		SELECT (s.value->>'db_updated_at')::timestamptz, COALESCE(s.value->>'cursor', ''), (s.value->>'cursor_checked_at')::timestamptz,
+		       d.value IS NOT NULL, COALESCE(d.value->>'version', ''),
+		       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'finding_types', '[]'))),
+		       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'resource_types', '[]'))),
+		       ARRAY(SELECT jsonb_array_elements_text(COALESCE(d.value->'target_kinds', '[]')))
+		FROM settings s, LATERAL (SELECT NULLIF(s.value->'declared', 'null'::jsonb) AS value) d
+		WHERE s.key = $1`, settingScannerPrefix+scanner).
+		Scan(&state.DBUpdatedAt, &state.Cursor, &state.CursorCheckedAt, &declared, &version, &findingTypes, &resourceTypes, &targetKinds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScannerState{}, nil
 	}
 	if err != nil {
 		return ScannerState{}, fmt.Errorf("reading the state of scanner %q: %w", scanner, err)
 	}
+	if declared {
+		state.Declared = &ScannerDeclaration{Version: version, ResourceTypes: resourceTypes}
+		for _, findingType := range findingTypes {
+			state.Declared.FindingTypes = append(state.Declared.FindingTypes, scan.FindingType(findingType))
+		}
+		for _, kind := range targetKinds {
+			state.Declared.TargetKinds = append(state.Declared.TargetKinds, scan.TargetKind(kind))
+		}
+	}
 	return state, nil
+}
+
+// RecordScannerDeclaration records what a scanner declared when it was asked for its
+// capabilities (ScannerState.Declared: the version, the finding types, the resource
+// types and the target kinds), replacing what was recorded before. Every process that
+// asks scanners calls it with every answer; nothing is written when the record says
+// the same already.
+func (q Queries) RecordScannerDeclaration(ctx context.Context, scanner string, declared scan.Capabilities) error {
+	findingTypes := make([]string, 0, len(declared.FindingTypes))
+	for _, findingType := range declared.FindingTypes {
+		findingTypes = append(findingTypes, string(findingType))
+	}
+	targetKinds := make([]string, 0, len(declared.TargetKinds))
+	for _, kind := range declared.TargetKinds {
+		targetKinds = append(targetKinds, string(kind))
+	}
+	resourceTypes := declared.ResourceTypes
+	if resourceTypes == nil {
+		resourceTypes = []string{}
+	}
+	_, err := q.db.Exec(ctx, `
+WITH d AS (
+	SELECT jsonb_build_object('version', $2::text, 'finding_types', to_jsonb($3::text[]),
+		'resource_types', to_jsonb($4::text[]), 'target_kinds', to_jsonb($5::text[])) AS value
+)
+INSERT INTO settings AS s (key, value) SELECT $1::text, jsonb_build_object('declared', d.value) FROM d
+ON CONFLICT (key) DO UPDATE
+	SET value = s.value || EXCLUDED.value, updated_at = now()
+	WHERE s.value->'declared' IS DISTINCT FROM EXCLUDED.value->'declared'`,
+		settingScannerPrefix+scanner, declared.Version, findingTypes, resourceTypes, targetKinds)
+	if err != nil {
+		return fmt.Errorf("recording what scanner %q declared: %w", scanner, err)
+	}
+	return nil
 }
 
 // AdvanceScannerDB records that the scanner's vulnerability database was updated at

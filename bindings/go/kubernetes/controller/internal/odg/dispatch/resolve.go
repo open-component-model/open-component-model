@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scheduler/plan"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
@@ -29,8 +30,10 @@ const digestPrefix = "sha256:"
 //
 // Everything is read as the tenant of the resource may read it. A resource whose
 // content is somewhere its tenant is not allowed is not linked, whatever its descriptor
-// declares by now: the error matches ocmaccess.ErrNotAllowed, and the task fails with
-// it.
+// declares by now (the error matches ocmaccess.ErrNotAllowed). That is not a failure
+// of the task but its result, the one an expansion that finds the same comes to: the
+// usage is recorded with the reason as its link error and without a link, and the
+// task ends (see refused).
 func (d *Dispatcher) resolve(r *run) error {
 	task := r.task
 	if task.ResourceID == nil {
@@ -49,46 +52,91 @@ func (d *Dispatcher) resolve(r *run) error {
 		return d.resolved(r, nil, "", "")
 	}
 
-	ocm := d.ocm.For(d.access, resource.Tenant)
-	if err := ocm.CheckRepository(resource.Repository); err != nil {
+	digest, mediaType, err := d.digestOf(r, resource)
+	switch {
+	case errors.Is(err, ocmaccess.ErrNotAllowed):
+		return d.refused(r, resource, err)
+	case err != nil:
 		return err
 	}
+	return d.resolved(r, resource, digest, mediaType)
+}
+
+// digestOf finds out the digest of the artifact a resource is, reading everything as
+// the tenant of the resource may read it.
+func (d *Dispatcher) digestOf(r *run, resource *store.Resource) (digest, mediaType string, err error) {
+	ocm := d.ocm.For(d.access, resource.Tenant)
+	if err := ocm.CheckRepository(resource.Repository); err != nil {
+		return "", "", err
+	}
 	if err := d.takeToken(r, resource.Repository); err != nil {
-		return err
+		return "", "", err
 	}
 	desc, err := ocm.Descriptor(r.ctx, resource.Repository, resource.ComponentName, resource.ComponentVersion)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	res, err := findResource(desc, resource.Resource)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if err := ocm.CheckResource(r.ctx, resource.Repository, desc, res); err != nil {
-		return err
+		return "", "", err
 	}
 	// A descriptor that declares a digest by now needs no download.
-	digest, mediaType := scan.DigestString(res.Digest), ""
-	if digest == "" {
-		source, err := ocm.Source(r.ctx, resource.Repository, desc)
-		if err != nil {
-			return err
-		}
-		content, err := source.Download(r.ctx, res)
-		if err != nil {
-			return fmt.Errorf("failed to download resource %q: %w", res.Name, err)
-		}
-		if content == nil {
-			return fmt.Errorf("download of resource %q returned no content", res.Name)
-		}
-		if digest, mediaType, err = contentDigest(content); err != nil {
-			return fmt.Errorf("content of resource %q: %w", res.Name, err)
-		}
-		if err := r.ctx.Err(); err != nil {
-			return err
-		}
+	if digest = scan.DigestString(res.Digest); digest != "" {
+		return digest, "", nil
 	}
-	return d.resolved(r, resource, digest, mediaType)
+	source, err := ocm.Source(r.ctx, resource.Repository, desc)
+	if err != nil {
+		return "", "", err
+	}
+	content, err := source.Download(r.ctx, res)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to download resource %q: %w", res.Name, err)
+	}
+	if content == nil {
+		return "", "", fmt.Errorf("download of resource %q returned no content", res.Name)
+	}
+	if digest, mediaType, err = contentDigest(content); err != nil {
+		return "", "", fmt.Errorf("content of resource %q: %w", res.Name, err)
+	}
+	return digest, mediaType, r.ctx.Err()
+}
+
+// refused ends a resolve task whose resource its tenant may not read, in one
+// transaction and as an expansion records such a resource: the usage gets the reason
+// as its link error and loses a link it had, the assessments it had from that link are
+// brought to an end, and the task ends. Nothing failed: no attempt is counted and no
+// error is kept on a task, and the summaries of the policies that select the resource
+// count it as one that cannot be scanned.
+//
+// The locks are taken in the order of the store: the resource, the artifact it was
+// linked to and its assessments, then the task.
+func (d *Dispatcher) refused(r *run, resource *store.Resource, cause error) error {
+	task := r.task
+	ctx, cancel := r.settling(max(2*d.lease, minCommitTimeout))
+	defer cancel()
+	reason := cause.Error()
+	err := d.store.InTx(ctx, func(tx *store.Tx) error {
+		ref, err := tx.UpsertRefusedResource(ctx, resource.Tenant, resource.Resource, resource.Repository, resource.Labels, reason)
+		if err != nil {
+			return err
+		}
+		if ref.Unlinked {
+			if _, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{ref.ID}, Cause: store.AssessLink}); err != nil {
+				return err
+			}
+		}
+		return d.finish(ctx, tx, task)
+	})
+	if err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "a resource its tenant may not read is not linked to an artifact and not scanned", "task", task.ID,
+		"resource", resource.ID, "tenant", resource.Tenant, "component", resource.ComponentName, "version", resource.ComponentVersion,
+		"name", resource.Name, "reason", reason)
+	return nil
 }
 
 // contentDigest returns the SHA-256 digest of content, as "sha256:<hex>", and its media
