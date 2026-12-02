@@ -333,6 +333,7 @@
   font-family: 'Inter Variable', 'Inter', system-ui, sans-serif;
   font-size: 20px;
   line-height: 30px;
+  color: var(--lp-c-text-1); /* specificity (0,2,0) beats Bootstrap [data-bs-theme=dark] h2 (0,1,1) */
 }
 
 @media (min-width: 768px) {
