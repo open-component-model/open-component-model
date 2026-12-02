@@ -57,7 +57,7 @@ var wellKnownOID = map[string]asn1.ObjectIdentifier{
 
 // Options controls parsing behavior.
 type Options struct {
-	// Strict rejects unknown attributes and malformed AVAs.
+	// Strict rejects malformed AVAs. Unknown attributes are always rejected.
 	Strict bool
 	// FallbackToCN puts the entire input into CN if nothing parsed.
 	// This is a legacy behavior from OCMv1
@@ -114,11 +114,12 @@ func ParseWithOptions(s string, opt Options) (pkix.Name, error) {
 			case "CN":
 				n.CommonName = val
 			default:
-				if oid, ok := shortOrOID(k); ok {
-					n.ExtraNames = append(n.ExtraNames, pkix.AttributeTypeAndValue{Type: oid, Value: val})
-				} else if opt.Strict {
+				// Dropping an unknown keyword would turn e.g. commonName=x,O=y into O=y.
+				oid, ok := shortOrOID(k)
+				if !ok {
 					return n, fmt.Errorf("unknown attribute %q", k)
 				}
+				n.ExtraNames = append(n.ExtraNames, pkix.AttributeTypeAndValue{Type: oid, Value: val})
 			}
 			parsed = true
 		}

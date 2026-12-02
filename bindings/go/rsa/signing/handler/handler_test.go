@@ -1402,7 +1402,7 @@ func Test_RSA_Verify_PEM_Issuer(t *testing.T) {
 		subject pkix.Name
 		san     []string
 		issuer  string
-		wantErr bool
+		wantErr string
 	}{
 		{
 			name:    "covering issuer accepted for a subject with a common name",
@@ -1427,20 +1427,26 @@ func Test_RSA_Verify_PEM_Issuer(t *testing.T) {
 			name:    "covering issuer rejected for a subject without a common name",
 			subject: pkix.Name{Organization: []string{"Acme"}},
 			issuer:  "CN=OCM Release Signing Key,O=Acme",
-			wantErr: true,
+			wantErr: "issuer mismatch",
+		},
+		{
+			name:    "issuer with an unknown attribute keyword rejected",
+			subject: pkix.Name{Organization: []string{"Acme"}},
+			issuer:  "commonName=OCM Release Signing Key,O=Acme",
+			wantErr: `unknown attribute "commonName"`,
 		},
 		{
 			name:    "issuer without the escaped trailing space rejected",
 			subject: pkix.Name{CommonName: "signer "},
 			issuer:  "CN=signer",
-			wantErr: true,
+			wantErr: "issuer mismatch",
 		},
 		{
 			name:    "any issuer rejected for an empty subject",
 			subject: pkix.Name{},
 			san:     []string{"build-bot.example"},
 			issuer:  "CN=OCM Release Signing Key,O=Trusted Release Org",
-			wantErr: true,
+			wantErr: "issuer mismatch",
 		},
 	}
 	for _, tc := range tests {
@@ -1452,8 +1458,8 @@ func Test_RSA_Verify_PEM_Issuer(t *testing.T) {
 			r.NoError(err)
 
 			err = h.Verify(t.Context(), sig, nil, creds)
-			if tc.wantErr {
-				r.ErrorContains(err, "issuer mismatch")
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
 				return
 			}
 			r.NoError(err)

@@ -61,13 +61,10 @@ func TestParse_WithOptions(t *testing.T) {
 		}
 	})
 
-	t.Run("NonStrict allows unknown but drops it", func(t *testing.T) {
+	t.Run("NonStrict rejects unknown", func(t *testing.T) {
 		t.Parallel()
-		got, err := dn.ParseWithOptions("FOO=bar", dn.Options{Strict: false})
-		require.NoError(t, err)
-		if len(got.ExtraNames) != 0 {
-			t.Fatalf("expected no ExtraNames, got %+v", got.ExtraNames)
-		}
+		_, err := dn.Parse("commonName=OCM Release Signing Key,O=Acme")
+		require.ErrorContains(t, err, `unknown attribute "commonName"`)
 	})
 
 	t.Run("Fallback disabled leaves empty Name", func(t *testing.T) {
