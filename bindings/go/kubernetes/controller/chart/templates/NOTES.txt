@@ -14,3 +14,78 @@ You must provide a TLS certificate for the webhook server:
        -p='[{"op":"add","path":"/spec/conversion/webhook/clientConfig/caBundle","value":"<base64-ca>"}]'
 
 {{- end }}
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if $odg.enabled }}
+{{- $service := include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg" "context" $) }}
+{{- $baseURL := trimSuffix "/" (toString $odg.config.server.baseURL) }}
+Open Delivery Gear is deployed for cluster "{{ $odg.clusterID }}".
+
+  Service:  {{ include "ocm-k8s-toolkit.odg.endpoint" . }} (in the cluster), {{ $baseURL }} (for users)
+  Reach it: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $service }} 8082:{{ int $odg.service.port }}
+  Scan:     create a ScanPolicy that refers to a Component or a Resource; the tenant of its
+            scan policy is "{{ $odg.clusterID }}/<namespace>".
+
+{{- if not $odg.ocmConfigSecretRef.name }}
+
+WARNING: odg.ocmConfigSecretRef.name is not set.
+The service does not start without the login of its database: a credentials.config entry
+for the consumer identity {type: PostgreSQL/v1, hostname: {{ $odg.config.database.host }}, port: "{{ dig "database" "port" 5432 $odg.config | int }}", path: {{ $odg.config.database.name }}}
+with the properties username and password, in a Secret named by odg.ocmConfigSecretRef.
+{{- end }}
+
+{{- if and $odg.apiserver.enabled (not .Values.certManager.enable) }}
+
+WARNING: The aggregated API (scan.delivery.ocm.software) is registered without cert-manager.
+The APIService v1alpha1.scan.delivery.ocm.software has insecureSkipTLSVerify set: the
+kube-apiserver does not verify the certificate of {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}, which the server
+makes itself at every start. Set certManager.enable=true outside development.
+{{- end }}
+
+{{- if dig "auth" "disabled" false $odg.config }}
+
+WARNING: Authentication of the Open Delivery Gear service is off (odg.config.auth.disabled).
+Every request is made as the user "anonymous" with the role admin for all tenants.
+{{- else }}
+
+Authentication is on. What is left to you:
+
+  1. Register these redirect URIs at the identity providers:
+     {{- range $odg.config.auth.oidc }}
+       {{ .name }}: {{ $baseURL }}/auth/oidc/callback/{{ .name }}
+     {{- end }}
+
+  2. The clients of this release present service account tokens of this cluster. Configure the
+     service-account issuer of the cluster as a provider in odg.config.auth.oidc, with its audience
+     in "audiences", and bind these subjects ("sub" claims) there:
+
+       system:serviceaccount:{{ .Release.Namespace }}:{{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "controller-manager" "context" $) }}
+         roles: [writer]   tenants: ["{{ $odg.clusterID }}/.*"]
+         (the controller manager, which mirrors ScanPolicy objects)
+       {{- if $odg.apiserver.enabled }}
+       system:serviceaccount:{{ .Release.Namespace }}:{{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
+         roles: [reader]   tenants: ["{{ $odg.clusterID }}/.*", ""]
+         (the aggregated API server; the empty tenant is what shows operations)
+       {{- end }}
+       a scanner that pushes reports (POST /api/v2/scan-reports; none of this chart does)
+         roles: [scanner]  tenants: [".*"]
+
+  3. Give both clients their token: a Secret with a credentials.config entry for the consumer
+     identity {type: ODG/v1, hostname: {{ $service }}, port: "{{ int $odg.service.port }}"} with the property
+     bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token,
+     named by manager.ocmConfigSecretRef{{ if $odg.apiserver.enabled }} and odg.apiserver.ocmConfigSecretRef{{ end }}.
+     {{- if not (dig "ocmConfigSecretRef" "name" "" .Values.manager) }}
+     manager.ocmConfigSecretRef.name is not set: the service answers the manager 401.
+     {{- end }}
+     {{- if and $odg.apiserver.enabled (not $odg.apiserver.ocmConfigSecretRef.name) }}
+     odg.apiserver.ocmConfigSecretRef.name is not set: kubectl reads of the aggregated API fail.
+     {{- end }}
+
+  4. Session keys and OIDC client secrets are credentials of the Secret of odg.ocmConfigSecretRef:
+     {type: RSA/v1, algorithm: RSASSA-PKCS1-V1_5, signature: <name in auth.sessionKeys>} with privateKeyPEM, and
+     {type: OIDCClient/v1, hostname, path, clientID} with clientSecret.
+     {{- if not (dig "auth" "sessionKeys" (list) $odg.config) }}
+     odg.config.auth.sessionKeys is empty: the service signs sessions with a key it makes up at
+     every start, so a restart ends every session.
+     {{- end }}
+{{- end }}
+{{- end }}

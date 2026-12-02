@@ -1,0 +1,398 @@
+suite: odg monitoring
+templates:
+  - monitoring/odg-metrics.yaml
+  - monitoring/odg-prometheusrule.yaml
+  - monitoring/odg-dashboard.yaml
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing for Open Delivery Gear without prometheus
+    values:
+      - ../odg/values/enabled.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing with prometheus while Open Delivery Gear is disabled
+    set:
+      prometheus.enable: true
+      manager.metricsServer.bindAddress: ":8443"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: scrapes every component through a ServiceMonitor of its own
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      prometheus.enable: true
+    template: monitoring/odg-metrics.yaml
+    asserts:
+      # ServiceMonitors of the service, the dispatcher, Trivy and the aggregated API server,
+      # and a Service for the two whose pods no Service names for scraping.
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: spec
+          value:
+            endpoints:
+              - path: /metrics
+                port: http
+            selector:
+              matchLabels:
+                app.kubernetes.io/name: ocm-k8s-toolkit
+                app.kubernetes.io/instance: ocm-k8s-toolkit
+                app.kubernetes.io/component: odg
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-metrics-monitor
+      - equal:
+          path: spec
+          value:
+            endpoints:
+              - path: /metrics
+                port: http
+            selector:
+              matchLabels:
+                app.kubernetes.io/name: ocm-k8s-toolkit
+                app.kubernetes.io/instance: ocm-k8s-toolkit
+                app.kubernetes.io/component: odg-trivy-scanner
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-trivy-scanner-metrics-monitor
+      # The dispatcher has no Service but this one: without a cluster IP, by the port of its listener.
+      - equal:
+          path: spec
+          value:
+            clusterIP: None
+            ports:
+              - name: metrics
+                port: 8082
+                protocol: TCP
+                targetPort: http
+            selector:
+              app.kubernetes.io/name: ocm-k8s-toolkit
+              app.kubernetes.io/instance: ocm-k8s-toolkit
+              app.kubernetes.io/component: odg-dispatcher
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-dispatcher-metrics
+      - equal:
+          path: spec
+          value:
+            endpoints:
+              - path: /metrics
+                port: metrics
+            selector:
+              matchLabels:
+                app.kubernetes.io/name: ocm-k8s-toolkit
+                app.kubernetes.io/instance: ocm-k8s-toolkit
+                app.kubernetes.io/component: odg-dispatcher
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-dispatcher-metrics-monitor
+      # The Service of the aggregated API server has the API port only; its metrics are on the health listener.
+      - equal:
+          path: spec
+          value:
+            clusterIP: None
+            ports:
+              - name: metrics
+                port: 8082
+                protocol: TCP
+                targetPort: metrics
+            selector:
+              app.kubernetes.io/name: ocm-k8s-toolkit
+              app.kubernetes.io/instance: ocm-k8s-toolkit
+              app.kubernetes.io/component: odg-apiserver
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-apiserver-metrics
+      - equal:
+          path: spec.endpoints
+          value:
+            - path: /metrics
+              port: metrics
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-apiserver-metrics-monitor
+
+  - it: scrapes the scanners that are enabled, and none of odg.scanners.extra
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      prometheus.enable: true
+      odg.apiserver.enabled: false
+      odg.scanners.grype.enabled: true
+      odg.scanners.license.enabled: true
+      odg.scanners.extra:
+        - name: acme
+          image:
+            repository: registry.example/acme-scanner
+            tag: v1
+    template: monitoring/odg-metrics.yaml
+    asserts:
+      # The service, the dispatcher (with its Service), Trivy, Grype and the licence scanner.
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/component"]
+          value: odg-grype-scanner
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-grype-scanner-metrics-monitor
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/component"]
+          value: odg-license-scanner
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-license-scanner-metrics-monitor
+
+  - it: scrapes the service over https when it serves a certificate
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      prometheus.enable: true
+      odg.tlsSecretName: odg-tls
+    template: monitoring/odg-metrics.yaml
+    asserts:
+      - equal:
+          path: spec.endpoints
+          value:
+            - path: /metrics
+              port: http
+              scheme: https
+              tlsConfig:
+                insecureSkipVerify: true
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-metrics-monitor
+      # The dispatcher has no certificate.
+      - notExists:
+          path: spec.endpoints[0].scheme
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-dispatcher-metrics-monitor
+
+  - it: alerts on exactly the ten conditions, on the metrics the processes register
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      prometheus.enable: true
+    template: monitoring/odg-prometheusrule.yaml
+    asserts:
+      - isKind:
+          of: PrometheusRule
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg
+      - lengthEqual:
+          path: spec.groups
+          count: 1
+      - equal:
+          path: spec.groups[0].name
+          value: odg
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 10
+      # Names, expressions and durations in one place: a metric name here that the telemetry
+      # package does not register (internal/odg/telemetry, constants Metric*) is an alert that never fires.
+      - equal:
+          path: spec.groups[0].rules[0].alert
+          value: ODGScanTaskStuck
+      - equal:
+          path: spec.groups[0].rules[0].expr
+          value: max by (kind, scanner) (ocm_system_ocm_k8s_toolkit_scan_tasks_oldest_pending_age_seconds) > 3600
+      - equal:
+          path: spec.groups[0].rules[0].for
+          value: 15m
+      - equal:
+          path: spec.groups[0].rules[1].alert
+          value: ODGRematchWaveOverdue
+      - equal:
+          path: spec.groups[0].rules[1].expr
+          value: max by (scanner) (ocm_system_ocm_k8s_toolkit_rematch_wave_age_seconds) > 21600 or sum by (scanner) (increase(ocm_system_ocm_k8s_toolkit_rematch_wave_duration_seconds_count{outcome="superseded"}[1h])) > 0
+      - equal:
+          path: spec.groups[0].rules[1].for
+          value: 0m
+      - equal:
+          path: spec.groups[0].rules[2].alert
+          value: ODGExpansionLagging
+      - equal:
+          path: spec.groups[0].rules[2].expr
+          value: max(ocm_system_ocm_k8s_toolkit_policy_expansion_lag_seconds) > 900
+      - equal:
+          path: spec.groups[0].rules[2].for
+          value: 15m
+      - equal:
+          path: spec.groups[0].rules[3].alert
+          value: ODGSummaryStale
+      - equal:
+          path: spec.groups[0].rules[3].expr
+          value: max(ocm_system_ocm_k8s_toolkit_summary_dirty_age_seconds) > 300
+      - equal:
+          path: spec.groups[0].rules[3].for
+          value: 10m
+      - equal:
+          path: spec.groups[0].rules[4].alert
+          value: ODGMaintenanceStale
+      - equal:
+          path: spec.groups[0].rules[4].expr
+          value: time() - max by (task) (ocm_system_ocm_k8s_toolkit_maintenance_last_success_timestamp_seconds) > 900
+      - equal:
+          path: spec.groups[0].rules[4].for
+          value: 5m
+      - equal:
+          path: spec.groups[0].rules[5].alert
+          value: ODGDefaultPartitionHasRows
+      - equal:
+          path: spec.groups[0].rules[5].expr
+          value: max by (table) (ocm_system_ocm_k8s_toolkit_partition_default_rows) > 0
+      - equal:
+          path: spec.groups[0].rules[5].for
+          value: 5m
+      - equal:
+          path: spec.groups[0].rules[6].alert
+          value: ODGOperationStuck
+      - equal:
+          path: spec.groups[0].rules[6].expr
+          value: max by (kind) (ocm_system_ocm_k8s_toolkit_operations_running_age_seconds) > 86400
+      - equal:
+          path: spec.groups[0].rules[6].for
+          value: 0m
+      - equal:
+          path: spec.groups[0].rules[7].alert
+          value: ODGScannerUnavailable
+      - equal:
+          path: spec.groups[0].rules[7].expr
+          value: sum by (scanner) (rate(ocm_system_ocm_k8s_toolkit_scan_task_releases_total{reason="busy"}[10m])) > 0 unless sum by (scanner) (rate(ocm_system_ocm_k8s_toolkit_scans_total[10m])) > 0
+      - equal:
+          path: spec.groups[0].rules[7].for
+          value: 15m
+      - equal:
+          path: spec.groups[0].rules[8].alert
+          value: ODGChangeFeedStale
+      - equal:
+          path: spec.groups[0].rules[8].expr
+          value: time() - max by (scanner) (ocm_system_ocm_k8s_toolkit_scanner_change_feed_last_success_timestamp_seconds) > 900
+      - equal:
+          path: spec.groups[0].rules[8].for
+          value: 10m
+      - equal:
+          path: spec.groups[0].rules[9].alert
+          value: ODGResyncOverdue
+      - equal:
+          path: spec.groups[0].rules[9].expr
+          value: max by (scanner) (ocm_system_ocm_k8s_toolkit_artifact_scans_stale) > 0
+      - equal:
+          path: spec.groups[0].rules[9].for
+          value: 1h
+      # The annotations are templates of Prometheus, not of Helm: they must arrive unrendered.
+      - matchRegex:
+          path: spec.groups[0].rules[0].annotations.description
+          pattern: '\{\{ \$labels\.kind \}\} task of scanner "\{\{ \$labels\.scanner \}\}"'
+
+  - it: takes the thresholds of the alerts from the values
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      prometheus.enable: true
+      odg.alerts.scanTaskStuckSeconds: 7200
+      odg.alerts.rematchWaveOverdueSeconds: 43200
+      odg.alerts.expansionLagSeconds: 1800
+      odg.alerts.summaryStaleSeconds: 600
+      odg.alerts.maintenanceStaleSeconds: 1200
+      odg.alerts.operationStuckSeconds: 172800
+      odg.alerts.changeFeedStaleSeconds: 3600
+    template: monitoring/odg-prometheusrule.yaml
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[0].expr
+          pattern: " > 7200$"
+      - matchRegex:
+          path: spec.groups[0].rules[1].expr
+          pattern: "rematch_wave_age_seconds\\) > 43200 or "
+      - matchRegex:
+          path: spec.groups[0].rules[2].expr
+          pattern: " > 1800$"
+      - matchRegex:
+          path: spec.groups[0].rules[3].expr
+          pattern: " > 600$"
+      - matchRegex:
+          path: spec.groups[0].rules[4].expr
+          pattern: " > 1200$"
+      - matchRegex:
+          path: spec.groups[0].rules[6].expr
+          pattern: " > 172800$"
+      - matchRegex:
+          path: spec.groups[0].rules[8].expr
+          pattern: " > 3600$"
+
+  - it: ships a dashboard with a panel for every alert, the queue and the scan duration
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      prometheus.enable: true
+    template: monitoring/odg-dashboard.yaml
+    asserts:
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-dashboard
+      # The label the dashboard sidecar of Grafana looks for.
+      - equal:
+          path: metadata.labels.grafana_dashboard
+          value: "1"
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "Scan tasks by state"'
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: 'sum by \(state\) \(ocm_system_ocm_k8s_toolkit_scan_tasks\)'
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "Scan duration \(p50, p95, p99\)"'
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: 'histogram_quantile\(0\.95, sum by \(le, scanner\) \(rate\(ocm_system_ocm_k8s_toolkit_scan_duration_seconds_bucket\[5m\]\)\)\)'
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGScanTaskStuck: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGRematchWaveOverdue: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGExpansionLagging: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGSummaryStale: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGMaintenanceStale: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGDefaultPartitionHasRows: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGOperationStuck: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGScannerUnavailable: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGChangeFeedStale: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGResyncOverdue: '
+      # The legends are templates of Grafana: they must arrive unrendered.
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"legendFormat": "\{\{state\}\}"'

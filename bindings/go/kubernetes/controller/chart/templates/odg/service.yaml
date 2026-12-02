@@ -1,0 +1,23 @@
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if $odg.enabled }}
+{{- /*
+Where the API, the user interface and the legacy routes are reached: by the manager,
+by the aggregated API server, and by whatever is put in front of it for users.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" (dict "component" "odg" "context" .) | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg" "context" $) }}
+    namespace: {{ .Release.Namespace }}
+spec:
+    ports:
+        - name: http
+          port: {{ int $odg.service.port }}
+          protocol: TCP
+          {{- /* By name: the port of odg.config.server.bindAddress, see the Deployment. */}}
+          targetPort: http
+    selector:
+        {{- include "ocm-k8s-toolkit.odg.selectorLabels" (dict "component" "odg" "context" .) | nindent 8 }}
+{{- end }}

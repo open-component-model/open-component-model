@@ -1,0 +1,9 @@
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if $odg.enabled }}
+{{- /*
+The dispatcher: the workers that take scan tasks from the queue, download content
+and send it to the scanners. What it downloads passes through /tmp, so that volume
+has a limit of its own.
+*/}}
+{{- include "ocm-k8s-toolkit.odg.process" (dict "component" "odg-dispatcher" "replicas" (int $odg.dispatcher.replicas) "key" "dispatcher.yaml" "resources" $odg.dispatcher.resources "tmpSizeLimit" $odg.dispatcher.tempVolume.sizeLimit "tls" false "context" .) }}
+{{- end }}

@@ -1,0 +1,116 @@
+suite: odg notes
+templates:
+  - NOTES.txt
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: prints nothing about Open Delivery Gear while it is disabled
+    asserts:
+      - equalRaw:
+          value: ""
+
+  - it: says where the service is and warns about what a development setup leaves open
+    values:
+      - values/enabled.yaml
+    asserts:
+      - matchRegexRaw:
+          pattern: 'Open Delivery Gear is deployed for cluster "prod"\.'
+      - matchRegexRaw:
+          pattern: "Service:  http://ocm-k8s-toolkit-odg:80 \\(in the cluster\\), http://localhost:8082 \\(for users\\)"
+      - matchRegexRaw:
+          pattern: "port-forward svc/ocm-k8s-toolkit-odg 8082:80"
+      # No Secret is named: the service cannot log in to its database.
+      - matchRegexRaw:
+          pattern: "WARNING: odg.ocmConfigSecretRef.name is not set\\."
+      - matchRegexRaw:
+          pattern: '\{type: PostgreSQL/v1, hostname: odg-postgres, port: "5432", path: odg\}'
+      # Must match the default of the APIService: no cert-manager, no verification.
+      - matchRegexRaw:
+          pattern: "WARNING: The aggregated API \\(scan.delivery.ocm.software\\) is registered without cert-manager\\."
+      - matchRegexRaw:
+          pattern: "insecureSkipTLSVerify"
+      - matchRegexRaw:
+          pattern: "WARNING: Authentication of the Open Delivery Gear service is off"
+      - notMatchRegexRaw:
+          pattern: "redirect URIs"
+
+  - it: does not warn about the aggregated API with cert-manager or without the API
+    values:
+      - values/enabled.yaml
+    set:
+      certManager.enable: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "insecureSkipTLSVerify"
+
+  - it: does not warn about an aggregated API that is not deployed
+    values:
+      - values/enabled.yaml
+    set:
+      odg.apiserver.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "insecureSkipTLSVerify"
+
+  - it: lists what authentication leaves to the operator
+    values:
+      - values/auth.yaml
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "WARNING: Authentication"
+      - notMatchRegexRaw:
+          pattern: "WARNING: odg.ocmConfigSecretRef"
+      # One redirect URI per provider, under the base URL without its trailing slash:
+      # the route of the service is /auth/oidc/callback/<provider name>.
+      - matchRegexRaw:
+          pattern: "\n       corp: https://odg.example.org/auth/oidc/callback/corp\n"
+      - matchRegexRaw:
+          pattern: "\n       cluster: https://odg.example.org/auth/oidc/callback/cluster\n"
+      # The subjects are the service accounts the chart renders, with the tenants of this cluster.
+      - matchRegexRaw:
+          pattern: "system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-controller-manager\n         roles: \\[writer\\]   tenants: \\[\"prod/\\.\\*\"\\]"
+      - matchRegexRaw:
+          pattern: "system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-odg-apiserver\n         roles: \\[reader\\]   tenants: \\[\"prod/\\.\\*\", \"\"\\]"
+      - matchRegexRaw:
+          pattern: "roles: \\[scanner\\]  tenants: \\[\"\\.\\*\"\\]"
+      # The identity of the token is that of the endpoint the clients are configured with.
+      - matchRegexRaw:
+          pattern: '\{type: ODG/v1, hostname: ocm-k8s-toolkit-odg, port: "80"\}'
+      - matchRegexRaw:
+          pattern: "manager.ocmConfigSecretRef.name is not set"
+      - matchRegexRaw:
+          pattern: "odg.apiserver.ocmConfigSecretRef.name is not set"
+      - notMatchRegexRaw:
+          pattern: "odg.config.auth.sessionKeys is empty"
+
+  - it: follows the release in the subjects and stops reminding once the Secrets are named
+    release:
+      name: foo
+      namespace: other-ns
+    values:
+      - values/auth.yaml
+    set:
+      manager.ocmConfigSecretRef.name: manager-odg-token
+      odg.apiserver.ocmConfigSecretRef.name: apiserver-odg-token
+      odg.config.auth.sessionKeys: null
+    asserts:
+      - matchRegexRaw:
+          pattern: "system:serviceaccount:other-ns:foo-ocm-k8s-toolkit-controller-manager\n"
+      - matchRegexRaw:
+          pattern: "system:serviceaccount:other-ns:foo-ocm-k8s-toolkit-odg-apiserver\n"
+      - notMatchRegexRaw:
+          pattern: "is not set"
+      - matchRegexRaw:
+          pattern: "odg.config.auth.sessionKeys is empty"
+
+  - it: leaves the aggregated API server out of the bindings when it is not deployed
+    values:
+      - values/auth.yaml
+    set:
+      odg.apiserver.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "odg-apiserver"
+      - matchRegexRaw:
+          pattern: "named by manager.ocmConfigSecretRef\\.\n"

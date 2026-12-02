@@ -1,0 +1,19 @@
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if and .Values.prometheus.enable $odg.enabled }}
+{{- /*
+The dashboard of Open Delivery Gear for Grafana, picked up by the dashboard sidecar
+through its label: a panel for each alert of odg-prometheusrule.yaml, the queue by
+state and the scan duration.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" (dict "component" "odg" "context" .) | nindent 8 }}
+        grafana_dashboard: "1"
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg-dashboard" "context" $) }}
+    namespace: {{ .Release.Namespace }}
+data:
+    odg-dashboard.json: |
+        {{- .Files.Get "files/odg-dashboard.json" | nindent 8 }}
+{{- end }}

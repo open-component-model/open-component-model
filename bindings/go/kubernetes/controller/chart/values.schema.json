@@ -187,6 +187,17 @@
                 "ocmConfig": {
                     "type": "object"
                 },
+                "ocmConfigSecretRef": {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string"
+                        },
+                        "name": {
+                            "type": "string"
+                        }
+                    }
+                },
                 "podSecurityContext": {
                     "type": "object",
                     "properties": {
@@ -390,6 +401,399 @@
                 },
                 "tolerations": {
                     "type": "array"
+                }
+            }
+        },
+        "odg": {
+            "type": "object",
+            "properties": {
+                "alerts": {
+                    "type": "object",
+                    "properties": {
+                        "changeFeedStaleSeconds": {
+                            "type": "integer"
+                        },
+                        "expansionLagSeconds": {
+                            "type": "integer"
+                        },
+                        "maintenanceStaleSeconds": {
+                            "type": "integer"
+                        },
+                        "operationStuckSeconds": {
+                            "type": "integer"
+                        },
+                        "rematchWaveOverdueSeconds": {
+                            "type": "integer"
+                        },
+                        "scanTaskStuckSeconds": {
+                            "type": "integer"
+                        },
+                        "summaryStaleSeconds": {
+                            "type": "integer"
+                        }
+                    }
+                },
+                "apiserver": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "image": {
+                            "type": "object",
+                            "properties": {
+                                "pullPolicy": {
+                                    "type": "string"
+                                },
+                                "repository": {
+                                    "type": "string"
+                                },
+                                "tag": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "ocmConfigSecretRef": {
+                            "type": "object",
+                            "properties": {
+                                "key": {
+                                    "type": "string"
+                                },
+                                "name": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "replicas": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "resources": {
+                            "type": "object"
+                        }
+                    }
+                },
+                "clusterID": {
+                    "type": "string"
+                },
+                "config": {
+                    "type": "object"
+                },
+                "dispatcher": {
+                    "type": "object",
+                    "properties": {
+                        "replicas": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "resources": {
+                            "type": "object"
+                        },
+                        "tempVolume": {
+                            "type": "object",
+                            "properties": {
+                                "sizeLimit": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "extraConfigurations": {
+                    "type": "array"
+                },
+                "image": {
+                    "type": "object",
+                    "properties": {
+                        "pullPolicy": {
+                            "type": "string"
+                        },
+                        "repository": {
+                            "type": "string"
+                        },
+                        "tag": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "legacyImport": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "from": {
+                            "type": "string"
+                        },
+                        "ocmConfigSecretRef": {
+                            "type": "object",
+                            "properties": {
+                                "key": {
+                                    "type": "string"
+                                },
+                                "name": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                },
+                "migrationJob": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        }
+                    }
+                },
+                "ocmConfigSecretRef": {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string"
+                        },
+                        "name": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "replicas": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "resources": {
+                    "type": "object"
+                },
+                "scan": {
+                    "type": "object"
+                },
+                "scanners": {
+                    "type": "object",
+                    "properties": {
+                        "blackduck": {
+                            "type": "object",
+                            "properties": {
+                                "config": {
+                                    "type": "object",
+                                    "properties": {
+                                        "maxConcurrentScans": {
+                                            "type": "integer"
+                                        }
+                                    }
+                                },
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "image": {
+                                    "type": "object",
+                                    "properties": {
+                                        "pullPolicy": {
+                                            "type": "string"
+                                        },
+                                        "repository": {
+                                            "type": "string"
+                                        },
+                                        "tag": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "ocmConfigSecretRef": {
+                                    "type": "object",
+                                    "properties": {
+                                        "key": {
+                                            "type": "string"
+                                        },
+                                        "name": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "replicas": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "resources": {
+                                    "type": "object"
+                                },
+                                "sbomFrom": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "extra": {
+                            "type": "array"
+                        },
+                        "grype": {
+                            "type": "object",
+                            "properties": {
+                                "cache": {
+                                    "type": "object",
+                                    "properties": {
+                                        "persistence": {
+                                            "type": "object",
+                                            "properties": {
+                                                "enabled": {
+                                                    "type": "boolean"
+                                                },
+                                                "size": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "config": {
+                                    "type": "object",
+                                    "properties": {
+                                        "maxConcurrentScans": {
+                                            "type": "integer"
+                                        }
+                                    }
+                                },
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "image": {
+                                    "type": "object",
+                                    "properties": {
+                                        "pullPolicy": {
+                                            "type": "string"
+                                        },
+                                        "repository": {
+                                            "type": "string"
+                                        },
+                                        "tag": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "replicas": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "resources": {
+                                    "type": "object"
+                                },
+                                "sbomFrom": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "license": {
+                            "type": "object",
+                            "properties": {
+                                "config": {
+                                    "type": "object",
+                                    "properties": {
+                                        "maxConcurrentScans": {
+                                            "type": "integer"
+                                        }
+                                    }
+                                },
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "image": {
+                                    "type": "object",
+                                    "properties": {
+                                        "pullPolicy": {
+                                            "type": "string"
+                                        },
+                                        "repository": {
+                                            "type": "string"
+                                        },
+                                        "tag": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "replicas": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "resources": {
+                                    "type": "object"
+                                },
+                                "sbomFrom": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "trivy": {
+                            "type": "object",
+                            "properties": {
+                                "cache": {
+                                    "type": "object",
+                                    "properties": {
+                                        "persistence": {
+                                            "type": "object",
+                                            "properties": {
+                                                "enabled": {
+                                                    "type": "boolean"
+                                                },
+                                                "size": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "config": {
+                                    "type": "object",
+                                    "properties": {
+                                        "maxConcurrentScans": {
+                                            "type": "integer"
+                                        }
+                                    }
+                                },
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "image": {
+                                    "type": "object",
+                                    "properties": {
+                                        "pullPolicy": {
+                                            "type": "string"
+                                        },
+                                        "repository": {
+                                            "type": "string"
+                                        },
+                                        "tag": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "replicas": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "resources": {
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    }
+                },
+                "service": {
+                    "type": "object",
+                    "properties": {
+                        "port": {
+                            "type": "integer"
+                        }
+                    }
+                },
+                "telemetry": {
+                    "type": "object"
+                },
+                "tlsSecretName": {
+                    "type": "string"
+                },
+                "triage": {
+                    "type": "object"
                 }
             }
         },

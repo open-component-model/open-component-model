@@ -1,0 +1,16 @@
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if $odg.enabled }}
+{{- /*
+The OCM configuration of the service, the only input of its processes. Logins and
+keys are no part of it: they come from the Secret of odg.ocmConfigSecretRef.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" (dict "component" "odg" "context" .) | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg" "context" $) }}
+    namespace: {{ .Release.Namespace }}
+data:
+    {{- include "ocm-k8s-toolkit.odg.configData" . | nindent 4 }}
+{{- end }}

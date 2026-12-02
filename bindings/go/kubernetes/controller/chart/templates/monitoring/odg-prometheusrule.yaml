@@ -1,0 +1,102 @@
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if and .Values.prometheus.enable $odg.enabled }}
+{{- $alerts := $odg.alerts }}
+{{- /*
+The metric names are those the processes register, see the constants Metric* of
+internal/odg/telemetry: an instrument ocm_system.ocm_k8s_toolkit.<name> is scraped as
+ocm_system_ocm_k8s_toolkit_<name>, with _seconds for a duration and _total for a
+counter.
+*/}}
+{{- $m := "ocm_system_ocm_k8s_toolkit_" }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" (dict "component" "odg" "context" .) | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg" "context" $) }}
+    namespace: {{ .Release.Namespace }}
+spec:
+    groups:
+        - name: odg
+          rules:
+            - alert: ODGScanTaskStuck
+              annotations:
+                summary: Scan tasks of a lane of Open Delivery Gear are not worked off
+                description: 'The oldest pending {{ "{{ $labels.kind }}" }} task of scanner "{{ "{{ $labels.scanner }}" }}" that is due has been waiting for {{ "{{ $value | humanizeDuration }}" }}. No dispatcher works for the lane, or its scanner does not keep up.'
+              expr: max by (kind, scanner) ({{ $m }}scan_tasks_oldest_pending_age_seconds) > {{ int $alerts.scanTaskStuckSeconds }}
+              for: 15m
+              labels:
+                severity: warning
+            - alert: ODGRematchWaveOverdue
+              annotations:
+                summary: A re-match wave of Open Delivery Gear did not finish in time
+                description: 'Scanner "{{ "{{ $labels.scanner }}" }}" has a new vulnerability database, and re-matching the tracked artifacts against it has been running for too long or was overtaken by the next database. New vulnerabilities are found late.'
+              expr: max by (scanner) ({{ $m }}rematch_wave_age_seconds) > {{ int $alerts.rematchWaveOverdueSeconds }} or sum by (scanner) (increase({{ $m }}rematch_wave_duration_seconds_count{outcome="superseded"}[1h])) > 0
+              for: 0m
+              labels:
+                severity: warning
+            - alert: ODGExpansionLagging
+              annotations:
+                summary: Scan policies of Open Delivery Gear are expanded late
+                description: 'The scan policy that is due the longest has been waiting for its expansion for {{ "{{ $value | humanizeDuration }}" }}. New versions and resources are not picked up.'
+              expr: max({{ $m }}policy_expansion_lag_seconds) > {{ int $alerts.expansionLagSeconds }}
+              for: 15m
+              labels:
+                severity: warning
+            - alert: ODGSummaryStale
+              annotations:
+                summary: Scan policy summaries of Open Delivery Gear are outdated
+                description: 'A scan policy summary has been outdated for {{ "{{ $value | humanizeDuration }}" }}. The status of ScanPolicy objects does not show the current findings.'
+              expr: max({{ $m }}summary_dirty_age_seconds) > {{ int $alerts.summaryStaleSeconds }}
+              for: 10m
+              labels:
+                severity: warning
+            - alert: ODGMaintenanceStale
+              annotations:
+                summary: A maintenance task of Open Delivery Gear does not succeed
+                description: 'Maintenance task "{{ "{{ $labels.task }}" }}" last succeeded {{ "{{ $value | humanizeDuration }}" }} ago. Expired leases are not taken back, or partitions of the history tables are not created.'
+              expr: time() - max by (task) ({{ $m }}maintenance_last_success_timestamp_seconds) > {{ int $alerts.maintenanceStaleSeconds }}
+              for: 5m
+              labels:
+                severity: warning
+            - alert: ODGDefaultPartitionHasRows
+              annotations:
+                summary: A history table of Open Delivery Gear has rows outside its monthly partitions
+                description: 'Table "{{ "{{ $labels.table }}" }}" has {{ "{{ $value }}" }} rows in its default partition. Retention drops whole monthly partitions and never reaches them.'
+              expr: max by (table) ({{ $m }}partition_default_rows) > 0
+              for: 5m
+              labels:
+                severity: warning
+            - alert: ODGOperationStuck
+              annotations:
+                summary: A long-running operation of Open Delivery Gear does not end
+                description: 'The oldest running operation of kind "{{ "{{ $labels.kind }}" }}" has been running for {{ "{{ $value | humanizeDuration }}" }}. See "kubectl get operations".'
+              expr: max by (kind) ({{ $m }}operations_running_age_seconds) > {{ int $alerts.operationStuckSeconds }}
+              for: 0m
+              labels:
+                severity: warning
+            - alert: ODGScannerUnavailable
+              annotations:
+                summary: A scanner of Open Delivery Gear takes no scans
+                description: 'Tasks of scanner "{{ "{{ $labels.scanner }}" }}" keep going back to the queue because it is busy or not ready, and none of its scans ended in the last ten minutes. A scanner that is given the SBOMs of another one (sbomFrom) is reported the same way while it waits for that scanner.'
+              expr: sum by (scanner) (rate({{ $m }}scan_task_releases_total{reason="busy"}[10m])) > 0 unless sum by (scanner) (rate({{ $m }}scans_total[10m])) > 0
+              for: 15m
+              labels:
+                severity: warning
+            - alert: ODGChangeFeedStale
+              annotations:
+                summary: The change feed of a scanner of Open Delivery Gear is not read
+                description: 'The change feed of scanner "{{ "{{ $labels.scanner }}" }}" was last read successfully {{ "{{ $value | humanizeDuration }}" }} ago. What the source changes arrives only with the next resync.'
+              expr: time() - max by (scanner) ({{ $m }}scanner_change_feed_last_success_timestamp_seconds) > {{ int $alerts.changeFeedStaleSeconds }}
+              for: 10m
+              labels:
+                severity: warning
+            - alert: ODGResyncOverdue
+              annotations:
+                summary: Artifacts of Open Delivery Gear are not read again from a scanner
+                description: 'Scanner "{{ "{{ $labels.scanner }}" }}" has not read {{ "{{ $value }}" }} tracked artifacts for twice its resync interval. What the source says about their findings is out of date.'
+              expr: max by (scanner) ({{ $m }}artifact_scans_stale) > 0
+              for: 1h
+              labels:
+                severity: warning
+{{- end }}

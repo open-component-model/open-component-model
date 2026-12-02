@@ -32,19 +32,53 @@ subjects:
       namespace: {{ .Release.Namespace }}
 ---
 {{- /*
-Reading the resource reports of a namespace is reading the findings of everything
-the ScanPolicy objects of that namespace select. With
-rbacHelpers.aggregateToDefaultRoles the rule is part of the built-in view role (and
-through it of edit and admin), like reading the ScanPolicy objects themselves.
+The server reads the namespace kube-system once at start: its UID is what tells this
+cluster from another one that was given the same odg.clusterID, whose reports it
+must not show. A namespace is cluster-scoped, so the rule needs a ClusterRole; it
+names the one namespace.
 */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
     labels:
         {{- include "ocm-k8s-toolkit.odgApiserver.labels" . | nindent 8 }}
-        {{- if .Values.rbacHelpers.aggregateToDefaultRoles }}
-        rbac.authorization.k8s.io/aggregate-to-view: "true"
-        {{- end }}
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg-apiserver-role" "context" $) }}
+rules:
+    - apiGroups:
+        - ""
+      resourceNames:
+        - kube-system
+      resources:
+        - namespaces
+      verbs:
+        - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odgApiserver.labels" . | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg-apiserver-rolebinding" "context" $) }}
+roleRef:
+    apiGroup: rbac.authorization.k8s.io
+    kind: ClusterRole
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg-apiserver-role" "context" $) }}
+subjects:
+    - kind: ServiceAccount
+      name: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
+      namespace: {{ .Release.Namespace }}
+---
+{{- /*
+Reading the resource reports of a namespace is reading the findings of everything
+the ScanPolicy objects of that namespace select. This role is for binding that on
+purpose. With rbacHelpers.aggregateToDefaultRoles the same rule is part of the
+built-in view role (and through it of edit and admin): rbac/aggregate-to-view-role.yaml.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odgApiserver.labels" . | nindent 8 }}
     name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "resourcereport-viewer-role" "context" $) }}
 rules:
     - apiGroups:

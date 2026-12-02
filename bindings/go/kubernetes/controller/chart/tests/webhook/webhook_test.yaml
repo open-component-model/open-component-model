@@ -187,3 +187,57 @@ tests:
           path: spec.secretName
           value: my-webhook-cert
         documentIndex: 1
+
+  - it: renders the one self-signed Issuer for the aggregated API server alone
+    # The Certificate of the aggregated API server (odg/apiserver-apiservice.yaml) names this
+    # Issuer; without the webhook there is no Certificate of the webhook.
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      certManager.enable: true
+    template: webhook/certificate.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Issuer
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-selfsigned-issuer
+      - equal:
+          path: spec
+          value:
+            selfSigned: {}
+
+  - it: shares the one Issuer between the webhook and the aggregated API server
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      certManager.enable: true
+      webhook.enable: true
+    template: webhook/certificate.yaml
+    asserts:
+      # One Issuer and the Certificate of the webhook: no second Issuer.
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Issuer
+        documentIndex: 0
+      - isKind:
+          of: Certificate
+        documentIndex: 1
+      - equal:
+          path: spec.issuerRef.name
+          value: ocm-k8s-toolkit-selfsigned-issuer
+        documentIndex: 1
+
+  - it: renders no Issuer for an aggregated API server that is not deployed
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      certManager.enable: true
+      odg.apiserver.enabled: false
+    template: webhook/certificate.yaml
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -1,0 +1,9 @@
+{{- /* The scanners of odg.scanners.extra: anything that implements the scanner contract. */}}
+{{- if (include "ocm-k8s-toolkit.odg.values" . | fromYaml).enabled }}
+{{- range (include "ocm-k8s-toolkit.odg.scanners" . | fromYaml).scanners }}
+{{- if not .builtin }}
+{{- /* The objects of a scanner begin with a document separator: the line break before it must stay. */}}
+{{ include "ocm-k8s-toolkit.odg.scanner" (dict "scanner" . "context" $) }}
+{{- end }}
+{{- end }}
+{{- end }}

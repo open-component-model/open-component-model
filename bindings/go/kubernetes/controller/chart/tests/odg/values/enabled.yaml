@@ -1,0 +1,12 @@
+# The least Open Delivery Gear needs to render: what a development cluster sets.
+odg:
+  enabled: true
+  clusterID: prod
+  config:
+    server:
+      baseURL: http://localhost:8082
+    database:
+      host: odg-postgres
+      name: odg
+    auth:
+      disabled: true

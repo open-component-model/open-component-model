@@ -1,6 +1,19 @@
-{{- if .Values.manager.ocmConfig }}
-{{- $config := deepCopy .Values.manager.ocmConfig }}
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if or .Values.manager.ocmConfig $odg.enabled }}
+{{- $config := deepCopy (.Values.manager.ocmConfig | default dict) }}
 {{- $_ := set $config "type" (default "generic.config.ocm.software/v1" $config.type) }}
+{{- if $odg.enabled }}
+{{- /*
+The entry that turns the ScanPolicy controller on: the manager mirrors ScanPolicy
+objects into the service of this release. A token for it, when the service
+authenticates, comes from the Secret of manager.ocmConfigSecretRef.
+*/}}
+{{- $client := dict
+    "type" "odg.client.config.ocm.software/v1alpha1"
+    "endpoint" (include "ocm-k8s-toolkit.odg.endpoint" .)
+    "clusterID" $odg.clusterID }}
+{{- $_ := set $config "configurations" (append ($config.configurations | default list) $client) }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

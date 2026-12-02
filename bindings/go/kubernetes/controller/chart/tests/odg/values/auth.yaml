@@ -1,0 +1,28 @@
+# Open Delivery Gear as it runs outside development: authentication on, https.
+odg:
+  enabled: true
+  clusterID: prod
+  ocmConfigSecretRef:
+    name: odg-ocmconfig
+  config:
+    server:
+      baseURL: https://odg.example.org/
+    database:
+      host: odg-postgres
+      name: odg
+    auth:
+      sessionKeys: [odg-session]
+      oidc:
+        - name: corp
+          issuer: https://idp.example.org
+          clientID: odg
+          roleBindings:
+            - subjects: [{type: oidc-sub, name: ".*"}]
+              roles: [reader]
+        - name: cluster
+          issuer: https://kubernetes.default.svc.cluster.local
+          clientID: odg
+          roleBindings:
+            - subjects: [{type: oidc-sub, name: "system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-controller-manager"}]
+              roles: [writer]
+              tenants: ["prod/.*"]

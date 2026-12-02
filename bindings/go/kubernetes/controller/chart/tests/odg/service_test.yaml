@@ -1,0 +1,608 @@
+suite: odg service and dispatcher
+templates:
+  - odg/configmap.yaml
+  - odg/deployment.yaml
+  - odg/dispatcher-deployment.yaml
+  - odg/service.yaml
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders one configuration file per Deployment, each with its roles
+    values:
+      - values/enabled.yaml
+    template: odg/configmap.yaml
+    asserts:
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg
+      - equal:
+          path: metadata.namespace
+          value: ocm-k8s-toolkit-system
+      # The whole file: nothing but OCM configuration, and nothing the values do not say
+      # except the bind address, the scanner entry and the service name.
+      - equal:
+          path: data["service.yaml"]
+          value: |
+            configurations:
+            - auth:
+                disabled: true
+              database:
+                host: odg-postgres
+                name: odg
+              roles:
+              - api
+              - scheduler
+              server:
+                baseURL: http://localhost:8082
+                bindAddress: :8082
+              type: odg.config.ocm.software/v1alpha1
+            - scanners:
+              - concurrency: 2
+                endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080
+                name: trivy
+                timeout: 15m
+              type: scan.config.ocm.software/v1alpha1
+            - serviceName: odg
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+      - equal:
+          path: data["dispatcher.yaml"]
+          value: |
+            configurations:
+            - auth:
+                disabled: true
+              database:
+                host: odg-postgres
+                name: odg
+              roles:
+              - dispatcher
+              server:
+                baseURL: http://localhost:8082
+                bindAddress: :8082
+              type: odg.config.ocm.software/v1alpha1
+            - scanners:
+              - concurrency: 2
+                endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080
+                name: trivy
+                timeout: 15m
+              type: scan.config.ocm.software/v1alpha1
+            - serviceName: odg-dispatcher
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+
+  - it: passes odg.config through as it is, the tenants and the providers included
+    values:
+      - values/auth.yaml
+    set:
+      odg.config.retention.scans: 8760h
+      odg.config.tenants:
+        - pattern: prod/team-a
+          repositories: [ghcr.io/acme, "*.pkg.dev/acme-prod"]
+    template: odg/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "tenants:\\n  - pattern: prod/team-a\\n    repositories:\\n    - ghcr.io/acme\\n    - '\\*\\.pkg\\.dev/acme-prod'\\n"
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "tenants:\\n  - pattern: prod/team-a\\n"
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "retention:\\n    scans: 8760h\\n"
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "sessionKeys:\\n    - odg-session\\n"
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "- clientID: odg\\n      issuer: https://idp.example.org\\n      name: corp\\n"
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "tenants:\\n        - prod/\\.\\*\\n"
+
+  - it: adds the scan, triage, telemetry and extra entries of the values to both files
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scan.resolveInterval: 2h
+      odg.scan.hostRateLimit.requestsPerSecond: 10
+      odg.triage.external_assessments:
+        - source: blackduck
+          statuses: {IGNORED: suppressed}
+      odg.telemetry:
+        serviceName: ignored
+        otlp:
+          endpoint: http://otel-collector:4318
+      odg.extraConfigurations:
+        - type: http.config.ocm.software/v1alpha1
+          hosts:
+            "registry.internal:5000":
+              plainHTTP: true
+    template: odg/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "- hostRateLimit:\\n    requestsPerSecond: 10\\n  resolveInterval: 2h\\n  scanners:\\n  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080\\n    name: trivy\\n    timeout: 15m\\n  type: scan.config.ocm.software/v1alpha1\\n"
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "- external_assessments:\\n  - source: blackduck\\n    statuses:\\n      IGNORED: suppressed\\n  type: triage.config.ocm.software/v1alpha1\\n"
+      # The service name is the chart's: the processes must be told apart.
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "- otlp:\\n    endpoint: http://otel-collector:4318\\n  serviceName: odg\\n  type: telemetry.config.ocm.software/v1alpha1\\n"
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "- otlp:\\n    endpoint: http://otel-collector:4318\\n  serviceName: odg-dispatcher\\n  type: telemetry.config.ocm.software/v1alpha1\\n"
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "- hosts:\\n    registry.internal:5000:\\n      plainHTTP: true\\n  type: http.config.ocm.software/v1alpha1\\ntype: generic.config.ocm.software/v1\\n$"
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "- hosts:\\n    registry.internal:5000:\\n      plainHTTP: true\\n  type: http.config.ocm.software/v1alpha1\\n"
+
+  - it: proposes no triage policy unless one is given
+    values:
+      - values/enabled.yaml
+    template: odg/configmap.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["service.yaml"]
+          pattern: triage.config.ocm.software
+
+  - it: runs the service with the roles api and scheduler and no way to ask the cluster
+    values:
+      - values/enabled.yaml
+    template: odg/deployment.yaml
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg
+      - equal:
+          path: spec.replicas
+          value: 1
+      # The selector is immutable; a drift from the pod labels breaks every upgrade.
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: ocm-k8s-toolkit
+            app.kubernetes.io/instance: ocm-k8s-toolkit
+            app.kubernetes.io/component: odg
+      - equal:
+          path: spec.template.metadata.labels
+          value:
+            app.kubernetes.io/name: ocm-k8s-toolkit
+            app.kubernetes.io/instance: ocm-k8s-toolkit
+            app.kubernetes.io/component: odg
+      # The manager's selector must not match these pods.
+      - notExists:
+          path: spec.template.metadata.labels.control-plane
+      - exists:
+          path: spec.template.metadata.annotations["checksum/ocm-config"]
+      # No token, no role, no service account of its own.
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - notExists:
+          path: spec.template.spec.serviceAccountName
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /odg
+      # OCM configuration is the only input: no further flag.
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - serve
+            - --ocm-config=/etc/ocm/service.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg:latest
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - containerPort: 8082
+              name: http
+              protocol: TCP
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value:
+            path: /healthz
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value:
+            path: /ready
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      # The root filesystem is read-only: /tmp is the one place to write.
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - emptyDir: {}
+              name: tmp
+            - configMap:
+                name: ocm-k8s-toolkit-odg
+              name: ocm-config
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - mountPath: /tmp
+              name: tmp
+            - mountPath: /etc/ocm
+              name: ocm-config
+              readOnly: true
+      # The only variables are the identity of the pod for the telemetry: no configuration by environment.
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME)
+
+  - it: runs the dispatcher with the role dispatcher and a bounded volume for what it downloads
+    values:
+      - values/enabled.yaml
+    template: odg/dispatcher-deployment.yaml
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-dispatcher
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: ocm-k8s-toolkit
+            app.kubernetes.io/instance: ocm-k8s-toolkit
+            app.kubernetes.io/component: odg-dispatcher
+      - equal:
+          path: spec.template.metadata.labels
+          value:
+            app.kubernetes.io/name: ocm-k8s-toolkit
+            app.kubernetes.io/instance: ocm-k8s-toolkit
+            app.kubernetes.io/component: odg-dispatcher
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - notExists:
+          path: spec.template.spec.serviceAccountName
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - serve
+            - --ocm-config=/etc/ocm/dispatcher.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg:latest
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value:
+            path: /healthz
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value:
+            path: /ready
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - emptyDir:
+                sizeLimit: 20Gi
+              name: tmp
+            - configMap:
+                name: ocm-k8s-toolkit-odg
+              name: ocm-config
+
+  - it: stamps both Deployments with the checksum of the configuration
+    # The checksum of what values/enabled.yaml renders into the ConfigMap. It changes with
+    # every change of that content: then put the new one here and in the next test.
+    values:
+      - values/enabled.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/ocm-config"]
+          value: 9d045c131a91d3221de9a0a483a70500c5d282b0948eabbba7636fce5bfdb1ce
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.metadata.annotations["checksum/ocm-config"]
+          value: 9d045c131a91d3221de9a0a483a70500c5d282b0948eabbba7636fce5bfdb1ce
+        template: odg/dispatcher-deployment.yaml
+
+  - it: restarts both Deployments when the configuration changes
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scan.maxAttempts: 7
+    asserts:
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/ocm-config"]
+          value: 9d045c131a91d3221de9a0a483a70500c5d282b0948eabbba7636fce5bfdb1ce
+        template: odg/deployment.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/ocm-config"]
+          value: 9d045c131a91d3221de9a0a483a70500c5d282b0948eabbba7636fce5bfdb1ce
+        template: odg/dispatcher-deployment.yaml
+
+  - it: passes the Secret with the credentials as a second configuration file to both
+    values:
+      - values/enabled.yaml
+    set:
+      odg.ocmConfigSecretRef.name: odg-ocmconfig
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - serve
+            - --ocm-config=/etc/ocm/service.yaml
+            - --ocm-config=/etc/ocm-secret/.ocmconfig
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - serve
+            - --ocm-config=/etc/ocm/dispatcher.yaml
+            - --ocm-config=/etc/ocm-secret/.ocmconfig
+        template: odg/dispatcher-deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /etc/ocm-secret
+            name: ocm-secret
+            readOnly: true
+        template: odg/deployment.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ocm-secret
+            secret:
+              secretName: odg-ocmconfig
+        template: odg/deployment.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ocm-secret
+            secret:
+              secretName: odg-ocmconfig
+        template: odg/dispatcher-deployment.yaml
+
+  - it: reads the key of the Secret that is named
+    values:
+      - values/enabled.yaml
+    set:
+      odg.ocmConfigSecretRef.name: odg-ocmconfig
+      odg.ocmConfigSecretRef.key: credentials.yaml
+    template: odg/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --ocm-config=/etc/ocm-secret/credentials.yaml
+
+  - it: takes image, replicas, resources and the size of the dispatcher volume from the values
+    values:
+      - values/enabled.yaml
+    set:
+      odg.image.repository: registry.example/odg
+      odg.image.tag: v1.2.3
+      odg.image.pullPolicy: Always
+      odg.replicas: 3
+      odg.resources.limits.memory: 1Gi
+      odg.dispatcher.replicas: 4
+      odg.dispatcher.resources.requests.cpu: 500m
+      odg.dispatcher.tempVolume.sizeLimit: 50Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example/odg:v1.2.3
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example/odg:v1.2.3
+        template: odg/dispatcher-deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: Always
+        template: odg/dispatcher-deployment.yaml
+      - equal:
+          path: spec.replicas
+          value: 3
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            limits:
+              memory: 1Gi
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.replicas
+          value: 4
+        template: odg/dispatcher-deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 500m
+        template: odg/dispatcher-deployment.yaml
+      - equal:
+          path: spec.template.spec.volumes[0]
+          value:
+            emptyDir:
+              sizeLimit: 50Gi
+            name: tmp
+        template: odg/dispatcher-deployment.yaml
+
+  - it: exposes the service on the port of the values and targets the listener by name
+    values:
+      - values/enabled.yaml
+    template: odg/service.yaml
+    asserts:
+      - isKind:
+          of: Service
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg
+      # No explicit type, so the Service is ClusterIP: what is put in front of it for users is not the chart's.
+      - notExists:
+          path: spec.type
+      - equal:
+          path: spec.ports
+          value:
+            - name: http
+              port: 80
+              protocol: TCP
+              targetPort: http
+      # Must match the pod labels of the service Deployment, and not those of the dispatcher.
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: ocm-k8s-toolkit
+            app.kubernetes.io/instance: ocm-k8s-toolkit
+            app.kubernetes.io/component: odg
+
+  - it: follows a bind address of odg.config in the container port, and the service port of the values
+    values:
+      - values/enabled.yaml
+    set:
+      odg.config.server.bindAddress: "0.0.0.0:9090"
+      odg.service.port: 8080
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 9090
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 9090
+        template: odg/dispatcher-deployment.yaml
+      - equal:
+          path: spec.ports[0].port
+          value: 8080
+        template: odg/service.yaml
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "bindAddress: 0\\.0\\.0\\.0:9090\\n"
+        template: odg/configmap.yaml
+
+  - it: serves HTTPS with the Secret that is named, in the service only
+    values:
+      - values/enabled.yaml
+    set:
+      odg.tlsSecretName: odg-tls
+    asserts:
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "tls:\\n      certFile: /etc/odg/tls/tls.crt\\n      keyFile: /etc/odg/tls/tls.key\\n"
+        template: odg/configmap.yaml
+      # The dispatcher serves only its probes and metrics, and has no certificate.
+      - notMatchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "tls:"
+        template: odg/configmap.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tls
+            secret:
+              defaultMode: 420
+              secretName: odg-tls
+        template: odg/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /etc/odg/tls
+            name: tls
+            readOnly: true
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.scheme
+          value: HTTPS
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.scheme
+          value: HTTPS
+        template: odg/deployment.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.scheme
+        template: odg/dispatcher-deployment.yaml
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: tls
+            secret:
+              defaultMode: 420
+              secretName: odg-tls
+        template: odg/dispatcher-deployment.yaml
+
+  - it: follows nameOverride and another release in names, selectors and the scanner endpoint together
+    release:
+      name: foo
+      namespace: other-ns
+    values:
+      - values/enabled.yaml
+    set:
+      nameOverride: custom
+    asserts:
+      - equal:
+          path: metadata.name
+          value: foo-custom-odg
+        template: odg/deployment.yaml
+      - equal:
+          path: metadata.namespace
+          value: other-ns
+        template: odg/deployment.yaml
+      - equal:
+          path: metadata.name
+          value: foo-custom-odg-dispatcher
+        template: odg/dispatcher-deployment.yaml
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: custom
+            app.kubernetes.io/instance: foo
+            app.kubernetes.io/component: odg
+        template: odg/service.yaml
+      - equal:
+          path: spec.template.spec.volumes[1].configMap.name
+          value: foo-custom-odg
+        template: odg/dispatcher-deployment.yaml
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "endpoint: http://foo-custom-odg-trivy-scanner:8080\\n"
+        template: odg/configmap.yaml

@@ -1,4 +1,7 @@
-{{- if and .Values.webhook.enable .Values.certManager.enable }}
+{{- if .Values.certManager.enable }}
+{{- $apiserver := include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
+{{- if or .Values.webhook.enable $apiserver }}
+{{- /* The one self-signed Issuer of the chart: of the conversion webhook and of the aggregated API server (odg/apiserver-apiservice.yaml). */}}
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
@@ -6,6 +9,8 @@ metadata:
     namespace: {{ .Release.Namespace }}
 spec:
     selfSigned: {}
+{{- end }}
+{{- if .Values.webhook.enable }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -21,4 +26,5 @@ spec:
         name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "selfsigned-issuer" "context" $) }}
     {{- /* Must match the cert volume in manager/manager.yaml, which honours the same override. */}}
     secretName: {{ .Values.webhook.certSecret | default (include "ocm-k8s-toolkit.resourceName" (dict "suffix" "webhook-server-cert" "context" $)) }}
+{{- end }}
 {{- end }}

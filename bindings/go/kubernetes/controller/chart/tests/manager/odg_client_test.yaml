@@ -1,0 +1,244 @@
+suite: manager as a client of open delivery gear
+templates:
+  - manager/manager.yaml
+  - manager/ocm-config.yaml
+  - manager/networkpolicy.yaml
+  - rbac/manager-role.yaml
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: gives the manager no OCM config by default
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: manager/ocm-config.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --ocm-config=/etc/ocm/config.yaml
+        template: manager/manager.yaml
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/ocm-config"]
+        template: manager/manager.yaml
+
+  - it: renders the OCM config of the values as before
+    set:
+      manager.ocmConfig:
+        configurations:
+          - type: oci.cache.config.ocm.software/v1alpha1
+            remotePolicy: Always
+    asserts:
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - remotePolicy: Always
+              type: oci.cache.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: manager/ocm-config.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --ocm-config=/etc/ocm/config.yaml
+        template: manager/manager.yaml
+
+  - it: makes the manager a client of the service of this release
+    values:
+      - ../odg/values/enabled.yaml
+    asserts:
+      - isKind:
+          of: ConfigMap
+        template: manager/ocm-config.yaml
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-ocm-config
+        template: manager/ocm-config.yaml
+      # The entry that turns the ScanPolicy controller on: the Service of the release and the
+      # id of the cluster, nothing else. No flag and no environment variable.
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - clusterID: prod
+              endpoint: http://ocm-k8s-toolkit-odg:80
+              type: odg.client.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: manager/ocm-config.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --ocm-config=/etc/ocm/config.yaml
+        template: manager/manager.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /etc/ocm
+            name: ocm-config
+            readOnly: true
+        template: manager/manager.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ocm-config
+            configMap:
+              name: ocm-k8s-toolkit-ocm-config
+        template: manager/manager.yaml
+      # A changed endpoint or cluster id must restart the manager.
+      - exists:
+          path: spec.template.metadata.annotations["checksum/ocm-config"]
+        template: manager/manager.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].env
+        template: manager/manager.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --ocm-config=/etc/ocm-secret/.ocmconfig
+        template: manager/manager.yaml
+
+  - it: appends the client entry to the OCM config of the values
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      odg.service.port: 8080
+      manager.ocmConfig:
+        configurations:
+          - type: oci.cache.config.ocm.software/v1alpha1
+            remotePolicy: Always
+    template: manager/ocm-config.yaml
+    asserts:
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - remotePolicy: Always
+              type: oci.cache.config.ocm.software/v1alpha1
+            - clusterID: prod
+              endpoint: http://ocm-k8s-toolkit-odg:8080
+              type: odg.client.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+
+  - it: calls the service over https when it serves a certificate
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      odg.tlsSecretName: odg-tls
+    template: manager/ocm-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "endpoint: https://ocm-k8s-toolkit-odg:80\\n"
+
+  - it: passes the Secret with the token of the manager as a second OCM config
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      manager.ocmConfigSecretRef.name: manager-odg-token
+    template: manager/manager.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --ocm-config=/etc/ocm-secret/.ocmconfig
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /etc/ocm-secret
+            name: ocm-secret
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ocm-secret
+            secret:
+              secretName: manager-odg-token
+
+  - it: reads the key of the Secret that is named, also without any other OCM config
+    set:
+      manager.ocmConfigSecretRef.name: manager-ocmconfig
+      manager.ocmConfigSecretRef.key: credentials.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --ocm-config=/etc/ocm-secret/credentials.yaml
+        template: manager/manager.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --ocm-config=/etc/ocm/config.yaml
+        template: manager/manager.yaml
+      - hasDocuments:
+          count: 0
+        template: manager/ocm-config.yaml
+
+  - it: renders without the ocmConfigSecretRef block
+    # helm upgrade --reuse-values from a release without the key.
+    set:
+      manager.ocmConfigSecretRef: null
+    template: manager/manager.yaml
+    asserts:
+      - isKind:
+          of: Deployment
+
+  - it: lets the manager read the namespace kube-system, whose UID tells clusters with one id apart
+    # The rule comes from the RBAC markers of the ScanPolicy controller (generated manager-role.yaml).
+    template: rbac/manager-role.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+            resourceNames:
+              - kube-system
+            resources:
+              - namespaces
+            verbs:
+              - get
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - delivery.ocm.software
+            resources:
+              - scanpolicies
+            verbs:
+              - get
+              - list
+              - patch
+              - update
+              - watch
+
+  - it: lets the manager reach the service through its network policy
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      manager.networkPolicy.enabled: true
+    template: manager/networkpolicy.yaml
+    asserts:
+      # The port of the pods of the service, not of its Service; only those pods.
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 8082
+                protocol: TCP
+            to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: ocm-k8s-toolkit
+                    app.kubernetes.io/instance: ocm-k8s-toolkit
+                    app.kubernetes.io/component: odg
+
+  - it: leaves custom egress rules alone
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      manager.networkPolicy.enabled: true
+      manager.networkPolicy.egress:
+        - ports:
+            - port: 5000
+              protocol: TCP
+    template: manager/networkpolicy.yaml
+    asserts:
+      - equal:
+          path: spec.egress
+          value:
+            - ports:
+                - port: 5000
+                  protocol: TCP

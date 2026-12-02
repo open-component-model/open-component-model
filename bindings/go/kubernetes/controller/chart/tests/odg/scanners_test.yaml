@@ -1,0 +1,788 @@
+suite: odg scanners
+templates:
+  - odg/configmap.yaml
+  - odg/trivy-scanner.yaml
+  - odg/grype-scanner.yaml
+  - odg/license-scanner.yaml
+  - odg/blackduck-scanner.yaml
+  - odg/extra-scanners.yaml
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing for scanners that are enabled while Open Delivery Gear is not
+    set:
+      odg.scanners.grype.enabled: true
+      odg.scanners.license.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: deploys Trivy alone by default
+    values:
+      - values/enabled.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: odg/trivy-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/grype-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/license-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/blackduck-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/extra-scanners.yaml
+
+  - it: configures Trivy by OCM configuration with a cache directory of its own
+    values:
+      - values/enabled.yaml
+    template: odg/trivy-scanner.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-trivy-scanner
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - cacheDir: /var/cache/trivy
+              maxConcurrentScans: 2
+              server:
+                bindAddress: :8080
+              type: trivy.scanner.config.ocm.software/v1alpha1
+            - serviceName: odg-trivy-scanner
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+
+  - it: runs Trivy without a token, read-only, with room for two generations of its databases
+    values:
+      - values/enabled.yaml
+    template: odg/trivy-scanner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-trivy-scanner
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: ocm-k8s-toolkit
+            app.kubernetes.io/instance: ocm-k8s-toolkit
+            app.kubernetes.io/component: odg-trivy-scanner
+      - equal:
+          path: spec.template.metadata.labels
+          value:
+            app.kubernetes.io/name: ocm-k8s-toolkit
+            app.kubernetes.io/instance: ocm-k8s-toolkit
+            app.kubernetes.io/component: odg-trivy-scanner
+      - exists:
+          path: spec.template.metadata.annotations["checksum/ocm-config"]
+      # Each replica keeps its own cache, so a rolling update is fine.
+      - notExists:
+          path: spec.strategy
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - notExists:
+          path: spec.template.spec.serviceAccountName
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /trivy-scanner
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --ocm-config=/etc/ocm/config.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-trivy-scanner:latest
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value:
+            path: /healthz
+            port: http
+      # Ready is "both databases are there": not before the first download.
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value:
+            path: /readyz
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - mountPath: /tmp
+              name: tmp
+            # Must be the cacheDir of the configuration.
+            - mountPath: /var/cache/trivy
+              name: cache
+            - mountPath: /etc/ocm
+              name: ocm-config
+              readOnly: true
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - emptyDir: {}
+              name: tmp
+            - emptyDir:
+                sizeLimit: 10Gi
+              name: cache
+            - configMap:
+                name: ocm-k8s-toolkit-odg-trivy-scanner
+              name: ocm-config
+      - lengthEqual:
+          path: spec.template.spec.containers[0].env
+          count: 3
+
+  - it: gives Trivy a Service the generated endpoint names
+    values:
+      - values/enabled.yaml
+    template: odg/trivy-scanner.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-trivy-scanner
+      - notExists:
+          path: spec.type
+      - equal:
+          path: spec.ports
+          value:
+            - name: http
+              port: 8080
+              protocol: TCP
+              targetPort: http
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: ocm-k8s-toolkit
+            app.kubernetes.io/instance: ocm-k8s-toolkit
+            app.kubernetes.io/component: odg-trivy-scanner
+
+  - it: tells the service no more scans at once than Trivy admits
+    # Trivy admits maxConcurrentScans (2) per replica and answers 429 beyond that.
+    values:
+      - values/enabled.yaml
+    template: odg/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "scanners:\\n  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080\\n    name: trivy\\n    timeout: 15m\\n  type: scan.config"
+
+  - it: shares what the scanner replicas admit among the dispatchers
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.replicas: 3
+      odg.scanners.trivy.config.maxConcurrentScans: 4
+      odg.dispatcher.replicas: 2
+    template: odg/configmap.yaml
+    asserts:
+      # 3 replicas x 4 scans / 2 dispatchers.
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "- concurrency: 6\\n    endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080\\n    name: trivy\\n"
+
+  - it: never tells the service less than one scan at once
+    values:
+      - values/enabled.yaml
+    set:
+      odg.dispatcher.replicas: 5
+    template: odg/configmap.yaml
+    asserts:
+      # 1 replica x 2 scans / 5 dispatchers rounds down to 0: a scanner with a concurrency of 0 gets the default of 4.
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "- concurrency: 1\\n    endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080\\n"
+
+  - it: leaves a scanner alone that odg.scan.scanners names
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scan.scanners:
+        - name: trivy
+          endpoint: http://trivy.elsewhere:8080
+          concurrency: 9
+    asserts:
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "scanners:\\n  - concurrency: 9\\n    endpoint: http://trivy.elsewhere:8080\\n    name: trivy\\n  type: scan.config"
+        template: odg/configmap.yaml
+      - notMatchRegex:
+          path: data["service.yaml"]
+          pattern: ocm-k8s-toolkit-odg-trivy-scanner
+        template: odg/configmap.yaml
+      # The Deployment of the chart is still there: disabling it is odg.scanners.trivy.enabled.
+      - hasDocuments:
+          count: 3
+        template: odg/trivy-scanner.yaml
+
+  - it: drops Trivy and its entry when it is disabled
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: odg/trivy-scanner.yaml
+      - notMatchRegex:
+          path: data["service.yaml"]
+          pattern: "scanners:"
+        template: odg/configmap.yaml
+
+  - it: passes the Trivy configuration of the values through, except the cache directory
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.config.dbRepository: public.ecr.aws/aquasecurity/trivy-db:2
+      odg.scanners.trivy.config.scanTimeout: 5m
+      odg.scanners.trivy.config.cacheDir: /somewhere/else
+      odg.scanners.trivy.config.server.bindAddress: ":9000"
+      odg.telemetry.otlp.endpoint: http://otel-collector:4318
+    asserts:
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - cacheDir: /var/cache/trivy
+              dbRepository: public.ecr.aws/aquasecurity/trivy-db:2
+              maxConcurrentScans: 2
+              scanTimeout: 5m
+              server:
+                bindAddress: :9000
+              type: trivy.scanner.config.ocm.software/v1alpha1
+            - otlp:
+                endpoint: http://otel-collector:4318
+              serviceName: odg-trivy-scanner
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: odg/trivy-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      # The port follows the bind address: container, Service and endpoint.
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 9000
+        template: odg/trivy-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.ports[0].port
+          value: 9000
+        template: odg/trivy-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Service
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:9000\\n"
+        template: odg/configmap.yaml
+
+  - it: keeps the databases of a scanner in a volume claim when asked to
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.cache.persistence.enabled: true
+      odg.scanners.trivy.cache.persistence.size: 20Gi
+    template: odg/trivy-scanner.yaml
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-trivy-scanner-cache
+        documentSelector:
+          path: kind
+          value: PersistentVolumeClaim
+      - equal:
+          path: spec
+          value:
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: 20Gi
+        documentSelector:
+          path: kind
+          value: PersistentVolumeClaim
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cache
+            persistentVolumeClaim:
+              claimName: ocm-k8s-toolkit-odg-trivy-scanner-cache
+        documentSelector:
+          path: kind
+          value: Deployment
+      # The volume can be attached to one pod: the old one goes first.
+      - equal:
+          path: spec.strategy
+          value:
+            type: Recreate
+        documentSelector:
+          path: kind
+          value: Deployment
+      # A claimed volume comes owned by root, and the scanner does not run as root.
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 65532
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: lets Grype scan content itself, with a timeout for its two runs and a larger cache
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.grype.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: odg/grype-scanner.yaml
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - cacheDir: /var/cache/grype
+              maxConcurrentScans: 2
+              server:
+                bindAddress: :8080
+              type: grype.scanner.config.ocm.software/v1alpha1
+            - serviceName: odg-grype-scanner
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /grype-scanner
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-grype-scanner:latest
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /var/cache/grype
+            name: cache
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # A swap holds the old database, the download and the new one.
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            emptyDir:
+              sizeLimit: 10Gi
+            name: cache
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # No sbomFrom: another scanner's SBOM loses most of what Grype finds in content.
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-grype-scanner:8080\\n    name: grype\\n    timeout: 30m\\n  type: scan.config"
+        template: odg/configmap.yaml
+
+  - it: gives Grype the SBOMs of another scanner only when told to
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.grype.enabled: true
+      odg.scanners.grype.sbomFrom: trivy
+    template: odg/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "name: grype\\n    sbomFrom: trivy\\n    timeout: 30m\\n"
+
+  - it: gives the licence scanner the SBOMs of Trivy and no cache
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.license.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: odg/license-scanner.yaml
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - maxConcurrentScans: 8
+              server:
+                bindAddress: :8080
+              type: license.scanner.config.ocm.software/v1alpha1
+            - serviceName: odg-license-scanner
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: odg/license-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /license-scanner
+        template: odg/license-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - emptyDir: {}
+              name: tmp
+            - configMap:
+                name: ocm-k8s-toolkit-odg-license-scanner
+              name: ocm-config
+        template: odg/license-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        template: odg/license-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 8\\n    endpoint: http://ocm-k8s-toolkit-odg-license-scanner:8080\\n    name: license\\n    sbomFrom: trivy\\n    timeout: 15m\\n"
+        template: odg/configmap.yaml
+
+  - it: refuses a scanner that is given the SBOMs of a scanner nobody runs
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.license.enabled: true
+      odg.scanners.trivy.enabled: false
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'scanner "license" is given the SBOMs of scanner "trivy" \(sbomFrom\), which is neither enabled in odg.scanners nor configured in odg.scan.scanners'
+
+  - it: accepts SBOMs of a scanner that only odg.scan.scanners names
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.license.enabled: true
+      odg.scanners.trivy.enabled: false
+      odg.scan.scanners:
+        - name: trivy
+          endpoint: http://trivy.elsewhere:8080
+    template: odg/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "name: license\\n    sbomFrom: trivy\\n"
+
+  - it: runs the Black Duck scanner with its Secret and tells the service to read it again daily
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.blackduck.enabled: true
+      odg.scanners.blackduck.config.url: https://blackduck.example.com
+      odg.scanners.blackduck.ocmConfigSecretRef.name: blackduck-token
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: odg/blackduck-scanner.yaml
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - maxConcurrentScans: 4
+              server:
+                bindAddress: :8080
+              type: blackduck.scanner.config.ocm.software/v1alpha1
+              url: https://blackduck.example.com
+            - serviceName: odg-blackduck-scanner
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: odg/blackduck-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /blackduck-scanner
+        template: odg/blackduck-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # The token is in the Secret, never in the ConfigMap.
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --ocm-config=/etc/ocm/config.yaml
+            - --ocm-config=/etc/ocm-secret/.ocmconfig
+        template: odg/blackduck-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ocm-secret
+            secret:
+              secretName: blackduck-token
+        template: odg/blackduck-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /readyz
+        template: odg/blackduck-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        template: odg/blackduck-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # The request timeout is above the 25m after which the scanner answers itself (scanTimeout),
+      # and what people change in Black Duck only arrives with a resync.
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 4\\n    endpoint: http://ocm-k8s-toolkit-odg-blackduck-scanner:8080\\n    name: blackduck\\n    resyncInterval: 24h\\n    sbomFrom: trivy\\n    timeout: 30m\\n"
+        template: odg/configmap.yaml
+
+  - it: renders a third-party scanner from the values alone and tells the service about it
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.extra:
+        - name: acme
+          image:
+            repository: registry.example/acme-scanner
+            tag: v1
+          replicas: 2
+          port: 9090
+          config:
+            - type: acme.scanner.config.example/v1
+              level: high
+          scan:
+            concurrency: 3
+            timeout: 20m
+            sbomFrom: trivy
+            resyncInterval: 12h
+          resources:
+            limits:
+              memory: 256Mi
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: odg/extra-scanners.yaml
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-acme-scanner
+        template: odg/extra-scanners.yaml
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - level: high
+              type: acme.scanner.config.example/v1
+            type: generic.config.ocm.software/v1
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - equal:
+          path: spec.replicas
+          value: 2
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example/acme-scanner:v1
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # The entrypoint of its image, with the configuration as every scanner of the chart gets it.
+      - notExists:
+          path: spec.template.spec.containers[0].command
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --ocm-config=/etc/ocm/config.yaml
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 9090
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # All that is known of it is the scanner contract.
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value:
+            path: /v1/capabilities
+            port: http
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.tcpSocket
+          value:
+            port: http
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            limits:
+              memory: 256Mi
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.ports
+          value:
+            - name: http
+              port: 9090
+              protocol: TCP
+              targetPort: http
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: kind
+          value: Service
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 3\\n    endpoint: http://ocm-k8s-toolkit-odg-acme-scanner:9090\\n    name: acme\\n    resyncInterval: 12h\\n    sbomFrom: trivy\\n    timeout: 20m\\n  type: scan.config"
+        template: odg/configmap.yaml
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "endpoint: http://ocm-k8s-toolkit-odg-acme-scanner:9090\\n    name: acme\\n"
+        template: odg/configmap.yaml
+
+  - it: renders a third-party scanner without configuration with no ConfigMap and no arguments
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.extra:
+        - name: acme
+          image:
+            repository: registry.example/acme-scanner
+            tag: v1
+        - name: zeta
+          image:
+            repository: registry.example/zeta-scanner
+            tag: v2
+    asserts:
+      # Two scanners, a Deployment and a Service each.
+      - hasDocuments:
+          count: 4
+        template: odg/extra-scanners.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].args
+        template: odg/extra-scanners.yaml
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-zeta-scanner
+          matchMany: true
+          skipEmptyTemplates: true
+        documentIndex: 0
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - endpoint: http://ocm-k8s-toolkit-odg-acme-scanner:8080\\n    name: acme\\n  - endpoint: http://ocm-k8s-toolkit-odg-zeta-scanner:8080\\n    name: zeta\\n"
+        template: odg/configmap.yaml

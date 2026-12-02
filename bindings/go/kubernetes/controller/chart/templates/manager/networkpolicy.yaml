@@ -50,5 +50,15 @@ spec:
               protocol: TCP
             - port: 6443
               protocol: TCP
+        {{- if (include "ocm-k8s-toolkit.odg.values" $ | fromYaml).enabled }}
+        {{- /* The Open Delivery Gear service of this release, which the ScanPolicy controller is a client of. A policy counts the port of the pod, not of the Service. */}}
+        - ports:
+            - port: {{ include "ocm-k8s-toolkit.odg.port" $ | int }}
+              protocol: TCP
+          to:
+            - podSelector:
+                matchLabels:
+                    {{- include "ocm-k8s-toolkit.odg.selectorLabels" (dict "component" "odg" "context" $) | nindent 20 }}
+        {{- end }}
         {{- end }}
 {{- end }}

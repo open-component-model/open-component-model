@@ -540,3 +540,67 @@ tests:
           path: rules[1].resources
           value: [scanpolicies/status]
         template: rbac/scanpolicy-viewer-role.yaml
+
+  - it: lets viewers of a namespace read its resource reports once the aggregated API serves them
+    # The one place the built-in view role (and through it edit and admin) gets the rule: the
+    # viewer role of odg/apiserver-rbac.yaml carries no aggregation label, see odg/apiserver_test.yaml.
+    templates:
+      - rbac/aggregate-to-view-role.yaml
+    values:
+      - ../odg/values/enabled.yaml
+    asserts:
+      - lengthEqual:
+          path: rules
+          count: 3
+      - equal:
+          path: rules[2]
+          value:
+            apiGroups: [scan.delivery.ocm.software]
+            resources: [resourcereports]
+            verbs: [get, list]
+      # The queue, the scanners and the operations belong to the service as a whole.
+      - notContains:
+          path: rules[2].resources
+          content: scantasks
+      - notContains:
+          path: rules[2].resources
+          content: scanners
+      - notContains:
+          path: rules[2].resources
+          content: operations
+
+  - it: aggregates no resource reports without the aggregated API
+    templates:
+      - rbac/aggregate-to-view-role.yaml
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      odg.apiserver.enabled: false
+    asserts:
+      - lengthEqual:
+          path: rules
+          count: 2
+
+  - it: aggregates no resource reports when the chart is told not to aggregate
+    templates:
+      - rbac/aggregate-to-view-role.yaml
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      rbacHelpers.aggregateToDefaultRoles: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: never lets the built-in edit role create scan policies or write to the aggregated API
+    templates:
+      - rbac/aggregate-to-edit-role.yaml
+    values:
+      - ../odg/values/enabled.yaml
+    asserts:
+      - lengthEqual:
+          path: rules
+          count: 1
+      - notContains:
+          path: rules[0].resources
+          content: scanpolicies

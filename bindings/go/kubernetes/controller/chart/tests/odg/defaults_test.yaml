@@ -1,0 +1,231 @@
+suite: odg defaults without the keys of values.yaml
+# A release that was installed before the odg keys existed has none of them, and
+# helm upgrade --reuse-values keeps it that way. The templates then read the defaults
+# of the helper ocm-k8s-toolkit.odg.defaults, which must say what values.yaml says:
+# every expectation here is the one the other suites have with the values of the chart.
+templates:
+  - odg/configmap.yaml
+  - odg/deployment.yaml
+  - odg/dispatcher-deployment.yaml
+  - odg/service.yaml
+  - odg/trivy-scanner.yaml
+  - odg/grype-scanner.yaml
+  - odg/license-scanner.yaml
+  - odg/blackduck-scanner.yaml
+  - odg/extra-scanners.yaml
+  - odg/migrate-job.yaml
+  - odg/import-legacy-job.yaml
+  - odg/apiserver-configmap.yaml
+  - odg/apiserver-deployment.yaml
+  - odg/apiserver-pdb.yaml
+  - monitoring/odg-prometheusrule.yaml
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: renders nothing without any odg key
+    set:
+      odg: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the defaults of values.yaml when the release has only what it must set
+    set:
+      # null removes the key of values.yaml, as in a release without it.
+      odg.image: null
+      odg.replicas: null
+      odg.resources: null
+      odg.dispatcher: null
+      odg.scan: null
+      odg.triage: null
+      odg.telemetry: null
+      odg.extraConfigurations: null
+      odg.ocmConfigSecretRef: null
+      odg.service: null
+      odg.tlsSecretName: null
+      odg.migrationJob: null
+      odg.legacyImport: null
+      odg.alerts: null
+      odg.apiserver: null
+      odg.scanners: null
+      odg.enabled: true
+      odg.clusterID: prod
+      odg.config:
+        server:
+          baseURL: http://localhost:8082
+        database:
+          host: odg-postgres
+          name: odg
+        auth:
+          disabled: true
+      prometheus.enable: true
+    asserts:
+      - equal:
+          path: data["dispatcher.yaml"]
+          value: |
+            configurations:
+            - auth:
+                disabled: true
+              database:
+                host: odg-postgres
+                name: odg
+              roles:
+              - dispatcher
+              server:
+                baseURL: http://localhost:8082
+                bindAddress: :8082
+              type: odg.config.ocm.software/v1alpha1
+            - scanners:
+              - concurrency: 2
+                endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080
+                name: trivy
+                timeout: 15m
+              type: scan.config.ocm.software/v1alpha1
+            - serviceName: odg-dispatcher
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: odg/configmap.yaml
+      - equal:
+          path: spec.replicas
+          value: 1
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg:latest
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - serve
+            - --ocm-config=/etc/ocm/service.yaml
+        template: odg/deployment.yaml
+      - equal:
+          path: spec.replicas
+          value: 1
+        template: odg/dispatcher-deployment.yaml
+      - equal:
+          path: spec.template.spec.volumes[0]
+          value:
+            emptyDir:
+              sizeLimit: 20Gi
+            name: tmp
+        template: odg/dispatcher-deployment.yaml
+      - equal:
+          path: spec.ports[0].port
+          value: 80
+        template: odg/service.yaml
+      # Trivy alone.
+      - hasDocuments:
+          count: 3
+        template: odg/trivy-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/grype-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/license-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/blackduck-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/extra-scanners.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-trivy-scanner:latest
+        template: odg/trivy-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            emptyDir:
+              sizeLimit: 10Gi
+            name: cache
+        template: odg/trivy-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # The migration hook is on, the import is off.
+      - hasDocuments:
+          count: 2
+        template: odg/migrate-job.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/import-legacy-job.yaml
+      # The aggregated API server is on, with two replicas and their budget.
+      - equal:
+          path: spec.replicas
+          value: 2
+        template: odg/apiserver-deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-apiserver:latest
+        template: odg/apiserver-deployment.yaml
+      - hasDocuments:
+          count: 1
+        template: odg/apiserver-pdb.yaml
+      # The thresholds of the alerts.
+      - equal:
+          path: spec.groups[0].rules[0].expr
+          value: max by (kind, scanner) (ocm_system_ocm_k8s_toolkit_scan_tasks_oldest_pending_age_seconds) > 3600
+        template: monitoring/odg-prometheusrule.yaml
+      - equal:
+          path: spec.groups[0].rules[6].expr
+          value: max by (kind) (ocm_system_ocm_k8s_toolkit_operations_running_age_seconds) > 86400
+        template: monitoring/odg-prometheusrule.yaml
+
+  - it: renders the defaults of the scanners that are off by default when only their switch is set
+    values:
+      - values/enabled.yaml
+    set:
+      # Every key of the two scanners but their switch is removed. (The scanners as a whole
+      # cannot be removed and switched on in one go: the order of the two would decide.)
+      odg.scanners.grype.image: null
+      odg.scanners.grype.replicas: null
+      odg.scanners.grype.config: null
+      odg.scanners.grype.sbomFrom: null
+      odg.scanners.grype.resources: null
+      odg.scanners.grype.cache: null
+      odg.scanners.grype.enabled: true
+      odg.scanners.license.image: null
+      odg.scanners.license.replicas: null
+      odg.scanners.license.config: null
+      odg.scanners.license.sbomFrom: null
+      odg.scanners.license.resources: null
+      odg.scanners.license.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-grype-scanner:latest
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            emptyDir:
+              sizeLimit: 10Gi
+            name: cache
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-license-scanner:latest
+        template: odg/license-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-grype-scanner:8080\\n    name: grype\\n    timeout: 30m\\n  - concurrency: 8\\n    endpoint: http://ocm-k8s-toolkit-odg-license-scanner:8080\\n    name: license\\n    sbomFrom: trivy\\n    timeout: 15m\\n"
+        template: odg/configmap.yaml

@@ -1,7 +1,6 @@
 {{- if include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
 {{- $service := include "ocm-k8s-toolkit.odgApiserver.name" . }}
 {{- $certificate := include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg-apiserver-cert" "context" $) }}
-{{- $issuer := include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg-apiserver-selfsigned-issuer" "context" $) }}
 {{- /*
 Registers the group with the kube-apiserver. Nothing is stored for it and it offers
 no watch; removing this object takes the kubectl view away and nothing else.
@@ -32,16 +31,6 @@ spec:
 {{- if .Values.certManager.enable }}
 ---
 apiVersion: cert-manager.io/v1
-kind: Issuer
-metadata:
-    labels:
-        {{- include "ocm-k8s-toolkit.odgApiserver.labels" . | nindent 8 }}
-    name: {{ $issuer }}
-    namespace: {{ .Release.Namespace }}
-spec:
-    selfSigned: {}
----
-apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
     labels:
@@ -54,7 +43,8 @@ spec:
         - {{ $service }}.{{ .Release.Namespace }}.svc.cluster.local
     issuerRef:
         kind: Issuer
-        name: {{ $issuer }}
+        {{- /* The one self-signed Issuer of the chart, shared with the conversion webhook: webhook/certificate.yaml. */}}
+        name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" "selfsigned-issuer" "context" $) }}
     {{- /* Must match the tls volume of the Deployment. */}}
     secretName: {{ include "ocm-k8s-toolkit.odgApiserver.certSecret" . }}
 {{- end }}

@@ -82,9 +82,17 @@ manager:
     deployerDownloadSize: 1000
     # -- Maximum size of a single downloadable resource as a Kubernetes resource.Quantity (e.g. "2Mi", "512Ki"). "0" disables the limit.
     deployerDownloadMaxResourceSize: "2Mi"
-  # -- OCM configuration for the whole controller. Loaded _once_ at startup. Only `oci.cache.config.ocm.software` is accepted at the moment of this writing.
+  # -- OCM configuration for the whole controller. Loaded _once_ at startup. Accepted entries: `oci.cache.config.ocm.software` and, for the client of the Open Delivery Gear service, `odg.client.config.ocm.software` (added by the chart with `odg.enabled`), `credentials.config.ocm.software` and `http.config.ocm.software`.
   # `type` defaults to `generic.config.ocm.software/v1`. Example: `{configurations: [{type: oci.cache.config.ocm.software/v1alpha1, remotePolicy: Always}]}`
   ocmConfig: {}
+  ## Existing Secret with further OCM configuration for the controller, passed as a second --ocm-config.
+  ## It is for what must not be in a ConfigMap: with odg.enabled and authentication on, the
+  ## credentials.config entry with the token the manager presents to the service (see "Open Delivery Gear" in the README).
+  ocmConfigSecretRef:
+    # -- Name of an existing Secret with further OCM configuration for the controller. Empty: none
+    name: ""
+    # -- Key of the Secret that holds the OCM configuration file
+    key: ".ocmconfig"
   ## Logging configuration (zap logger)
   logging:
     # -- Zap log level: 'debug', 'info', 'error', 'panic' or integer > 0
@@ -194,5 +202,264 @@ certManager:
   enable: false
 ## Prometheus ServiceMonitor
 prometheus:
-  # -- Render a metrics Service and a Prometheus ServiceMonitor (requires prometheus-operator and manager.metricsServer.bindAddress)
+  # -- Render a metrics Service and a Prometheus ServiceMonitor (requires prometheus-operator and manager.metricsServer.bindAddress). With `odg.enabled` also a ServiceMonitor per Open Delivery Gear component, the PrometheusRule with its alerts and a Grafana dashboard ConfigMap
   enable: false
+## Open Delivery Gear (ODG): the service that scans what OCM component versions deliver and keeps the
+## findings and their triage. Disabled by default. Enabled, the chart runs
+##   - the service (API, UI, scheduler) and the dispatcher, two Deployments of one image;
+##   - a scanner service per enabled scanner;
+##   - the aggregated API server, the read-only kubectl view (scan.delivery.ocm.software);
+## and makes the controller manager a client of the service, so that ScanPolicy objects are mirrored into it.
+## The chart deploys no database: the service needs PostgreSQL.
+## Every process is configured by OCM configuration only. What is a secret (the database login, session
+## keys, OIDC client secrets, tokens) never goes into these values: it is a credentials.config entry in a
+## Secret you create and name in an ocmConfigSecretRef. See "Open Delivery Gear" in the README.
+odg:
+  # -- Deploy Open Delivery Gear. Requires `odg.clusterID`, `odg.config.server.baseURL`, `odg.config.database.host`, `odg.config.database.name`, and `odg.config.auth` with an OIDC provider or `disabled: true`
+  enabled: false
+  # -- Stable name of this cluster among the clusters of one service: one DNS label (lower-case letters, digits, `-`; no dots). It is part of the id (`<clusterID>.<namespace>.<name>`) and of the tenant (`<clusterID>/<namespace>`) of every scan policy the cluster mirrors, and must never change. Required with `odg.enabled`
+  clusterID: ""
+  image:
+    # -- Image repository of the service (binary `odg`)
+    repository: ghcr.io/open-component-model/kubernetes/odg
+    # -- Image tag of the service
+    tag: latest
+    # -- Image pull policy of the service
+    pullPolicy: IfNotPresent
+  # -- Replicas of the service Deployment (roles `api` and `scheduler`). More than one needs `odg.config.auth.sessionKeys`. Every process opens up to `odg.config.database.maxConns` (16) database connections
+  replicas: 1 # @schema minimum:1
+  # -- Resource limits and requests of the service
+  resources: {}
+  ## The dispatcher: the processes that work off the scan queue. They download content and send it to the scanners.
+  dispatcher:
+    # -- Replicas of the dispatcher Deployment (role `dispatcher`). Scans in flight per scanner = replicas x the scanner's `concurrency` in `scan.config`
+    replicas: 1 # @schema minimum:1
+    # -- Resource limits and requests of the dispatcher
+    resources: {}
+    tempVolume:
+      # -- Size limit of the dispatcher's `emptyDir` at `/tmp`, which content passes through on its way to a scanner
+      sizeLimit: 20Gi
+  # -- Body of the `odg.config.ocm.software` entry: `server`, `database`, `auth`, `retention`, `tenants`. `type` and `roles` are set by the chart, `server.bindAddress` defaults to `:8082`.
+  # With authentication on, `server.baseURL` must be an `https://` URL (or name `localhost`), and every OIDC provider needs the redirect URI `<server.baseURL>/auth/oidc/callback/<provider name>` registered.
+  # `tenants` restricts where the scan policies of a tenant may read from: `[{pattern: "prod/team-a", repositories: [ghcr.io/acme, "*.pkg.dev/acme-prod"]}]`; a tenant no entry matches is not restricted
+  config: {}
+  ## Example of odg.config, with the role bindings the clients of this chart need once authentication is on
+  ## (the service-account issuer of the cluster as a provider; subjects are service accounts of the release namespace):
+  ##
+  ##   config:
+  ##     server:
+  ##       baseURL: https://odg.example.org
+  ##     database:
+  ##       host: odg-postgres.db.svc
+  ##       name: odg
+  ##       sslMode: verify-full
+  ##     auth:
+  ##       sessionKeys: [odg-session]      # RSA keys from odg.ocmConfigSecretRef; the first signs, all verify
+  ##       sessionMaxAge: 24h
+  ##       oidc:
+  ##         - name: corp                  # redirect URI to register: https://odg.example.org/auth/oidc/callback/corp
+  ##           issuer: https://idp.example.org
+  ##           clientID: odg
+  ##           roleBindings:
+  ##             - subjects: [{type: oidc-sub, name: ".*"}]
+  ##               roles: [reader]
+  ##         - name: cluster               # service account tokens of this cluster; issuer and audience as the cluster issues them
+  ##           issuer: https://kubernetes.default.svc.cluster.local
+  ##           clientID: odg
+  ##           audiences: [https://kubernetes.default.svc.cluster.local]
+  ##           roleBindings:
+  ##             # the controller manager mirrors the ScanPolicy objects of this cluster
+  ##             - subjects: [{type: oidc-sub, name: "system:serviceaccount:<namespace>:<fullname>-controller-manager"}]
+  ##               roles: [writer]
+  ##               tenants: ["<clusterID>/.*"]
+  ##             # the aggregated API server reads for kubectl; the empty tenant is what shows operations
+  ##             - subjects: [{type: oidc-sub, name: "system:serviceaccount:<namespace>:<fullname>-odg-apiserver"}]
+  ##               roles: [reader]
+  ##               tenants: ["<clusterID>/.*", ""]
+  ##             # only for scanners that push reports (POST /api/v2/scan-reports); none of this chart does
+  ##             - subjects: [{type: oidc-sub, name: "system:serviceaccount:<namespace>:<scanner service account>"}]
+  ##               roles: [scanner]
+  ##               tenants: [".*"]
+  ##     tenants:
+  ##       - pattern: "prod/team-a"
+  ##         repositories: [ghcr.io/acme, "*.pkg.dev/acme-prod", "registry.example.org:5000"]
+  # -- Body of the `scan.config.ocm.software` entry: `scanners`, `resolveConcurrency`, `resolveInterval`, `hostRateLimit`, `leaseDuration`, `maxAttempts`. For every scanner enabled under `odg.scanners` that `scanners` does not name, the chart adds the entry itself
+  scan: {}
+  # -- Body of the `triage.config.ocm.software` entry (`findings`, `external_assessments`): the triage policy the service proposes. Empty: the built-in policy. A changed policy takes effect only when it is activated
+  triage: {}
+  # -- Body of the `telemetry.config.ocm.software` entry of every Open Delivery Gear process, for example `{otlp: {endpoint: "http://otel-collector:4318"}}`. `serviceName` is set per process by the chart
+  telemetry: {}
+  # -- Further OCM configuration entries for the service and the dispatcher, each with its `type`: `http.config.ocm.software` (TLS trust, plain-HTTP registries), `resolvers.config.ocm.software`, `versioning.config.ocm.software`, `filesystem.config.ocm.software`, `oci.cache.config.ocm.software`
+  extraConfigurations: []
+  ## Existing Secret with the OCM configuration that holds the secrets of the service and the dispatcher,
+  ## passed as a second --ocm-config: a credentials.config entry with
+  ##   - the database login: identity {type: PostgreSQL/v1, hostname, port, path: <database>}, properties username, password (required);
+  ##   - session keys: identity {type: RSA/v1, algorithm: RSASSA-PKCS1-V1_5, signature: <name in auth.sessionKeys>}, property privateKeyPEM;
+  ##   - OIDC client secrets: identity {type: OIDCClient/v1, hostname, path, clientID}, property clientSecret (none: public client with PKCE);
+  ##   - registry credentials for what the scan policies read.
+  ocmConfigSecretRef:
+    # -- Name of an existing Secret with the credentials of the service (database login, session keys, OIDC client secrets, registry credentials). Empty: none, and the service does not start without a database login
+    name: ""
+    # -- Key of the Secret that holds the OCM configuration file
+    key: ".ocmconfig"
+  service:
+    # -- Port of the Service of the API, UI and legacy routes
+    port: 80
+  # -- Name of an existing `kubernetes.io/tls` Secret the service serves HTTPS with. Empty: plain HTTP (and cleartext HTTP/2) inside the cluster. With it the manager and the aggregated API server call `https://`, and must be told to trust the certificate with an `http.config.ocm.software` entry
+  tlsSecretName: ""
+  migrationJob:
+    # -- Run `odg migrate` as a pre-install and pre-upgrade hook, so that a failed schema migration fails the release before a pod is replaced. Disabled, the first service process that starts migrates
+    enabled: true
+  ## One-time import of the database of an odg-core installation, as a post-install and post-upgrade hook.
+  ## It resumes after an interruption and does nothing once the database was imported.
+  legacyImport:
+    # -- Import the database of an odg-core installation
+    enabled: false
+    # -- URL of the legacy database without credentials: `postgres://host[:port]/database[?sslmode=...]`. Its login is a `PostgreSQL/v1` credential for that host, port and database
+    from: ""
+    ocmConfigSecretRef:
+      # -- Name of an existing Secret with the OCM configuration that holds the login of the legacy database, passed to the import beside the Secret of the service. Empty: the login is in the Secret of `odg.ocmConfigSecretRef`
+      name: ""
+      # -- Key of that Secret
+      key: ".ocmconfig"
+  ## Thresholds of the alerts of the PrometheusRule (rendered with prometheus.enable), in seconds.
+  alerts:
+    # -- ODGScanTaskStuck: age of the oldest pending task of a lane
+    scanTaskStuckSeconds: 3600
+    # -- ODGRematchWaveOverdue: age of a running re-match wave (a scanner database refresh is due every 6h)
+    rematchWaveOverdueSeconds: 21600
+    # -- ODGExpansionLagging: how long a scan policy that is due waits for its expansion
+    expansionLagSeconds: 900
+    # -- ODGSummaryStale: age of the oldest outdated policy summary
+    summaryStaleSeconds: 300
+    # -- ODGMaintenanceStale: time since a maintenance task last succeeded
+    maintenanceStaleSeconds: 900
+    # -- ODGOperationStuck: age of the oldest running operation
+    operationStuckSeconds: 86400
+    # -- ODGChangeFeedStale: time since the change feed of a scanner was last read
+    changeFeedStaleSeconds: 900
+  ## The aggregated API server: `kubectl get resourcereports|scantasks|scanners|operations`, read-only.
+  ## Kubernetes RBAC decides who reads; upstream it reads with its own identity (ocmConfigSecretRef).
+  apiserver:
+    # -- Deploy the aggregated API server and register the APIService `v1alpha1.scan.delivery.ocm.software`. Without `certManager.enable` the APIService skips TLS verification. An APIService that is unavailable degrades API discovery of the cluster and blocks namespace deletion: run two replicas outside development
+    enabled: true
+    image:
+      # -- Image repository of the aggregated API server
+      repository: ghcr.io/open-component-model/kubernetes/odg-apiserver
+      # -- Image tag of the aggregated API server
+      tag: latest
+      # -- Image pull policy of the aggregated API server
+      pullPolicy: IfNotPresent
+    # -- Replicas of the aggregated API server. More than one adds a PodDisruptionBudget
+    replicas: 2 # @schema minimum:1
+    # -- Resource limits and requests of the aggregated API server
+    resources: {}
+    ocmConfigSecretRef:
+      # -- Name of an existing Secret with the OCM configuration that holds the token the server presents to the service: a `credentials.config` entry for the identity `{type: ODG/v1, hostname, port}` of the service with `bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token`. Needed when the service authenticates
+      name: ""
+      # -- Key of that Secret
+      key: ".ocmconfig"
+  ## Scanner services. Each is a Deployment and a Service of its own, rendered by one template, and is made
+  ## known to the service by an entry in its scan.config that the chart generates unless odg.scan.scanners
+  ## names the scanner. In a generated entry, `concurrency` (scans in flight per dispatcher) is
+  ## replicas x config.maxConcurrentScans / odg.dispatcher.replicas: what the scanner admits. More would be
+  ## answered 429 and go back to the queue.
+  scanners:
+    ## Trivy: vulnerabilities, from content. Generated entry: timeout 15m.
+    trivy:
+      # -- Deploy the Trivy scanner service
+      enabled: true
+      image:
+        # -- Image repository of the Trivy scanner service
+        repository: ghcr.io/open-component-model/kubernetes/odg-trivy-scanner
+        # -- Image tag of the Trivy scanner service
+        tag: latest
+        # -- Image pull policy of the Trivy scanner service
+        pullPolicy: IfNotPresent
+      # -- Replicas of the Trivy scanner service. Each has a database cache of its own
+      replicas: 1 # @schema minimum:1
+      # -- Body of the `trivy.scanner.config.ocm.software` entry: `maxConcurrentScans`, `scanTimeout` (10m, per platform), `dbRepository`, `javaDBRepository`, `dbRefreshInterval` (6h), `dbDownloadTimeout`, `dbMaxAge` (120h). `cacheDir` is set by the chart. The scanner is ready once both databases are downloaded (about 1.1 GiB)
+      config:
+        maxConcurrentScans: 2
+      # -- Resource limits and requests of the Trivy scanner service
+      resources: {}
+      cache:
+        persistence:
+          # -- Keep the vulnerability databases in a PersistentVolumeClaim, so that a new pod is ready without downloading them. Requires `replicas: 1`. Disabled: an `emptyDir` with `size` as its limit
+          enabled: false
+          # -- Size of the cache volume. During a refresh it holds two generations of both databases (about 6.6 GiB)
+          size: 10Gi
+    ## Grype: vulnerabilities, from content (two runs per platform). Generated entry: timeout 30m.
+    grype:
+      # -- Deploy the Grype scanner service
+      enabled: false
+      image:
+        # -- Image repository of the Grype scanner service
+        repository: ghcr.io/open-component-model/kubernetes/odg-grype-scanner
+        # -- Image tag of the Grype scanner service
+        tag: latest
+        # -- Image pull policy of the Grype scanner service
+        pullPolicy: IfNotPresent
+      # -- Replicas of the Grype scanner service. Each has a database cache of its own
+      replicas: 1 # @schema minimum:1
+      # -- Body of the `grype.scanner.config.ocm.software` entry: `maxConcurrentScans`, `scanTimeout` (10m, per run), `dbUpdateURL`, `dbRefreshInterval` (6h), `dbDownloadTimeout`, `dbMaxAge` (120h). `cacheDir` is set by the chart. Needs outbound access to `grype.anchore.io` or a `dbUpdateURL`
+      config:
+        maxConcurrentScans: 2
+      # -- Scanner whose stored SBOMs Grype is given instead of content. Empty: Grype scans content itself, which finds what another scanner's SBOM does not carry
+      sbomFrom: ""
+      # -- Resource limits and requests of the Grype scanner service
+      resources: {}
+      cache:
+        persistence:
+          # -- Keep the vulnerability database in a PersistentVolumeClaim. Requires `replicas: 1`. Disabled: an `emptyDir` with `size` as its limit
+          enabled: false
+          # -- Size of the cache volume. During a database swap it holds the old database, the download and the new one (about 7.2 GiB)
+          size: 10Gi
+    ## Licences declared in SBOMs. It is sent SBOMs only. Generated entry: timeout 15m.
+    license:
+      # -- Deploy the licence scanner service
+      enabled: false
+      image:
+        # -- Image repository of the licence scanner service
+        repository: ghcr.io/open-component-model/kubernetes/odg-license-scanner
+        # -- Image tag of the licence scanner service
+        tag: latest
+        # -- Image pull policy of the licence scanner service
+        pullPolicy: IfNotPresent
+      # -- Replicas of the licence scanner service
+      replicas: 1 # @schema minimum:1
+      # -- Body of the `license.scanner.config.ocm.software` entry: `maxConcurrentScans`
+      config:
+        maxConcurrentScans: 8
+      # -- Scanner whose stored SBOMs the licence scanner is given. It must be enabled or configured
+      sbomFrom: trivy
+      # -- Resource limits and requests of the licence scanner service
+      resources: {}
+    ## Black Duck: imports SBOMs into a Black Duck server and reports its findings and remediation states.
+    ## Generated entry: timeout 30m (above the scanner's scanTimeout of 25m), resyncInterval 24h.
+    blackduck:
+      # -- Deploy the Black Duck scanner service. Requires `config.url` and `ocmConfigSecretRef.name`
+      enabled: false
+      image:
+        # -- Image repository of the Black Duck scanner service
+        repository: ghcr.io/open-component-model/kubernetes/odg-blackduck-scanner
+        # -- Image tag of the Black Duck scanner service
+        tag: latest
+        # -- Image pull policy of the Black Duck scanner service
+        pullPolicy: IfNotPresent
+      # -- Replicas of the Black Duck scanner service
+      replicas: 1 # @schema minimum:1
+      # -- Body of the `blackduck.scanner.config.ocm.software` entry: `url` (required, the base URL of the Black Duck server), `projectName` (odg), `maxConcurrentScans`, `scanTimeout` (25m), `pollInterval`, `feedOverlap`, `rateLimit`, `automatedCommentPatterns`, `systemUsers`
+      config:
+        maxConcurrentScans: 4
+      # -- Scanner whose stored SBOMs are imported into Black Duck. It must be enabled or configured
+      sbomFrom: trivy
+      ocmConfigSecretRef:
+        # -- Name of an existing Secret with the OCM configuration that holds the API token: a `credentials.config` entry for the identity `{type: BlackDuck/v1, scheme, hostname}` of `config.url` with the property `apiToken`. Required
+        name: ""
+        # -- Key of that Secret
+        key: ".ocmconfig"
+      # -- Resource limits and requests of the Black Duck scanner service
+      resources: {}
+    # -- Further scanners: anything that implements the scanner contract (`scan/service/openapi.yaml`). Each entry: `name` (DNS label, the datasource of its findings), `image: {repository, tag, pullPolicy}`, `replicas` (1), `port` (8080), `config` (OCM configuration entries, mounted at `/etc/ocm/config.yaml` and passed as `--ocm-config`; empty: no arguments), `scan` (fields of its `scan.config` entry except `name` and `endpoint`: `concurrency`, `timeout`, `sbomFrom`, `resyncInterval`), `resources`. Ready when it answers `GET /v1/capabilities`
+    extra: []

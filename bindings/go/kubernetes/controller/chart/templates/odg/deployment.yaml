@@ -1,0 +1,8 @@
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if $odg.enabled }}
+{{- /*
+The service: the API, the user interface and the legacy routes (role api) and what
+keeps the inventory current (role scheduler). It never touches content.
+*/}}
+{{- include "ocm-k8s-toolkit.odg.process" (dict "component" "odg" "replicas" (int $odg.replicas) "key" "service.yaml" "resources" $odg.resources "tls" true "context" .) }}
+{{- end }}

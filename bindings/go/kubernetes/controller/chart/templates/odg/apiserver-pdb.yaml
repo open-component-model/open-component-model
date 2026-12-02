@@ -1,5 +1,5 @@
 {{- if include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
-{{- if gt (dig "apiserver" "replicas" 2 .Values.odg | int) 1 }}
+{{- if gt (int (include "ocm-k8s-toolkit.odg.values" . | fromYaml).apiserver.replicas) 1 }}
 {{- /* A voluntary disruption never takes the last replica: an unavailable APIService blocks namespace deletion. */}}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -13,5 +13,13 @@ spec:
     selector:
         matchLabels:
             {{- include "ocm-k8s-toolkit.odgApiserver.selectorLabels" . | nindent 12 }}
+    {{- /*
+    The budget protects replicas that serve. A replica that is not ready, for example
+    one in the restart loop it is in by design while it cannot read
+    extension-apiserver-authentication, may always be evicted: with the default policy
+    two such replicas would block every node drain, although evicting them takes
+    nothing away.
+    */}}
+    unhealthyPodEvictionPolicy: AlwaysAllow
 {{- end }}
 {{- end }}

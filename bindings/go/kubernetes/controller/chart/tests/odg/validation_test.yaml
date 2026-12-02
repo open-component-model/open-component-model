@@ -1,0 +1,235 @@
+suite: odg values the chart refuses
+# One template, so that the failure has one place: every template of Open Delivery Gear
+# reads the same checked values (the helper ocm-k8s-toolkit.odg.values).
+templates:
+  - odg/configmap.yaml
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: renders nothing by default and checks nothing
+    set:
+      # None of this is looked at while Open Delivery Gear is disabled.
+      odg.clusterID: Not.A.Label
+      odg.config.roles: [api]
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: needs the cluster id
+    set:
+      odg.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.clusterID is required when odg.enabled=true
+
+  - it: refuses a cluster id with a dot
+    # <clusterID>.<namespace>.<name> must belong to exactly one tenant <clusterID>/<namespace>.
+    values:
+      - values/enabled.yaml
+    set:
+      odg.clusterID: prod.eu
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid odg.clusterID "prod.eu": must be one DNS label'
+
+  - it: refuses a cluster id that is no DNS label
+    values:
+      - values/enabled.yaml
+    set:
+      odg.clusterID: Prod_EU
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid odg.clusterID "Prod_EU": must be one DNS label'
+
+  - it: refuses a cluster id longer than a DNS label
+    values:
+      - values/enabled.yaml
+    set:
+      odg.clusterID: a123456789012345678901234567890123456789012345678901234567890123
+    asserts:
+      - failedTemplate:
+          errorPattern: must be one DNS label
+
+  - it: accepts a cluster id of one label with digits and dashes
+    values:
+      - values/enabled.yaml
+    set:
+      odg.clusterID: prod-eu-1
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: needs the base URL of the service
+    set:
+      odg.enabled: true
+      odg.clusterID: prod
+      odg.config.database.host: odg-postgres
+      odg.config.database.name: odg
+      odg.config.auth.disabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.config.server.baseURL is required when odg.enabled=true
+
+  - it: needs the host of the database
+    set:
+      odg.enabled: true
+      odg.clusterID: prod
+      odg.config.server.baseURL: http://localhost:8082
+      odg.config.database.name: odg
+      odg.config.auth.disabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.config.database.host is required when odg.enabled=true
+
+  - it: needs the name of the database
+    set:
+      odg.enabled: true
+      odg.clusterID: prod
+      odg.config.server.baseURL: http://localhost:8082
+      odg.config.database.host: odg-postgres
+      odg.config.auth.disabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.config.database.name is required when odg.enabled=true
+
+  - it: refuses roles in odg.config, which the chart sets per Deployment
+    values:
+      - values/enabled.yaml
+    set:
+      odg.config.roles: [api, scheduler, dispatcher]
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.config.roles must not be set
+
+  - it: refuses an http base URL with authentication on, as the service does at startup
+    values:
+      - values/auth.yaml
+    set:
+      odg.config.server.baseURL: http://odg.example.org
+    asserts:
+      - failedTemplate:
+          # The message of the service (odg.config Validate), so that both say the same.
+          errorMessage: 'odg.config: invalid server.baseURL "http://odg.example.org": must be an https:// URL unless the host is localhost or 127.0.0.1 or authentication is off (auth.disabled): over http the cookies of a session lack the Secure attribute'
+
+  - it: accepts an http base URL on this machine with authentication on
+    values:
+      - values/auth.yaml
+    set:
+      odg.config.server.baseURL: http://127.0.0.1:8082
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: accepts an http base URL with authentication off
+    values:
+      - values/enabled.yaml
+    set:
+      odg.config.server.baseURL: http://odg.ocm-k8s-toolkit-system.svc
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: needs an OIDC provider unless authentication is off
+    values:
+      - values/enabled.yaml
+    set:
+      odg.config.auth.disabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: 'odg.config.auth.oidc: the role "api" needs an OIDC provider'
+
+  - it: needs session keys for more than one replica of the service
+    # Without a key every process makes one up, and the replicas refuse each other's sessions.
+    values:
+      - values/auth.yaml
+    set:
+      odg.replicas: 2
+      odg.config.auth.sessionKeys: null
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.replicas > 1 requires odg.config.auth.sessionKeys
+
+  - it: runs more than one replica with session keys, and with authentication off
+    values:
+      - values/auth.yaml
+    set:
+      odg.replicas: 3
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  # What the scanners of the release must not be: checked where their description is made,
+  # which this template is the first to ask for. (A scanner whose sbomFrom names a scanner
+  # nobody runs is refused where the scan.config is put together: scanners_test.yaml.)
+  - it: refuses a shared cache volume for several replicas
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.cache.persistence.enabled: true
+      odg.scanners.trivy.replicas: 2
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.scanners.trivy.cache.persistence.enabled=true requires odg.scanners.trivy.replicas=1
+
+  - it: needs the URL of the Black Duck server
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.blackduck.enabled: true
+      odg.scanners.blackduck.ocmConfigSecretRef.name: blackduck-token
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.scanners.blackduck.config.url is required when odg.scanners.blackduck.enabled=true
+
+  - it: needs the Secret with the Black Duck token
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.blackduck.enabled: true
+      odg.scanners.blackduck.config.url: https://blackduck.example.com
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.scanners.blackduck.ocmConfigSecretRef.name is required when odg.scanners.blackduck.enabled=true
+
+  - it: refuses a third-party scanner with the name of a scanner of the chart
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.extra:
+        - name: trivy
+          image:
+            repository: registry.example/other-trivy
+            tag: v1
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'odg.scanners.extra\[0\]: the name "trivy" is taken'
+
+  - it: refuses a third-party scanner whose name is no DNS label
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.extra:
+        - name: Acme_Scanner
+          image:
+            repository: registry.example/acme-scanner
+            tag: v1
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'odg.scanners.extra\[0\]: invalid scanner name "Acme_Scanner"'
+
+  - it: refuses a third-party scanner without an image
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.extra:
+        - name: acme
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'odg.scanners.extra\[0\]: image.repository and image.tag are required for scanner "acme"'

@@ -7,19 +7,23 @@ templates:
   - odg/apiserver-service.yaml
   - odg/apiserver-pdb.yaml
   - odg/apiserver-apiservice.yaml
+# Every test starts from an enabled Open Delivery Gear with the least it needs (the
+# cluster id is "prod"); what the service itself renders is in service_test.yaml.
+values:
+  - values/enabled.yaml
 release:
   name: ocm-k8s-toolkit
   namespace: ocm-k8s-toolkit-system
 tests:
-  - it: renders nothing by default
+  - it: renders nothing while Open Delivery Gear is disabled
+    set:
+      odg.enabled: false
     asserts:
       - hasDocuments:
           count: 0
 
   - it: renders nothing when Open Delivery Gear is enabled without its aggregated API
     set:
-      odg.enabled: true
-      odg.clusterID: prod
       odg.apiserver.enabled: false
     asserts:
       - hasDocuments:
@@ -27,6 +31,7 @@ tests:
 
   - it: renders nothing when only the aggregated API is switched on
     set:
+      odg.enabled: false
       odg.apiserver.enabled: true
     asserts:
       - hasDocuments:
@@ -34,10 +39,9 @@ tests:
 
   - it: needs the cluster id
     set:
-      odg.enabled: true
-    # The render stops at the first template that needs the id: the Deployment, which
-    # hashes the ConfigMap.
-    template: odg/apiserver-deployment.yaml
+      odg.clusterID: ""
+    # Every template reads the same checked values; the failure is reported for the first one.
+    template: odg/apiserver-serviceaccount.yaml
     asserts:
       - failedTemplate:
           errorPattern: odg.clusterID is required when odg.enabled=true
@@ -73,13 +77,13 @@ tests:
 
   - it: lets cert-manager issue the certificate and inject its CA
     set:
-      odg.enabled: true
-      odg.clusterID: prod
       certManager.enable: true
     template: odg/apiserver-apiservice.yaml
     asserts:
+      # The APIService and its Certificate. The Issuer is the one of the chart, shared with
+      # the conversion webhook: webhook/certificate.yaml, tests/webhook/webhook_test.yaml.
       - hasDocuments:
-          count: 3
+          count: 2
       - equal:
           path: metadata.annotations
           value:
@@ -95,19 +99,12 @@ tests:
       - equal:
           path: spec
           value:
-            selfSigned: {}
-        documentSelector:
-          path: kind
-          value: Issuer
-      - equal:
-          path: spec
-          value:
             dnsNames:
               - ocm-k8s-toolkit-odg-apiserver.ocm-k8s-toolkit-system.svc
               - ocm-k8s-toolkit-odg-apiserver.ocm-k8s-toolkit-system.svc.cluster.local
             issuerRef:
               kind: Issuer
-              name: ocm-k8s-toolkit-odg-apiserver-selfsigned-issuer
+              name: ocm-k8s-toolkit-selfsigned-issuer
             secretName: ocm-k8s-toolkit-odg-apiserver-cert
         documentSelector:
           path: kind
@@ -386,6 +383,9 @@ tests:
                 app.kubernetes.io/name: ocm-k8s-toolkit
                 app.kubernetes.io/instance: ocm-k8s-toolkit
                 app.kubernetes.io/component: odg-apiserver
+            # A replica that is not ready (the restart loop it is in by design while it cannot read
+            # extension-apiserver-authentication) never blocks a node drain.
+            unhealthyPodEvictionPolicy: AlwaysAllow
 
   - it: renders no disruption budget for a single replica
     set:
@@ -415,7 +415,7 @@ tests:
           value: other-ns
         template: odg/apiserver-serviceaccount.yaml
       - hasDocuments:
-          count: 4
+          count: 6
         template: odg/apiserver-rbac.yaml
       - equal:
           path: roleRef
@@ -425,8 +425,8 @@ tests:
             name: system:auth-delegator
         template: odg/apiserver-rbac.yaml
         documentSelector:
-          path: kind
-          value: ClusterRoleBinding
+          path: metadata.name
+          value: foo-ocm-k8s-toolkit-odg-apiserver-auth-delegator
       - equal:
           path: subjects
           value:
@@ -435,8 +435,45 @@ tests:
               namespace: other-ns
         template: odg/apiserver-rbac.yaml
         documentSelector:
-          path: kind
-          value: ClusterRoleBinding
+          path: metadata.name
+          value: foo-ocm-k8s-toolkit-odg-apiserver-auth-delegator
+      # The UID of kube-system tells this cluster from another one with the same cluster id:
+      # the server reads that one namespace, and nothing else of the cluster.
+      - equal:
+          path: rules
+          value:
+            - apiGroups:
+                - ""
+              resourceNames:
+                - kube-system
+              resources:
+                - namespaces
+              verbs:
+                - get
+        template: odg/apiserver-rbac.yaml
+        documentSelector:
+          path: metadata.name
+          value: foo-ocm-k8s-toolkit-odg-apiserver-role
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: foo-ocm-k8s-toolkit-odg-apiserver-role
+        template: odg/apiserver-rbac.yaml
+        documentSelector:
+          path: metadata.name
+          value: foo-ocm-k8s-toolkit-odg-apiserver-rolebinding
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: foo-ocm-k8s-toolkit-odg-apiserver
+              namespace: other-ns
+        template: odg/apiserver-rbac.yaml
+        documentSelector:
+          path: metadata.name
+          value: foo-ocm-k8s-toolkit-odg-apiserver-rolebinding
       # The ConfigMap with the front-proxy CA is in kube-system, whatever the release namespace.
       - equal:
           path: metadata.namespace
@@ -485,9 +522,10 @@ tests:
         documentSelector:
           path: metadata.name
           value: ocm-k8s-toolkit-resourcereport-viewer-role
-      - equal:
+      # A role to bind on purpose. What the built-in view role gets is the rule in
+      # rbac/aggregate-to-view-role.yaml: tests/rbac/rbac_test.yaml.
+      - notExists:
           path: metadata.labels["rbac.authorization.k8s.io/aggregate-to-view"]
-          value: "true"
         documentSelector:
           path: metadata.name
           value: ocm-k8s-toolkit-resourcereport-viewer-role
@@ -523,15 +561,33 @@ tests:
           path: metadata.name
           value: ocm-k8s-toolkit-scan-operations-viewer-role
 
-  - it: aggregates nothing when the chart is told not to
+  - it: renders the viewer roles whatever the aggregation into the built-in roles
     set:
-      odg.enabled: true
-      odg.clusterID: prod
       rbacHelpers.aggregateToDefaultRoles: false
     template: odg/apiserver-rbac.yaml
     asserts:
-      - notExists:
-          path: metadata.labels["rbac.authorization.k8s.io/aggregate-to-view"]
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: rules[0].resources
+          value:
+            - resourcereports
         documentSelector:
           path: metadata.name
           value: ocm-k8s-toolkit-resourcereport-viewer-role
+
+  - it: replaces a serving pod only by one that is ready
+    template: odg/apiserver-deployment.yaml
+    asserts:
+      # New pods that cannot start (no access to extension-apiserver-authentication yet)
+      # never take the place of pods that serve.
+      - equal:
+          path: spec.strategy
+          value:
+            rollingUpdate:
+              maxSurge: 1
+              maxUnavailable: 0
+            type: RollingUpdate
+      # No startup probe that would cut a start short.
+      - notExists:
+          path: spec.template.spec.containers[0].startupProbe

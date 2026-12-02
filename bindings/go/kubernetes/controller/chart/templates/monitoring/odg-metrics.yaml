@@ -1,0 +1,75 @@
+{{- /*
+Scraping of Open Delivery Gear: one ServiceMonitor per component, each selecting the
+Service of that component alone. They are not endpoints of the ServiceMonitor of the
+manager because a ServiceMonitor selects Services by labels, and the selector of the
+manager's matches the manager only.
+
+Every process serves /metrics over plain HTTP on the port it serves /healthz on; the
+service serves them on its API port, without authentication. The scanners of
+odg.scanners.extra are not scraped: all that is known of them is the scanner contract.
+*/}}
+{{- define "ocm-k8s-toolkit.odg.serviceMonitor" -}}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" . | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" (printf "%s-metrics-monitor" .component) "context" .context) }}
+    namespace: {{ .context.Release.Namespace }}
+spec:
+    endpoints:
+        - path: /metrics
+          port: {{ .port }}
+          {{- if .tls }}
+          scheme: https
+          tlsConfig:
+            {{- /* The certificate is for the name users reach the service under, not for the address of a pod. */}}
+            insecureSkipVerify: true
+          {{- end }}
+    selector:
+        matchLabels:
+            {{- include "ocm-k8s-toolkit.odg.selectorLabels" . | nindent 12 }}
+{{- end }}
+
+{{- /* A Service without a cluster IP that only names the pods of a component for scraping. */}}
+{{- define "ocm-k8s-toolkit.odg.metricsService" -}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" . | nindent 8 }}
+    name: {{ include "ocm-k8s-toolkit.resourceName" (dict "suffix" (printf "%s-metrics" .component) "context" .context) }}
+    namespace: {{ .context.Release.Namespace }}
+spec:
+    clusterIP: None
+    ports:
+        - name: metrics
+          port: {{ .port }}
+          protocol: TCP
+          targetPort: {{ .targetPort }}
+    selector:
+        {{- include "ocm-k8s-toolkit.odg.selectorLabels" . | nindent 8 }}
+{{- end }}
+
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if and .Values.prometheus.enable $odg.enabled }}
+{{- $port := include "ocm-k8s-toolkit.odg.port" . | int }}
+{{- /* Every include below is a document that begins with its separator: the line break before it must stay. */}}
+{{- /* The service: its own Service, on the port of the API. */}}
+{{ include "ocm-k8s-toolkit.odg.serviceMonitor" (dict "component" "odg" "port" "http" "tls" (ne (toString $odg.tlsSecretName) "") "context" .) }}
+{{- /* The dispatcher serves nothing but its probes and metrics, so no other Service names its pods. */}}
+{{ include "ocm-k8s-toolkit.odg.metricsService" (dict "component" "odg-dispatcher" "port" $port "targetPort" "http" "context" .) }}
+{{ include "ocm-k8s-toolkit.odg.serviceMonitor" (dict "component" "odg-dispatcher" "port" "metrics" "context" .) }}
+{{- range (include "ocm-k8s-toolkit.odg.scanners" . | fromYaml).scanners }}
+{{- if .builtin }}
+{{ include "ocm-k8s-toolkit.odg.serviceMonitor" (dict "component" .component "port" "http" "context" $) }}
+{{- end }}
+{{- end }}
+{{- if $odg.apiserver.enabled }}
+{{- /* The Service of the aggregated API server is the one the kube-apiserver calls and has the API port only. */}}
+{{ include "ocm-k8s-toolkit.odg.metricsService" (dict "component" "odg-apiserver" "port" 8082 "targetPort" "metrics" "context" .) }}
+{{ include "ocm-k8s-toolkit.odg.serviceMonitor" (dict "component" "odg-apiserver" "port" "metrics" "context" .) }}
+{{- end }}
+{{- end }}

@@ -717,3 +717,14 @@ tests:
             secret:
               defaultMode: 420
               secretName: my-webhook-cert
+
+  - it: refuses a cluster id that is not one DNS label
+    # A dot would make <clusterID>.<namespace>.<name> readable as the id of another cluster.
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      odg.clusterID: prod.eu
+    template: manager/manager.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'invalid odg.clusterID "prod.eu": must be one DNS label'

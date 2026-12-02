@@ -1,6 +1,6 @@
 {{- if include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
-{{- $apiserver := dig "apiserver" (dict) .Values.odg }}
-{{- $secret := dig "ocmConfigSecretRef" "name" "" $apiserver }}
+{{- $apiserver := (include "ocm-k8s-toolkit.odg.values" . | fromYaml).apiserver }}
+{{- $secret := $apiserver.ocmConfigSecretRef.name }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,10 +9,20 @@ metadata:
     name: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
     namespace: {{ .Release.Namespace }}
 spec:
-    replicas: {{ dig "replicas" 2 $apiserver }}
+    replicas: {{ int $apiserver.replicas }}
     selector:
         matchLabels:
             {{- include "ocm-k8s-toolkit.odgApiserver.selectorLabels" . | nindent 12 }}
+    {{- /*
+    A new pod is ready before an old one goes. New pods that cannot start (they end by
+    themselves while the kube-apiserver does not let them read
+    extension-apiserver-authentication) therefore never replace pods that serve.
+    */}}
+    strategy:
+        rollingUpdate:
+            maxSurge: 1
+            maxUnavailable: 0
+        type: RollingUpdate
     template:
         metadata:
             annotations:
@@ -26,29 +36,24 @@ spec:
                 - args:
                     - --ocm-config=/etc/ocm/config.yaml
                     {{- if $secret }}
-                    - --ocm-config=/etc/ocm-secret/{{ dig "ocmConfigSecretRef" "key" ".ocmconfig" $apiserver }}
+                    - --ocm-config=/etc/ocm-secret/{{ $apiserver.ocmConfigSecretRef.key | default ".ocmconfig" }}
                     {{- end }}
                   command:
                     - /odg-apiserver
                   env:
-                    {{- /* The identity of the pod in the telemetry of the process. */}}
-                    - name: POD_NAMESPACE
-                      valueFrom:
-                        fieldRef:
-                            fieldPath: metadata.namespace
-                    - name: POD_NAME
-                      valueFrom:
-                        fieldRef:
-                            fieldPath: metadata.name
-                    - name: OTEL_RESOURCE_ATTRIBUTES
-                      value: k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME)
-                  image: "{{ dig "image" "repository" "ghcr.io/open-component-model/kubernetes/odg-apiserver" $apiserver }}:{{ dig "image" "tag" "latest" $apiserver }}"
-                  imagePullPolicy: {{ dig "image" "pullPolicy" "IfNotPresent" $apiserver }}
+                    {{- include "ocm-k8s-toolkit.odg.podEnv" . | nindent 20 }}
+                  image: {{ include "ocm-k8s-toolkit.odg.image" $apiserver.image | quote }}
+                  imagePullPolicy: {{ $apiserver.image.pullPolicy }}
                   {{- /*
                   Both probes ask the API listener, which answers them without credentials and
                   without asking the Open Delivery Gear service: a service that is down makes
-                  reads answer 503, it does not take the APIService away. A process that cannot
-                  reach the kube-apiserver at start ends by itself and is started again.
+                  reads answer 503, it does not take the APIService away.
+
+                  A process that cannot read extension-apiserver-authentication at start ends by
+                  itself and is started again with the back-off of the kubelet. No startup probe
+                  cuts a start short, and the liveness probe only ever sees a process that got
+                  past that point. Until then the pod is not ready, so the APIService says
+                  truthfully that it is not available.
                   */}}
                   livenessProbe:
                     httpGet:
@@ -74,17 +79,13 @@ spec:
                     initialDelaySeconds: 5
                     periodSeconds: 10
                   resources:
-                    {{- with dig "resources" (dict) $apiserver }}
+                    {{- with $apiserver.resources }}
                     {{- toYaml . | nindent 20 }}
                     {{- else }}
                     {}
                     {{- end }}
                   securityContext:
-                    allowPrivilegeEscalation: false
-                    capabilities:
-                        drop:
-                            - ALL
-                    readOnlyRootFilesystem: true
+                    {{- include "ocm-k8s-toolkit.odg.containerSecurityContext" . | nindent 20 }}
                   volumeMounts:
                     - mountPath: /tmp
                       name: tmp
@@ -102,11 +103,7 @@ spec:
                       readOnly: true
                     {{- end }}
             securityContext:
-                runAsGroup: 65532
-                runAsNonRoot: true
-                runAsUser: 65532
-                seccompProfile:
-                    type: RuntimeDefault
+                {{- include "ocm-k8s-toolkit.odg.podSecurityContext" . | nindent 16 }}
             serviceAccountName: {{ include "ocm-k8s-toolkit.odgApiserver.name" . }}
             terminationGracePeriodSeconds: 30
             {{- /* An APIService that is not available degrades discovery for the whole cluster: spread the replicas. */}}

@@ -1,0 +1,44 @@
+{{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
+{{- if and $odg.enabled $odg.migrationJob.enabled }}
+{{- $name := include "ocm-k8s-toolkit.resourceName" (dict "suffix" "odg-migrate" "context" $) }}
+{{- /*
+The database schema is brought to the version of the new image before a pod is
+replaced: a migration that fails fails the release, and the running pods stay.
+
+The objects of the release do not exist yet when a pre-install hook runs, so the Job
+reads a copy of the configuration that is a hook itself and comes first. The Secret
+of odg.ocmConfigSecretRef is not of this chart and is there already.
+
+Without the hook (odg.migrationJob.enabled=false, or helm template | kubectl apply)
+the first process of the service that starts migrates.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+    annotations:
+        helm.sh/hook: pre-install,pre-upgrade
+        helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+        helm.sh/hook-weight: "-5"
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" (dict "component" "odg-migrate" "context" .) | nindent 8 }}
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+data:
+    {{- include "ocm-k8s-toolkit.odg.configData" . | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+    annotations:
+        helm.sh/hook: pre-install,pre-upgrade
+        helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+        helm.sh/hook-weight: "0"
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" (dict "component" "odg-migrate" "context" .) | nindent 8 }}
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+spec:
+    backoffLimit: 2
+    template:
+        {{- include "ocm-k8s-toolkit.odg.jobPod" (dict "component" "odg-migrate" "command" (list "migrate") "configMap" $name "secretRef" $odg.ocmConfigSecretRef "restartPolicy" "Never" "context" .) | nindent 8 }}
+{{- end }}

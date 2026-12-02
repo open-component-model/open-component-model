@@ -1,0 +1,237 @@
+suite: odg jobs
+templates:
+  - odg/migrate-job.yaml
+  - odg/import-legacy-job.yaml
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: migrates the schema before an install or an upgrade replaces a pod
+    values:
+      - values/enabled.yaml
+    set:
+      odg.ocmConfigSecretRef.name: odg-ocmconfig
+    template: odg/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-migrate
+      - equal:
+          path: metadata.annotations
+          value:
+            helm.sh/hook: pre-install,pre-upgrade
+            helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+            helm.sh/hook-weight: "0"
+      # A migration that fails fails the release: it is not retried for long.
+      - equal:
+          path: spec.backoffLimit
+          value: 2
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /odg
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - migrate
+            - --ocm-config=/etc/ocm/service.yaml
+            - --ocm-config=/etc/ocm-secret/.ocmconfig
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg:latest
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      # The ConfigMap of the release does not exist yet when a pre-install hook runs: the
+      # Job reads the copy that is a hook itself. The Secret is the user's and is there.
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - emptyDir: {}
+              name: tmp
+            - configMap:
+                name: ocm-k8s-toolkit-odg-migrate
+              name: ocm-config
+            - name: ocm-secret
+              secret:
+                secretName: odg-ocmconfig
+
+  - it: gives the migration a copy of the configuration that exists before the release does
+    values:
+      - values/enabled.yaml
+    template: odg/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-migrate
+      # Before the Job (weight 0), and gone with it.
+      - equal:
+          path: metadata.annotations
+          value:
+            helm.sh/hook: pre-install,pre-upgrade
+            helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+            helm.sh/hook-weight: "-5"
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "database:\\n    host: odg-postgres\\n    name: odg\\n"
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "type: odg.config.ocm.software/v1alpha1\\n"
+
+  - it: leaves the migration to the service when the hook is switched off
+    values:
+      - values/enabled.yaml
+    set:
+      odg.migrationJob.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: imports no legacy database unless asked to
+    values:
+      - values/enabled.yaml
+    template: odg/import-legacy-job.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: needs the URL of the legacy database
+    values:
+      - values/enabled.yaml
+    set:
+      odg.legacyImport.enabled: true
+    template: odg/import-legacy-job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.legacyImport.from is required when odg.legacyImport.enabled=true
+
+  - it: refuses a login in the URL of the legacy database
+    values:
+      - values/enabled.yaml
+    set:
+      odg.legacyImport.enabled: true
+      odg.legacyImport.from: postgres://someone@legacy-db:5432/delivery
+    template: odg/import-legacy-job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.legacyImport.from must not carry a user or a password
+
+  - it: imports the legacy database once the release is up, and can be retried
+    values:
+      - values/enabled.yaml
+    set:
+      odg.ocmConfigSecretRef.name: odg-ocmconfig
+      odg.legacyImport.enabled: true
+      odg.legacyImport.from: postgres://legacy-db:5432/delivery?sslmode=require
+    template: odg/import-legacy-job.yaml
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-import-legacy
+      # Kept after it ended, so that its log can be read; replaced by the next upgrade.
+      - equal:
+          path: metadata.annotations
+          value:
+            helm.sh/hook: post-install,post-upgrade
+            helm.sh/hook-delete-policy: before-hook-creation
+      # A pod that is restarted goes on after the last batch that was committed.
+      - equal:
+          path: spec.backoffLimit
+          value: 6
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: OnFailure
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - import-legacy
+            - --from=postgres://legacy-db:5432/delivery?sslmode=require
+            - --ocm-config=/etc/ocm/service.yaml
+            - --ocm-config=/etc/ocm-secret/.ocmconfig
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      # After the install the ConfigMap of the release is there; the login of the legacy
+      # database is in the Secret of the service unless another one is named.
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - emptyDir: {}
+              name: tmp
+            - configMap:
+                name: ocm-k8s-toolkit-odg
+              name: ocm-config
+            - name: ocm-secret
+              secret:
+                secretName: odg-ocmconfig
+
+  - it: reads the login of the legacy database from a Secret of its own beside that of the service
+    values:
+      - values/enabled.yaml
+    set:
+      odg.ocmConfigSecretRef.name: odg-ocmconfig
+      odg.legacyImport.enabled: true
+      odg.legacyImport.from: postgres://legacy-db/delivery
+      odg.legacyImport.ocmConfigSecretRef.name: legacy-db-login
+      odg.legacyImport.ocmConfigSecretRef.key: login.yaml
+    template: odg/import-legacy-job.yaml
+    asserts:
+      # The import writes into the database of the service: it needs both logins.
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - import-legacy
+            - --from=postgres://legacy-db/delivery
+            - --ocm-config=/etc/ocm/service.yaml
+            - --ocm-config=/etc/ocm-secret/.ocmconfig
+            - --ocm-config=/etc/ocm-job-secret/login.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ocm-secret
+            secret:
+              secretName: odg-ocmconfig
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ocm-job-secret
+            secret:
+              secretName: legacy-db-login
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /etc/ocm-job-secret
+            name: ocm-job-secret
+            readOnly: true
