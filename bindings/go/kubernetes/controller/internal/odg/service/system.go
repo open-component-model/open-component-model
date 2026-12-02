@@ -58,14 +58,12 @@ func (s Operations) List(ctx context.Context, p auth.Principal, f OperationFilte
 	if err != nil {
 		return nil, "", err
 	}
-	operations, next, err := s.store.ListOperations(ctx, store.OperationFilter{Kinds: f.Kinds, States: f.States}, page)
-	if err != nil {
-		return nil, "", badToken(err)
-	}
 	if !scope.Matches("") {
+		// Nothing is read for a principal that does not see the service as a whole.
 		return []store.Operation{}, "", nil
 	}
-	return operations, next, nil
+	operations, next, err := s.store.ListOperations(ctx, store.OperationFilter{Kinds: f.Kinds, States: f.States}, page)
+	return operations, next, badToken(err)
 }
 
 // Get returns an operation.
@@ -142,9 +140,13 @@ func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error)
 // ResourceReports are what scan policies report about the resources they select.
 type ResourceReports struct{ *core }
 
-// ReportFilter selects resource reports. One of PolicyID and OriginCluster is required.
+// ReportFilter selects resource reports. One of PolicyID, Tenant and OriginCluster is
+// required.
 type ReportFilter struct {
 	PolicyID string
+	// Tenant selects the reports of the policies of exactly this tenant; a tenant the
+	// principal does not see has none.
+	Tenant *string
 	// OriginCluster, OriginNamespace and OriginName select the reports of the policies
 	// mirrored from custom resources; the latter two narrow the first.
 	OriginCluster   string
@@ -155,18 +157,18 @@ type ReportFilter struct {
 // List returns one page of the reports of the scan policies the principal sees, ordered
 // by policy and resource.
 func (s ResourceReports) List(ctx context.Context, p auth.Principal, f ReportFilter, page store.Page) ([]store.PolicyResource, string, error) {
-	_, visible, err := s.reading(ctx, p, readers)
+	scope, visible, err := s.reading(ctx, p, readers)
 	if err != nil {
 		return nil, "", err
 	}
-	if f.PolicyID == "" && f.OriginCluster == "" {
-		return nil, "", invalidf("at least one of policy_id and origin_cluster is required")
+	if f.PolicyID == "" && f.Tenant == nil && f.OriginCluster == "" {
+		return nil, "", invalidf("at least one of policy_id, tenant and origin_cluster is required")
 	}
 	if f.OriginCluster == "" && (f.OriginNamespace != "" || f.OriginName != "") {
 		return nil, "", invalidf("origin_namespace and origin_name narrow origin_cluster, which is not given")
 	}
 	reports, next, err := s.store.ListPolicyResources(ctx, store.PolicyResourceFilter{
-		Visible:         visible,
+		Visible:         narrowed(scope, visible, f.Tenant),
 		PolicyID:        f.PolicyID,
 		OriginCluster:   f.OriginCluster,
 		OriginNamespace: f.OriginNamespace,

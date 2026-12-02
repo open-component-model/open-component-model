@@ -85,23 +85,26 @@ func toResource(tenant string, r scan.Resource) odgv2.Resource {
 	}
 }
 
-// fromSelector reads the coordinates of a selector of resources.
-func fromSelector(r odgv2.UsageSelector) scan.Resource {
-	return scan.Resource{
-		ComponentName:    r.ComponentName,
-		ComponentVersion: r.ComponentVersion,
-		Name:             r.Name,
-		Version:          r.Version,
-		Type:             r.Type,
-		ExtraIdentity:    r.ExtraIdentity,
-		Digest:           r.Digest,
-		Kind:             string(r.Kind),
+// fromSelector reads a selector of resources: its coordinates and the tenant it names.
+func fromSelector(r odgv2.UsageSelector) service.Selector {
+	return service.Selector{
+		Resource: scan.Resource{
+			ComponentName:    r.ComponentName,
+			ComponentVersion: r.ComponentVersion,
+			Name:             r.Name,
+			Version:          r.Version,
+			Type:             r.Type,
+			ExtraIdentity:    r.ExtraIdentity,
+			Digest:           r.Digest,
+			Kind:             string(r.Kind),
+		},
+		Tenant: r.Tenant,
 	}
 }
 
-// fromSelectors reads the coordinates of selectors of resources.
-func fromSelectors(selectors []odgv2.UsageSelector) []scan.Resource {
-	converted := make([]scan.Resource, len(selectors))
+// fromSelectors reads selectors of resources.
+func fromSelectors(selectors []odgv2.UsageSelector) []service.Selector {
+	converted := make([]service.Selector, len(selectors))
 	for i := range selectors {
 		converted[i] = fromSelector(selectors[i])
 	}
@@ -170,10 +173,7 @@ func toTracked(r *store.TrackedResource) odgv2.TrackedResource {
 		tracked.LastScans[i] = toScanState(&r.LastScans[i])
 	}
 	for i, row := range r.Summary {
-		severity := row.WorstSeverity
-		if row.Open == 0 {
-			severity = service.SummaryClean
-		}
+		severity, _ := service.WorstOpen(row.Open, row.WorstSeverity, row.WorstValue)
 		tracked.Summary[i] = odgv2.ResourceFindingSummary{
 			Type: string(row.Type), Datasource: row.Datasource, Severity: severity, Open: row.Open,
 		}
@@ -398,20 +398,16 @@ func toOperation(o *store.Operation) odgv2.Operation {
 func toReport(r *store.PolicyResource) odgv2.ResourceReport {
 	totals := store.SumUp(r.Summary)
 	report := odgv2.ResourceReport{
-		PolicyID:           r.PolicyID,
-		Tenant:             r.Tenant,
-		Origin:             toOrigin(r.Origin),
-		ResourceID:         r.ID,
-		Resource:           toTracked(&r.TrackedResource),
-		Tasks:              make([]odgv2.ReportTask, len(r.Tasks)),
-		Open:               totals.Open,
-		WorstSeverity:      service.SummaryClean,
-		WorstSeverityValue: 0,
-		EarliestDueDate:    optionalDay(totals.EarliestDue),
+		PolicyID:        r.PolicyID,
+		Tenant:          r.Tenant,
+		Origin:          toOrigin(r.Origin),
+		ResourceID:      r.ID,
+		Resource:        toTracked(&r.TrackedResource),
+		Tasks:           make([]odgv2.ReportTask, len(r.Tasks)),
+		Open:            totals.Open,
+		EarliestDueDate: optionalDay(totals.EarliestDue),
 	}
-	if totals.Open > 0 {
-		report.WorstSeverity, report.WorstSeverityValue = totals.WorstSeverity, totals.WorstValue
-	}
+	report.WorstSeverity, report.WorstSeverityValue = service.WorstOpen(totals.Open, totals.WorstSeverity, totals.WorstValue)
 	for i := range r.Tasks {
 		task := &r.Tasks[i]
 		report.Tasks[i] = odgv2.ReportTask{

@@ -433,6 +433,46 @@ func Test_Integration_TenantVisibility(t *testing.T) {
 		})
 	}
 
+	t.Run("what decides for every tenant is read by every reader that asks for it", func(t *testing.T) {
+		// A caller that reads for a principal with a reading role asks for the rescorings
+		// of the empty tenant and their history, whatever tenants the principal sees.
+		for name, c := range map[string]struct {
+			visible    store.Tenants
+			everything bool
+			rescorings []string
+			created    []string
+		}{
+			"a principal of team-a":    {store.OnlyTenants("team-a"), false, sorted(rescoringOfA.ID, rescoringOfAll.ID), sorted(rescoringOfA.ID, rescoringOfAll.ID)},
+			"a principal of no tenant": {store.OnlyTenants(), false, []string{rescoringOfAll.ID}, []string{rescoringOfAll.ID}},
+			"a principal of every tenant": {
+				store.AllTenants(), true,
+				sorted(rescoringOfA.ID, rescoringOfB.ID, rescoringOfAll.ID), sorted(rescoringOfA.ID, rescoringOfB.ID, rescoringOfAll.ID),
+			},
+		} {
+			listed, _, err := db.Store.ListRescorings(ctx, store.RescoringFilter{Visible: c.visible, ServiceWide: true}, store.Page{Size: store.MaxPageSize})
+			require.NoError(t, err)
+			ids := []string{}
+			for _, r := range listed {
+				ids = append(ids, r.ID)
+			}
+			assert.Equal(t, c.rescorings, sorted(ids...), "rescorings: %s", name)
+
+			history, _, err := db.Store.ListEvents(ctx, store.EventFilter{Visible: c.visible, ServiceWide: true}, store.Page{Size: store.MaxPageSize})
+			require.NoError(t, err)
+			created := []string{}
+			for _, e := range history {
+				if e.Kind == store.EventRescoringCreated {
+					created = append(created, e.RescoringID)
+				}
+				// What names an artifact or a usage is seen with it, whatever tenant it carries.
+				if !c.everything && e.Tenant == "" && e.ArtifactID == nil && e.ResourceID == nil {
+					assert.Equal(t, store.EventRescoringCreated, e.Kind, "%s: nothing else of the empty tenant is shown", name)
+				}
+			}
+			assert.Equal(t, c.created, sorted(created...), "events: %s", name)
+		}
+	})
+
 	t.Run("an artifact two tenants use: who is concerned, and whom each sees", func(t *testing.T) {
 		tenants, err := db.Store.ArtifactTenants(ctx, artifact3)
 		require.NoError(t, err)

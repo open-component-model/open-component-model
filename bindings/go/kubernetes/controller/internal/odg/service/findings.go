@@ -15,13 +15,22 @@ import (
 // Findings are what scanners found, as it is assessed in resources.
 type Findings struct{ *core }
 
-// FindingQuery selects findings in resources. At least one of Resources, Components and
-// PolicyID is required; several of them select what all of them select. Every other
-// field narrows, and an empty one does not.
+// FindingQuery selects findings in resources. At least one of Resources, Selectors,
+// ResourceIDs, Components and PolicyID is required; several of them select what all of
+// them select. Every other field narrows, and an empty one does not.
 type FindingQuery struct {
-	// Resources are selectors (see Inventory.Select): the findings in the resources
-	// they match.
+	// Resources are selectors without tenant (see Selector): the findings in the
+	// resources they match.
 	Resources []scan.Resource
+	// Selectors are further selectors, which may name a tenant. Resources and Selectors
+	// together are at most MaxSelectors.
+	Selectors []Selector
+	// ResourceIDs selects the findings in the resources with these ids, at most
+	// MaxResourceIDs; an id the principal does not see selects nothing.
+	ResourceIDs []int64
+	// Tenant narrows what the other fields select to the resources of exactly this
+	// tenant; it is not enough alone.
+	Tenant *string
 	// Components selects the findings in the resources of component versions; an entry
 	// without version stands for every version.
 	Components []store.ComponentVersion
@@ -51,29 +60,36 @@ type Finding struct {
 // Query returns one page of the findings the query selects in resources the principal
 // sees. Without FindingQuery.AsOf they are ordered by due date (those without one last),
 // then by effective value descending, resource and finding; with it by resource and
-// finding. A resource, component or scan policy the principal does not see selects
-// nothing.
+// finding. A resource, component, scan policy or tenant the principal does not see
+// selects nothing. Selectors and components that select more than MaxSelectedResources
+// resources together are refused.
 func (s Findings) Query(ctx context.Context, p auth.Principal, q FindingQuery, page store.Page) ([]Finding, string, error) {
 	scope, visible, err := s.reading(ctx, p, readers)
 	if err != nil {
 		return nil, "", err
 	}
-	if len(q.Resources) == 0 && len(q.Components) == 0 && q.PolicyID == "" {
-		return nil, "", invalidf("at least one of resources, components and policy_id is required")
+	named := selectors(q.Resources, q.Selectors)
+	if len(named) == 0 && len(q.ResourceIDs) == 0 && len(q.Components) == 0 && q.PolicyID == "" {
+		return nil, "", invalidf("at least one of resources, resource_ids, components and policy_id is required")
 	}
 	if q.MinSeverityValue < 0 {
 		return nil, "", invalidf("min_severity_value must not be negative")
+	}
+	if len(q.Components) > MaxComponents {
+		return nil, "", invalidf("components: %d component versions are named, at most %d are allowed", len(q.Components), MaxComponents)
 	}
 	for _, component := range q.Components {
 		if component.Name == "" {
 			return nil, "", invalidf("components: a component needs a name")
 		}
 	}
-	for _, selector := range q.Resources {
-		if _, err := selectorFilter(selector); err != nil {
-			return nil, "", err
-		}
+	if err := checkSelectors(named); err != nil {
+		return nil, "", err
 	}
+	if err := checkIDs(q.ResourceIDs); err != nil {
+		return nil, "", err
+	}
+	visible = narrowed(scope, visible, q.Tenant)
 
 	// selected are the resources the query is about; nil stands for "not narrowed".
 	var selected []int64
@@ -89,27 +105,50 @@ func (s Findings) Query(ctx context.Context, p auth.Principal, q FindingQuery, p
 			return !found
 		})
 	}
-	if len(q.Resources) > 0 {
+	// expand reads the ids of the resources filters select, and no more of them than a
+	// query may select.
+	expand := func(what string, filters []store.ResourceFilter) ([]int64, error) {
 		var ids []int64
-		for _, selector := range q.Resources {
-			resources, err := s.match(ctx, visible, selector)
+		for _, filter := range filters {
+			filter.Visible = visible
+			resources, more, err := s.list(ctx, filter, MaxSelectedResources-len(ids))
 			if err != nil {
-				return nil, "", err
+				return nil, err
+			}
+			if more {
+				return nil, invalidf("%s select more than %d resources; narrow the query, or page through the resources "+
+					"and query by resource_ids", what, MaxSelectedResources)
 			}
 			for i := range resources {
 				ids = append(ids, resources[i].ID)
 			}
 		}
-		narrow(ids)
+		return ids, nil
 	}
-	if len(q.Components) > 0 {
-		resources, err := s.store.ResourcesOfComponentVersions(ctx, q.Components, nil, visible)
+	if len(named) > 0 {
+		filters := make([]store.ResourceFilter, len(named))
+		for i, selector := range named {
+			// The selectors were checked above.
+			filters[i], _ = selectorFilter(selector)
+		}
+		ids, err := expand("resources", filters)
 		if err != nil {
 			return nil, "", err
 		}
-		ids := make([]int64, 0, len(resources))
-		for i := range resources {
-			ids = append(ids, resources[i].ID)
+		narrow(ids)
+	}
+	if len(q.ResourceIDs) > 0 {
+		// Which of them are visible is decided by the list of the assessments.
+		narrow(slices.Clone(q.ResourceIDs))
+	}
+	if len(q.Components) > 0 {
+		filters := make([]store.ResourceFilter, len(q.Components))
+		for i, component := range q.Components {
+			filters[i] = store.ResourceFilter{ComponentName: component.Name, ComponentVersion: component.Version}
+		}
+		ids, err := expand("components", filters)
+		if err != nil {
+			return nil, "", err
 		}
 		narrow(ids)
 	}
@@ -199,6 +238,17 @@ const (
 	ScanStatusOK = "ok"
 )
 
+// WorstOpen is THE rule of what a summary shows as the worst severity: the worst
+// effective categorisation among the open findings and its value, and SummaryClean with
+// the value 0 when nothing is open. open is the number of open findings something is to
+// be done about, severity and value the worst categorisation among them.
+func WorstOpen(open int, severity string, value int) (string, int) {
+	if open <= 0 {
+		return SummaryClean, 0
+	}
+	return severity, value
+}
+
 // legacyDatasources are the datasources of odg-core that report a finding type, beside
 // the configured scanners that declare it.
 var legacyDatasources = map[scan.FindingType][]string{
@@ -250,7 +300,13 @@ type ResourceSummary struct {
 // otherwise it is clean when no open finding of the type has an effective value above 0,
 // and else names the worst effective categorisation and the datasource of that finding.
 func (s Findings) Summary(ctx context.Context, p auth.Principal, versions []store.ComponentVersion) ([]ResourceSummary, error) {
-	_, visible, err := s.reading(ctx, p, readers)
+	return s.SummaryIn(ctx, p, versions, nil)
+}
+
+// SummaryIn is Summary for the resources of exactly one tenant; nil stands for every
+// tenant the principal sees, and a tenant it does not see has no resources.
+func (s Findings) SummaryIn(ctx context.Context, p auth.Principal, versions []store.ComponentVersion, tenant *string) ([]ResourceSummary, error) {
+	scope, visible, err := s.reading(ctx, p, readers)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +318,7 @@ func (s Findings) Summary(ctx context.Context, p auth.Principal, versions []stor
 	if len(versions) == 0 {
 		return []ResourceSummary{}, nil
 	}
-	resources, err := s.store.ResourcesOfComponentVersions(ctx, versions, nil, visible)
+	resources, err := s.store.ResourcesOfComponentVersions(ctx, versions, nil, narrowed(scope, visible, tenant))
 	if err != nil {
 		return nil, err
 	}
@@ -336,8 +392,11 @@ func (c *core) summarise(ctx context.Context, resources []store.Resource) ([]Res
 			if scanned {
 				entry.Categorisation, entry.Value, entry.ScanStatus = SummaryClean, 0, ScanStatusOK
 				for _, row := range byResource[resource.ID] {
-					if row.Type == config.Type && row.Open > 0 && row.WorstValue > entry.Value {
-						entry.Categorisation, entry.Value, entry.Source = row.WorstSeverity, row.WorstValue, row.Datasource
+					if row.Type != config.Type {
+						continue
+					}
+					if severity, value := WorstOpen(row.Open, row.WorstSeverity, row.WorstValue); value > entry.Value {
+						entry.Categorisation, entry.Value, entry.Source = severity, value, row.Datasource
 					}
 				}
 			}

@@ -94,6 +94,10 @@ type EventFilter struct {
 	ResourceIDs []int64
 	FindingID   int64
 	PolicyID    string
+	// ServiceWide also shows the events about rescorings of the empty tenant, whatever
+	// Visible names: such a rescoring decides findings of every tenant, so whoever holds
+	// a reading role may read its history.
+	ServiceWide bool
 	// From and To bound the time of the events: From inclusive, To exclusive.
 	From time.Time
 	To   time.Time
@@ -167,9 +171,13 @@ func (q Queries) ListEvents(ctx context.Context, f EventFilter, page Page) ([]Ev
 	var c conditions
 	if !f.Visible.all {
 		visible := c.arg(f.Visible.arg())
-		c.sql = append(c.sql, `CASE
-			WHEN e.resource_id IS NULL AND e.artifact_id IS NOT NULL THEN `+usageVisible("e.artifact_id", visible)+`
-			ELSE e.tenant = ANY(`+visible+`::text[]) END`)
+		condition := `CASE
+			WHEN e.resource_id IS NULL AND e.artifact_id IS NOT NULL THEN ` + usageVisible("e.artifact_id", visible) + `
+			ELSE e.tenant = ANY(` + visible + `::text[]) END`
+		if f.ServiceWide {
+			condition = "(" + condition + " OR (e.tenant = '' AND e.rescoring_id IS NOT NULL AND e.resource_id IS NULL AND e.artifact_id IS NULL))"
+		}
+		c.sql = append(c.sql, condition)
 	}
 	if len(f.Kinds) > 0 {
 		c.add("e.kind = ANY(?::text[])", f.Kinds)

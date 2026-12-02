@@ -58,10 +58,11 @@ info:
     Only the bindings of the roles that permit the operation count: their tenant patterns
     are the patterns of the request.
 
-    * A scan policy belongs to exactly one tenant, a string (the controller uses
-      `<cluster id>/<namespace>`). It is visible when a pattern matches its tenant. A
-      policy of a tenant other than the empty one has an id that begins with the tenant
-      (see `PutScanPolicyRequest`).
+    * A scan policy belongs to exactly one tenant. The tenant of a policy is the empty
+      one, one DNS label, or two DNS labels joined by `/` (the controller uses
+      `<cluster id>/<namespace>`). It is visible when a pattern matches its tenant. The
+      id of a policy says which tenant it belongs to, so that no id can belong to two
+      tenants (see `PutScanPolicyRequest`).
     * A resource belongs to exactly one tenant: the tenant of the scan policies that select
       it, or the tenant an upload names. Imports, and uploads that name no tenant, belong
       to the empty tenant `""`. A resource is visible when a pattern matches its tenant
@@ -73,9 +74,10 @@ info:
     * A rescoring belongs to one tenant and applies to the resources of that tenant only.
       A rescoring of the empty tenant applies to the resources of every tenant. A rescoring
       is listed when a pattern matches its tenant; one of the empty tenant decides findings
-      of every tenant and is listed for every principal a reading role of which matches
-      at least one tenant that exists. It may be created or revoked when a pattern of a
-      writing role matches its tenant (the empty string for the empty tenant).
+      of every tenant and is listed, like the events about it, for every principal that
+      holds a reading role, whether or not a tenant exists that the role matches. It may
+      be created or revoked when a pattern of a writing role matches its tenant (the empty
+      string for the empty tenant).
     * Operations, triage policies and scanners concern the service as a whole. Operations
       are visible when a pattern matches the empty tenant; triage policies and scanners are
       visible to every principal whose role permits the operation.
@@ -99,7 +101,8 @@ info:
     ## Errors
 
     Every answer other than 2xx carries an `Error`: 400 `invalid_argument`, 401
-    `unauthenticated`, 403 `permission_denied`, 404 `not_found`, 409 `conflict`, 500
+    `unauthenticated`, 403 `permission_denied`, 404 `not_found`, 409 `conflict`, 429
+    `busy` (with the header `Retry-After`, only where an operation lists it), 500
     `internal`.
 
     ## Lists
@@ -115,8 +118,16 @@ info:
     * A request body is at most 4 MiB; the body of `ingestScanReport` is at most 256 MiB.
       A larger body is answered 400.
     * A request names at most 200 resources by selector (`resources`), at most 200
-      component versions (`components`) and at most 1000 resources by id (`resource_ids`).
-      More are answered 400.
+      component versions (`components`) and at most 1000 resources by id (`resource_ids`,
+      and `resource_id` of `listEvents`). More are answered 400.
+    * The selectors and component versions of `queryFindings` select at most 10000
+      resources together, and the name filters of `listEvents` (`component_name`,
+      `component_version`, `name`) at most 1000. A request that selects more is answered
+      400: it narrows what it names, or pages through `listResources` and names the
+      resources by id.
+    * A service process reads and commits at most 4 pushed scan reports at a time
+      (`ingestScanReport`); a further one is answered 429 `busy` and is pushed again after
+      the seconds `Retry-After` names.
 
     ## Compatibility
 
@@ -233,15 +244,26 @@ paths:
 
         The id, the tenant and the origin of a policy are tied (400 otherwise, see
         `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-        `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-        a tenant other than the empty one has an id that begins with the tenant.
+        `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+        the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+        one DNS label alone for the empty tenant.
+
+        The spec is checked as far as that is possible without contacting the repository
+        (400 otherwise): its form, the type and form of the repository specification, the
+        version constraint, and that the named scanners are configured. It is stored in
+        one normal form, whatever name of its type the repository specification was
+        spelled with.
 
         409 when the policy exists with another tenant (the tenant of a policy never
         changes), and when it is stored with an `origin.cluster_uid` and the request names
-        another one: two clusters are configured with the same cluster id.
+        another one: two clusters are configured with the same cluster id. A request
+        that names no `cluster_uid` keeps the stored one.
 
         Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-        of the body (403 otherwise).
+        of the body (403 otherwise). 403 also when the service configuration restricts
+        the tenant to an allow-list of registries and the repository of the spec is not at
+        a location of that list (the message names the location), or is an archive: a
+        restricted tenant reads registries only.
       x-odg-roles: [writer, admin]
       requestBody:
         required: true
@@ -827,6 +849,9 @@ paths:
         findings belong to the artifact, which every tenant that uses it shares. A report
         is therefore accepted only from a principal whose binding of one of these roles
         matches every tenant (the pattern `.*`); any other principal is answered 403.
+
+        429 `busy` when the service process is committing as many pushed reports as it
+        takes at a time (see Limits); the report is pushed again after `Retry-After`.
       x-odg-roles: [scanner, admin]
       requestBody:
         required: true
@@ -839,6 +864,7 @@ paths:
         "401": { $ref: '#/components/responses/Unauthenticated' }
         "403": { $ref: '#/components/responses/PermissionDenied' }
         "404": { $ref: '#/components/responses/NotFound' }
+        "429": { $ref: '#/components/responses/Busy' }
         "500": { $ref: '#/components/responses/Internal' }
   /api/v2/scanners:
     get:
@@ -933,7 +959,10 @@ paths:
 
         A principal that does not see every tenant must bound the list (400 otherwise): by a
         resource filter, by `policy_id`, or by a time window of at most 31 days (`from`, and
-        `to` when the window does not end now).
+        `to` when the window does not end now). A resource filter is a bound because it is
+        bounded itself: at most 1000 `resource_id`, and name filters (`component_name`,
+        `component_version`, `name`) that select at most 1000 resources (400 otherwise,
+        for every principal).
 
         Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
         event that names a resource is visible with that resource, that is with the tenant
@@ -942,7 +971,8 @@ paths:
         about it) is visible with any visible resource that has the artifact. Every other
         event is visible when a pattern of the request matches the tenant it carries: that
         of the scan policy or rescoring it is about, and the empty tenant for what concerns
-        the service as a whole.
+        the service as a whole. The events about a rescoring of the empty tenant are
+        visible to every principal that holds a reading role, as the rescoring is.
       x-odg-roles: [reader, writer, admin]
       parameters:
         - name: kind
@@ -1185,9 +1215,10 @@ components:
       description: |
         The id of the scan policy, chosen by the client: lower-case letters, digits, `.`,
         `_` and `-`, starting and ending with a letter or digit, at most 253 characters.
-        The id of a policy of a tenant other than the empty one begins with the tenant,
-        `/` written as `.`, followed by `.`; the controller uses
-        `<cluster id>.<namespace>.<name>` for the tenant `<cluster id>/<namespace>`.
+        A policy that is put has an id of DNS labels joined by `.` that says which tenant
+        it belongs to (see `PutScanPolicyRequest`): `<cluster id>.<namespace>.<name>` for a
+        mirror of a custom resource, the tenant with `/` written as `.` followed by `.`
+        and one label otherwise, and one label alone for the empty tenant.
       schema:
         type: string
         pattern: '^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$'
@@ -1223,6 +1254,15 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    Busy:
+      description: The service does not take the request now; it is made again later (`busy`)
+      headers:
+        Retry-After:
+          description: After how many seconds the request is made again
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
     Internal:
       description: The service failed (`internal`)
       content:
@@ -1240,8 +1280,8 @@ components:
       type: string
       description: |
         `invalid_argument` (400), `unauthenticated` (401), `permission_denied` (403),
-        `not_found` (404), `conflict` (409), `internal` (500)
-      enum: [invalid_argument, unauthenticated, permission_denied, not_found, conflict, internal]
+        `not_found` (404), `conflict` (409), `busy` (429), `internal` (500)
+      enum: [invalid_argument, unauthenticated, permission_denied, not_found, conflict, busy, internal]
     ErrorDetail:
       type: object
       required: [code, message]
@@ -1461,7 +1501,13 @@ components:
           description: |
             The OCM repository specification the component is resolved from, for example
             `{"type": "OCIRepository/v1", "baseUrl": "ghcr.io", "subPath": "acme/ocm"}`.
-            Credentials, resolvers and transport settings are those of the service.
+            Credentials, resolvers and transport settings are those of the service. The
+            type is one the service reads: an OCI registry (`OCIRepository`, also spelled
+            `OCI`, `oci`, and with the legacy names `OCIRegistry` and `ociRegistry`) or an
+            archive in the common transport format (`CommonTransportFormat`, `CTF`,
+            `ctf`), each with or without `/v1`. The service stores and returns the
+            specification with the canonical name of its type (`OCIRepository/v1`,
+            `CommonTransportFormat/v1`) and the members of that type.
           additionalProperties: true
           x-go-type: jsontext.Value
           x-go-type-import: { path: encoding/json/jsontext }
@@ -1525,25 +1571,32 @@ components:
       type: object
       description: |
         What a scan policy is put with. `id` (of the path), `tenant` and `origin` are tied,
-        and a request that breaks one of these rules is answered 400:
+        and a request that breaks one of these rules is answered 400. A DNS label is
+        lower-case letters, digits and `-`, at most 63 characters, beginning and ending
+        with a letter or digit; it has no `.`.
 
+        * The tenant is empty, one DNS label, or two DNS labels joined by `/`.
         * An `origin` is absent, or complete: `cluster`, `namespace` and `name` are all
           given and valid, and `cluster_uid` is given only with them.
-        * With an origin the id is `<cluster>.<namespace>.<name>` and the tenant is
-          `<cluster>/<namespace>`.
-        * A policy of a tenant other than the empty one has an id that begins with the
-          tenant, every `/` written as `.`, followed by `.`: a policy of tenant
-          `prod/team-a` has an id `prod.team-a.<rest>`. Such a tenant therefore consists of
-          the characters of an id and `/`.
+        * With an origin the tenant is `<cluster>/<namespace>` and the id is
+          `<cluster>.<namespace>.<name>`; `name` is a DNS subdomain and may have dots.
+        * Without an origin, a policy of a tenant other than the empty one has the id
+          `<tenant with "/" written as ".">.<name>`, `name` being ONE DNS label: a policy
+          of tenant `prod/team-a` has an id `prod.team-a.<name>`, one of tenant `ci` an id
+          `ci.<name>`.
+        * Without an origin, a policy of the empty tenant has an id that is one DNS label.
 
-        A policy of the empty tenant without origin may have any valid id.
+        With these three forms the number of labels of an id says which tenant it belongs
+        to, and no id can belong to two tenants.
       required: [spec]
       properties:
         tenant:
           type: string
-          description: The tenant the policy belongs to (default the empty tenant)
-          maxLength: 253
-          pattern: '^([a-z0-9]([a-z0-9._/-]{0,251}[a-z0-9])?)?$'
+          description: |
+            The tenant the policy belongs to (default the empty tenant): empty, one DNS
+            label, or two DNS labels joined by `/`
+          maxLength: 127
+          pattern: '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?)?$'
           x-go-type-skip-optional-pointer: true
         origin:
           allOf:

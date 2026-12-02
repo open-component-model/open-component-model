@@ -16,6 +16,26 @@
 //     the write, or that names a tenant none of the permitting bindings covers, is
 //     [ErrPermissionDenied].
 //
+// # Tenants
+//
+// A usage (a resource of a component version) belongs to one tenant; the same resource
+// that two tenants select is two usages with assessments of their own. What belongs to
+// an artifact (findings, SBOMs, scans, tasks) is shared by every tenant with a usage of
+// it. From that follow the rules the services enforce:
+//
+//   - A selector ([Selector]) may name its tenant. Where one usage is needed and the
+//     same coordinates exist in several visible tenants, the request is refused with
+//     an error that names the tenants.
+//   - A write to what is shared needs the whole audience: changing, retrying or
+//     deleting a task needs a writing role that covers every tenant with a usage of
+//     the artifact; pushing a report needs a role that covers every tenant. Asking for
+//     a scan needs the usage alone.
+//   - A rescoring is written by who may write its tenant. One of the empty tenant
+//     applies to every tenant and is read by everybody who holds a reading role.
+//   - The id, the tenant and the origin of a scan policy are tied
+//     ([ValidatePolicyIdentity]), and a tenant puts policies only for repositories its
+//     registry allow-list permits.
+//
 // # Errors
 //
 // A request that cannot be served fails with an error matching one of

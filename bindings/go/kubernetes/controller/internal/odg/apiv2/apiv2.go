@@ -10,40 +10,45 @@
 // every rule about the data, is made by the services.
 //
 // The principal of a request is the one its context carries (auth.PrincipalFrom), put
-// there by whatever authenticates requests. A request without one is answered 401,
-// unless the service runs with authentication turned off: it is then the anonymous
-// administrator.
+// there by what authenticates requests (the middleware of package auth, which with
+// authentication turned off puts the anonymous administrator there). A request without
+// one is answered 401: this package knows no principal of its own.
 package apiv2
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
+	versioningv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/server"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/service"
+	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 )
 
 // PathSpec is where the contract is served, byte for byte.
 const PathSpec = "/api/v2/openapi.yaml"
 
+// MaxConcurrentReports is how many pushed scan reports the API reads and commits at a
+// time. A report may be as large as the body limit of ingestScanReport, and is held in
+// memory while it is committed; further pushes are answered 429 until one is done.
+const MaxConcurrentReports = 4
+
 // Options is what the API is built from.
 type Options struct {
 	// Services are the domain services the handlers call.
 	Services *service.Services
-	// AuthDisabled says that the service runs without authentication: a request whose
-	// context carries no principal is the anonymous administrator instead of being
-	// refused.
-	AuthDisabled bool
 }
 
 // API implements the server interface of the contract.
 type API struct {
-	services  *service.Services
-	anonymous *auth.Principal
+	services *service.Services
+	// reports holds one token per pushed report that is being read or committed.
+	reports chan struct{}
 }
 
 var _ odgv2.ServerInterface = (*API)(nil)
@@ -53,30 +58,30 @@ func NewAPI(o Options) (*API, error) {
 	if o.Services == nil {
 		return nil, errors.New("apiv2: the services are required")
 	}
-	api := &API{services: o.Services}
-	if o.AuthDisabled {
-		anonymous := auth.Anonymous()
-		api.anonymous = &anonymous
-	}
-	return api, nil
+	return &API{services: o.Services, reports: make(chan struct{}, MaxConcurrentReports)}, nil
 }
 
 // Services returns the domain services of a service process: the ones the API of this
-// package serves, for the other HTTP surface of the process to share the wiring.
+// package serves, for the other HTTP surface of the process to share the wiring. The
+// registry allow-list of the tenants is compiled here, once.
 func Services(rt *server.Runtime) (*service.Services, error) {
-	if rt == nil || rt.Environment == nil || rt.Store == nil || rt.OCM == nil {
+	if rt == nil || rt.Environment == nil || rt.Store == nil || rt.ODG == nil {
 		return nil, errors.New("apiv2: the runtime of the service is incomplete")
+	}
+	access, err := odgv1alpha1.CompileAccess(rt.ODG.Tenants)
+	if err != nil {
+		return nil, fmt.Errorf("apiv2: the tenants of odg.config.ocm.software: %w", err)
+	}
+	versions, err := versioningv1alpha1.RegistryFromConfig(rt.Config)
+	if err != nil {
+		return nil, fmt.Errorf("apiv2: %w", err)
 	}
 	return service.New(service.Options{
 		Store:        rt.Store,
 		Scanners:     rt.Scanners,
 		TriagePolicy: rt.TriagePolicy,
-		ValidateRepository: func(specification []byte) error {
-			// Reading the registry host of a specification checks, without a request,
-			// that its type is one the service reads and that it has the form of it.
-			_, err := rt.OCM.Host(specification)
-			return err
-		},
+		Access:       access,
+		Versioning:   versions,
 	})
 }
 
@@ -86,10 +91,7 @@ func New(_ context.Context, rt *server.Runtime) (server.Component, error) {
 	if err != nil {
 		return server.Component{}, err
 	}
-	if rt.ODG == nil || rt.ODG.Auth == nil {
-		return server.Component{}, errors.New("apiv2: the auth section of odg.config.ocm.software is missing")
-	}
-	api, err := NewAPI(Options{Services: services, AuthDisabled: rt.ODG.Auth.IsDisabled()})
+	api, err := NewAPI(Options{Services: services})
 	if err != nil {
 		return server.Component{}, err
 	}
@@ -131,9 +133,6 @@ func SpecHandler() http.Handler {
 func (a *API) principal(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {
 	if principal, ok := auth.PrincipalFrom(r.Context()); ok {
 		return principal, true
-	}
-	if a.anonymous != nil {
-		return *a.anonymous, true
 	}
 	writeError(w, http.StatusUnauthorized, odgv2.ErrorCodeUnauthenticated, "the request carries no valid credentials")
 	return auth.Principal{}, false

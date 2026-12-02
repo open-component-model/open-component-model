@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
@@ -23,9 +25,32 @@ type ResourceFilter struct {
 	Name             string
 	// Digest selects the resources that are one artifact.
 	Digest string
-	// Tenant narrows the list to what is visible with exactly this tenant; the empty
-	// tenant selects uploads and imports.
+	// Tenant narrows the list to the resources of exactly this tenant; the empty tenant
+	// selects uploads and imports that named none.
 	Tenant *string
+}
+
+// Selector names resources by their coordinates. A resource matches when it equals the
+// selector in every member the selector gives (component name and version, name,
+// version, type, kind, digest); name and type are required. The extra identity is
+// compared as a whole: a selector without one matches only resources that have none.
+type Selector struct {
+	// Resource holds the coordinates.
+	Resource scan.Resource
+	// Tenant narrows the selector to the resources of exactly this tenant, the empty
+	// string being the empty tenant. Nil matches the resources of every tenant the
+	// principal sees.
+	Tenant *string
+}
+
+// selectors returns selectors without tenant followed by selectors that may name one,
+// as the requests carry them in two fields.
+func selectors(resources []scan.Resource, more []Selector) []Selector {
+	all := make([]Selector, 0, len(resources)+len(more))
+	for _, resource := range resources {
+		all = append(all, Selector{Resource: resource})
+	}
+	return append(all, more...)
 }
 
 // List returns one page of the resources the principal sees, ordered by id.
@@ -34,12 +59,7 @@ func (s Inventory) List(ctx context.Context, p auth.Principal, f ResourceFilter,
 	if err != nil {
 		return nil, "", err
 	}
-	if f.Tenant != nil {
-		visible = store.OnlyTenants()
-		if scope.Matches(*f.Tenant) {
-			visible = store.OnlyTenants(*f.Tenant)
-		}
-	}
+	visible = narrowed(scope, visible, f.Tenant)
 	if f.PolicyID != "" {
 		// A policy the principal does not see selects nothing.
 		policy, err := s.policyVisible(ctx, f.PolicyID, scope)
@@ -61,77 +81,174 @@ func (s Inventory) List(ctx context.Context, p auth.Principal, f ResourceFilter,
 	return resources, next, badToken(err)
 }
 
-// Select returns the resources the principal sees that a selector matches, ordered by
-// id. A selector is a resource used as a filter: a resource matches when it equals the
-// selector in every member the selector gives (component name and version, name,
-// version, type, extra identity, kind, digest); name and type are required.
+// Select returns the resources the principal sees that a selector without tenant
+// matches (see Selector), ordered by id.
 func (s Inventory) Select(ctx context.Context, p auth.Principal, selector scan.Resource) ([]store.TrackedResource, error) {
+	return s.Find(ctx, p, Selector{Resource: selector})
+}
+
+// Find returns the resources the principal sees that a selector matches, ordered by id.
+// A selector that matches more than MaxSelectedResources resources is refused.
+func (s Inventory) Find(ctx context.Context, p auth.Principal, selector Selector) ([]store.TrackedResource, error) {
 	_, visible, err := s.reading(ctx, p, readers)
 	if err != nil {
 		return nil, err
 	}
-	return s.match(ctx, visible, selector)
-}
-
-// selectorFilter returns the filter of a selector.
-func selectorFilter(selector scan.Resource) (store.ResourceFilter, error) {
-	if selector.Name == "" || selector.Type == "" {
-		return store.ResourceFilter{}, invalidf("a resource needs a name and a type")
-	}
-	if selector.Kind != "" && !scan.ValidKind(selector.Kind) {
-		return store.ResourceFilter{}, invalidf("resource %q: kind %q is not one of resource, source and runtime", selector.Name, selector.Kind)
-	}
-	filter := store.ResourceFilter{
-		ComponentName:    selector.ComponentName,
-		ComponentVersion: selector.ComponentVersion,
-		Kind:             selector.Kind,
-		Name:             selector.Name,
-		Type:             selector.Type,
-		Version:          selector.Version,
-		Digest:           selector.Digest,
-	}
-	if len(selector.ExtraIdentity) > 0 {
-		key := scan.NormaliseExtraIdentity(selector.ExtraIdentity, false)
-		filter.ExtraIdentityKey = &key
-	}
-	return filter, nil
-}
-
-// match returns every visible resource a selector matches.
-func (c *core) match(ctx context.Context, visible store.Tenants, selector scan.Resource) ([]store.TrackedResource, error) {
-	filter, err := selectorFilter(selector)
+	matched, more, err := s.match(ctx, visible, selector, MaxSelectedResources)
 	if err != nil {
 		return nil, err
 	}
+	if more {
+		return nil, invalidf("resource %s matches more than %d resources; name more of it", describe(selector), MaxSelectedResources)
+	}
+	return matched, nil
+}
+
+// selectorFilter returns the filter of a selector.
+func selectorFilter(selector Selector) (store.ResourceFilter, error) {
+	resource := selector.Resource
+	if resource.Name == "" || resource.Type == "" {
+		return store.ResourceFilter{}, invalidf("a resource needs a name and a type")
+	}
+	if resource.Kind != "" && !scan.ValidKind(resource.Kind) {
+		return store.ResourceFilter{}, invalidf("resource %q: kind %q is not one of resource, source and runtime", resource.Name, resource.Kind)
+	}
+	// The extra identity is compared as a whole: none selects resources without one.
+	key := scan.NormaliseExtraIdentity(resource.ExtraIdentity, false)
+	return store.ResourceFilter{
+		Tenant:           selector.Tenant,
+		ComponentName:    resource.ComponentName,
+		ComponentVersion: resource.ComponentVersion,
+		Kind:             resource.Kind,
+		Name:             resource.Name,
+		Type:             resource.Type,
+		Version:          resource.Version,
+		ExtraIdentityKey: &key,
+		Digest:           resource.Digest,
+	}, nil
+}
+
+// checkSelectors checks the form and the number of the selectors of a request.
+func checkSelectors(all []Selector) error {
+	if len(all) > MaxSelectors {
+		return invalidf("resources: %d resources are named, at most %d are allowed", len(all), MaxSelectors)
+	}
+	for _, selector := range all {
+		if _, err := selectorFilter(selector); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkIDs checks the number of the resource ids of a request.
+func checkIDs(ids []int64) error {
+	if len(ids) > MaxResourceIDs {
+		return invalidf("resource_ids: %d ids are given, at most %d are allowed", len(ids), MaxResourceIDs)
+	}
+	return nil
+}
+
+// match returns up to limit of the visible resources a selector matches, ordered by id,
+// and whether there are more. A caller that needs one resource asks for few: nothing
+// beyond the limit is read.
+func (c *core) match(ctx context.Context, visible store.Tenants, selector Selector, limit int) ([]store.TrackedResource, bool, error) {
+	filter, err := selectorFilter(selector)
+	if err != nil {
+		return nil, false, err
+	}
 	filter.Visible = visible
+	return c.list(ctx, filter, limit)
+}
+
+// list returns up to limit of the resources a filter selects, ordered by id, and
+// whether there are more.
+func (c *core) list(ctx context.Context, filter store.ResourceFilter, limit int) ([]store.TrackedResource, bool, error) {
 	var matched []store.TrackedResource
-	page := store.Page{Size: store.MaxPageSize}
+	page := store.Page{}
 	for {
+		page.Size = min(limit-len(matched)+1, store.MaxPageSize)
 		resources, next, err := c.store.ListResources(ctx, filter, page)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		matched = append(matched, resources...)
+		if len(matched) > limit {
+			return matched[:limit], true, nil
+		}
 		if next == "" {
-			return matched, nil
+			return matched, false, nil
 		}
 		page.Token = next
 	}
 }
 
+// byIDs returns the visible resources with the given ids, ordered by id.
+func (c *core) byIDs(ctx context.Context, visible store.Tenants, ids []int64) ([]store.TrackedResource, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	resources, _, err := c.list(ctx, store.ResourceFilter{Visible: visible, IDs: ids}, len(ids))
+	return resources, err
+}
+
+// ambiguityShown is how many matches of a selector that should name one resource are
+// read to say what makes it ambiguous.
+const ambiguityShown = 20
+
+// ambiguous is the error of a selector that must name one resource and matches several.
+// When the matches are the same resource in several tenants it names the tenants.
+func ambiguous(selector Selector, matched []store.TrackedResource, more bool) error {
+	same := !more
+	tenants := make([]string, 0, len(matched))
+	for i := range matched {
+		same = same && coordinates(matched[i].Resource.Resource) == coordinates(matched[0].Resource.Resource)
+		tenants = append(tenants, strconv.Quote(matched[i].Tenant))
+	}
+	if same {
+		slices.Sort(tenants)
+		return invalidf("resource %s exists in the tenants %s; say which is meant with tenant, or name the resource by its id (resource_ids)",
+			describe(selector), strings.Join(tenants, ", "))
+	}
+	count := strconv.Itoa(len(matched))
+	if more {
+		count = "more than " + count
+	}
+	return invalidf("resource %s matches %s resources; name the component version, the version, the kind or the tenant, "+
+		"or name the resource by its id (resource_ids)", describe(selector), count)
+}
+
+// coordinates is what identifies a resource within a tenant, as one string.
+func coordinates(r scan.Resource) string {
+	kind := r.Kind
+	if kind == "" {
+		kind = scan.KindResource
+	}
+	return strings.Join([]string{
+		r.ComponentName, r.ComponentVersion, kind, r.Name, r.Type, r.Version, scan.NormaliseExtraIdentity(r.ExtraIdentity, false),
+	}, "\x00")
+}
+
 // describe names a selector in an error.
-func describe(selector scan.Resource) string {
+func describe(selector Selector) string {
+	resource := selector.Resource
 	var name strings.Builder
-	if selector.ComponentName != "" {
-		name.WriteString(selector.ComponentName)
-		if selector.ComponentVersion != "" {
-			name.WriteString(":" + selector.ComponentVersion)
+	if resource.ComponentName != "" {
+		name.WriteString(resource.ComponentName)
+		if resource.ComponentVersion != "" {
+			name.WriteString(":" + resource.ComponentVersion)
 		}
 		name.WriteString(" ")
 	}
-	name.WriteString(selector.Name)
-	if selector.Version != "" {
-		name.WriteString(":" + selector.Version)
+	name.WriteString(resource.Name)
+	if resource.Version != "" {
+		name.WriteString(":" + resource.Version)
+	}
+	if len(resource.ExtraIdentity) > 0 {
+		fmt.Fprintf(&name, " (%s)", scan.NormaliseExtraIdentity(resource.ExtraIdentity, false))
 	}
 	return name.String()
 }

@@ -64,8 +64,9 @@ type RescoringFilter struct {
 	IncludeRevoked bool
 }
 
-// List returns one page of the rescorings of the tenants the principal sees, newest
-// first.
+// List returns one page of the rescorings the principal may read, newest first: those of
+// the tenants it sees, and those of the empty tenant, which apply to every tenant and
+// are therefore read by everybody who holds a reading role.
 func (s Rescorings) List(ctx context.Context, p auth.Principal, f RescoringFilter, page store.Page) ([]store.Rescoring, string, error) {
 	_, visible, err := s.reading(ctx, p, readers)
 	if err != nil {
@@ -73,6 +74,7 @@ func (s Rescorings) List(ctx context.Context, p auth.Principal, f RescoringFilte
 	}
 	rescorings, next, err := s.store.ListRescorings(ctx, store.RescoringFilter{
 		Visible:        visible,
+		ServiceWide:    true,
 		FindingTypes:   f.FindingTypes,
 		ComponentName:  f.ComponentName,
 		IncludeRevoked: f.IncludeRevoked,
@@ -237,7 +239,8 @@ func (s Rescorings) Revoke(ctx context.Context, p auth.Principal, id string) (*s
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	if err != nil || !p.Scope(readers...).Matches(existing.Tenant) {
+	// A rescoring of the empty tenant is read by everybody who holds a reading role.
+	if err != nil || (existing.Tenant != "" && !p.Scope(readers...).Matches(existing.Tenant)) {
 		return nil, notFoundf("rescoring %q does not exist", id)
 	}
 	if !write.Matches(existing.Tenant) {
@@ -274,53 +277,96 @@ type Proposal struct {
 	DueDate *time.Time
 }
 
-// Propose returns proposals for the open findings of resources, in the order of the
-// selectors and per resource by finding type and subject. A selector (see
-// Inventory.Select) must not match several resources; one that matches none the
-// principal sees has no proposals. types restricts the finding types; none stands for
-// every type the triage policy configures.
+// ProposeInput names the resources proposals are asked for. At least one of Resources,
+// Selectors and ResourceIDs is required.
+type ProposeInput struct {
+	// Resources are selectors without tenant (see Selector).
+	Resources []scan.Resource
+	// Selectors are further selectors, which may name a tenant. Resources and Selectors
+	// together are at most MaxSelectors.
+	Selectors []Selector
+	// ResourceIDs names resources by their ids, at most MaxResourceIDs.
+	ResourceIDs []int64
+	// Types restricts the finding types; none stands for every type the triage policy
+	// configures.
+	Types []scan.FindingType
+}
+
+// Propose returns proposals for the open findings of the resources that selectors
+// without tenant name (see ProposeFor).
+func (s Rescorings) Propose(ctx context.Context, p auth.Principal, resources []scan.Resource, types []scan.FindingType) ([]Proposal, error) {
+	return s.ProposeFor(ctx, p, ProposeInput{Resources: resources, Types: types})
+}
+
+// ProposeFor returns proposals for the open findings of resources: first those the
+// selectors name, in their order, then those the ids name, in the order of the ids; per
+// resource by finding type and subject. A selector must name one resource: one that
+// matches several is refused (when it is the same resource in several tenants, the
+// error names the tenants); a selector or an id that names nothing the principal sees
+// has no proposals.
 //
 // The findings of a resource are grouped by what a rescoring would be about. The
 // proposed severity of a group is that of the rescoring in force; without one, for a
 // vulnerability with a CVSS vector in a resource with a risk profile, what the rescoring
-// rule set of the triage policy gives; else the severity the scanner reports.
-func (s Rescorings) Propose(ctx context.Context, p auth.Principal, selectors []scan.Resource, types []scan.FindingType) ([]Proposal, error) {
+// rule set of the triage policy gives; else the severity the scanner reports. The
+// rescorings that apply are those of the tenant of the resource and of the empty
+// tenant, never those of another tenant.
+func (s Rescorings) ProposeFor(ctx context.Context, p auth.Principal, in ProposeInput) ([]Proposal, error) {
 	_, visible, err := s.reading(ctx, p, readers)
 	if err != nil {
 		return nil, err
 	}
-	if len(selectors) == 0 {
-		return nil, invalidf("resources: at least one resource is required")
+	named := selectors(in.Resources, in.Selectors)
+	if len(named) == 0 && len(in.ResourceIDs) == 0 {
+		return nil, invalidf("at least one of resources and resource_ids is required")
 	}
-	for _, selector := range selectors {
-		if _, err := selectorFilter(selector); err != nil {
-			return nil, err
-		}
+	if err := checkSelectors(named); err != nil {
+		return nil, err
+	}
+	if err := checkIDs(in.ResourceIDs); err != nil {
+		return nil, err
 	}
 	policy, err := s.policy(ctx)
 	if err != nil {
 		return nil, err
 	}
+	types := in.Types
 	if len(types) == 0 {
 		for i := range policy.Findings {
 			types = append(types, policy.Findings[i].Type)
 		}
 	}
 
-	proposals := []Proposal{}
-	for _, selector := range selectors {
-		matched, err := s.match(ctx, visible, selector)
+	var resources []store.Resource
+	for _, selector := range named {
+		matched, more, err := s.match(ctx, visible, selector, ambiguityShown)
 		if err != nil {
 			return nil, err
 		}
 		if len(matched) > 1 {
-			return nil, invalidf("resource %s matches %d resources; name the component version, the version or the extra identity",
-				describe(selector), len(matched))
+			return nil, ambiguous(selector, matched, more)
 		}
-		if len(matched) == 0 || len(types) == 0 {
-			continue
+		if len(matched) == 1 {
+			resources = append(resources, matched[0].Resource)
 		}
-		proposed, err := s.propose(ctx, policy, visible, matched[0].Resource, types)
+	}
+	found, err := s.byIDs(ctx, visible, in.ResourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range in.ResourceIDs {
+		at, ok := slices.BinarySearchFunc(found, id, func(r store.TrackedResource, id int64) int { return cmp.Compare(r.ID, id) })
+		if ok {
+			resources = append(resources, found[at].Resource)
+		}
+	}
+
+	proposals := []Proposal{}
+	if len(types) == 0 {
+		return proposals, nil
+	}
+	for i := range resources {
+		proposed, err := s.propose(ctx, policy, visible, resources[i], types)
 		if err != nil {
 			return nil, err
 		}

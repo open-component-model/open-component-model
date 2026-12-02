@@ -48,12 +48,24 @@ func failure(t *testing.T, body string) odgv2.ErrorDetail {
 }
 
 // api returns the API on services that are never reached: the requests of these tests
-// are answered before a service is asked.
-func api(t *testing.T, authDisabled bool) http.Handler {
+// are answered before a service is asked. With authenticated set every request is the
+// anonymous administrator, as the middleware of a service without authentication makes
+// it; otherwise nobody authenticated it.
+func api(t *testing.T, authenticated bool) http.Handler {
 	t.Helper()
-	built, err := NewAPI(Options{Services: &service.Services{}, AuthDisabled: authDisabled})
+	built, err := NewAPI(Options{Services: &service.Services{}})
 	require.NoError(t, err)
-	return built.Handler()
+	if !authenticated {
+		return built.Handler()
+	}
+	return as(auth.Anonymous(), built.Handler())
+}
+
+// as serves requests as a principal.
+func as(principal auth.Principal, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), principal)))
+	})
 }
 
 func TestNewAPINeedsServices(t *testing.T) {
@@ -200,6 +212,91 @@ func (r *countingReader) Read(p []byte) (int, error) {
 		r.done = true
 	}
 	return n, err
+}
+
+// TestALargeBodyIsDecodedWhileItIsRead pins the reading of a pushed report: bounded,
+// strict, and to its end when it is taken.
+func TestALargeBodyIsDecodedWhileItIsRead(t *testing.T) {
+	type document struct {
+		Name string `json:"name"`
+	}
+	read := func(body string, limit int64) (bool, document, int, string) {
+		var decoded document
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v2/scan-reports", strings.NewReader(body))
+		ok := decodeStream(recorder, request, limit, &decoded)
+		return ok, decoded, recorder.Code, recorder.Body.String()
+	}
+
+	ok, decoded, _, _ := read(`{"name":"report"}`+"\n", 1<<10)
+	require.True(t, ok)
+	assert.Equal(t, "report", decoded.Name)
+
+	for name, tt := range map[string]struct {
+		body string
+		want string
+	}{
+		"a body beyond the limit":     {`{"name":"` + strings.Repeat("a", 1<<10) + `"}`, "larger than 1024 bytes"},
+		"no body":                     {``, "a request body is required"},
+		"a member the contract lacks": {`{"name":"a","owner":"me"}`, "owner"},
+		"a member given twice":        {`{"name":"a","name":"b"}`, "not what the contract describes"},
+		"two documents":               {`{"name":"a"} {"name":"b"}`, "not what the contract describes"},
+		"a document that is cut":      {`{"name":`, "not what the contract describes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ok, _, status, body := read(tt.body, 1<<10)
+			require.False(t, ok)
+			require.Equal(t, http.StatusBadRequest, status, "%s", body)
+			assert.Contains(t, failure(t, body).Message, tt.want)
+		})
+	}
+}
+
+// TestPushedReportsAreTakenAFewAtATime pins who is refused before a report is read, and
+// that no more reports are held in memory than the contract says.
+func TestPushedReportsAreTakenAFewAtATime(t *testing.T) {
+	built, err := NewAPI(Options{Services: &service.Services{}})
+	require.NoError(t, err)
+	const report = `{"scanner":"trivy","digest":"sha256:00","report":{"target":"disk","started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:00:01Z","results":[{}]}}`
+
+	bound, err := auth.NewBinding("scanner", "prod/.*")
+	require.NoError(t, err)
+	writer, err := auth.NewBinding("writer")
+	require.NoError(t, err)
+	for name, principal := range map[string]auth.Principal{
+		"a scanner of some tenants": {Subject: "scanner", Bindings: []auth.Binding{bound}},
+		"a writer of every tenant":  {Subject: "writer", Bindings: []auth.Binding{writer}},
+	} {
+		// The body is not read: a reader that fails proves it.
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v2/scan-reports", failingReader{})
+		as(principal, built.Handler()).ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusForbidden, recorder.Code, "%s: %s", name, recorder.Body)
+		assert.Equal(t, odgv2.ErrorCodePermissionDenied, failure(t, recorder.Body.String()).Code, name)
+	}
+
+	handler := as(auth.Anonymous(), built.Handler())
+	for range MaxConcurrentReports {
+		built.reports <- struct{}{}
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v2/scan-reports", failingReader{}))
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code, "%s", recorder.Body)
+	assert.Equal(t, odgv2.ErrorCodeBusy, failure(t, recorder.Body.String()).Code)
+	assert.Equal(t, "30", recorder.Header().Get("Retry-After"))
+
+	// A report that is done makes room, whatever became of it.
+	<-built.reports
+	status, body := request(t, handler, http.MethodPost, "/api/v2/scan-reports", report)
+	require.Equal(t, http.StatusBadRequest, status, "%s", body)
+	assert.Len(t, built.reports, MaxConcurrentReports-1, "the place of a report that was refused is free again")
+}
+
+// failingReader is a body nobody may read.
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) {
+	return 0, errors.New("the body was read")
 }
 
 func TestFailAnswersWithTheKindOfTheError(t *testing.T) {
@@ -388,8 +485,10 @@ func TestResourcesRoundTrip(t *testing.T) {
 		ComponentName: returned.ComponentName, ComponentVersion: returned.ComponentVersion, Name: returned.Name,
 		Version: returned.Version, Type: returned.Type, ExtraIdentity: returned.ExtraIdentity, Digest: returned.Digest, Kind: returned.Kind,
 	}
-	assert.Equal(t, resource, fromSelector(selector))
-	assert.Equal(t, []scan.Resource{resource, {Name: "base", Type: "blob"}},
+	assert.Equal(t, service.Selector{Resource: resource}, fromSelector(selector))
+	tenant := "prod/team-a"
+	selector.Tenant = &tenant
+	assert.Equal(t, []service.Selector{{Resource: resource, Tenant: &tenant}, {Resource: scan.Resource{Name: "base", Type: "blob"}}},
 		fromSelectors([]odgv2.UsageSelector{selector, {Name: "base", Type: "blob"}}))
 	assert.Equal(t, odgv2.ResourceKindResource, toResource("", scan.Resource{Name: "base", Type: "blob"}).Kind, "a returned resource always says its kind")
 }

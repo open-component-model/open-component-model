@@ -12,6 +12,7 @@ import (
 	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
+	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
@@ -70,8 +71,8 @@ var (
 	writers = []string{odgv1alpha1.AccessWriter, odgv1alpha1.AccessAdmin}
 	// admins may put a triage policy in force.
 	admins = []string{odgv1alpha1.AccessAdmin}
-	// pushers may push scan reports.
-	pushers = []string{odgv1alpha1.AccessScanner, odgv1alpha1.AccessWriter, odgv1alpha1.AccessAdmin}
+	// pushers may push scan reports, when their binding covers every tenant.
+	pushers = []string{odgv1alpha1.AccessScanner, odgv1alpha1.AccessAdmin}
 	// everyone holds any role at all.
 	everyone = odgv1alpha1.AccessRoles()
 )
@@ -84,11 +85,28 @@ type Options struct {
 	Scanners *scanners.Registry
 	// TriagePolicy returns the triage policy in force.
 	TriagePolicy func(ctx context.Context) (triage.Policy, error)
-	// ValidateRepository checks an OCM repository specification as the service would
-	// use it, without contacting the repository. Nil accepts every specification that
-	// is a JSON object.
-	ValidateRepository func(specification []byte) error
+	// Access is the registry allow-list of the tenants (odg.config.ocm.software
+	// `tenants`), compiled once. Nil restricts nobody.
+	Access *odgv1alpha1.Access
+	// Versioning is how the process compares and filters component versions; a version
+	// constraint of a scan policy is checked with it. Nil is versioning.Default().
+	Versioning *versioning.Registry
 }
+
+// The most a request may name. More is answered as an invalid argument: the limits are
+// part of the contract of /api/v2.
+const (
+	// MaxSelectors is how many resources a request names by selector.
+	MaxSelectors = 200
+	// MaxComponents is how many component versions a request names.
+	MaxComponents = 200
+	// MaxResourceIDs is how many resources a request names by id, and how many
+	// resources the name filters of an event list may select.
+	MaxResourceIDs = 1000
+	// MaxSelectedResources is how many resources the selectors and components of a
+	// query of findings may select together.
+	MaxSelectedResources = 10000
+)
 
 // Services are the domain services, one per subject. They share nothing but what they
 // were built from and are safe for concurrent use.
@@ -116,7 +134,10 @@ func New(o Options) (*Services, error) {
 	case o.TriagePolicy == nil:
 		return nil, errors.New("service: the triage policy in force is required")
 	}
-	c := &core{store: o.Store, scanners: o.Scanners, policy: o.TriagePolicy, validateRepository: o.ValidateRepository}
+	c := &core{store: o.Store, scanners: o.Scanners, policy: o.TriagePolicy, access: o.Access, versioning: o.Versioning}
+	if c.versioning == nil {
+		c.versioning = versioning.Default()
+	}
 	return &Services{
 		Policies:        Policies{c},
 		Inventory:       Inventory{c},
@@ -134,10 +155,11 @@ func New(o Options) (*Services, error) {
 
 // core is what every service works with.
 type core struct {
-	store              *store.Store
-	scanners           *scanners.Registry
-	policy             func(ctx context.Context) (triage.Policy, error)
-	validateRepository func(specification []byte) error
+	store      *store.Store
+	scanners   *scanners.Registry
+	policy     func(ctx context.Context) (triage.Policy, error)
+	access     *odgv1alpha1.Access
+	versioning *versioning.Registry
 }
 
 // scopeOf returns the tenants a request of the principal is about: those of its bindings
@@ -170,6 +192,19 @@ func (c *core) reading(ctx context.Context, p auth.Principal, roles []string) (a
 	}
 	visible, err := c.visible(ctx, scope)
 	return scope, visible, err
+}
+
+// narrowed returns what is visible of one tenant alone: that tenant when the scope
+// covers it, nothing otherwise. Without a tenant it returns visible as it is.
+func narrowed(scope auth.Scope, visible store.Tenants, tenant *string) store.Tenants {
+	switch {
+	case tenant == nil:
+		return visible
+	case scope.Matches(*tenant):
+		return store.OnlyTenants(*tenant)
+	default:
+		return store.OnlyTenants()
+	}
 }
 
 // policyVisible returns the scan policy with the given id when the scope covers its

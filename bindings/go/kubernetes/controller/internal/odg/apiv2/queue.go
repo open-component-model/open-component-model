@@ -1,6 +1,7 @@
 package apiv2
 
 import (
+	"fmt"
 	"net/http"
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
@@ -77,7 +78,7 @@ func (a *API) TriggerScans(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, maxBody, &body) {
 		return
 	}
-	in := service.TriggerInput{Resources: fromSelectors(body.Resources), Scanners: body.Scanners}
+	in := service.TriggerInput{Selectors: fromSelectors(body.Resources), ResourceIDs: body.ResourceIds, Scanners: body.Scanners}
 	if body.Priority != "" {
 		if in.Priority, ok = priority(body.Priority); !ok {
 			invalidf(w, "priority %q is not one of low, medium, high and critical", body.Priority)
@@ -174,15 +175,32 @@ func (a *API) ListScans(w http.ResponseWriter, r *http.Request, params odgv2.Lis
 	writeJSON(w, http.StatusOK, answer)
 }
 
-// IngestScanReport serves ingestScanReport. The body, which may hold SBOMs, is read to
-// its end before the report is checked and committed.
+// IngestScanReport serves ingestScanReport.
+//
+// A report may be as large as maxReportBody and is held in memory until it is committed.
+// Who may not push at all is refused before anything is read, and no more than
+// MaxConcurrentReports reports are taken at a time: a further one is answered 429. The
+// body is decoded while it is read, to its end, before the report is checked and
+// committed.
 func (a *API) IngestScanReport(w http.ResponseWriter, r *http.Request) {
 	principal, ok := a.principal(w, r)
 	if !ok {
 		return
 	}
+	if err := a.services.Reports.MayIngest(principal); err != nil {
+		fail(w, r, err)
+		return
+	}
+	select {
+	case a.reports <- struct{}{}:
+		defer func() { <-a.reports }()
+	default:
+		busy(w, fmt.Sprintf("%d scan reports are being committed, which is as many as the service takes at a time; push again later",
+			MaxConcurrentReports))
+		return
+	}
 	var body odgv2.IngestScanReportRequest
-	if !decode(w, r, maxReportBody, &body) {
+	if !decodeStream(w, r, maxReportBody, &body) {
 		return
 	}
 	report, err := scanservice.ReportFromWire(&body.Report)

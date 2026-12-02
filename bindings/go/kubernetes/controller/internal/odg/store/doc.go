@@ -226,8 +226,11 @@
 // to an artifact (scans, tasks, the events of its findings) when a usage of the artifact
 // is seen, where a task that resolves a resource is seen with that resource; a policy by
 // its tenant; a rescoring by its tenant, and one of the empty tenant whenever any tenant
-// is seen, because it decides the findings of all of them. [Queries.ListTenants] names
-// the tenants there are: those of policies, of usages and of rescorings.
+// is seen, because it decides the findings of all of them. A caller that reads for a
+// principal with a reading role asks for the rescorings of the empty tenant and the
+// events about them whatever tenant is seen (RescoringFilter.ServiceWide,
+// EventFilter.ServiceWide). [Queries.ListTenants] names the tenants there are: those of
+// policies, of usages and of rescorings.
 //
 // # Values
 //

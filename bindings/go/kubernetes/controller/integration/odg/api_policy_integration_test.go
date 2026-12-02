@@ -106,7 +106,9 @@ func Test_Integration_PolicyToTriage(t *testing.T) {
 		require.Len(t, events.JSON200.Events, 1, "one put changed something")
 		assert.Equal(t, "anonymous", events.JSON200.Events[0].Actor)
 		assert.Equal(t, "app", events.JSON200.Events[0].PolicyID)
-		assert.JSONEq(t, `{"generation":1}`, string(events.JSON200.Events[0].Data))
+		// The history says what the policy said, not only that it changed.
+		assert.JSONEq(t, `{"generation":1,"origin":{},"spec":{"component":"`+component+`","repository":`+apiRepository+`}}`,
+			string(events.JSON200.Events[0].Data))
 
 		latest := 2
 		changed, err := env.admin.PutScanPolicyWithResponse(ctx, "app", odgv2.PutScanPolicyRequest{Spec: odgv2.ScanPolicySpec{
@@ -581,8 +583,9 @@ func Test_Integration_APIProposals(t *testing.T) {
 }
 
 // Test_Integration_APIExtraIdentity pins that the extra identity of a resource tells
-// usages apart wherever a resource is named: as a selector, as what a rescoring is bound
-// to, and in what a rescoring returns.
+// usages apart wherever a resource is named: as a selector, by id, as what a rescoring
+// is bound to, and in what a rescoring returns. A selector names the extra identity as a
+// whole: without one it means the resource that has none, never its siblings.
 func Test_Integration_APIExtraIdentity(t *testing.T) {
 	env := startAPI(t)
 	ctx := t.Context()
@@ -590,39 +593,76 @@ func Test_Integration_APIExtraIdentity(t *testing.T) {
 	env.putPolicy("app", "", component, odgv2.Origin{})
 	amd, arm := apiResource(component, "1.0.0", "agent", "1.0.0", 1), apiResource(component, "1.0.0", "agent", "1.0.0", 2)
 	amd.ExtraIdentity, arm.ExtraIdentity = map[string]string{"architecture": "amd64"}, map[string]string{"architecture": "arm64"}
-	ids := env.expand("app", "", amd, arm)
-	env.commit("trivy", 1, store.ScanKindContent, env.critical())
-	env.commit("trivy", 2, store.ScanKindContent, env.critical())
+	plain := apiResource(component, "1.0.0", "agent", "1.0.0", 3)
+	ids := env.expand("app", "", amd, arm, plain)
+	for artifact := 1; artifact <= 3; artifact++ {
+		env.commit("trivy", artifact, store.ScanKindContent, env.critical())
+	}
 
 	named := odgv2.UsageSelector{ComponentName: component, Name: "agent", Type: "ociImage"}
+	empty := named
+	empty.ExtraIdentity = map[string]string{}
 	exact := named
 	exact.ExtraIdentity = map[string]string{"architecture": "arm64"}
-
-	assert.Len(t, env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{named}}), 2,
-		"a selector without extra identity does not narrow by it")
-	selected := env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{exact}})
-	require.Len(t, selected, 1)
-	assert.Equal(t, ids[1], selected[0].ResourceID)
-	assert.Equal(t, map[string]string{"architecture": "arm64"}, selected[0].Resource.ExtraIdentity)
+	partial := named
+	partial.ExtraIdentity = map[string]string{"architecture": "arm64", "os": "linux"}
 
 	for name, c := range map[string]struct {
-		resource odgv2.UsageSelector
-		status   int
+		selector odgv2.UsageSelector
+		// want is the index of the resource the selector names, -1 for none.
+		want int
 	}{
-		"a selector that matches both usages": {named, http.StatusBadRequest},
-		"a selector that names one":           {exact, http.StatusCreated},
+		"no extra identity is the resource without one": {named, 2},
+		"an empty one as well":                          {empty, 2},
+		"an extra identity is the resource with it":     {exact, 1},
+		"more than a resource has names none":           {partial, -1},
 	} {
-		triggered, err := env.admin.TriggerScansWithResponse(ctx, odgv2.TriggerScansRequest{Resources: []odgv2.UsageSelector{c.resource}})
+		selected := env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{c.selector}})
+		triggered, err := env.admin.TriggerScansWithResponse(ctx, odgv2.TriggerScansRequest{Resources: []odgv2.UsageSelector{c.selector}})
 		require.NoError(t, err)
-		require.Equal(t, c.status, triggered.StatusCode(), "%s: %s", name, triggered.Body)
-		if triggered.JSON201 != nil {
-			require.Len(t, triggered.JSON201.Tasks, 1)
-			assert.Equal(t, apiDigest(2), triggered.JSON201.Tasks[0].Digest)
+		proposed, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{Resources: []odgv2.UsageSelector{c.selector}})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, proposed.StatusCode(), "%s: %s", name, proposed.Body)
+		if c.want < 0 {
+			assert.Empty(t, selected, name)
+			assert.Equal(t, http.StatusConflict, triggered.StatusCode(), "%s: %s", name, triggered.Body)
+			assert.Empty(t, proposed.JSON200.Proposals, name)
+			continue
 		}
+		require.Len(t, selected, 1, name)
+		assert.Equal(t, ids[c.want], selected[0].ResourceID, name)
+		require.Equal(t, http.StatusCreated, triggered.StatusCode(), "%s: %s", name, triggered.Body)
+		require.Len(t, triggered.JSON201.Tasks, 1, name)
+		assert.Equal(t, apiDigest(c.want+1), triggered.JSON201.Tasks[0].Digest, name)
+		require.NotNil(t, triggered.JSON201.Tasks[0].ResourceID, name)
+		assert.Equal(t, ids[c.want], *triggered.JSON201.Tasks[0].ResourceID, name)
+		require.Len(t, proposed.JSON200.Proposals, 1, name)
+		assert.Equal(t, ids[c.want], proposed.JSON200.Proposals[0].ResourceID, name)
 	}
-	ambiguous, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{Resources: []odgv2.UsageSelector{named}})
+	selected := env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{exact}})
+	require.Len(t, selected, 1)
+	assert.Equal(t, map[string]string{"architecture": "arm64"}, selected[0].Resource.ExtraIdentity)
+
+	// By id a sibling is named without knowing how it differs.
+	byID := env.query(env.admin, odgv2.QueryFindingsRequest{ResourceIds: []int64{ids[0], ids[2]}})
+	require.Len(t, byID, 2)
+	assert.ElementsMatch(t, []int64{ids[0], ids[2]}, []int64{byID[0].ResourceID, byID[1].ResourceID})
+	triggered, err := env.admin.TriggerScansWithResponse(ctx, odgv2.TriggerScansRequest{ResourceIds: []int64{ids[0]}})
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusBadRequest, ambiguous.StatusCode(), "%s", ambiguous.Body)
+	require.Equal(t, http.StatusCreated, triggered.StatusCode(), "%s", triggered.Body)
+	require.Len(t, triggered.JSON201.Tasks, 1)
+	assert.Equal(t, apiDigest(1), triggered.JSON201.Tasks[0].Digest)
+	proposed, err := env.admin.ProposeRescoringsWithResponse(ctx, odgv2.ProposeRescoringsRequest{ResourceIds: []int64{ids[1], ids[0], 987654321}})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, proposed.StatusCode(), "%s", proposed.Body)
+	require.Len(t, proposed.JSON200.Proposals, 2, "an id that names nothing has no proposals")
+	assert.Equal(t, []int64{ids[1], ids[0]}, []int64{proposed.JSON200.Proposals[0].ResourceID, proposed.JSON200.Proposals[1].ResourceID}, "in the order of the ids")
+	unknown, err := env.admin.TriggerScansWithResponse(ctx, odgv2.TriggerScansRequest{ResourceIds: []int64{987654321}})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusConflict, unknown.StatusCode(), "%s", unknown.Body)
+	// Selectors and ids of one request select what both select.
+	assert.Empty(t, env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{exact}, ResourceIds: []int64{ids[0]}}))
+	assert.Len(t, env.query(env.admin, odgv2.QueryFindingsRequest{Resources: []odgv2.UsageSelector{exact}, ResourceIds: []int64{ids[0], ids[1]}}), 1)
 
 	rescoring := env.rescore(env.admin, "", odgv2.RescoringScopeArtefact, odgv2.RescoringResource{
 		ComponentName: component, Name: "agent", ExtraIdentity: map[string]string{"architecture": "arm64", "version": "1.0.0"},
@@ -634,7 +674,7 @@ func Test_Integration_APIExtraIdentity(t *testing.T) {
 	for _, finding := range env.query(env.admin, odgv2.QueryFindingsRequest{PolicyID: "app"}) {
 		byArchitecture[finding.Resource.ExtraIdentity["architecture"]] = finding.EffectiveSeverity
 	}
-	assert.Equal(t, map[string]string{"amd64": "CRITICAL", "arm64": "LOW"}, byArchitecture, "the rescoring is about the usage it names")
+	assert.Equal(t, map[string]string{"amd64": "CRITICAL", "arm64": "LOW", "": "CRITICAL"}, byArchitecture, "the rescoring is about the usage it names")
 
 	listed, err := env.admin.ListRescoringsWithResponse(ctx, &odgv2.ListRescoringsParams{})
 	require.NoError(t, err)

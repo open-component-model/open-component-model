@@ -436,7 +436,11 @@ func Test_Integration_APIScanners(t *testing.T) {
 			assert.Equal(t, odgv2.TaskStatePending, task.State)
 			assert.Equal(t, apiDigest(1), task.Digest)
 			assert.Equal(t, odgv2.ScanModeBinary, task.Mode)
-			assert.Nil(t, task.Resource)
+			// A task of an artifact shows a resource of the caller that is the artifact.
+			require.NotNil(t, task.Resource)
+			require.NotNil(t, task.ResourceID)
+			assert.Equal(t, "img", task.Resource.Name)
+			assert.Equal(t, apiDigest(1), task.Resource.Digest)
 		}
 		assert.Equal(t, map[string]odgv2.TaskKind{
 			"trivy": odgv2.TaskKindMatch, "grype": odgv2.TaskKindMatch, "license": odgv2.TaskKindContent,

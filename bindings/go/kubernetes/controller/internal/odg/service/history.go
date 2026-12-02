@@ -45,10 +45,13 @@ type Event struct {
 	Digest string
 }
 
-// List returns one page of the events the principal sees, newest first.
+// List returns one page of the events the principal sees, newest first. The events about
+// rescorings of the empty tenant are among them for everybody who holds a reading role.
 //
 // A principal that does not see every tenant must bound the list: by a resource filter,
-// by a scan policy, or by a time window of at most MaxEventWindow.
+// by a scan policy, or by a time window of at most MaxEventWindow. A resource filter is
+// a bound because it is bounded itself: at most MaxResourceIDs ids, and name filters
+// that select at most MaxResourceIDs resources.
 func (s Events) List(ctx context.Context, p auth.Principal, f EventFilter, page store.Page) ([]Event, string, error) {
 	scope, visible, err := s.reading(ctx, p, readers)
 	if err != nil {
@@ -59,6 +62,9 @@ func (s Events) List(ctx context.Context, p auth.Principal, f EventFilter, page 
 	}
 	if !f.From.IsZero() && !f.To.IsZero() && !f.From.Before(f.To) {
 		return nil, "", invalidf("from must be before to")
+	}
+	if len(f.ResourceIDs) > MaxResourceIDs {
+		return nil, "", invalidf("resource_id: %d ids are given, at most %d are allowed", len(f.ResourceIDs), MaxResourceIDs)
 	}
 	byResource := len(f.ResourceIDs) > 0 || f.ComponentName != "" || f.Name != ""
 	if !scope.All() && !byResource && f.PolicyID == "" {
@@ -73,7 +79,7 @@ func (s Events) List(ctx context.Context, p auth.Principal, f EventFilter, page 
 	}
 
 	filter := store.EventFilter{
-		Visible: visible, Kinds: f.Kinds, FindingID: f.FindingID, PolicyID: f.PolicyID, From: f.From, To: f.To,
+		Visible: visible, ServiceWide: true, Kinds: f.Kinds, FindingID: f.FindingID, PolicyID: f.PolicyID, From: f.From, To: f.To,
 	}
 	if byResource {
 		ids, err := s.historyOf(ctx, visible, f)
@@ -82,7 +88,7 @@ func (s Events) List(ctx context.Context, p auth.Principal, f EventFilter, page 
 		}
 		if len(ids) == 0 {
 			// The resource filters match nothing the principal sees.
-			filter.Visible = store.OnlyTenants()
+			filter.Visible, filter.ServiceWide = store.OnlyTenants(), false
 		}
 		filter.ResourceIDs = ids
 	}
@@ -94,40 +100,35 @@ func (s Events) List(ctx context.Context, p auth.Principal, f EventFilter, page 
 	return events, next, err
 }
 
-// historyOf returns the visible resources the resource filters of an event list select.
+// historyOf returns the resources the resource filters of an event list select. Ids
+// that are given narrow what the name filters select; given alone they are taken as
+// they are, and what of them is visible decides the list of the events. Name filters
+// that select more than MaxResourceIDs visible resources are refused: an event list is
+// never asked for the history of an unbounded number of resources.
 func (c *core) historyOf(ctx context.Context, visible store.Tenants, f EventFilter) ([]int64, error) {
-	var ids []int64
-	if f.ComponentName != "" || f.Name != "" {
-		filter := store.ResourceFilter{Visible: visible, ComponentName: f.ComponentName, ComponentVersion: f.ComponentVersion, Name: f.Name}
-		page := store.Page{Size: store.MaxPageSize}
-		for {
-			resources, next, err := c.store.ListResources(ctx, filter, page)
-			if err != nil {
-				return nil, err
-			}
-			for i := range resources {
-				ids = append(ids, resources[i].ID)
-			}
-			if next == "" {
-				break
-			}
-			page.Token = next
-		}
-		if len(f.ResourceIDs) == 0 {
-			return ids, nil
-		}
-	}
-	// Ids that are given narrow what the other filters select.
 	named := slices.Clone(f.ResourceIDs)
 	slices.Sort(named)
 	named = slices.Compact(named)
-	if f.ComponentName != "" || f.Name != "" {
-		return slices.DeleteFunc(ids, func(id int64) bool {
-			_, found := slices.BinarySearch(named, id)
-			return !found
-		}), nil
+	if f.ComponentName == "" && f.Name == "" {
+		return named, nil
 	}
-	return named, nil
+	filter := store.ResourceFilter{Visible: visible, ComponentName: f.ComponentName, ComponentVersion: f.ComponentVersion, Name: f.Name}
+	if len(named) > 0 {
+		filter.IDs = named
+	}
+	resources, more, err := c.list(ctx, filter, MaxResourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	if more {
+		return nil, invalidf("component_name, component_version and name select more than %d resources; "+
+			"narrow them, or name the resources with resource_id", MaxResourceIDs)
+	}
+	ids := make([]int64, len(resources))
+	for i := range resources {
+		ids[i] = resources[i].ID
+	}
+	return ids, nil
 }
 
 // describeEvents adds to events the resource and the digest of the artifact they name.

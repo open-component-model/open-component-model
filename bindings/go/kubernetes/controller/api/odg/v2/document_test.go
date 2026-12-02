@@ -497,7 +497,7 @@ func TestEnvelopes(t *testing.T) {
 func errorResponse(status string) string {
 	return map[string]string{
 		"400": "InvalidArgument", "401": "Unauthenticated", "403": "PermissionDenied",
-		"404": "NotFound", "409": "Conflict", "500": "Internal",
+		"404": "NotFound", "409": "Conflict", "429": "Busy", "500": "Internal",
 	}[status]
 }
 

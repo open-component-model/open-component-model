@@ -158,6 +158,7 @@ func (a *API) ListResourceReports(w http.ResponseWriter, r *http.Request, params
 	}
 	reports, next, err := a.services.ResourceReports.List(r.Context(), principal, service.ReportFilter{
 		PolicyID:        deref(params.PolicyID),
+		Tenant:          params.Tenant,
 		OriginCluster:   deref(params.OriginCluster),
 		OriginNamespace: deref(params.OriginNamespace),
 		OriginName:      deref(params.OriginName),

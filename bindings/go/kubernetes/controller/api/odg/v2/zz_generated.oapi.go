@@ -43,6 +43,7 @@ func (e AssessmentState) Valid() bool {
 
 // Defines values for ErrorCode.
 const (
+	ErrorCodeBusy             ErrorCode = "busy"
 	ErrorCodeConflict         ErrorCode = "conflict"
 	ErrorCodeInternal         ErrorCode = "internal"
 	ErrorCodeInvalidArgument  ErrorCode = "invalid_argument"
@@ -54,6 +55,8 @@ const (
 // Valid indicates whether the value is a known member of the ErrorCode enum.
 func (e ErrorCode) Valid() bool {
 	switch e {
+	case ErrorCodeBusy:
+		return true
 	case ErrorCodeConflict:
 		return true
 	case ErrorCodeInternal:
@@ -458,13 +461,13 @@ type Error struct {
 }
 
 // ErrorCode `invalid_argument` (400), `unauthenticated` (401), `permission_denied` (403),
-// `not_found` (404), `conflict` (409), `internal` (500)
+// `not_found` (404), `conflict` (409), `busy` (429), `internal` (500)
 type ErrorCode string
 
 // ErrorDetail defines model for ErrorDetail.
 type ErrorDetail struct {
 	// Code `invalid_argument` (400), `unauthenticated` (401), `permission_denied` (403),
-	// `not_found` (404), `conflict` (409), `internal` (500)
+	// `not_found` (404), `conflict` (409), `busy` (429), `internal` (500)
 	Code ErrorCode `json:"code"`
 
 	// Message What went wrong, for a person
@@ -902,18 +905,23 @@ type ProposeRescoringsRequest struct {
 }
 
 // PutScanPolicyRequest What a scan policy is put with. `id` (of the path), `tenant` and `origin` are tied,
-// and a request that breaks one of these rules is answered 400:
+// and a request that breaks one of these rules is answered 400. A DNS label is
+// lower-case letters, digits and `-`, at most 63 characters, beginning and ending
+// with a letter or digit; it has no `.`.
 //
+//   - The tenant is empty, one DNS label, or two DNS labels joined by `/`.
 //   - An `origin` is absent, or complete: `cluster`, `namespace` and `name` are all
 //     given and valid, and `cluster_uid` is given only with them.
-//   - With an origin the id is `<cluster>.<namespace>.<name>` and the tenant is
-//     `<cluster>/<namespace>`.
-//   - A policy of a tenant other than the empty one has an id that begins with the
-//     tenant, every `/` written as `.`, followed by `.`: a policy of tenant
-//     `prod/team-a` has an id `prod.team-a.<rest>`. Such a tenant therefore consists of
-//     the characters of an id and `/`.
+//   - With an origin the tenant is `<cluster>/<namespace>` and the id is
+//     `<cluster>.<namespace>.<name>`; `name` is a DNS subdomain and may have dots.
+//   - Without an origin, a policy of a tenant other than the empty one has the id
+//     `<tenant with "/" written as ".">.<name>`, `name` being ONE DNS label: a policy
+//     of tenant `prod/team-a` has an id `prod.team-a.<name>`, one of tenant `ci` an id
+//     `ci.<name>`.
+//   - Without an origin, a policy of the empty tenant has an id that is one DNS label.
 //
-// A policy of the empty tenant without origin may have any valid id.
+// With these three forms the number of labels of an id says which tenant it belongs
+// to, and no id can belong to two tenants.
 type PutScanPolicyRequest struct {
 	// Origin Absent for a policy that is no mirror of a custom resource
 	Origin Origin `json:"origin,omitempty"`
@@ -923,7 +931,8 @@ type PutScanPolicyRequest struct {
 	// stored spec.
 	Spec ScanPolicySpec `json:"spec"`
 
-	// Tenant The tenant the policy belongs to (default the empty tenant)
+	// Tenant The tenant the policy belongs to (default the empty tenant): empty, one DNS
+	// label, or two DNS labels joined by `/`
 	Tenant string `json:"tenant,omitempty"`
 }
 
@@ -1356,7 +1365,13 @@ type ScanPolicySpec struct {
 
 	// Repository The OCM repository specification the component is resolved from, for example
 	// `{"type": "OCIRepository/v1", "baseUrl": "ghcr.io", "subPath": "acme/ocm"}`.
-	// Credentials, resolvers and transport settings are those of the service.
+	// Credentials, resolvers and transport settings are those of the service. The
+	// type is one the service reads: an OCI registry (`OCIRepository`, also spelled
+	// `OCI`, `oci`, and with the legacy names `OCIRegistry` and `ociRegistry`) or an
+	// archive in the common transport format (`CommonTransportFormat`, `CTF`,
+	// `ctf`), each with or without `/v1`. The service stores and returns the
+	// specification with the canonical name of its type (`OCIRepository/v1`,
+	// `CommonTransportFormat/v1`) and the members of that type.
 	Repository jsontext.Value `json:"repository"`
 
 	// RescanInterval How often every artifact is scanned again whether or not anything announced a
@@ -1695,6 +1710,9 @@ type ScanPolicyID = string
 // ScanTaskID defines model for ScanTaskID.
 type ScanTaskID = int64
 
+// Busy defines model for Busy.
+type Busy = Error
+
 // Conflict defines model for Conflict.
 type Conflict = Error
 
@@ -2028,7 +2046,10 @@ type ClientInterface interface {
 	//
 	// A principal that does not see every tenant must bound the list (400 otherwise): by a
 	// resource filter, by `policy_id`, or by a time window of at most 31 days (`from`, and
-	// `to` when the window does not end now).
+	// `to` when the window does not end now). A resource filter is a bound because it is
+	// bounded itself: at most 1000 `resource_id`, and name filters (`component_name`,
+	// `component_version`, `name`) that select at most 1000 resources (400 otherwise,
+	// for every principal).
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
 	// event that names a resource is visible with that resource, that is with the tenant
@@ -2037,7 +2058,8 @@ type ClientInterface interface {
 	// about it) is visible with any visible resource that has the artifact. Every other
 	// event is visible when a pattern of the request matches the tenant it carries: that
 	// of the scan policy or rescoring it is about, and the empty tenant for what concerns
-	// the service as a whole.
+	// the service as a whole. The events about a rescoring of the empty tenant are
+	// visible to every principal that holds a reading role, as the rescoring is.
 	//
 	// Corresponds with GET /api/v2/events (the `ListEvents` operationId).
 	ListEvents(ctx context.Context, params *ListEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2318,15 +2340,26 @@ type ClientInterface interface {
 	//
 	// The id, the tenant and the origin of a policy are tied (400 otherwise, see
 	// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-	// a tenant other than the empty one has an id that begins with the tenant.
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+	// the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+	// one DNS label alone for the empty tenant.
+	//
+	// The spec is checked as far as that is possible without contacting the repository
+	// (400 otherwise): its form, the type and form of the repository specification, the
+	// version constraint, and that the named scanners are configured. It is stored in
+	// one normal form, whatever name of its type the repository specification was
+	// spelled with.
 	//
 	// 409 when the policy exists with another tenant (the tenant of a policy never
 	// changes), and when it is stored with an `origin.cluster_uid` and the request names
-	// another one: two clusters are configured with the same cluster id.
+	// another one: two clusters are configured with the same cluster id. A request
+	// that names no `cluster_uid` keeps the stored one.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of the body (403 otherwise).
+	// of the body (403 otherwise). 403 also when the service configuration restricts
+	// the tenant to an allow-list of registries and the repository of the spec is not at
+	// a location of that list (the message names the location), or is an archive: a
+	// restricted tenant reads registries only.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2343,15 +2376,26 @@ type ClientInterface interface {
 	//
 	// The id, the tenant and the origin of a policy are tied (400 otherwise, see
 	// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-	// a tenant other than the empty one has an id that begins with the tenant.
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+	// the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+	// one DNS label alone for the empty tenant.
+	//
+	// The spec is checked as far as that is possible without contacting the repository
+	// (400 otherwise): its form, the type and form of the repository specification, the
+	// version constraint, and that the named scanners are configured. It is stored in
+	// one normal form, whatever name of its type the repository specification was
+	// spelled with.
 	//
 	// 409 when the policy exists with another tenant (the tenant of a policy never
 	// changes), and when it is stored with an `origin.cluster_uid` and the request names
-	// another one: two clusters are configured with the same cluster id.
+	// another one: two clusters are configured with the same cluster id. A request
+	// that names no `cluster_uid` keeps the stored one.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of the body (403 otherwise).
+	// of the body (403 otherwise). 403 also when the service configuration restricts
+	// the tenant to an allow-list of registries and the repository of the spec is not at
+	// a location of that list (the message names the location), or is an archive: a
+	// restricted tenant reads registries only.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2384,6 +2428,9 @@ type ClientInterface interface {
 	// is therefore accepted only from a principal whose binding of one of these roles
 	// matches every tenant (the pattern `.*`); any other principal is answered 403.
 	//
+	// 429 `busy` when the service process is committing as many pushed reports as it
+	// takes at a time (see Limits); the report is pushed again after `Retry-After`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v2/scan-reports (the `IngestScanReport` operationId).
@@ -2414,6 +2461,9 @@ type ClientInterface interface {
 	// findings belong to the artifact, which every tenant that uses it shares. A report
 	// is therefore accepted only from a principal whose binding of one of these roles
 	// matches every tenant (the pattern `.*`); any other principal is answered 403.
+	//
+	// 429 `busy` when the service process is committing as many pushed reports as it
+	// takes at a time (see Limits); the report is pushed again after `Retry-After`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2634,7 +2684,10 @@ func (c *Client) GetArtifactSbom(ctx context.Context, digest string, params *Get
 //
 // A principal that does not see every tenant must bound the list (400 otherwise): by a
 // resource filter, by `policy_id`, or by a time window of at most 31 days (`from`, and
-// `to` when the window does not end now).
+// `to` when the window does not end now). A resource filter is a bound because it is
+// bounded itself: at most 1000 `resource_id`, and name filters (`component_name`,
+// `component_version`, `name`) that select at most 1000 resources (400 otherwise,
+// for every principal).
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
 // event that names a resource is visible with that resource, that is with the tenant
@@ -2643,7 +2696,8 @@ func (c *Client) GetArtifactSbom(ctx context.Context, digest string, params *Get
 // about it) is visible with any visible resource that has the artifact. Every other
 // event is visible when a pattern of the request matches the tenant it carries: that
 // of the scan policy or rescoring it is about, and the empty tenant for what concerns
-// the service as a whole.
+// the service as a whole. The events about a rescoring of the empty tenant are
+// visible to every principal that holds a reading role, as the rescoring is.
 //
 // Corresponds with GET /api/v2/events (the `ListEvents` operationId).
 func (c *Client) ListEvents(ctx context.Context, params *ListEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3094,15 +3148,26 @@ func (c *Client) GetScanPolicy(ctx context.Context, id ScanPolicyID, reqEditors 
 //
 // The id, the tenant and the origin of a policy are tied (400 otherwise, see
 // `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-// a tenant other than the empty one has an id that begins with the tenant.
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+// the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+// one DNS label alone for the empty tenant.
+//
+// The spec is checked as far as that is possible without contacting the repository
+// (400 otherwise): its form, the type and form of the repository specification, the
+// version constraint, and that the named scanners are configured. It is stored in
+// one normal form, whatever name of its type the repository specification was
+// spelled with.
 //
 // 409 when the policy exists with another tenant (the tenant of a policy never
 // changes), and when it is stored with an `origin.cluster_uid` and the request names
-// another one: two clusters are configured with the same cluster id.
+// another one: two clusters are configured with the same cluster id. A request
+// that names no `cluster_uid` keeps the stored one.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of the body (403 otherwise).
+// of the body (403 otherwise). 403 also when the service configuration restricts
+// the tenant to an allow-list of registries and the repository of the spec is not at
+// a location of that list (the message names the location), or is an archive: a
+// restricted tenant reads registries only.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3129,15 +3194,26 @@ func (c *Client) PutScanPolicyWithBody(ctx context.Context, id ScanPolicyID, con
 //
 // The id, the tenant and the origin of a policy are tied (400 otherwise, see
 // `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-// a tenant other than the empty one has an id that begins with the tenant.
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+// the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+// one DNS label alone for the empty tenant.
+//
+// The spec is checked as far as that is possible without contacting the repository
+// (400 otherwise): its form, the type and form of the repository specification, the
+// version constraint, and that the named scanners are configured. It is stored in
+// one normal form, whatever name of its type the repository specification was
+// spelled with.
 //
 // 409 when the policy exists with another tenant (the tenant of a policy never
 // changes), and when it is stored with an `origin.cluster_uid` and the request names
-// another one: two clusters are configured with the same cluster id.
+// another one: two clusters are configured with the same cluster id. A request
+// that names no `cluster_uid` keeps the stored one.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of the body (403 otherwise).
+// of the body (403 otherwise). 403 also when the service configuration restricts
+// the tenant to an allow-list of registries and the repository of the spec is not at
+// a location of that list (the message names the location), or is an archive: a
+// restricted tenant reads registries only.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3180,6 +3256,9 @@ func (c *Client) PutScanPolicy(ctx context.Context, id ScanPolicyID, body PutSca
 // is therefore accepted only from a principal whose binding of one of these roles
 // matches every tenant (the pattern `.*`); any other principal is answered 403.
 //
+// 429 `busy` when the service process is committing as many pushed reports as it
+// takes at a time (see Limits); the report is pushed again after `Retry-After`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v2/scan-reports (the `IngestScanReport` operationId).
@@ -3220,6 +3299,9 @@ func (c *Client) IngestScanReportWithBody(ctx context.Context, contentType strin
 // findings belong to the artifact, which every tenant that uses it shares. A report
 // is therefore accepted only from a principal whose binding of one of these roles
 // matches every tenant (the pattern `.*`); any other principal is answered 403.
+//
+// 429 `busy` when the service process is committing as many pushed reports as it
+// takes at a time (see Limits); the report is pushed again after `Retry-After`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -5311,7 +5393,10 @@ type ClientWithResponsesInterface interface {
 	//
 	// A principal that does not see every tenant must bound the list (400 otherwise): by a
 	// resource filter, by `policy_id`, or by a time window of at most 31 days (`from`, and
-	// `to` when the window does not end now).
+	// `to` when the window does not end now). A resource filter is a bound because it is
+	// bounded itself: at most 1000 `resource_id`, and name filters (`component_name`,
+	// `component_version`, `name`) that select at most 1000 resources (400 otherwise,
+	// for every principal).
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
 	// event that names a resource is visible with that resource, that is with the tenant
@@ -5320,7 +5405,8 @@ type ClientWithResponsesInterface interface {
 	// about it) is visible with any visible resource that has the artifact. Every other
 	// event is visible when a pattern of the request matches the tenant it carries: that
 	// of the scan policy or rescoring it is about, and the empty tenant for what concerns
-	// the service as a whole.
+	// the service as a whole. The events about a rescoring of the empty tenant are
+	// visible to every principal that holds a reading role, as the rescoring is.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5623,15 +5709,26 @@ type ClientWithResponsesInterface interface {
 	//
 	// The id, the tenant and the origin of a policy are tied (400 otherwise, see
 	// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-	// a tenant other than the empty one has an id that begins with the tenant.
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+	// the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+	// one DNS label alone for the empty tenant.
+	//
+	// The spec is checked as far as that is possible without contacting the repository
+	// (400 otherwise): its form, the type and form of the repository specification, the
+	// version constraint, and that the named scanners are configured. It is stored in
+	// one normal form, whatever name of its type the repository specification was
+	// spelled with.
 	//
 	// 409 when the policy exists with another tenant (the tenant of a policy never
 	// changes), and when it is stored with an `origin.cluster_uid` and the request names
-	// another one: two clusters are configured with the same cluster id.
+	// another one: two clusters are configured with the same cluster id. A request
+	// that names no `cluster_uid` keeps the stored one.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of the body (403 otherwise).
+	// of the body (403 otherwise). 403 also when the service configuration restricts
+	// the tenant to an allow-list of registries and the repository of the spec is not at
+	// a location of that list (the message names the location), or is an archive: a
+	// restricted tenant reads registries only.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5648,15 +5745,26 @@ type ClientWithResponsesInterface interface {
 	//
 	// The id, the tenant and the origin of a policy are tied (400 otherwise, see
 	// `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-	// a tenant other than the empty one has an id that begins with the tenant.
+	// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+	// the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+	// one DNS label alone for the empty tenant.
+	//
+	// The spec is checked as far as that is possible without contacting the repository
+	// (400 otherwise): its form, the type and form of the repository specification, the
+	// version constraint, and that the named scanners are configured. It is stored in
+	// one normal form, whatever name of its type the repository specification was
+	// spelled with.
 	//
 	// 409 when the policy exists with another tenant (the tenant of a policy never
 	// changes), and when it is stored with an `origin.cluster_uid` and the request names
-	// another one: two clusters are configured with the same cluster id.
+	// another one: two clusters are configured with the same cluster id. A request
+	// that names no `cluster_uid` keeps the stored one.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of the body (403 otherwise).
+	// of the body (403 otherwise). 403 also when the service configuration restricts
+	// the tenant to an allow-list of registries and the repository of the spec is not at
+	// a location of that list (the message names the location), or is an archive: a
+	// restricted tenant reads registries only.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5689,6 +5797,9 @@ type ClientWithResponsesInterface interface {
 	// is therefore accepted only from a principal whose binding of one of these roles
 	// matches every tenant (the pattern `.*`); any other principal is answered 403.
 	//
+	// 429 `busy` when the service process is committing as many pushed reports as it
+	// takes at a time (see Limits); the report is pushed again after `Retry-After`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v2/scan-reports (the `IngestScanReport` operationId).
@@ -5719,6 +5830,9 @@ type ClientWithResponsesInterface interface {
 	// findings belong to the artifact, which every tenant that uses it shares. A report
 	// is therefore accepted only from a principal whose binding of one of these roles
 	// matches every tenant (the pattern `.*`); any other principal is answered 403.
+	//
+	// 429 `busy` when the service process is committing as many pushed reports as it
+	// takes at a time (see Limits); the report is pushed again after `Retry-After`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -7054,6 +7168,11 @@ func (r PutScanPolicyResponse) ContentType() string {
 	return ""
 }
 
+// IngestScanReportResponse429Headers the declared response headers of an HTTP 429 response for IngestScanReport
+type IngestScanReportResponse429Headers struct {
+	RetryAfter *int
+}
+
 type IngestScanReportResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -7065,8 +7184,12 @@ type IngestScanReportResponse struct {
 	JSON403 *PermissionDenied
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *NotFound
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *Busy
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *Internal
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *IngestScanReportResponse429Headers
 }
 
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
@@ -7087,6 +7210,11 @@ func (r IngestScanReportResponse) GetJSON403() *PermissionDenied {
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
 func (r IngestScanReportResponse) GetJSON404() *NotFound {
 	return r.JSON404
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r IngestScanReportResponse) GetJSON429() *Busy {
+	return r.JSON429
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -7879,7 +8007,10 @@ func (c *ClientWithResponses) GetArtifactSbomWithResponse(ctx context.Context, d
 //
 // A principal that does not see every tenant must bound the list (400 otherwise): by a
 // resource filter, by `policy_id`, or by a time window of at most 31 days (`from`, and
-// `to` when the window does not end now).
+// `to` when the window does not end now). A resource filter is a bound because it is
+// bounded itself: at most 1000 `resource_id`, and name filters (`component_name`,
+// `component_version`, `name`) that select at most 1000 resources (400 otherwise,
+// for every principal).
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: what an event is about decides. An
 // event that names a resource is visible with that resource, that is with the tenant
@@ -7888,7 +8019,8 @@ func (c *ClientWithResponses) GetArtifactSbomWithResponse(ctx context.Context, d
 // about it) is visible with any visible resource that has the artifact. Every other
 // event is visible when a pattern of the request matches the tenant it carries: that
 // of the scan policy or rescoring it is about, and the empty tenant for what concerns
-// the service as a whole.
+// the service as a whole. The events about a rescoring of the empty tenant are
+// visible to every principal that holds a reading role, as the rescoring is.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8293,15 +8425,26 @@ func (c *ClientWithResponses) GetScanPolicyWithResponse(ctx context.Context, id 
 //
 // The id, the tenant and the origin of a policy are tied (400 otherwise, see
 // `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-// a tenant other than the empty one has an id that begins with the tenant.
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+// the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+// one DNS label alone for the empty tenant.
+//
+// The spec is checked as far as that is possible without contacting the repository
+// (400 otherwise): its form, the type and form of the repository specification, the
+// version constraint, and that the named scanners are configured. It is stored in
+// one normal form, whatever name of its type the repository specification was
+// spelled with.
 //
 // 409 when the policy exists with another tenant (the tenant of a policy never
 // changes), and when it is stored with an `origin.cluster_uid` and the request names
-// another one: two clusters are configured with the same cluster id.
+// another one: two clusters are configured with the same cluster id. A request
+// that names no `cluster_uid` keeps the stored one.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of the body (403 otherwise).
+// of the body (403 otherwise). 403 also when the service configuration restricts
+// the tenant to an allow-list of registries and the repository of the spec is not at
+// a location of that list (the message names the location), or is an archive: a
+// restricted tenant reads registries only.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8324,15 +8467,26 @@ func (c *ClientWithResponses) PutScanPolicyWithBodyWithResponse(ctx context.Cont
 //
 // The id, the tenant and the origin of a policy are tied (400 otherwise, see
 // `PutScanPolicyRequest`): an origin is complete or absent; with an origin the id is
-// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; a policy of
-// a tenant other than the empty one has an id that begins with the tenant.
+// `<cluster>.<namespace>.<name>` and the tenant `<cluster>/<namespace>`; without one
+// the id is the tenant, `/` written as `.`, followed by `.` and one DNS label, and
+// one DNS label alone for the empty tenant.
+//
+// The spec is checked as far as that is possible without contacting the repository
+// (400 otherwise): its form, the type and form of the repository specification, the
+// version constraint, and that the named scanners are configured. It is stored in
+// one normal form, whatever name of its type the repository specification was
+// spelled with.
 //
 // 409 when the policy exists with another tenant (the tenant of a policy never
 // changes), and when it is stored with an `origin.cluster_uid` and the request names
-// another one: two clusters are configured with the same cluster id.
+// another one: two clusters are configured with the same cluster id. A request
+// that names no `cluster_uid` keeps the stored one.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of the body (403 otherwise).
+// of the body (403 otherwise). 403 also when the service configuration restricts
+// the tenant to an allow-list of registries and the repository of the spec is not at
+// a location of that list (the message names the location), or is an archive: a
+// restricted tenant reads registries only.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8371,6 +8525,9 @@ func (c *ClientWithResponses) PutScanPolicyWithResponse(ctx context.Context, id 
 // is therefore accepted only from a principal whose binding of one of these roles
 // matches every tenant (the pattern `.*`); any other principal is answered 403.
 //
+// 429 `busy` when the service process is committing as many pushed reports as it
+// takes at a time (see Limits); the report is pushed again after `Retry-After`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v2/scan-reports (the `IngestScanReport` operationId).
@@ -8407,6 +8564,9 @@ func (c *ClientWithResponses) IngestScanReportWithBodyWithResponse(ctx context.C
 // findings belong to the artifact, which every tenant that uses it shares. A report
 // is therefore accepted only from a principal whose binding of one of these roles
 // matches every tenant (the pattern `.*`); any other principal is answered 403.
+//
+// 429 `busy` when the service process is committing as many pushed reports as it
+// takes at a time (see Limits); the report is pushed again after `Retry-After`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -9627,6 +9787,13 @@ func ParseIngestScanReportResponse(rsp *http.Response) (*IngestScanReportRespons
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Busy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -9634,6 +9801,19 @@ func ParseIngestScanReportResponse(rsp *http.Response) (*IngestScanReportRespons
 		}
 		response.JSON500 = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers IngestScanReportResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil

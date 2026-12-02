@@ -69,8 +69,8 @@ func startAPIWorld(t *testing.T) *apiWorld {
 	t.Helper()
 	w := &apiWorld{apiEnv: startAPI(t)}
 	ctx := t.Context()
-	w.putPolicy(apiPolicyA, apiTenantA, apiComponentA, odgv2.Origin{Cluster: "c1", Namespace: "x", Name: "app"})
-	w.putPolicy(apiPolicyB, apiTenantB, apiComponentB, odgv2.Origin{Cluster: "c1", Namespace: "y", Name: "app"})
+	w.putPolicy(apiPolicyA, apiTenantA, apiComponentA, odgv2.Origin{Cluster: "a", Namespace: "x", Name: "app"})
+	w.putPolicy(apiPolicyB, apiTenantB, apiComponentB, odgv2.Origin{Cluster: "b", Namespace: "y", Name: "app"})
 	a := w.expand(apiPolicyA, "", apiResource(apiComponentA, "1.0.0", "img", "1.0.0", 1), apiResource(apiComponentA, "1.0.0", "late", "1.0.0", 0))
 	b := w.expand(apiPolicyB, "", apiResource(apiComponentB, "1.0.0", "img", "1.0.0", 2))
 	w.resourceA, w.lateA, w.resourceB = a[0], a[1], b[0]
@@ -105,6 +105,7 @@ func startAPIWorld(t *testing.T) *apiWorld {
 	w.as("reader-a", "reader:a/.*")
 	w.as("writer-a", "writer:a/.*")
 	w.as("scanner-a", "scanner:a/.*")
+	w.as("scanner", "scanner:.*")
 	require.NoError(t, ctx.Err())
 	return w
 }
@@ -211,7 +212,7 @@ func Test_Integration_APIOperations(t *testing.T) {
 		{
 			id: "getScanPolicy",
 			happy: get("", "/api/v2/scan-policies/"+apiPolicyA, http.StatusOK, func(body []byte) {
-				assert.Equal(t, odgv2.Origin{Cluster: "c1", Namespace: "x", Name: "app"}, apiDecoded[odgv2.ScanPolicy](t, body).Origin)
+				assert.Equal(t, odgv2.Origin{Cluster: "a", Namespace: "x", Name: "app"}, apiDecoded[odgv2.ScanPolicy](t, body).Origin)
 			}),
 			invalid:  get("", "/api/v2/scan-policies/Not_An_Id", http.StatusBadRequest, nil),
 			missing:  get("", "/api/v2/scan-policies/nothing", http.StatusNotFound, nil),
@@ -404,7 +405,7 @@ func Test_Integration_APIOperations(t *testing.T) {
 		{
 			id: "ingestScanReport",
 			happy: func() apiCall {
-				return apiCall{principal: "scanner-a", method: http.MethodPost, path: "/api/v2/scan-reports", body: w.pushed("trivy", 1), status: http.StatusAccepted}
+				return apiCall{principal: "scanner", method: http.MethodPost, path: "/api/v2/scan-reports", body: w.pushed("trivy", 1), status: http.StatusAccepted}
 			},
 			invalid: func() apiCall {
 				return apiCall{method: http.MethodPost, path: "/api/v2/scan-reports", body: w.pushed("nobody", 1), status: http.StatusBadRequest}
@@ -412,8 +413,11 @@ func Test_Integration_APIOperations(t *testing.T) {
 			missing: func() apiCall {
 				return apiCall{method: http.MethodPost, path: "/api/v2/scan-reports", body: w.pushed("trivy", 77), status: http.StatusNotFound}
 			},
+			// What a report says belongs to the artifact and so to every tenant that uses
+			// it: a scanner that is bound to one tenant may push for none, not even for an
+			// artifact only its own tenant uses.
 			isolated: func() apiCall {
-				return apiCall{principal: "scanner-a", method: http.MethodPost, path: "/api/v2/scan-reports", body: w.pushed("trivy", 2), status: http.StatusNotFound}
+				return apiCall{principal: "scanner-a", method: http.MethodPost, path: "/api/v2/scan-reports", body: w.pushed("trivy", 1), status: http.StatusForbidden}
 			},
 		},
 		{
@@ -501,7 +505,7 @@ func Test_Integration_APIOperations(t *testing.T) {
 		},
 		{
 			id: "listResourceReports",
-			happy: get("", "/api/v2/resource-reports?origin_cluster=c1&origin_namespace=y", http.StatusOK, func(body []byte) {
+			happy: get("", "/api/v2/resource-reports?origin_cluster=b&origin_namespace=y", http.StatusOK, func(body []byte) {
 				reports := apiDecoded[odgv2.ResourceReportList](t, body).Reports
 				require.Len(t, reports, 1)
 				assert.Equal(t, apiPolicyB, reports[0].PolicyID)
@@ -510,7 +514,7 @@ func Test_Integration_APIOperations(t *testing.T) {
 			}),
 			invalid: get("", "/api/v2/resource-reports", http.StatusBadRequest, nil),
 			// missing: a list.
-			isolated: get("reader-a", "/api/v2/resource-reports?origin_cluster=c1", http.StatusOK, func(body []byte) {
+			isolated: get("reader-a", "/api/v2/resource-reports?origin_cluster=a", http.StatusOK, func(body []byte) {
 				reports := apiDecoded[odgv2.ResourceReportList](t, body).Reports
 				require.Len(t, reports, 2)
 				for _, report := range reports {
@@ -698,10 +702,20 @@ func Test_Integration_APITenancy(t *testing.T) {
 	})
 
 	t.Run("a policy keeps its tenant, and a writer acts in its own", func(t *testing.T) {
+		// The id of a policy says whose it is: the policy of another tenant cannot even
+		// be named with one's own.
 		moved := w.do("writer-a", http.MethodPut, "/api/v2/scan-policies/"+apiPolicyB, `{"tenant":"a/x","spec":`+spec+`}`)
-		require.Equal(t, http.StatusConflict, moved.Status, "%s", moved.Body)
-		assert.Equal(t, odgv2.ErrorCodeConflict, moved.code(t))
+		require.Equal(t, http.StatusBadRequest, moved.Status, "%s", moved.Body)
+		assert.Equal(t, odgv2.ErrorCodeInvalidArgument, moved.code(t))
 		assert.Equal(t, apiTenantB, apiDecoded[odgv2.ScanPolicy](t, w.do("", http.MethodGet, "/api/v2/scan-policies/"+apiPolicyB, "").Body).Tenant)
+		// A policy that was stored before ids were tied to tenants keeps its tenant too:
+		// the answer says that the id is taken, and no more.
+		_, _, err := w.store.PutPolicy(ctx, store.PolicyInput{ID: "a.x.old", Tenant: "c/z", Spec: []byte(spec)})
+		require.NoError(t, err)
+		taken := w.do("writer-a", http.MethodPut, "/api/v2/scan-policies/a.x.old", `{"tenant":"a/x","spec":`+spec+`}`)
+		require.Equal(t, http.StatusConflict, taken.Status, "%s", taken.Body)
+		assert.Equal(t, odgv2.ErrorCodeConflict, taken.code(t))
+		assert.NotContains(t, string(taken.Body), "c/z", "whose it is stays unsaid")
 
 		answer := w.do("mixed", http.MethodDelete, "/api/v2/scan-policies/"+apiPolicyB, "")
 		require.Equal(t, http.StatusNoContent, answer.Status, "%s", answer.Body)

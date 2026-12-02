@@ -89,7 +89,11 @@ type RescoringFilter struct {
 	// empty tenant applies to the usages of every tenant and decides their findings: it
 	// is listed whenever at least one tenant is visible, whichever. The zero value, and
 	// a value that names no tenant, sees nothing.
-	Visible      Tenants
+	Visible Tenants
+	// ServiceWide also lists the rescorings of the empty tenant when Visible names no
+	// tenant. They apply to every tenant, so whoever holds a reading role may read them,
+	// whether or not a tenant exists that the role covers.
+	ServiceWide  bool
 	FindingTypes []scan.FindingType
 	// ComponentName selects the rescorings bound to that component.
 	ComponentName string
@@ -344,7 +348,9 @@ const pageRescorings = "rescorings"
 // ListRescorings returns one page of the rescorings matching the filter, newest first.
 func (q Queries) ListRescorings(ctx context.Context, f RescoringFilter, page Page) ([]Rescoring, string, error) {
 	var c conditions
-	c.add("(?::text[] IS NULL OR rs.tenant = ANY(?::text[]) OR (rs.tenant = '' AND cardinality(?::text[]) > 0))", f.Visible.arg())
+	visible := c.arg(f.Visible.arg())
+	c.sql = append(c.sql, "("+visible+"::text[] IS NULL OR rs.tenant = ANY("+visible+"::text[])"+
+		" OR (rs.tenant = '' AND (cardinality("+visible+"::text[]) > 0 OR "+c.arg(f.ServiceWide)+"::boolean)))")
 	if len(f.FindingTypes) > 0 {
 		c.add("rs.finding_type = ANY(?::text[])", f.FindingTypes)
 	}

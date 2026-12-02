@@ -21,6 +21,9 @@ const (
 	maxBody = 4 << 20
 	// maxReportBody bounds a pushed scan report, which holds one SBOM per platform.
 	maxReportBody = 256 << 20
+	// busyRetryAfter is after how many seconds a caller that was told the service is
+	// busy asks again.
+	busyRetryAfter = 30
 )
 
 // internalMessage is all a caller learns about a failure of the service; the log has
@@ -133,6 +136,53 @@ func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 		return false
 	}
 	return true
+}
+
+// recording remembers how much its reader gave and the error it fails with, whatever a
+// decoder makes of either.
+type recording struct {
+	reader io.Reader
+	read   int64
+	err    error
+}
+
+func (r *recording) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	r.read += int64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+	return n, err
+}
+
+// decodeStream is decode for a large body: the document is decoded while it is read, so
+// that the body is not held a second time beside what is decoded from it. A body that is
+// decoded was read to its end.
+func decodeStream(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	body := &recording{reader: http.MaxBytesReader(w, r.Body, limit)}
+	err := json.UnmarshalRead(body, v, json.RejectUnknownMembers(true))
+	if err == nil {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(body.err, &tooLarge):
+		invalidf(w, "the request body is larger than %d bytes", tooLarge.Limit)
+	case body.err != nil:
+		invalidf(w, "the request body cannot be read: %v", body.err)
+	case body.read == 0:
+		invalidf(w, "a request body is required: a JSON document")
+	default:
+		invalidf(w, "the request body is not what the contract describes: %v", err)
+	}
+	return false
+}
+
+// busy answers 429: the service does not take the request now, and the caller asks
+// again later.
+func busy(w http.ResponseWriter, message string) {
+	w.Header().Set("Retry-After", strconv.Itoa(busyRetryAfter))
+	writeError(w, http.StatusTooManyRequests, odgv2.ErrorCodeBusy, message)
 }
 
 // paging returns the page a list is asked for. The size is 1 to 500, 50 when absent.
