@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -90,6 +91,17 @@ const (
 	// DefaultTenants is the default of RoleBinding.Tenants: every tenant, and what
 	// belongs to none.
 	DefaultTenants = ".*"
+	// DefaultSessionMaxAge is the default of Auth.SessionMaxAge.
+	DefaultSessionMaxAge = 24 * time.Hour
+)
+
+// The bounds of Auth.SessionMaxAge.
+const (
+	// MinSessionMaxAge is the shortest a browser session can be configured to last.
+	MinSessionMaxAge = 5 * time.Minute
+	// MaxSessionMaxAge is the longest a browser session can be configured to last: 183
+	// days, the lifetime of a refresh token.
+	MaxSessionMaxAge = 4380 * time.Hour
 )
 
 // DefaultScopes returns the default of OIDCProvider.Scopes.
@@ -125,6 +137,7 @@ var name = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 //	  sslMode: verify-full
 //	auth:
 //	  sessionKeys: [odg-session]
+//	  sessionMaxAge: 24h
 //	  oidc:
 //	    - name: corp
 //	      issuer: https://idp.example.org
@@ -135,6 +148,11 @@ var name = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 //	retention:
 //	  scans: 0s
 //	  events: 0s
+//	# Optional. Without it the scan policies of every tenant may read from everywhere
+//	# the service can.
+//	tenants:
+//	  - pattern: "prod-eu-1/team-a"
+//	    repositories: [ghcr.io/acme, "*.pkg.dev/acme-prod", "registry.example.org:5000"]
 //
 // The login of the database, the client secrets of the OIDC providers and the session
 // keys are no part of it: they are resolved from credentials.config.ocm.software.
@@ -170,6 +188,14 @@ type Config struct {
 	// Retention configures how long history is kept. Assessment data (findings,
 	// rescorings, assessments, SBOMs) is kept regardless.
 	Retention *Retention `json:"retention,omitzero"`
+
+	// Tenants restrict where the scan policies of tenants may read from: the service
+	// reads with its own credentials, which may reach more than a tenant is meant to
+	// see. The entries whose pattern matches a tenant apply to it together: the tenant
+	// may read what any of them names. A tenant no entry matches is not restricted, so
+	// that without this setting everything is allowed. Of several configuration entries
+	// the last one with a list wins as a whole.
+	Tenants []Tenant `json:"tenants,omitempty"`
 }
 
 // Server configures the listener of a process.
@@ -183,7 +209,9 @@ type Server struct {
 
 	// BaseURL is the URL under which users and API clients reach the service, for
 	// example https://odg.example.org. It is the issuer of the session tokens and the
-	// target of login redirects. Required for the api role.
+	// target of login redirects. Required for the api role. It must be an https URL
+	// unless its host is localhost or 127.0.0.1 or authentication is disabled: over
+	// http a browser gets the cookies of a session without the Secure attribute.
 	BaseURL string `json:"baseURL,omitempty"`
 
 	// AllowedOrigins are the origins ("https://ui.example.org") besides the one of
@@ -243,8 +271,15 @@ type Auth struct {
 	// process makes one up, which only works for a single replica.
 	SessionKeys []string `json:"sessionKeys,omitempty"`
 
+	// SessionMaxAge is how long a browser session lasts: a browser session ends this
+	// long after its OIDC login, however often it was refreshed, and the user logs in
+	// again. Between 5m and 4380h (183 days, the lifetime of a refresh token).
+	// Default: 24h.
+	SessionMaxAge *typesv1.Duration `json:"sessionMaxAge,omitzero"`
+
 	// OIDC are the OpenID Connect providers users log in with and machine clients
-	// present tokens of.
+	// present tokens of. No provider may have the base URL of the service as its
+	// issuer, and no two providers the same issuer.
 	OIDC []OIDCProvider `json:"oidc,omitempty"`
 }
 
@@ -322,13 +357,50 @@ type Retention struct {
 	Events *typesv1.Duration `json:"events,omitzero"`
 }
 
+// Tenant restricts where the scan policies of the tenants it names may read from.
+//
+// +kubebuilder:object:generate=false
+// +k8s:deepcopy-gen=true
+type Tenant struct {
+	// Pattern is a regular expression that must match the name of a tenant as a whole
+	// for the entry to apply to it, as the tenants of a role binding. What belongs to
+	// no tenant has the empty name, which ".*" matches as well.
+	Pattern string `json:"pattern"`
+
+	// Repositories are the locations the tenants may read from, each written as
+	// "host[:port][/path]" without a scheme: the OCM repository of a scan policy and
+	// every resource access that is downloaded must be at one of them.
+	//
+	//   - The host is matched exactly and without regard to case. "*." in front of it
+	//     stands for exactly one more label: "*.example.org" allows "a.example.org",
+	//     and neither "example.org" nor "a.b.example.org". An IPv6 address is written
+	//     in brackets.
+	//   - Without a port, the default port of the scheme that is read with is meant
+	//     (":443" is the same as none); another port must be named.
+	//   - The path is a prefix of whole segments: "ghcr.io/acme" allows
+	//     "ghcr.io/acme" and "ghcr.io/acme/app", and not "ghcr.io/acme-evil". Without
+	//     a path the whole host is allowed.
+	//   - "*" alone allows everything, also what has no location (an archive).
+	//
+	// There are no other wildcards and no regular expressions: a path with one of
+	// "*?[]{}()|^$" is refused. The list is required: an empty list ("[]") allows
+	// nothing.
+	Repositories []string `json:"repositories"`
+}
+
 // ErrNotConfigured is matched by the error of LookupConfig for a configuration without
 // an odg.config.ocm.software entry.
 var ErrNotConfigured = errors.New("the configuration has no " + ConfigType + " entry")
 
-// CompilePattern compiles a regular expression of a role binding (a subject name or a
-// tenant) so that it matches only as a whole.
+// CompilePattern compiles a regular expression of the configuration (a subject name or
+// a tenant) so that it matches only as a whole.
+//
+// The pattern has to be a regular expression on its own: "a)|(b" is refused, although
+// the parentheses that make it match as a whole would close and open again around it.
 func CompilePattern(pattern string) (*regexp.Regexp, error) {
+	if _, err := regexp.Compile(pattern); err != nil {
+		return nil, err
+	}
 	return regexp.Compile("^(?:" + pattern + ")$")
 }
 
@@ -389,16 +461,89 @@ func (c *Config) validate(complete bool) error {
 		}
 		seen[role] = struct{}{}
 	}
-	errs = append(errs, c.Server.validate(complete), c.Database.validate(complete), c.Auth.validate(), c.Retention.validate())
-	if complete && c.HasRole(RoleAPI) {
-		if c.Server == nil || c.Server.BaseURL == "" {
-			errs = append(errs, fmt.Errorf("server.baseURL is required for the role %q", RoleAPI))
+	errs = append(errs, c.Server.validate(complete), c.Database.validate(complete), c.Auth.validate(), c.Retention.validate(), validateTenants(c.Tenants))
+	if complete {
+		if c.HasRole(RoleAPI) {
+			if c.Server == nil || c.Server.BaseURL == "" {
+				errs = append(errs, fmt.Errorf("server.baseURL is required for the role %q", RoleAPI))
+			}
+			if !c.Auth.IsDisabled() && (c.Auth == nil || len(c.Auth.OIDC) == 0) {
+				errs = append(errs, fmt.Errorf("auth.oidc: the role %q needs an OIDC provider, nobody could use the API without one (auth.disabled turns authentication off)", RoleAPI))
+			}
 		}
-		if !c.Auth.IsDisabled() && (c.Auth == nil || len(c.Auth.OIDC) == 0) {
-			errs = append(errs, fmt.Errorf("auth.oidc: the role %q needs an OIDC provider, nobody could use the API without one (auth.disabled turns authentication off)", RoleAPI))
-		}
+		errs = append(errs, c.validateLogin())
 	}
 	return errors.Join(errs...)
+}
+
+// validateLogin checks what the base URL and the providers only say together, and only
+// once it is known whether authentication is on: users log in at the base URL, and its
+// session tokens must be told from the tokens of every provider.
+func (c *Config) validateLogin() error {
+	if c.Auth.IsDisabled() {
+		return nil
+	}
+	var errs []error
+	base := ""
+	if c.Server != nil && c.Server.BaseURL != "" {
+		// A base URL that is none is reported by the check of the server section.
+		if parsed, err := parseURL(c.Server.BaseURL, true); err == nil {
+			if parsed.Scheme != "https" && !thisMachine(parsed.Hostname()) {
+				errs = append(errs, fmt.Errorf("invalid server.baseURL %q: must be an https:// URL unless the host is localhost or 127.0.0.1 "+
+					"or authentication is off (auth.disabled): over http the cookies of a session lack the Secure attribute", c.Server.BaseURL))
+			}
+			base = site(parsed)
+		}
+	}
+	if c.Auth == nil {
+		return errors.Join(errs...)
+	}
+	issuers := make(map[string]string, len(c.Auth.OIDC))
+	for i, p := range c.Auth.OIDC {
+		// An issuer that is none is reported by the check of the provider.
+		parsed, err := parseIssuer(p.Issuer)
+		if err != nil {
+			continue
+		}
+		issuer := site(parsed)
+		if issuer == base {
+			errs = append(errs, fmt.Errorf("auth.oidc[%d]: provider %q has the base URL of the service (server.baseURL) as its issuer: "+
+				"the service does not accept its own session tokens as tokens of a provider", i, p.Name))
+		}
+		if other, ok := issuers[issuer]; ok {
+			errs = append(errs, fmt.Errorf("auth.oidc[%d]: providers %q and %q have the same issuer %q: a token says who issued it, "+
+				"not which entry it is for", i, other, p.Name, p.Issuer))
+			continue
+		}
+		issuers[issuer] = p.Name
+	}
+	return errors.Join(errs...)
+}
+
+// site returns an http or https URL in the one spelling two URLs of the same place
+// share: scheme and host in lower case, without the default port of the scheme, without
+// trailing slashes.
+func site(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	switch port := u.Port(); {
+	case port != "" && (u.Scheme != "http" || port != "80") && (u.Scheme != "https" || port != "443"):
+		host = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		host = "[" + host + "]"
+	}
+	return u.Scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/")
+}
+
+// thisMachine reports whether the host of a URL is the machine itself, the one place
+// http is accepted for where https is asked for.
+func thisMachine(host string) bool {
+	return host == "localhost" || host == "127.0.0.1"
+}
+
+// validateTenants checks the entries the way they are used: by compiling them.
+func validateTenants(tenants []Tenant) error {
+	_, err := CompileAccess(tenants)
+	return err
 }
 
 // listener returns the settings the server shares with every scanner service, which
@@ -416,35 +561,35 @@ func (s *Server) validate(complete bool) error {
 	}
 	errs := []error{s.listener().Validate(complete)}
 	if s.BaseURL != "" {
-		if err := validateURL(s.BaseURL, true); err != nil {
+		if _, err := parseURL(s.BaseURL, true); err != nil {
 			errs = append(errs, fmt.Errorf("invalid server.baseURL %q: %w", s.BaseURL, err))
 		}
 	}
 	for i, origin := range s.AllowedOrigins {
-		if err := validateURL(origin, false); err != nil {
+		if _, err := parseURL(origin, false); err != nil {
 			errs = append(errs, fmt.Errorf("invalid server.allowedOrigins[%d] %q: %w", i, origin, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// validateURL checks an http or https URL with a host and without user, query and
-// fragment. An origin has no path either.
-func validateURL(raw string, path bool) error {
+// parseURL checks an http or https URL with a host and without user, query and
+// fragment, and returns it. An origin has no path either.
+func parseURL(raw string, path bool) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	switch {
 	case err != nil:
-		return err
+		return nil, err
 	case parsed.Scheme != "http" && parsed.Scheme != "https":
-		return errors.New("must be an http:// or https:// URL")
+		return nil, errors.New("must be an http:// or https:// URL")
 	case parsed.Hostname() == "":
-		return errors.New("the URL has no host")
+		return nil, errors.New("the URL has no host")
 	case parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "":
-		return errors.New("must not have a user, a query or a fragment")
+		return nil, errors.New("must not have a user, a query or a fragment")
 	case !path && strings.Trim(parsed.Path, "/") != "":
-		return errors.New("an origin has no path")
+		return nil, errors.New("an origin has no path")
 	}
-	return nil
+	return parsed, nil
 }
 
 func (d *Database) validate(complete bool) error {
@@ -489,6 +634,10 @@ func (a *Auth) validate() error {
 		}
 		keys[key] = struct{}{}
 	}
+	if age := a.SessionMaxAge; age != nil && (time.Duration(*age) < MinSessionMaxAge || time.Duration(*age) > MaxSessionMaxAge) {
+		errs = append(errs, fmt.Errorf("invalid value for auth.sessionMaxAge: %s, must be between %s and %s",
+			time.Duration(*age), MinSessionMaxAge, MaxSessionMaxAge))
+	}
 	names := make(map[string]struct{}, len(a.OIDC))
 	for i := range a.OIDC {
 		p := &a.OIDC[i]
@@ -509,7 +658,7 @@ func (p *OIDCProvider) validate() error {
 		return fmt.Errorf("invalid provider name %q: must be a DNS-1123 label (lower case letters, digits and '-', at most 63 characters)", p.Name)
 	}
 	var errs []error
-	if err := validateIssuer(p.Issuer); err != nil {
+	if _, err := parseIssuer(p.Issuer); err != nil {
 		errs = append(errs, fmt.Errorf("invalid issuer %q: %w", p.Issuer, err))
 	}
 	if p.ClientID == "" {
@@ -536,19 +685,17 @@ func (p *OIDCProvider) validate() error {
 	return nil
 }
 
-// validateIssuer checks an issuer URL: https, or http for a host that is this machine.
-func validateIssuer(issuer string) error {
-	if err := validateURL(issuer, true); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(issuer)
+// parseIssuer checks an issuer URL and returns it: https, or http for a host that is
+// this machine.
+func parseIssuer(issuer string) (*url.URL, error) {
+	parsed, err := parseURL(issuer, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if host := parsed.Hostname(); parsed.Scheme != "https" && host != "localhost" && host != "127.0.0.1" {
-		return errors.New("must be an https:// URL unless the host is localhost or 127.0.0.1")
+	if parsed.Scheme != "https" && !thisMachine(parsed.Hostname()) {
+		return nil, errors.New("must be an https:// URL unless the host is localhost or 127.0.0.1")
 	}
-	return nil
+	return parsed, nil
 }
 
 func (b *RoleBinding) validate() error {
@@ -602,7 +749,8 @@ func notNegative(name string, d *typesv1.Duration) error {
 //
 // A process cannot run without this configuration: for a configuration without an entry,
 // and for a nil cfg, the error matches ErrNotConfigured. In the result every section,
-// every duration and Auth.Disabled are set.
+// every duration and Auth.Disabled are set; Tenants has no default, without it nobody
+// is restricted.
 func LookupConfig(cfg *genericv1.Config) (*Config, error) {
 	var cfgs []*Config
 	if cfg != nil {
@@ -642,8 +790,9 @@ func LookupConfig(cfg *genericv1.Config) (*Config, error) {
 }
 
 // Merge merges the provided configs into a single config. For every setting the last
-// configured value wins; a list is a setting as a whole. OIDC providers are merged by
-// name: a later provider replaces an earlier one of the same name as a whole.
+// configured value wins; a list is a setting as a whole, the tenants included. OIDC
+// providers are merged by name: a later provider replaces an earlier one of the same
+// name as a whole.
 func Merge(configs ...*Config) *Config {
 	merged := new(Config)
 	_, _ = Scheme.DefaultType(merged)
@@ -698,6 +847,9 @@ func Merge(configs ...*Config) *Config {
 			if len(a.SessionKeys) > 0 {
 				merged.Auth.SessionKeys = slices.Clone(a.SessionKeys)
 			}
+			if a.SessionMaxAge != nil {
+				merged.Auth.SessionMaxAge = typesv1.NewDuration(time.Duration(*a.SessionMaxAge))
+			}
 			for _, p := range a.OIDC {
 				p = *p.DeepCopy()
 				if i := slices.IndexFunc(merged.Auth.OIDC, func(m OIDCProvider) bool { return m.Name == p.Name }); i >= 0 {
@@ -716,6 +868,12 @@ func Merge(configs ...*Config) *Config {
 			}
 			if r.Events != nil {
 				merged.Retention.Events = r.Events
+			}
+		}
+		if len(c.Tenants) > 0 {
+			merged.Tenants = make([]Tenant, len(c.Tenants))
+			for i := range c.Tenants {
+				c.Tenants[i].DeepCopyInto(&merged.Tenants[i])
 			}
 		}
 	}
@@ -754,6 +912,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Auth.Disabled == nil {
 		c.Auth.Disabled = new(false)
+	}
+	if c.Auth.SessionMaxAge == nil {
+		c.Auth.SessionMaxAge = typesv1.NewDuration(DefaultSessionMaxAge)
 	}
 	for i := range c.Auth.OIDC {
 		p := &c.Auth.OIDC[i]
