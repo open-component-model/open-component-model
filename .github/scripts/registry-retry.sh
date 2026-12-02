@@ -21,9 +21,10 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
   if ((attempt == attempts)); then
     break
   fi
-  echo "::warning::'$*' failed (attempt ${attempt}/${attempts}); retrying in $((attempt * delay))s"
+  # stderr: callers capture the wrapped command's stdout (`digest="$(… oras resolve …)"`).
+  echo "::warning::'$*' failed (attempt ${attempt}/${attempts}); retrying in $((attempt * delay))s" >&2
   sleep $((attempt * delay))
 done
 
-echo "::error::'$*' failed after ${attempts} attempts"
+echo "::error::'$*' failed after ${attempts} attempts" >&2
 exit 1
