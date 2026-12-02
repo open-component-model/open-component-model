@@ -68,15 +68,20 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 		trace.WithAttributes(attribute.String("odg.policy.id", policy.ID), attribute.Int64("odg.policy.generation", policy.Generation)))
 	defer span.End()
 
-	// A policy that names no scanners gets every scanner that scans its resources, as
-	// far as the scanners have said what they scan: those that have not answered this
-	// process yet are left out, and the policy is expanded again when they answer.
-	s.expanding(policy.ID)
-	var missing []string
+	// A policy that names no scanners gets every scanner that scans its resources, and
+	// what a scanner scans is what is kept as its declaration for all processes of the
+	// service: it is recalled before anything is planned, so that a scanner counts that
+	// has not answered this process, and one that told another process something new.
+	// The revision of what was recalled goes to the store with the end of the
+	// expansion. A scanner that declares what it scans while the expansion runs makes
+	// every policy due, this one included; the store then keeps it due when the
+	// expansion ends, because the expansion planned without that declaration.
+	declarations, recallErr := s.scanners.Recall(ctx)
+	if recallErr != nil {
+		s.putOff(ctx, policy, recallErr)
+		return
+	}
 	if err == nil {
-		if len(spec.Scanners) == 0 {
-			missing = s.unanswered()
-		}
 		work, stop := context.WithCancelCause(ctx)
 		held := s.holdClaim(work, policy, stop)
 		err = s.expandPolicy(work, policy, spec)
@@ -106,12 +111,30 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 		wait := expansionBackoff(s.o.ExpansionBackoff, policy.ExpansionFailures)
 		slog.WarnContext(ctx, "the expansion of a policy failed", "policy", policy.ID, "failures", policy.ExpansionFailures+1,
 			"retry_in", wait.String(), "error", err.Error())
-		s.finishExpansion(finishCtx, policy, wait, errorText(err))
+		s.finishExpansion(finishCtx, policy, declarations, wait, errorText(err))
 		s.metrics.expansions.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.AttrOutcome, telemetry.OutcomeError)))
 	default:
-		s.finishExpansion(finishCtx, policy, s.nextExpansion(policy.ID, spec), "")
-		s.expandedWithout(finishCtx, policy, missing)
+		s.finishExpansion(finishCtx, policy, declarations, s.nextExpansion(policy.ID, spec), "")
 		s.metrics.expansions.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.AttrOutcome, telemetry.OutcomeOK)))
+	}
+}
+
+// putOff gives the claim of a policy back for a moment when what the scanners declare
+// could not be recalled: nothing can be planned then, and nothing of the policy is the
+// reason, so no expansion is recorded for it. A process that is stopping gives the
+// claim back at once.
+func (s *Scheduler) putOff(ctx context.Context, policy *store.Policy, cause error) {
+	wait := s.o.ExpansionBackoff
+	if ctx.Err() != nil {
+		wait = 0
+	} else {
+		slog.WarnContext(ctx, "what the scanners declare could not be recalled; the expansion of the policy is put off",
+			"policy", policy.ID, "retry_in", wait.String(), "error", cause.Error())
+	}
+	finishCtx, cancel := finishing(ctx)
+	defer cancel()
+	if err := s.store.ExtendExpansion(finishCtx, policy.ID, policy.Generation, wait); err != nil && !errors.Is(err, store.ErrLeaseLost) {
+		slog.WarnContext(ctx, "the claim of a policy could not be given back", "policy", policy.ID, "error", err.Error())
 	}
 }
 
@@ -159,9 +182,11 @@ func (s *Scheduler) holdClaim(ctx context.Context, policy *store.Policy, stop co
 
 // finishExpansion records the end of an expansion: the policy is due again after wait.
 // The generation the policy was claimed with is passed on: it is the generation of the
-// spec the expansion worked on, which the store keeps as the expanded generation.
-func (s *Scheduler) finishExpansion(ctx context.Context, policy *store.Policy, wait time.Duration, errText string) {
-	err := s.store.FinishExpansion(ctx, policy.ID, policy.Generation, time.Now().Add(wait), errText)
+// spec the expansion worked on, which the store keeps as the expanded generation. So is
+// the revision of the scanner declarations the expansion planned with: when they
+// changed meanwhile, the store keeps the policy due at once, whatever wait says.
+func (s *Scheduler) finishExpansion(ctx context.Context, policy *store.Policy, declarations int64, wait time.Duration, errText string) {
+	err := s.store.FinishExpansion(ctx, policy.ID, policy.Generation, declarations, time.Now().Add(wait), errText)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		slog.WarnContext(ctx, "the end of an expansion could not be recorded; the policy is expanded again when its claim runs out",
 			"policy", policy.ID, "error", err.Error())

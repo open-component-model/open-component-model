@@ -432,6 +432,10 @@ func (c *core) targets(ctx context.Context, writable, readable store.Tenants, na
 // otherwise. For a resource without digest a resolve task is asked for. A resource that
 // matches nothing visible, or whose content cannot be fetched because only uploads or
 // imports use its artifact, is a conflict: no scan policy covers it.
+//
+// Without scanners named, the scanners are those a scan policy would get for the
+// resource (scanners.Registry.Select), also one that is down at present: its task waits
+// in the queue until it is back.
 func (s Scans) Trigger(ctx context.Context, p auth.Principal, in TriggerInput) ([]Task, error) {
 	write, err := scopeOf(p, writers)
 	if err != nil {
@@ -474,6 +478,11 @@ func (s Scans) Trigger(ctx context.Context, p auth.Principal, in TriggerInput) (
 	}
 	policy, err := s.policy(ctx)
 	if err != nil {
+		return nil, err
+	}
+	// The scanners of a resource are selected from what the scanners declare, as it is
+	// kept for all processes of the service.
+	if _, err := s.scanners.Recall(ctx); err != nil {
 		return nil, err
 	}
 	traceparent := telemetry.Traceparent(ctx)

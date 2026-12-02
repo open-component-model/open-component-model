@@ -468,6 +468,44 @@ WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, externalID
 	return held(tag, err, "parking", id)
 }
 
+// WakeTasks makes the pending tasks of the given scanners for an artifact due at once
+// that are waiting out a delay (they went back to the queue with one, see Release), and
+// returns how many those were. It is how a task that was put off until something it
+// needs is there is told that it is: a scanner that reads the SBOMs of another scanner
+// waits for that scanner's scan of the artifact, and is woken when that scan has ended.
+//
+// Nothing else about the tasks changes, and tasks in any other state are left alone: a
+// running one, one that waits for an asynchronous scanner (its delay is when the
+// scanner wants to be asked), a failed one. A task that is running at this moment and
+// goes back to the queue with a delay afterwards is not woken by this call: whoever
+// puts a task off for something asks, after it did, whether that is still missing.
+//
+// The tasks are locked in the order of their scanners (see the package documentation
+// on locks). No summary becomes stale: the tasks stay pending.
+func (q Queries) WakeTasks(ctx context.Context, artifactID int64, scanners []string) (int64, error) {
+	if len(scanners) == 0 {
+		return 0, nil
+	}
+	var woken int64
+	err := q.single(ctx, func() error {
+		tag, err := q.db.Exec(ctx, `
+UPDATE scan_tasks q SET not_before = now()
+FROM (
+	SELECT id FROM scan_tasks
+	WHERE artifact_id = $1 AND scanner = ANY($2::text[]) AND state = 'pending' AND not_before > now()
+	ORDER BY scanner
+	FOR NO KEY UPDATE
+) delayed
+WHERE q.id = delayed.id`, artifactID, scanners)
+		woken = tag.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("waking the tasks for artifact %d: %w", artifactID, err)
+	}
+	return woken, nil
+}
+
 var failTask = countTasks(`
 WITH t AS (
 	UPDATE scan_tasks SET state = 'failed', last_error = $3, external_id = NULL, rerun = false,

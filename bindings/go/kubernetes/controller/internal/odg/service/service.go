@@ -145,9 +145,11 @@ func New(o Options) (*Services, error) {
 		return nil, errors.New("service: the triage policy in force is required")
 	}
 	c := &core{store: o.Store, scanners: o.Scanners, policy: o.TriagePolicy, access: o.Access, versioning: o.Versioning}
-	// What the scanners declare is kept, so that a process that starts while a scanner
-	// is down can still say what the findings of that scanner are (Scanner).
-	o.Scanners.RecordDeclarations(o.Store)
+	// What the scanners answer this process is kept for all processes of the service,
+	// and what they declared is recalled from there: a process that starts while a
+	// scanner is down can still say what the findings of that scanner are, and which
+	// resources it is asked about (Scanner).
+	o.Scanners.KeepDeclarations(o.Store)
 	if c.versioning == nil {
 		c.versioning = versioning.Default()
 	}

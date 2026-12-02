@@ -259,7 +259,7 @@ func Test_Integration_LockOrder(t *testing.T) {
 				},
 				// The expansion ends, and the summariser saves what it computed.
 				func() error {
-					return db.Store.FinishExpansion(ctx, "app", policy.Generation, next, "")
+					return db.Store.FinishExpansion(ctx, "app", policy.Generation, 0, next, "")
 				},
 				func() error {
 					claimed, err := db.Store.ClaimDirty(ctx, 0, 10, lease)
@@ -282,6 +282,93 @@ func Test_Integration_LockOrder(t *testing.T) {
 			require.NoError(t, err)
 		}
 		assert.Empty(t, dirty(t, db))
+	})
+
+	t.Run("a scanner declares something new while expansions end and the policies are written", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		first, second := upsert(t, db, usage("1.0.0", "img", 1)), upsert(t, db, usage("1.1.0", "img", 1))
+		policy := putPolicy(t, db, "app", "")
+		setResources(t, db, "app", first.ID)
+		other := putPolicy(t, db, "other", "")
+
+		for round := range lockOrderRounds {
+			// Two expansions planned with the declarations as they are now.
+			_, planned := declarations(t, db, trivy)
+			next := db.Now(t).Add(time.Hour)
+			// The scanner declares something it did not declare the round before.
+			answered := scan.Capabilities{Version: "1.0.0", FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability}}
+			if round%2 == 1 {
+				answered.FindingTypes = append(answered.FindingTypes, scan.FindingTypeLicense)
+			}
+			selection := [][]int64{{first.ID, second.ID}, {first.ID}}[round%2]
+			var news bool
+			require.NoError(t, race(
+				// The declaration takes every policy.
+				func() error {
+					var err error
+					news, err = db.Store.RecordScannerDeclaration(ctx, trivy, answered)
+					return err
+				},
+				// The expansions end, each on the row of its policy.
+				func() error {
+					return db.Store.FinishExpansion(ctx, "app", policy.Generation, planned, next, "")
+				},
+				func() error {
+					return db.Store.FinishExpansion(ctx, "other", other.Generation, planned, next, "")
+				},
+				// The last transaction of an expansion holds the row of its policy for long.
+				func() error {
+					return db.Store.InTx(ctx, func(tx *store.Tx) error {
+						started, _, err := tx.SetPolicyResources(ctx, "app", policy.Generation, selection)
+						if err != nil {
+							return err
+						}
+						if _, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: append(started, first.ID), Cause: store.AssessLink}); err != nil {
+							return err
+						}
+						_, err = tx.Enqueue(ctx, store.NewTask{Kind: store.TaskMatch, Scanner: grype, ArtifactID: *first.ArtifactID, Priority: store.PriorityLow})
+						return err
+					})
+				},
+				// A resource is resolved: its scans were planned from the declarations.
+				func() error {
+					return db.Store.InTx(ctx, func(tx *store.Tx) error {
+						held, err := tx.HoldScannerDeclarations(ctx, planned)
+						if err != nil || !held {
+							return err
+						}
+						_, err = tx.Enqueue(ctx, store.NewTask{Kind: store.TaskContent, Scanner: trivy, ArtifactID: *first.ArtifactID, Priority: store.PriorityHigh})
+						return err
+					})
+				},
+				// The summariser saves what it computed.
+				func() error {
+					claimed, err := db.Store.ClaimDirty(ctx, 0, 10, lease)
+					if err != nil {
+						return err
+					}
+					for _, p := range claimed {
+						if _, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(fmt.Sprintf(`{"round":%d}`, round)), p.Seq); err != nil {
+							return err
+						}
+					}
+					return nil
+				},
+			), "round %d", round)
+
+			// Whichever came first, the declaration or the end of an expansion that was
+			// planned without it: both policies are to be expanded again.
+			require.True(t, news, "round %d", round)
+			for _, id := range []string{"app", "other"} {
+				got, err := db.Store.GetPolicy(ctx, id)
+				require.NoError(t, err)
+				assert.False(t, got.NextExpandAt.After(db.Now(t).Add(time.Minute)), "round %d: policy %q is not due", round, id)
+			}
+		}
+		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
 	})
 }
 

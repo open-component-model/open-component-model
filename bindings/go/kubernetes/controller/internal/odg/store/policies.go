@@ -286,8 +286,21 @@ func (q Queries) ExtendExpansion(ctx context.Context, id string, generation int6
 // revisions see it. When the policy was put again while the expansion ran, the expansion
 // worked on an outdated spec: the policy then stays due at once and keeps the trace
 // context of that put.
-func (q Queries) FinishExpansion(ctx context.Context, id string, generation int64, next time.Time, errText string) error {
+//
+// declarations is the revision of the scanner declarations the expansion planned with:
+// the one ScannerDeclarations returned when the expansion read, before it planned, what
+// the scanners scan. When the declarations are at another revision by now, a scanner
+// declared what it scans, or something else than before, while the expansion ran, and
+// the expansion planned without it: the policy stays due at once then as well. That is
+// decided either before a declaration is recorded, which then makes the policy due, or
+// after it, never in between (RecordScannerDeclaration).
+func (q Queries) FinishExpansion(ctx context.Context, id string, generation, declarations int64, next time.Time, errText string) error {
 	err := q.atomic(ctx, func(q Queries) error {
+		// Before the row of the policy, and a statement of its own: the statements
+		// after it see a declaration that the lock waited for.
+		if _, err := q.db.Exec(ctx, `SELECT pg_advisory_xact_lock_shared($1)`, lockDeclarations); err != nil {
+			return err
+		}
 		var errorChanged bool
 		err := q.db.QueryRow(ctx, `
 			SELECT last_error IS DISTINCT FROM NULLIF($2, '') OR expanded_generation <> $3
@@ -306,14 +319,14 @@ func (q Queries) FinishExpansion(ctx context.Context, id string, generation int6
 		}
 		_, err = q.db.Exec(ctx, `
 UPDATE scan_policies p SET
-	next_expand_at = CASE WHEN p.generation = $2 THEN $3 ELSE now() END,
+	next_expand_at = CASE WHEN p.generation = $2 AND `+declarationsRevision+` = $6 THEN $3 ELSE now() END,
 	traceparent = CASE WHEN p.generation = $2 THEN NULL ELSE p.traceparent END,
 	last_expanded_at = CASE WHEN $4 = '' THEN now() ELSE p.last_expanded_at END,
 	last_error = NULLIF($4, ''),
 	expansion_failures = CASE WHEN $4 = '' THEN 0 ELSE p.expansion_failures + 1 END,
 	expanded_generation = $2,
 	summary_revision = CASE WHEN $5 THEN nextval('scan_policy_revision') ELSE p.summary_revision END
-WHERE p.id = $1`, id, generation, next, errText, errorChanged)
+WHERE p.id = $1`, id, generation, next, errText, errorChanged, declarations)
 		if err != nil {
 			return err
 		}

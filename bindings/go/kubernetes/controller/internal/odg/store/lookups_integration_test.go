@@ -252,7 +252,7 @@ func Test_Integration_ExpandedGeneration(t *testing.T) {
 		claimed, err := db.Store.ClaimDuePolicy(ctx, time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
-		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, db.Now(t).Add(time.Hour), errText))
+		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, 0, db.Now(t).Add(time.Hour), errText))
 		after, err := db.Store.GetPolicy(ctx, "p")
 		require.NoError(t, err)
 		return after
@@ -334,7 +334,7 @@ func Test_Integration_ExpandedGeneration(t *testing.T) {
 	stale, err := db.Store.ClaimDuePolicy(ctx, time.Minute)
 	require.NoError(t, err)
 	put(`{"component":"example.org/app","rescan_interval":"96h"}`)
-	require.NoError(t, db.Store.FinishExpansion(ctx, "p", stale.Generation, db.Now(t).Add(time.Hour), ""))
+	require.NoError(t, db.Store.FinishExpansion(ctx, "p", stale.Generation, 0, db.Now(t).Add(time.Hour), ""))
 	outdated, err := db.Store.GetPolicy(ctx, "p")
 	require.NoError(t, err)
 	assert.EqualValues(t, 4, outdated.Generation)

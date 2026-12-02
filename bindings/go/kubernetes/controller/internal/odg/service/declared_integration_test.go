@@ -22,9 +22,9 @@ import (
 
 // Test_Integration_ScannerDeclarationsAcrossRestarts pins what a process of the service
 // that starts while a scanner is down knows of that scanner: what the scanner declared
-// to a process before, for reading. The scanner is listed with its finding types, and
-// the findings stored for it count in the summary; it is not healthy, and nothing is
-// selected for a scan on what is merely recorded.
+// to a process before. The scanner is listed with its finding types, and the findings
+// stored for it count in the summary; it is not healthy; and a scan that is asked for
+// is planned for it all the same, to wait in the queue until the scanner is back.
 func Test_Integration_ScannerDeclarationsAcrossRestarts(t *testing.T) {
 	db := storetest.New(t)
 	ctx := t.Context()
@@ -127,25 +127,29 @@ func Test_Integration_ScannerDeclarationsAcrossRestarts(t *testing.T) {
 		assert.Equal(t, critical, summary(t, second))
 	})
 
-	t.Run("nothing is scheduled on what is recorded", func(t *testing.T) {
+	t.Run("a scan is planned on what the scanner declared to the other process", func(t *testing.T) {
 		status, ok := registry.Status("trivy")
 		require.True(t, ok)
 		assert.False(t, status.Known())
-		assert.Empty(t, status.Capabilities.FindingTypes, "the registry knows only what it was answered")
+		assert.Equal(t, declared.FindingTypes, status.Capabilities.FindingTypes, "the registry recalled what is kept for the scanner")
 		selected, err := registry.Select(scan.Resource{Name: "img", Type: "ociImage"}, policy, nil)
 		require.NoError(t, err)
-		assert.Empty(t, selected)
+		assert.Equal(t, []string{"trivy"}, selected, "and never the scanner nothing is known of")
+		selected, err = registry.Select(scan.Resource{Name: "chart", Type: "helmChart"}, policy, nil)
+		require.NoError(t, err)
+		assert.Empty(t, selected, "by the resource types it declared")
 
 		tasks, err := second.services.Scans.Trigger(ctx, second.admin, service.TriggerInput{
 			Resources: []scan.Resource{{ComponentName: component, ComponentVersion: "1.0.0", Name: "img", Type: "ociImage"}},
 		})
-		if err == nil {
-			assert.Empty(t, tasks)
-		}
-		assert.Zero(t, storetest.Value[int64](t, db, `SELECT count(*) FROM scan_tasks`), "no task was created for the scanner that is down")
+		require.NoError(t, err)
+		require.Len(t, tasks, 1, "a task for the scanner that is down, and none for the one that never answered")
+		assert.Equal(t, "trivy", tasks[0].Scanner)
+		assert.Equal(t, store.TaskPending, tasks[0].State, "it waits in the queue until the scanner is back")
+		assert.EqualValues(t, 1, storetest.Value[int64](t, db, `SELECT count(*) FROM scan_tasks`))
 	})
 
-	t.Run("what the scanner answers this process comes first again", func(t *testing.T) {
+	t.Run("when the scanner answers this process, it is healthy again and declares the same", func(t *testing.T) {
 		down.Store(false)
 		status, ok := registry.Poll(ctx, "trivy")
 		require.True(t, ok)

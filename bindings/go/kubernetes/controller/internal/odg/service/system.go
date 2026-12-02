@@ -8,7 +8,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
-	"ocm.software/open-component-model/bindings/go/scan"
 )
 
 // TriagePolicies are the stored triage policies and the one in force.
@@ -91,9 +90,10 @@ type Scanners struct{ *core }
 //
 // A scanner that has not answered this process yet (Status.Known is false: the process
 // started while it was down) carries in Status.Capabilities the version, finding
-// types, resource types and target kinds that are recorded for it, when a process of
-// the service ever was answered by it. Status.Healthy stays false and
-// Status.SucceededAt zero. That is for reading only: nothing is scheduled on it.
+// types, resource types and target kinds that are kept as its declaration, when a
+// process of the service ever was answered by it. Status.Healthy stays false and
+// Status.SucceededAt zero. Scans are planned on that declaration as well (see
+// scanners.Registry.Select): the tasks of such a scanner wait until it is back.
 type Scanner struct {
 	scanners.Listed
 
@@ -118,14 +118,16 @@ func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error)
 	if err != nil {
 		return nil, err
 	}
-	listed := s.scanners.List()
+	listed, err := s.declaredScanners(ctx)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]Scanner, 0, len(listed))
 	for _, entry := range listed {
 		scanner := Scanner{Listed: entry}
 		if scanner.State, err = s.store.GetScannerState(ctx, entry.Name); err != nil {
 			return nil, err
 		}
-		recorded(&scanner.Status, scanner.State)
 		for _, count := range counts {
 			if count.Scanner != entry.Name {
 				continue
@@ -146,38 +148,14 @@ func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error)
 	return result, nil
 }
 
-// recorded gives the status of a scanner that has not answered this process yet what
-// is recorded as its declaration. The capabilities of a status are shared: they are
-// replaced, not modified.
-func recorded(status *scanners.Status, state store.ScannerState) {
-	if status.Known() || state.Declared == nil {
-		return
-	}
-	status.Capabilities = scan.Capabilities{
-		Version:       state.Declared.Version,
-		FindingTypes:  state.Declared.FindingTypes,
-		ResourceTypes: state.Declared.ResourceTypes,
-		TargetKinds:   state.Declared.TargetKinds,
-	}
-}
-
 // declaredScanners returns the scanners of the configuration with what each declared
 // last: what it answered this process, or, for one that has not answered it yet, what
-// is recorded for it (see Scanner). It is for saying what stored findings are findings
-// of, never for choosing a scanner for a scan.
+// is kept as its declaration by now (see Scanner).
 func (c *core) declaredScanners(ctx context.Context) ([]scanners.Listed, error) {
-	listed := c.scanners.List()
-	for i := range listed {
-		if listed[i].Status.Known() {
-			continue
-		}
-		state, err := c.store.GetScannerState(ctx, listed[i].Name)
-		if err != nil {
-			return nil, err
-		}
-		recorded(&listed[i].Status, state)
+	if _, err := c.scanners.Recall(ctx); err != nil {
+		return nil, err
 	}
-	return listed, nil
+	return c.scanners.List(), nil
 }
 
 // ResourceReports are what scan policies report about the resources they select.

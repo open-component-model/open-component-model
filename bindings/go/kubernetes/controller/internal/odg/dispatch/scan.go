@@ -145,14 +145,11 @@ func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (sca
 	if len(stored) == 0 && waitFor != "" {
 		// The scanner that takes the inventory still has the artifact in its queue:
 		// its scan will store the SBOMs, or end without any.
-		open, _, err := d.store.ListTasks(r.ctx, store.TaskFilter{
-			Visible: store.AllTenants(), Scanner: waitFor, Digest: r.task.Digest,
-			States: []store.TaskState{store.TaskPending, store.TaskRunning, store.TaskWaiting},
-		}, store.Page{Size: 1})
+		open, err := d.scanning(r.ctx, waitFor, r.task.Digest)
 		if err != nil {
 			return scan.Target{}, err
 		}
-		if len(open) > 0 {
+		if open {
 			return scan.Target{}, fmt.Errorf("%w: %q", errSourcePending, waitFor)
 		}
 		// The two questions were asked one after the other, and the commit of that
@@ -176,6 +173,65 @@ func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (sca
 		target.Parts = append(target.Parts, part)
 	}
 	return target, nil
+}
+
+// scanning reports whether a scanner has the artifact with a digest in its queue: a
+// task that is pending, running or waiting for the scanner.
+func (d *Dispatcher) scanning(ctx context.Context, scanner, digest string) (bool, error) {
+	open, _, err := d.store.ListTasks(ctx, store.TaskFilter{
+		Visible: store.AllTenants(), Scanner: scanner, Digest: digest,
+		States: []store.TaskState{store.TaskPending, store.TaskRunning, store.TaskWaiting},
+	}, store.Page{Size: 1})
+	return len(open) > 0, err
+}
+
+// supplied is called when the task of a run has ended, whichever way: its report is
+// committed, the scan was skipped, or it failed for good. When it was a scan of content,
+// the tasks of the scanners that read the SBOMs of its scanner need not wait for it any
+// longer: those for the same artifact that were put off (errSourcePending) are made due
+// at once. They find the SBOMs the scan stored, or that there are none to come.
+//
+// A task that could not be woken, or that this call missed because the process ended
+// before it, asks again by itself when the time it was put off for has passed.
+func (d *Dispatcher) supplied(ctx context.Context, r *run) {
+	task := r.task
+	readers := d.readers[task.Scanner]
+	if task.Kind != store.TaskContent || task.ArtifactID == nil || len(readers) == 0 {
+		return
+	}
+	woken, err := d.store.WakeTasks(ctx, *task.ArtifactID, readers)
+	if err != nil {
+		slog.WarnContext(ctx, "the tasks that wait for the sboms of a scan could not be woken; they ask again by themselves",
+			"task", task.ID, "scanner", task.Scanner, "digest", task.Digest, "error", err.Error())
+		return
+	}
+	if woken > 0 {
+		slog.DebugContext(ctx, "the tasks that waited for the sboms of a scan are due", "task", task.ID, "scanner", task.Scanner,
+			"digest", task.Digest, "tasks", woken)
+	}
+}
+
+// waited is called when a task was put off until the scanner whose SBOMs it reads has
+// scanned the artifact (errSourcePending). The end of that scan makes the tasks due
+// that wait for it (supplied), but only those that are back in the queue by then: a
+// scan that ended between the question this run asked and the moment its task was back
+// found the task still running. So the question is asked once more, now that the task
+// is back: when the other scanner has the artifact in its queue no longer, the task is
+// due at once. When it still has, its end comes later and finds the task in the queue.
+func (d *Dispatcher) waited(ctx context.Context, r *run) {
+	task := r.task
+	source := d.scanners.SBOMFrom(task.Scanner)
+	if source == "" || task.ArtifactID == nil {
+		return
+	}
+	open, err := d.scanning(ctx, source, task.Digest)
+	if err == nil && !open {
+		_, err = d.store.WakeTasks(ctx, *task.ArtifactID, []string{task.Scanner})
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "whether a task still has to wait for sboms could not be found out; it asks again by itself",
+			"task", task.ID, "scanner", task.Scanner, "digest", task.Digest, "error", err.Error())
+	}
 }
 
 // content prepares the content of the artifact of the task through one of its usages,
@@ -365,6 +421,7 @@ func (d *Dispatcher) commit(r *run, report *scan.Report) error {
 	if err != nil {
 		return fmt.Errorf("committing the report: %w", err)
 	}
+	d.supplied(ctx, r)
 
 	d.metrics.scanned(ctx, r, store.ScanSucceeded)
 	for _, change := range result.ExternalChanges {

@@ -334,6 +334,75 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 		assert.Nil(t, none, "a released task is not due before its delay is over")
 	})
 
+	t.Run("tasks that wait out a delay are woken, and no others", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.New(t)
+		ctx := t.Context()
+		first, second := artifact(t, db, 1), artifact(t, db, 2)
+		// queued enqueues a task of a scanner for an artifact; with held the task is
+		// claimed, which is what a worker does before it puts a task off.
+		queued := func(scanner string, artifactID int64, held bool) *store.Task {
+			t.Helper()
+			queued := enqueue(t, db, store.NewTask{Kind: store.TaskContent, Scanner: scanner, ArtifactID: artifactID, Cause: store.CauseExpansion})
+			if held {
+				db.Settle(t)
+				claimed, err := db.Store.Claim(ctx, scanner, "w", lease, false)
+				require.NoError(t, err)
+				require.NotNil(t, claimed)
+				require.Equal(t, queued.ID, claimed.ID)
+			}
+			return queued
+		}
+		putOff := func(scanner string, artifactID int64) *store.Task {
+			t.Helper()
+			task := queued(scanner, artifactID, true)
+			require.NoError(t, db.Store.Release(ctx, task.ID, "w", 10*time.Minute, false, "waiting for sboms"))
+			return task
+		}
+		reader, another := putOff(grype, first), putOff("license", first)
+		unnamed, elsewhere := putOff("extra", first), putOff(grype, second)
+		running := queued(trivy, first, true)
+		polled := queued("async", first, true)
+		require.NoError(t, db.Store.Wait(ctx, polled.ID, "w", "scan-1", 10*time.Minute))
+		failed := queued("broken", first, true)
+		require.NoError(t, db.Store.Fail(ctx, failed.ID, "w", "no"))
+		due := queued("fresh", first, false)
+		notBefore := map[int64]time.Time{}
+		for _, id := range []int64{unnamed.ID, elsewhere.ID, running.ID, polled.ID, failed.ID, due.ID} {
+			notBefore[id] = task(t, db, id).NotBefore
+		}
+
+		woken, err := db.Store.WakeTasks(ctx, first, []string{grype, "license", trivy, "async", "broken", "fresh", "nobody"})
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, woken)
+		for _, id := range []int64{reader.ID, another.ID} {
+			got := task(t, db, id)
+			assert.Equal(t, store.TaskPending, got.State)
+			assert.False(t, got.NotBefore.After(db.Now(t).Add(time.Minute)), "the task is due")
+			assert.Zero(t, got.Attempts)
+			assert.Equal(t, "waiting for sboms", got.LastError, "nothing else about the task changes")
+		}
+		for id, before := range notBefore {
+			assert.Equal(t, before, task(t, db, id).NotBefore, "task %d", id)
+		}
+		assert.Equal(t, store.TaskRunning, task(t, db, running.ID).State)
+		assert.Equal(t, store.TaskWaiting, task(t, db, polled.ID).State)
+		assert.Equal(t, store.TaskFailed, task(t, db, failed.ID).State)
+
+		db.Settle(t)
+		claimed, err := db.Store.Claim(ctx, grype, "w", lease, false)
+		require.NoError(t, err)
+		require.NotNil(t, claimed, "a woken task is claimed at its next turn")
+		assert.Equal(t, reader.ID, claimed.ID)
+
+		again, err := db.Store.WakeTasks(ctx, first, []string{grype, "license"})
+		require.NoError(t, err)
+		assert.Zero(t, again, "nothing waits any more")
+		none, err := db.Store.WakeTasks(ctx, first, nil)
+		require.NoError(t, err)
+		assert.Zero(t, none)
+	})
+
 	t.Run("release with counting keeps the attempt and the error", func(t *testing.T) {
 		t.Parallel()
 		db := storetest.New(t)

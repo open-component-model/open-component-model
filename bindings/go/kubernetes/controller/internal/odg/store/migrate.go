@@ -28,6 +28,12 @@ const (
 	// lockTriage orders assessing against changes of what assessments are made from
 	// (transaction lock, shared by those who assess; see lockTriage in assess.go).
 	lockTriageKey int64 = 7306004
+	// lockDeclarations orders the recording of a scanner declaration that changes which
+	// scans the scan policies need against the transactions that record what was
+	// planned from the declarations (transaction lock: exclusive for
+	// RecordScannerDeclaration, shared for FinishExpansion and
+	// HoldScannerDeclarations). It is the first lock of a transaction that takes it.
+	lockDeclarations int64 = 7306005
 )
 
 // unlockTimeout bounds releasing the migration lock when the caller's context is gone.

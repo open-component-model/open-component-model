@@ -163,14 +163,29 @@ func contentDigest(content blob.ReadOnlyBlob) (digest, mediaType string, err err
 	return digestPrefix + hex.EncodeToString(hash.Sum(nil)), mediaType, nil
 }
 
+// planAttempts is how often the scans of a resolved resource are planned at most when
+// what the scanners declare keeps changing while they are planned.
+const planAttempts = 3
+
+// errRedeclared says that what the scanners declare changed between the moment it was
+// recalled and the transaction that was to enqueue what was planned from it.
+var errRedeclared = errors.New("what the scanners declare changed while the scans of the resource were planned")
+
 // resolved ends a resolve task, in one transaction: the resource is linked to the
 // artifact with the given digest and, when that is another artifact than before,
 // assessed (the findings of the artifact concern it from now on); the scans the artifact
 // needs under the policies that select the resource are enqueued; the task ends. Without
 // a resource there is nothing to link, and the task just ends.
 //
-// The locks are taken in the order of the store: the resource, the artifact and its
-// assessments, then tasks, the task of this run first.
+// The scans are planned as an expansion plans them, with what the scanners declare to
+// scan as it is kept for all processes of the service: it is recalled first, so that a
+// scanner counts that has not answered this process. The transaction holds the
+// declarations at the revision that was recalled. When a scanner declared something
+// meanwhile, the scans are planned again; a declaration that comes in later waits for
+// the transaction, and the expansions it makes due find the resource linked.
+//
+// The locks are taken in the order of the store: the scanner declarations, the
+// resource, the artifact and its assessments, then tasks, the task of this run first.
 func (d *Dispatcher) resolved(r *run, resource *store.Resource, digest, mediaType string) error {
 	task := r.task
 	ctx, cancel := r.settling(max(2*d.lease, minCommitTimeout))
@@ -194,52 +209,68 @@ func (d *Dispatcher) resolved(r *run, resource *store.Resource, digest, mediaTyp
 
 	var artifactID int64
 	var changed bool
-	err = d.store.InTx(ctx, func(tx *store.Tx) error {
-		// The function may run again: nothing is kept from an earlier run.
-		var err error
-		if artifactID, changed, err = tx.LinkArtifact(ctx, resource.ID, digest, mediaType); err != nil {
-			return err
-		}
-		if changed {
-			if _, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{resource.ID}, Cause: store.AssessLink}); err != nil {
-				return err
-			}
-		}
-		states, err := tx.ArtifactScans(ctx, []int64{artifactID})
+	for attempt := 1; ; attempt++ {
+		declarations, err := d.scanners.Recall(ctx)
 		if err != nil {
 			return err
 		}
-		var tasks []store.NewTask
-		for _, spec := range specs {
-			needed, err := plan.ArtifactTasks(d.scanners, triagePolicy, spec, linked, artifactID, states, now, store.CauseResolve)
+		err = d.store.InTx(ctx, func(tx *store.Tx) error {
+			// The function may run again: nothing is kept from an earlier run.
+			held, err := tx.HoldScannerDeclarations(ctx, declarations)
 			if err != nil {
-				// The policy names a scanner the service does not have: its expansion
-				// reports that. The other policies get their scans.
-				slog.WarnContext(ctx, "the scans of a resolved resource could not be planned for one of its policies",
-					"task", task.ID, "resource", resource.ID, "error", err.Error())
-				continue
-			}
-			for _, candidate := range needed {
-				if !slices.ContainsFunc(tasks, func(t store.NewTask) bool { return t.Scanner == candidate.Scanner }) {
-					candidate.Traceparent = traceparent
-					tasks = append(tasks, candidate)
-				}
-			}
-		}
-		slices.SortFunc(tasks, func(a, b store.NewTask) int { return cmp.Compare(a.Scanner, b.Scanner) })
-
-		if err := tx.Heartbeat(ctx, task.ID, d.owner, d.lease); err != nil {
-			return err
-		}
-		for _, needed := range tasks {
-			if _, err := tx.Enqueue(ctx, needed); err != nil {
 				return err
 			}
+			if !held {
+				return errRedeclared
+			}
+			if artifactID, changed, err = tx.LinkArtifact(ctx, resource.ID, digest, mediaType); err != nil {
+				return err
+			}
+			if changed {
+				if _, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{resource.ID}, Cause: store.AssessLink}); err != nil {
+					return err
+				}
+			}
+			states, err := tx.ArtifactScans(ctx, []int64{artifactID})
+			if err != nil {
+				return err
+			}
+			var tasks []store.NewTask
+			for _, spec := range specs {
+				needed, err := plan.ArtifactTasks(d.scanners, triagePolicy, spec, linked, artifactID, states, now, store.CauseResolve)
+				if err != nil {
+					// The policy names a scanner the service does not have: its expansion
+					// reports that. The other policies get their scans.
+					slog.WarnContext(ctx, "the scans of a resolved resource could not be planned for one of its policies",
+						"task", task.ID, "resource", resource.ID, "error", err.Error())
+					continue
+				}
+				for _, candidate := range needed {
+					if !slices.ContainsFunc(tasks, func(t store.NewTask) bool { return t.Scanner == candidate.Scanner }) {
+						candidate.Traceparent = traceparent
+						tasks = append(tasks, candidate)
+					}
+				}
+			}
+			slices.SortFunc(tasks, func(a, b store.NewTask) int { return cmp.Compare(a.Scanner, b.Scanner) })
+
+			if err := tx.Heartbeat(ctx, task.ID, d.owner, d.lease); err != nil {
+				return err
+			}
+			for _, needed := range tasks {
+				if _, err := tx.Enqueue(ctx, needed); err != nil {
+					return err
+				}
+			}
+			return tx.FinishTask(ctx, task.ID)
+		})
+		if errors.Is(err, errRedeclared) && attempt < planAttempts {
+			continue
 		}
-		return tx.FinishTask(ctx, task.ID)
-	})
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
+		break
 	}
 	slog.InfoContext(ctx, "resource resolved", "task", task.ID, "resource", resource.ID, "component", resource.ComponentName,
 		"version", resource.ComponentVersion, "name", resource.Name, "digest", digest, "artifact", artifactID, "changed", changed)

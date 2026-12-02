@@ -4,9 +4,17 @@
 //
 // A [Registry] is built once per process. While [Registry.Run] runs, every scanner is
 // asked for its capabilities every 30 seconds; the answer, or the failure, is its
-// [Status]. The scheduler reads it to decide which scanner is asked about which
-// resource and to notice a refreshed vulnerability database, the dispatcher uses the
-// clients, and the API lists both.
+// [Status]. The scheduler reads it to notice a refreshed vulnerability database, the
+// dispatcher uses the clients, and the API lists both.
+//
+// Which scanner is asked about which resource is the registry's question as well
+// ([Registry.Select]), and it is answered from what the scanners declare to scan as
+// that is kept for all processes of the service ([Registry.KeepDeclarations],
+// [Registry.Recall]): every answer of a scanner is handed to where the declarations are
+// kept, and whoever plans scans recalls them from there first. So a scanner that has
+// not answered this process (the process started while it was down) is planned with
+// what it declared to another one or to an earlier one, and every process plans the
+// same, whichever of them a scanner answered last.
 package scanners
 
 import (
@@ -62,8 +70,11 @@ type Status struct {
 	LastError string
 	// Capabilities are the ones the scanner reported last, also when it has failed
 	// since: what a scanner can do does not change because it is unreachable for a
-	// moment. They are the zero value until SucceededAt is set. They are shared and
-	// must not be modified.
+	// moment. For a scanner that has not answered this process (Known is false) they
+	// are what is kept as its declaration, as far as the last Recall found one: its
+	// version, its finding types, its resource types and its target kinds, and nothing
+	// else. Otherwise they are the zero value. They are shared and must not be
+	// modified.
 	Capabilities scan.Capabilities
 	// CheckedAt is when the scanner was asked last, zero when it never was.
 	CheckedAt time.Time
@@ -71,7 +82,7 @@ type Status struct {
 	SucceededAt time.Time
 }
 
-// Known reports whether the scanner ever reported its capabilities.
+// Known reports whether the scanner ever reported its capabilities to this process.
 func (s Status) Known() bool {
 	return !s.SucceededAt.IsZero()
 }
@@ -116,46 +127,104 @@ type Registry struct {
 	polledOnce sync.Once
 	pending    sync.WaitGroup
 
-	// recorders keep what the scanners declare (RecordDeclarations).
-	recordersMu sync.RWMutex
-	recorders   []Recorder
+	// kept is where what the scanners declare is kept (KeepDeclarations).
+	keptMu sync.RWMutex
+	kept   Declarations
+	// recalled is the revision of the declarations that the entries hold (Recall).
+	recallMu sync.Mutex
+	recalled int64
 }
 
-// recordTimeout bounds one call of a Recorder.
-const recordTimeout = 5 * time.Second
+// keepTimeout bounds one hand-over of an answer to where the declarations are kept. A
+// hand-over is one read, unless the answer is news: then every scan policy is made due,
+// which waits for the policies that are being written at that moment.
+const keepTimeout = time.Minute
 
-// Recorder keeps what scanners declare beyond the life of a process. The store of the
-// service is one.
-type Recorder interface {
-	// RecordScannerDeclaration keeps the capabilities the named scanner answered
-	// with. It must not modify them.
-	RecordScannerDeclaration(ctx context.Context, scanner string, declared scan.Capabilities) error
+// Declarations is where what scanners declare is kept, for all processes of the
+// service and beyond the life of each. The store of the service is one.
+type Declarations interface {
+	// RecordScannerDeclaration keeps the capabilities the named scanner answered with,
+	// and reports whether they are news about what the scanner scans: nothing was kept
+	// for it before, or other finding types, resource types or target kinds. It sees to
+	// what follows from such news itself. It must not modify the capabilities.
+	RecordScannerDeclaration(ctx context.Context, scanner string, declared scan.Capabilities) (news bool, err error)
+	// ScannerDeclarations returns what is kept for the named scanners, without an
+	// entry for a scanner nothing is kept for, and the revision of the declarations:
+	// a number that grows with every news.
+	ScannerDeclarations(ctx context.Context, scanners []string) (declared map[string]scan.Capabilities, revision int64, err error)
 }
 
-// RecordDeclarations makes the registry hand every answer of a scanner to recorder,
-// from then on. That is how what a scanner declared is still known to a process that
-// starts while the scanner is down, for reading: a list of the scanners can say what
-// the findings stored for such a scanner are findings of.
+// KeepDeclarations makes the registry hand every answer of a scanner to kept, from then
+// on, and recall from it what the scanners declared ([Registry.Recall]). That is how
+// what a scanner declared is still known to a process that starts while the scanner is
+// down, and how every process of the service knows what a scanner declared to any of
+// them.
 //
-// The registry itself never reads a record. Its [Status], [Registry.Select] and
-// everything else that decides which scanner is asked about which resource know only
-// what the scanner answered this process: nothing is scheduled on a declaration that
-// may be stale.
-//
-// A recorder that is registered again is kept once. A failure to record is logged and
-// changes nothing; the next answer is recorded again.
-func (r *Registry) RecordDeclarations(recorder Recorder) {
-	if recorder == nil {
+// The parts of a process hand the registry the same place: handing it over again
+// changes nothing. Another place replaces the one before, and what is recalled from it
+// next is taken as it is. A failure to keep an answer is logged and changes nothing;
+// the next answer is handed over again.
+func (r *Registry) KeepDeclarations(kept Declarations) {
+	if kept == nil {
 		return
 	}
-	r.recordersMu.Lock()
-	defer r.recordersMu.Unlock()
-	for _, known := range r.recorders {
-		if known == recorder {
-			return
-		}
+	r.keptMu.Lock()
+	replaced := r.kept != nil && r.kept != kept
+	r.kept = kept
+	r.keptMu.Unlock()
+	if replaced {
+		// The revisions of one place say nothing about those of another.
+		r.recallMu.Lock()
+		r.recalled = 0
+		r.recallMu.Unlock()
 	}
-	r.recorders = append(r.recorders, recorder)
+}
+
+func (r *Registry) declarations() Declarations {
+	r.keptMu.RLock()
+	defer r.keptMu.RUnlock()
+	return r.kept
+}
+
+// Recall reads what is kept as the declarations of the scanners, and returns their
+// revision. Whoever is about to plan scans ([Registry.Select]) or to say what the
+// scanners are ([Registry.List]) calls it first: what the registry holds of the
+// declarations is as old as the last call.
+//
+// The revision is what the caller tells the place it records its plan in, so that a
+// plan that was made without a declaration that came in meanwhile is made again (the
+// store: FinishExpansion, HoldScannerDeclarations). Calls may overlap: the registry
+// never goes back to older declarations, and a caller that is returned an older
+// revision than the registry holds plans with newer declarations than it says, which
+// at worst makes it plan once more.
+//
+// Without a place where declarations are kept there is nothing to recall, and the
+// revision is 0.
+func (r *Registry) Recall(ctx context.Context) (revision int64, err error) {
+	kept := r.declarations()
+	if kept == nil {
+		return 0, nil
+	}
+	declared, revision, err := kept.ScannerDeclarations(ctx, r.Names())
+	if err != nil {
+		return 0, fmt.Errorf("scanners: recalling what the scanners declared: %w", err)
+	}
+	r.recallMu.Lock()
+	defer r.recallMu.Unlock()
+	if revision < r.recalled {
+		return revision, nil
+	}
+	r.recalled = revision
+	for _, e := range r.entries {
+		var recalled *scan.Capabilities
+		if capabilities, ok := declared[e.Name]; ok {
+			recalled = &capabilities
+		}
+		e.mu.Lock()
+		e.declared = recalled
+		e.mu.Unlock()
+	}
+	return revision, nil
 }
 
 type entry struct {
@@ -163,6 +232,9 @@ type entry struct {
 
 	mu     sync.RWMutex
 	status Status
+	// declared is what is kept as the declaration of the scanner, as of the last
+	// Recall; nil when nothing is kept or nothing was recalled yet.
+	declared *scan.Capabilities
 	// first is done when the scanner has been asked once.
 	first sync.Once
 }
@@ -264,10 +336,11 @@ func (r *Registry) Poll(ctx context.Context, name string) (Status, bool) {
 	if !ok {
 		return Status{}, false
 	}
-	return r.poll(ctx, e), true
+	r.poll(ctx, e)
+	return e.current(), true
 }
 
-func (r *Registry) poll(ctx context.Context, e *entry) Status {
+func (r *Registry) poll(ctx context.Context, e *entry) {
 	requestCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	capabilities, err := e.Client.Capabilities(requestCtx)
 	cancel()
@@ -291,16 +364,7 @@ func (r *Registry) poll(ctx context.Context, e *entry) Status {
 	e.mu.Unlock()
 	e.first.Do(r.pending.Done)
 	if err == nil {
-		r.recordersMu.RLock()
-		recorders := r.recorders
-		r.recordersMu.RUnlock()
-		for _, recorder := range recorders {
-			recordCtx, cancel := context.WithTimeout(ctx, recordTimeout)
-			if recordErr := recorder.RecordScannerDeclaration(recordCtx, e.Name, next.Capabilities); recordErr != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "what a scanner declared could not be recorded", "scanner", e.Name, "error", recordErr.Error())
-			}
-			cancel()
-		}
+		r.keep(ctx, e.Name, next.Capabilities)
 	}
 
 	switch {
@@ -310,7 +374,28 @@ func (r *Registry) poll(ctx context.Context, e *entry) Status {
 	case !next.Healthy && !next.CheckedAt.IsZero() && (previous.Healthy || previous.CheckedAt.IsZero()):
 		slog.WarnContext(ctx, "scanner is not healthy", "scanner", e.Name, "endpoint", e.Endpoint, "error", next.LastError)
 	}
-	return next
+}
+
+// keep hands an answer of a scanner to where the declarations are kept.
+func (r *Registry) keep(ctx context.Context, scanner string, answered scan.Capabilities) {
+	kept := r.declarations()
+	if kept == nil {
+		return
+	}
+	keepCtx, cancel := context.WithTimeout(ctx, keepTimeout)
+	defer cancel()
+	news, err := kept.RecordScannerDeclaration(keepCtx, scanner, answered)
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "what a scanner declared could not be kept; its next answer is handed over again",
+				"scanner", scanner, "error", err.Error())
+		}
+	case news:
+		slog.InfoContext(ctx, "a scanner declared what it scans for the first time, or something else than before; "+
+			"every scan policy is expanded again", "scanner", scanner, "version", answered.Version,
+			"finding_types", answered.FindingTypes, "resource_types", answered.ResourceTypes, "target_kinds", answered.TargetKinds)
+	}
 }
 
 // Names returns the names of the scanners in the order of the configuration.
@@ -349,13 +434,42 @@ func (r *Registry) Status(name string) (Status, bool) {
 	return e.current(), true
 }
 
+// current returns the status of the scanner: what it answered this process, and for a
+// scanner that has not answered it, what is kept as its declaration.
 func (e *entry) current() Status {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.status
+	status := e.status
+	if !status.Known() && e.declared != nil {
+		status.Capabilities = *e.declared
+	}
+	return status
 }
 
-// List returns every scanner with its status, in the order of the configuration.
+// declares returns what the scanner declares to scan, and whether anything is known
+// about that: what is kept as its declaration, which is what every process of the
+// service plans with; without one, what the scanner answered this process.
+//
+// The two differ only for a moment. An answer to this process is handed to where the
+// declarations are kept before it is used, and when that fails, with the next answer.
+// A declaration that another process handed over since is the newer one, although this
+// process has an answer of its own.
+func (e *entry) declares() (scan.Capabilities, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	switch {
+	case e.declared != nil:
+		return *e.declared, true
+	case e.status.Known():
+		return e.status.Capabilities, true
+	default:
+		return scan.Capabilities{}, false
+	}
+}
+
+// List returns every scanner with its status, in the order of the configuration. A
+// scanner that has not answered this process is listed with what is kept as its
+// declaration as of the last Recall.
 func (r *Registry) List() []Listed {
 	listed := make([]Listed, 0, len(r.entries))
 	for _, e := range r.entries {
@@ -387,13 +501,13 @@ func (r *Registry) SBOMOnly(name string) bool {
 	return status.Known() && status.Capabilities.SBOMOnly()
 }
 
-// Accepting returns the names of the scanners that said they scan resources of the
-// given type, in the order of the configuration. A scanner that never reported its
-// capabilities is not among them: nothing is known about it yet.
+// Accepting returns the names of the scanners that declare to scan resources of the
+// given type, in the order of the configuration. A scanner nothing is known about, to
+// this process or to any other (see Select), is not among them.
 func (r *Registry) Accepting(resourceType string) []string {
 	var names []string
 	for _, e := range r.entries {
-		if status := e.current(); status.Known() && status.Capabilities.AcceptsResourceType(resourceType) {
+		if declared, ok := e.declares(); ok && declared.AcceptsResourceType(resourceType) {
 			names = append(names, e.Name)
 		}
 	}
@@ -401,8 +515,9 @@ func (r *Registry) Accepting(resourceType string) []string {
 }
 
 // Select returns the names of the scanners that scan the resource, in the order of the
-// configuration. It is the one rule for that question: the expansion of a scan policy
-// and a scan that is triggered by hand both ask it.
+// configuration. It is the one rule for that question: the expansion of a scan policy,
+// the task that finds out the digest of a resource and a scan that is triggered by
+// hand all ask it, after they recalled the declarations (Recall).
 //
 // With requested names (the scanners a policy or a trigger names) the answer is exactly
 // those scanners, each once; a name that is not registered is an error that names it.
@@ -410,16 +525,21 @@ func (r *Registry) Accepting(resourceType string) []string {
 // says so when it is asked, and the scan is recorded as skipped.
 //
 // Without requested names it is every registered scanner
-//   - whose capabilities accept the type of the resource, and
+//   - that declares to scan the type of the resource, and
 //   - for at least one of whose finding types the triage policy has a configuration
 //     whose filter matches the resource: a scan whose findings would all go unassessed
 //     is not started.
 //
-// The capabilities are the ones the scanner reported last, also when it has failed
-// since. A scanner that never reported its capabilities is selected only when it is
-// requested by name: nothing is known about what it scans. A caller that selects
-// periodically (the expansion of a policy) picks it up on the first run after the
-// scanner answered.
+// What a scanner declares is what is kept as its declaration for all processes of the
+// service: what it answered when a process, this one or another, an earlier one
+// included, last asked it for its capabilities. A scanner is therefore selected also
+// while it is down, and by a process it has never answered: its task waits in the
+// queue until it is back. Where nothing is kept for a scanner, what it answered this
+// process counts. A scanner that never answered any process is selected only when it
+// is requested by name: nothing is known about what it scans. When it answers, and
+// whenever a scanner declares something else than before, every scan policy becomes
+// due for expansion, so that none waits for its interval to be planned anew (the
+// store sees to that when the answer is handed to it).
 func (r *Registry) Select(res scan.Resource, policy triage.Policy, requested []string) ([]string, error) {
 	if len(requested) > 0 {
 		wanted := make(map[string]bool, len(requested))
@@ -440,11 +560,11 @@ func (r *Registry) Select(res scan.Resource, policy triage.Policy, requested []s
 
 	var names []string
 	for _, e := range r.entries {
-		status := e.current()
-		if !status.Known() || !status.Capabilities.AcceptsResourceType(res.Type) {
+		declared, ok := e.declares()
+		if !ok || !declared.AcceptsResourceType(res.Type) {
 			continue
 		}
-		for _, findingType := range status.Capabilities.FindingTypes {
+		for _, findingType := range declared.FindingTypes {
 			if cfg, ok := policy.Config(findingType); ok && cfg.Matches(res) {
 				names = append(names, e.Name)
 				break

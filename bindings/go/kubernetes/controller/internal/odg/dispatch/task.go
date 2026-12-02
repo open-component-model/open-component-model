@@ -243,8 +243,12 @@ func (d *Dispatcher) settle(r *run, err error) error {
 	case errors.Is(err, errSourcePending):
 		// The scanner is kept waiting by another one. It was not asked, so this is no
 		// release of a busy scanner: the alert on scanners that take no scans counts
-		// those only.
-		settled = d.release(ctx, r, d.o.SBOMWait, false, telemetry.ReasonSBOMWait, err.Error())
+		// those only. The delay is the longest the task waits: the end of the scan it
+		// waits for makes it due (supplied), and so does finding, now that the task is
+		// back in the queue, that the scan has ended meanwhile (waited).
+		if settled = d.release(ctx, r, d.o.SBOMWait, false, telemetry.ReasonSBOMWait, err.Error()); settled == nil {
+			d.waited(ctx, r)
+		}
 	case errors.Is(err, errNeedsContent):
 		settled = d.upgrade(ctx, r)
 	default:
@@ -312,6 +316,7 @@ func (d *Dispatcher) skip(ctx context.Context, r *run, reason string) error {
 	if err != nil {
 		return err
 	}
+	d.supplied(ctx, r)
 	d.metrics.scanned(ctx, r, store.ScanSkipped)
 	slog.InfoContext(ctx, "scan skipped", "task", task.ID, "scanner", task.Scanner, "digest", task.Digest, "reason", reason)
 	return nil
@@ -358,6 +363,7 @@ func (d *Dispatcher) fail(ctx context.Context, r *run, cause error, again bool) 
 			"digest", task.Digest, "attempt", task.Attempts, "retry_in", delay.String(), "error", message)
 		return nil
 	}
+	d.supplied(ctx, r)
 	slog.ErrorContext(ctx, "task failed", "task", task.ID, "kind", task.Kind, "scanner", task.Scanner, "digest", task.Digest,
 		"attempts", task.Attempts, "error", message)
 	return nil

@@ -15,6 +15,10 @@
 //   - the scanner cannot take the scan now (busy, not ready, not reachable), a registry
 //     host has no token left, or the process is stopping: the task goes back to the
 //     queue and the attempt does not count;
+//   - the scanner reads the SBOMs of another scanner, and that one has not scanned the
+//     artifact yet: the task goes back to the queue, the attempt does not count, and
+//     the task is due again when that scan has ended, whichever worker of whichever
+//     process ends it (or, should that be missed, after two minutes);
 //   - the scan failed: a failed scan is recorded and the task goes back with a growing
 //     delay, or stays failed after the last attempt, or at once when another attempt
 //     cannot end differently (a report the store refuses for what it says, for one).

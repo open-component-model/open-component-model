@@ -385,7 +385,7 @@ func Test_Integration_Expansion(t *testing.T) {
 
 		// The first expansion fails twice.
 		next := db.Now(t).Add(2 * time.Minute)
-		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, next, "registry unreachable"))
+		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, 0, next, "registry unreachable"))
 		failed, err := db.Store.GetPolicy(ctx, "p")
 		require.NoError(t, err)
 		assert.Equal(t, "registry unreachable", failed.LastError)
@@ -397,14 +397,14 @@ func Test_Integration_Expansion(t *testing.T) {
 		assert.Equal(t, []string{"p"}, dirty(t, db))
 		assert.Positive(t, failed.SummaryRevision, "a new error must reach the clients that follow revisions")
 
-		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, next, "registry unreachable"))
+		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, 0, next, "registry unreachable"))
 		failedAgain, err := db.Store.GetPolicy(ctx, "p")
 		require.NoError(t, err)
 		assert.Equal(t, 2, failedAgain.ExpansionFailures)
 		assert.Equal(t, failed.SummaryRevision, failedAgain.SummaryRevision, "the same error is no news")
 
 		// Then it succeeds.
-		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, next, ""))
+		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, 0, next, ""))
 		ok, err := db.Store.GetPolicy(ctx, "p")
 		require.NoError(t, err)
 		assert.Empty(t, ok.LastError)
@@ -413,7 +413,7 @@ func Test_Integration_Expansion(t *testing.T) {
 		assert.WithinDuration(t, db.Now(t), *ok.LastExpandedAt, time.Minute)
 		assert.Greater(t, ok.SummaryRevision, failed.SummaryRevision, "the error going away is news as well")
 
-		require.ErrorIs(t, db.Store.FinishExpansion(ctx, "unknown", 1, next, ""), store.ErrNotFound)
+		require.ErrorIs(t, db.Store.FinishExpansion(ctx, "unknown", 1, 0, next, ""), store.ErrNotFound)
 	})
 
 	t.Run("a policy put during its expansion stays due", func(t *testing.T) {
@@ -448,7 +448,7 @@ func Test_Integration_Expansion(t *testing.T) {
 		assert.False(t, stillDue.NextExpandAt.After(db.Now(t).Add(time.Minute)))
 
 		// The expansion that worked on the old spec finishes.
-		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, db.Now(t).Add(time.Hour), ""))
+		require.NoError(t, db.Store.FinishExpansion(ctx, "p", claimed.Generation, 0, db.Now(t).Add(time.Hour), ""))
 		got, err := db.Store.GetPolicy(ctx, "p")
 		require.NoError(t, err)
 		assert.False(t, got.NextExpandAt.After(db.Now(t).Add(time.Minute)), "the new spec was not expanded yet")

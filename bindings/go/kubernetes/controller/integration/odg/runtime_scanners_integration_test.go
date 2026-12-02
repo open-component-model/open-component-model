@@ -209,6 +209,197 @@ func Test_Integration_SBOMWait(t *testing.T) {
 	assert.Len(t, grype.seen(), artifacts, "and every artifact was read from its sbom once")
 }
 
+// rtSBOMPatience is how long a task that waits for SBOMs is put off in the tests that
+// pin that the wait ends when the scan it waits for does: far longer than a test
+// waits, so that only being woken lets the task run within the test.
+const rtSBOMPatience = 10 * time.Minute
+
+// rtHoldScans makes a scanner hold every scan until the returned function is called,
+// which the end of the test does at the latest, and then answer it with outcome.
+func rtHoldScans(t *testing.T, scanner *rtStub, outcome error) (release func()) {
+	t.Helper()
+	held := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(held) }) }
+	// Released before the scanner is closed: closing waits for the scans.
+	t.Cleanup(release)
+	scanner.change(func(s *rtStub) {
+		s.refuse = func(scan.Request, int) error {
+			select {
+			case <-held:
+				return outcome
+			case <-time.After(wait):
+				return errors.New("the test did not let the scan end")
+			}
+		}
+	})
+	return release
+}
+
+// Test_Integration_SBOMWake pins that a scanner that reads the SBOMs of another one
+// waits for them no longer than it has to: the task that was put off is due at once
+// when the scan it waits for has ended, and not when the time it was put off for has
+// passed, which is ten minutes in this test.
+func Test_Integration_SBOMWake(t *testing.T) {
+	registry := rtStartRegistry(t)
+	published := rtNewPublisher(t, registry).component(rtAppComponent, "1.0.0").blob("img", "the image of 1.0.0", true)
+	published.publish()
+	patient := rtQuickDispatcher
+	patient.SBOMWait = rtSBOMPatience
+	// scanning runs a service with a scanner that takes the inventory and holds its
+	// scan, and one that reads its SBOMs; it returns when the task of that one was put
+	// off for want of them.
+	scanning := func(t *testing.T, outcome error) (db *storetest.DB, running *service, grype *rtStub, release func()) {
+		t.Helper()
+		db = storetest.New(t)
+		trivy := rtNewStub(t, "trivy")
+		release = rtHoldScans(t, trivy, outcome)
+		grype = rtNewStub(t, "grype")
+		running = rtStartScanning(t, db, rtQuickScheduler, patient, []string{"scheduler", "dispatcher"},
+			rtScanEntry(nil, rtScannerEntry("trivy", trivy.URL, nil), rtScannerEntry("grype", grype.URL, entry{"sbomFrom": "trivy"})),
+			rtPlainHTTPEntry(registry.address))
+		rtPutPolicy(t, db, "app", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, nil), "")
+		eventually(t, func(c *assert.CollectT) {
+			putOff, err := rtCountRows(db, `SELECT count(*) FROM scan_tasks
+				WHERE scanner = 'grype' AND state = 'pending' AND not_before > now() + interval '5 minutes'`)
+			require.NoError(c, err)
+			assert.Equal(c, 1, putOff)
+		}, "the task of the scanner that reads sboms was not put off until there are some")
+		waited, _ := running.rtMetric("ocm_system_ocm_k8s_toolkit_scan_task_releases_total", "scanner", "grype", "reason", "sbom_wait")
+		assert.InDelta(t, 1, waited, 0, "it was put off once, and is not asked for in between")
+		require.Empty(t, grype.seen())
+		require.Zero(t, rtCount(t, db, `SELECT count(*) FROM scans`))
+		return db, running, grype, release
+	}
+	// since returns how long after the last scan of trivy the last scan of grype ended.
+	since := func(t *testing.T, db *storetest.DB) time.Duration {
+		t.Helper()
+		seconds := storetest.Value[float64](t, db, `
+			SELECT EXTRACT(EPOCH FROM (SELECT last_finished_at FROM artifact_scans WHERE scanner = 'grype')
+				- (SELECT last_finished_at FROM artifact_scans WHERE scanner = 'trivy'))::float8`)
+		return time.Duration(seconds * float64(time.Second))
+	}
+
+	t.Run("the scan follows the commit of the sboms it waited for", func(t *testing.T) {
+		db, _, grype, release := scanning(t, nil)
+		release()
+		eventually(t, func(c *assert.CollectT) {
+			done, err := rtCountRows(db, `SELECT count(*) FROM artifact_scans WHERE scanner = 'grype' AND last_status = 'succeeded'`)
+			require.NoError(c, err)
+			assert.Equal(c, 1, done)
+		}, "the scanner that reads sboms did not scan when they were there")
+		rtQueueIsEmpty(t, db)
+		assert.Less(t, since(t, db), 30*time.Second, "the scan followed the one it waited for at once")
+		requests := grype.seen()
+		require.Len(t, requests, 1)
+		assert.Equal(t, scan.TargetKindSBOM, requests[0].Target.Kind)
+		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scans WHERE status <> 'succeeded'`))
+	})
+
+	t.Run("a scan that ends without sboms ends the wait as well", func(t *testing.T) {
+		db, _, grype, release := scanning(t, scan.ErrUnsupported)
+		release()
+		eventually(t, func(c *assert.CollectT) {
+			done, err := rtCountRows(db, `SELECT count(*) FROM artifact_scans WHERE scanner = 'grype' AND last_status = 'skipped'`)
+			require.NoError(c, err)
+			assert.Equal(c, 1, done)
+		}, "the scanner that reads sboms was not told that none are coming")
+		rtQueueIsEmpty(t, db)
+		assert.Less(t, since(t, db), 30*time.Second)
+		assert.Empty(t, grype.seen(), "there was nothing to give it")
+		assert.Equal(t, "no sbom available for artifact "+published.digestOf("img"),
+			storetest.Value[string](t, db, `SELECT error FROM scans WHERE scanner = 'grype'`))
+	})
+
+	t.Run("a scan that ends while the task is on its way back to the queue leaves the task due all the same", func(t *testing.T) {
+		// The scan the task waits for ends, and wakes who waits for it, after the task
+		// was found to have to wait and before it is back in the queue: the statement
+		// that puts the task off is made to wait for the test, which lets the scan end
+		// in between.
+		db := storetest.New(t)
+		puttingOff, putOff := rtGateTasks(t, db, `NEW.scanner = 'grype' AND NEW.state = 'pending' AND NEW.not_before > now() + interval '5 minutes'`)
+		trivy := rtNewStub(t, "trivy")
+		release := rtHoldScans(t, trivy, nil)
+		grype := rtNewStub(t, "grype")
+		rtStartScanning(t, db, rtQuickScheduler, patient, []string{"scheduler", "dispatcher"},
+			rtScanEntry(nil, rtScannerEntry("trivy", trivy.URL, nil), rtScannerEntry("grype", grype.URL, entry{"sbomFrom": "trivy"})),
+			rtPlainHTTPEntry(registry.address))
+		// Opened before the service is stopped, whatever becomes of the test.
+		t.Cleanup(putOff)
+		rtPutPolicy(t, db, "app", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, nil), "")
+		eventually(t, func(c *assert.CollectT) {
+			assert.True(c, puttingOff(), "the task of the scanner that reads sboms is being put off")
+		}, "the task of the scanner that reads sboms was not put off")
+
+		release()
+		eventually(t, func(c *assert.CollectT) {
+			done, err := rtCountRows(db, `SELECT count(*) FROM artifact_scans WHERE scanner = 'trivy' AND last_status = 'succeeded'`)
+			require.NoError(c, err)
+			open, err := rtCountRows(db, `SELECT count(*) FROM scan_tasks WHERE scanner = 'trivy'`)
+			require.NoError(c, err)
+			assert.Equal(c, 1, done)
+			assert.Zero(c, open)
+		}, "the scan that takes the inventory did not end")
+		require.True(t, puttingOff(), "the task is still on its way back to the queue")
+		require.Equal(t, 1, rtCount(t, db, `SELECT count(*) FROM scan_tasks WHERE scanner = 'grype' AND state = 'running'`),
+			"the scan that ended found the task that waits for it running, and could not wake it")
+
+		putOff()
+		eventually(t, func(c *assert.CollectT) {
+			done, err := rtCountRows(db, `SELECT count(*) FROM artifact_scans WHERE scanner = 'grype' AND last_status = 'succeeded'`)
+			require.NoError(c, err)
+			assert.Equal(c, 1, done)
+		}, "the task that was put off after the scan it waited for had ended was left to wait")
+		rtQueueIsEmpty(t, db)
+		assert.Len(t, grype.seen(), 1)
+		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scans WHERE status <> 'succeeded'`))
+	})
+}
+
+// rtGateKey is the advisory lock a gated statement waits for.
+const rtGateKey = 7306999
+
+// rtGateTasks makes every statement that writes a task so that the condition holds for
+// the new row (a trigger condition over NEW) wait until the test lets it pass: the
+// returned open does that, for all of them and for good, and waiting reports whether a
+// statement is waiting at present. It is how a test holds the service between two of
+// its statements. The gate belongs to the database of the test.
+func rtGateTasks(t *testing.T, db *storetest.DB, condition string) (waiting func() bool, open func()) {
+	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
+	conn, err := db.Pool.Acquire(ctx)
+	require.NoError(t, err)
+	_, err = conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, int64(rtGateKey))
+	require.NoError(t, err)
+	var once sync.Once
+	open = func() {
+		once.Do(func() {
+			unlockCtx, cancel := context.WithTimeout(ctx, wait)
+			defer cancel()
+			_, err := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, int64(rtGateKey))
+			if err != nil {
+				// A session that cannot give the lock back is ended, which gives it back.
+				_ = conn.Conn().Close(unlockCtx)
+			}
+			conn.Release()
+			require.NoError(t, err)
+		})
+	}
+	t.Cleanup(open)
+	db.Exec(t, `CREATE FUNCTION rt_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock(`+strconv.Itoa(rtGateKey)+`);
+			RETURN NEW;
+		END $$`)
+	db.Exec(t, `CREATE TRIGGER rt_gate BEFORE UPDATE ON scan_tasks FOR EACH ROW WHEN (`+condition+`) EXECUTE FUNCTION rt_gate()`)
+	waiting = func() bool {
+		held, err := rtCountRows(db, `SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+			WHERE d.datname = current_database() AND l.locktype = 'advisory' AND l.objid = $1 AND NOT l.granted`, int64(rtGateKey))
+		return err == nil && held > 0
+	}
+	return waiting, open
+}
+
 // rtLate is a scanner that is served but does not say what it scans until a test lets
 // it: a scanner that is still starting, as one is that downloads its vulnerability
 // database first.

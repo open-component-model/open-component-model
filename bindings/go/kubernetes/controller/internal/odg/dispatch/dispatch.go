@@ -37,8 +37,10 @@ const (
 	// DefaultRateLimitDelay is how long a task waits after the registry host of its
 	// content had no token left.
 	DefaultRateLimitDelay = time.Second
-	// DefaultSBOMWait is how long a task of a scanner that reads the SBOMs of another
-	// scanner waits when that scanner has not scanned the artifact yet.
+	// DefaultSBOMWait is the longest a task of a scanner that reads the SBOMs of another
+	// scanner waits before it asks again whether that scanner has scanned the artifact.
+	// It is what is left when the wait is not ended sooner: the task is due at once
+	// when the scan it waits for ends, by whoever ends that scan.
 	DefaultSBOMWait = 2 * time.Minute
 	// DefaultRetryBackoff is the base of the wait between two attempts of a task: twice
 	// as long after the first failed attempt, doubling with every further one.
@@ -133,6 +135,9 @@ type Dispatcher struct {
 	// resolveWorkers is the number of workers for tasks without scanner.
 	resolveWorkers int
 	rateLimit      scanv1alpha1.RateLimit
+	// readers names, per scanner, the scanners that are given its stored SBOMs instead
+	// of content (their sbomFrom is that scanner): their tasks wait for its scan.
+	readers map[string][]string
 
 	o       Options
 	metrics *metrics
@@ -164,13 +169,20 @@ func newDispatcher(rt *server.Runtime, o Options) (*Dispatcher, error) {
 		resolveWorkers: rt.Scan.ResolveConcurrency,
 		rateLimit:      *rt.Scan.HostRateLimit,
 		o:              o.withDefaults(),
+		readers:        map[string][]string{},
+	}
+	for _, scanner := range rt.Scanners.List() {
+		if scanner.SBOMFrom != "" {
+			d.readers[scanner.SBOMFrom] = append(d.readers[scanner.SBOMFrom], scanner.Name)
+		}
 	}
 	if d.metrics, err = newMetrics(d); err != nil {
 		return nil, err
 	}
-	// What the scanners answer this process is kept for a process that starts while
-	// one of them is down.
-	rt.Scanners.RecordDeclarations(rt.Store)
+	// What the scanners answer this process is kept for all processes of the service,
+	// and what they declared is recalled from there before the scans of a resolved
+	// resource are planned.
+	rt.Scanners.KeepDeclarations(rt.Store)
 	return d, nil
 }
 

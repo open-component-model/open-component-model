@@ -40,9 +40,11 @@
 // step and never loses it.
 //
 // A few methods exist on [Store] alone, because they work with session state or change
-// the schema, or run as several transactions, and cannot take part in a caller's
-// transaction: [Store.Migrate], [Store.EnsurePartitions], [Store.EnsurePartitionsRange],
-// [Store.DropExpiredPartitions], [Store.RunActivation] and [Store.EnsureTriagePolicy].
+// the schema, or run as several transactions, or must be the transaction that takes a
+// lock first, and cannot take part in a caller's transaction: [Store.Migrate],
+// [Store.EnsurePartitions], [Store.EnsurePartitionsRange],
+// [Store.DropExpiredPartitions], [Store.RunActivation], [Store.EnsureTriagePolicy] and
+// [Store.RecordScannerDeclaration].
 //
 // # Locks
 //
@@ -97,6 +99,20 @@
 // (A report that [Queries.CommitScan] commits on the [Store] for a task writes them with
 // the statement that ends the task, which is the last one of that transaction.)
 //
+// One lock comes before all of these, for the few transactions that take it: the lock
+// of the scanner declarations. A scanner that declares for the first time what it
+// scans, or something else than before, changes which scans every scan policy needs.
+// [Store.RecordScannerDeclaration] takes the lock exclusively for that, counts the
+// revision of the declarations up and makes every policy due for expansion; it holds
+// the record of the scanner, then the rows of the policies, and nothing else, so
+// nothing that holds a policy waits for it. A transaction that records what was planned
+// from the declarations takes the lock shared, as its first statement:
+// [Queries.FinishExpansion], which keeps the policy due when the expansion planned with
+// declarations that are outdated by then, and a transaction that enqueues tasks
+// outside an expansion ([Queries.HoldScannerDeclarations]). Either such a transaction
+// is over before the declaration is recorded, and the expansions the declaration makes
+// due see what it wrote; or it starts after, and sees the new revision.
+//
 // For a caller that combines methods in a transaction the order means:
 //
 //   - [Queries.SetPolicyResources] comes first, resources are upserted next, then
@@ -114,7 +130,8 @@
 // Statements that select work to claim, [Queries.ReapExpired] and the media type
 // [Queries.LinkArtifact] records skip rows that are locked and wait for nobody. Rows of
 // the settings, of rate limits, of users and their login state and of the legacy
-// metadata are written by single statements that take no other lock.
+// metadata are written by single statements that take no other lock; the one exception
+// is the declaration of a scanner that changes what is scanned, see above.
 //
 // The order is exact between the kinds of lock, and within a kind for the rows one
 // statement writes. A transaction that assesses more pairs than one batch

@@ -15,7 +15,12 @@
 //     recorded and not linked to its artifact, gets no task and counts as failed in the
 //     summary; the usage says why (its link error), and one that was linked before its
 //     tenant was restricted loses the link, and with it the findings of the artifact.
-//     Such an expansion has not failed.
+//     Such an expansion has not failed. A policy that names no scanners is planned
+//     with what the scanners declare to scan as that is kept for all processes of the
+//     service, so also for a scanner that is down or has not answered this process. A
+//     scanner that declares what it scans for the first time, or something else than
+//     before, makes every policy due at once, through the store and whichever process
+//     it tells; an expansion that planned without the declaration leaves its policy due.
 //   - The re-match trigger notices that a scanner refreshed its vulnerability database
 //     and starts a wave: a match task for every artifact the scanner has scanned. A
 //     refreshed database that was recorded and never got its wave, because the process
@@ -37,6 +42,6 @@
 // wherever the store offers it.
 //
 // The rules about findings are not here: which scanners scan a resource is the
-// registry's question to the triage policy (scanners.Registry.Select), and what a task
-// is for is package plan.
+// registry's question to the triage policy and to what the scanners declare
+// (scanners.Registry.Select), and what a task is for is package plan.
 package scheduler

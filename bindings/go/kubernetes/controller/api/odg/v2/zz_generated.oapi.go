@@ -2651,8 +2651,16 @@ type ClientInterface interface {
 	// the scanner was down) is listed with `healthy: false` and with what it last
 	// declared to any process of the service: `version`, `finding_types`,
 	// `resource_types` and `target_kinds`. They are empty or absent only for a scanner
-	// that never answered any process. That is for reading: no scan is scheduled on
-	// what a scanner declared earlier.
+	// that never answered any process.
+	//
+	// What a scanner last declared to any process of the service is also what scans
+	// are planned with: a scan policy or a trigger that names no scanners gets a
+	// scanner for the resources it declared to scan, also while that scanner is down;
+	// its tasks wait in the queue until it is back. A scanner that never answered any
+	// process is left out until it does. When a scanner declares what it scans for the
+	// first time, or other finding types, resource types or target kinds than before,
+	// every scan policy is expanded again at once, so that no policy waits for its
+	// `interval` to get the scans of that scanner.
 	//
 	// Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
 	// the whole queue.
@@ -3592,8 +3600,16 @@ func (c *Client) RetryScanTask(ctx context.Context, id ScanTaskID, reqEditors ..
 // the scanner was down) is listed with `healthy: false` and with what it last
 // declared to any process of the service: `version`, `finding_types`,
 // `resource_types` and `target_kinds`. They are empty or absent only for a scanner
-// that never answered any process. That is for reading: no scan is scheduled on
-// what a scanner declared earlier.
+// that never answered any process.
+//
+// What a scanner last declared to any process of the service is also what scans
+// are planned with: a scan policy or a trigger that names no scanners gets a
+// scanner for the resources it declared to scan, also while that scanner is down;
+// its tasks wait in the queue until it is back. A scanner that never answered any
+// process is left out until it does. When a scanner declares what it scans for the
+// first time, or other finding types, resource types or target kinds than before,
+// every scan policy is expanded again at once, so that no policy waits for its
+// `interval` to get the scans of that scanner.
 //
 // Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
 // the whole queue.
@@ -6054,8 +6070,16 @@ type ClientWithResponsesInterface interface {
 	// the scanner was down) is listed with `healthy: false` and with what it last
 	// declared to any process of the service: `version`, `finding_types`,
 	// `resource_types` and `target_kinds`. They are empty or absent only for a scanner
-	// that never answered any process. That is for reading: no scan is scheduled on
-	// what a scanner declared earlier.
+	// that never answered any process.
+	//
+	// What a scanner last declared to any process of the service is also what scans
+	// are planned with: a scan policy or a trigger that names no scanners gets a
+	// scanner for the resources it declared to scan, also while that scanner is down;
+	// its tasks wait in the queue until it is back. A scanner that never answered any
+	// process is left out until it does. When a scanner declares what it scans for the
+	// first time, or other finding types, resource types or target kinds than before,
+	// every scan policy is expanded again at once, so that no policy waits for its
+	// `interval` to get the scans of that scanner.
 	//
 	// Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
 	// the whole queue.
@@ -8862,8 +8886,16 @@ func (c *ClientWithResponses) RetryScanTaskWithResponse(ctx context.Context, id 
 // the scanner was down) is listed with `healthy: false` and with what it last
 // declared to any process of the service: `version`, `finding_types`,
 // `resource_types` and `target_kinds`. They are empty or absent only for a scanner
-// that never answered any process. That is for reading: no scan is scheduled on
-// what a scanner declared earlier.
+// that never answered any process.
+//
+// What a scanner last declared to any process of the service is also what scans
+// are planned with: a scan policy or a trigger that names no scanners gets a
+// scanner for the resources it declared to scan, also while that scanner is down;
+// its tasks wait in the queue until it is back. A scanner that never answered any
+// process is left out until it does. When a scanner declares what it scans for the
+// first time, or other finding types, resource types or target kinds than before,
+// every scan policy is expanded again at once, so that no policy waits for its
+// `interval` to get the scans of that scanner.
 //
 // Roles: `reader`, `writer`, `admin`, `scanner`. Tenancy: none; the task counts cover
 // the whole queue.
