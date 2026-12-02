@@ -35,9 +35,10 @@ type nullLabelDescriptor struct {
 }
 
 // Test_Integration_OCMv1NullLabelSignature covers an OCM v1 jsonNormalisation/v3
-// signature over signed labels with value: null on the component and on a
-// component reference. OCM v1 keeps "value":null in the normalised bytes, so
-// OCM v2 must keep it to reproduce the signed digest and a v3 digest pin.
+// signature over signed labels with value: null on the component, on a
+// component reference and on the referenced component. OCM v1 keeps
+// "value":null in the normalised bytes, so OCM v2 must keep it to reproduce the
+// signed digest, a v3 digest pin and the v3 reference digest.
 func Test_Integration_OCMv1NullLabelSignature(t *testing.T) {
 	r := require.New(t)
 
@@ -82,10 +83,17 @@ configurations:
 	// A pin carries the algorithm in OCI digest grammar, so "/" becomes ".".
 	pin := strings.ReplaceAll(digest.NormalisationAlgorithm, "/", ".") + "+sha256:" + digest.Value
 	runOCMv2Command(t, configPath, "get", "cv", reference+"@"+pin)
+
+	// The recursive transfer checks the v3 reference digest over the referenced
+	// component, which carries a null label as well.
+	target := "ctf::" + filepath.Join(t.TempDir(), "transferred")
+	runOCMv2Command(t, configPath, "transfer", "cv", reference, target, "--recursive")
+	runOCMv2Command(t, configPath, "verify", "cv", target+"//"+nullLabelComponentName+":"+ocmv1Version)
 }
 
 // prepareNullLabelSignedCTF builds a component version with OCM v1 whose own
-// label and reference label are signed with value: null, and signs it with
+// label, reference label and referenced component's label are signed with
+// value: null, and signs it with
 // jsonNormalisation/v3. It returns the CTF directory and the public key.
 func prepareNullLabelSignedCTF(t *testing.T, v1Config string) (string, string) {
 	t.Helper()
@@ -103,6 +111,10 @@ func prepareNullLabelSignedCTF(t *testing.T, v1Config string) (string, string) {
   version: %[3]s
   provider:
     name: ocm.software
+  labels:
+  - name: %[4]s
+    value: null
+    signing: true
 - name: %[2]s
   version: %[3]s
   provider:
