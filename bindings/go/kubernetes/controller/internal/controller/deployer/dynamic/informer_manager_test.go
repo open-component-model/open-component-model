@@ -2,9 +2,12 @@ package dynamic
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -79,12 +82,10 @@ func TestInformerManagerLookup(t *testing.T) {
 	held := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "ns", Name: "child", UID: "uid", Labels: map[string]string{"part-of": "owner"},
 	}}
-	indexer := toolscache.NewIndexer(toolscache.MetaNamespaceKeyFunc, nil)
-	r.NoError(indexer.Add(held))
-	informer := &fakeInformer{unsynced: true, indexer: indexer}
+	key := client.ObjectKeyFromObject(held)
+	informer := &fakeInformer{unsynced: true, objects: map[client.ObjectKey]*metav1.PartialObjectMetadata{key: held}}
 	fake := &fakeCache{informers: map[schema.GroupVersionKind]*fakeInformer{}}
 	mgr := &InformerManager{cache: fake, tasks: map[schema.GroupVersionKind]*watchTask{}}
-	key := client.ObjectKeyFromObject(held)
 	deployer := parent("ns", "deployer")
 
 	_, ok := mgr.Lookup(ctx, configMapGVK, key)
@@ -110,9 +111,12 @@ func TestInformerManagerLookup(t *testing.T) {
 	r.False(ok, "no answer once the informer is stopped")
 }
 
+// fakeCache keeps one informer per GVK and, like the real cache, serves reads only for the object type the informer
+// was started for.
 type fakeCache struct {
 	cache.Cache
 	informers map[schema.GroupVersionKind]*fakeInformer
+	types     map[schema.GroupVersionKind]reflect.Type
 	gets      map[schema.GroupVersionKind]int
 	removes   map[schema.GroupVersionKind]int
 }
@@ -121,13 +125,35 @@ func (c *fakeCache) GetInformer(_ context.Context, obj client.Object, _ ...cache
 	gvk := obj.GetObjectKind().GroupVersionKind()
 	if c.gets == nil {
 		c.gets = map[schema.GroupVersionKind]int{}
+		c.types = map[schema.GroupVersionKind]reflect.Type{}
 	}
 	c.gets[gvk]++
+	c.types[gvk] = reflect.TypeOf(obj)
 	if _, ok := c.informers[gvk]; !ok {
 		c.informers[gvk] = &fakeInformer{}
 	}
 
 	return c.informers[gvk], nil
+}
+
+func (c *fakeCache) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	gvk := obj.GetObjectKind().GroupVersionKind()
+	informer, ok := c.informers[gvk]
+	if !ok || c.types[gvk] != reflect.TypeOf(obj) {
+		return &cache.ErrResourceNotCached{}
+	}
+	informer.reads++
+	held, ok := informer.objects[key]
+	if !ok {
+		return apierrors.NewNotFound(schema.GroupResource{Resource: gvk.Kind}, key.Name)
+	}
+	out, ok := obj.(*metav1.PartialObjectMetadata)
+	if !ok {
+		return fmt.Errorf("unexpected object type %T", obj)
+	}
+	held.DeepCopyInto(out)
+
+	return nil
 }
 
 func (c *fakeCache) RemoveInformer(_ context.Context, obj client.Object) error {
@@ -142,14 +168,8 @@ func (c *fakeCache) RemoveInformer(_ context.Context, obj client.Object) error {
 type fakeInformer struct {
 	cache.Informer
 	unsynced bool
-	indexer  toolscache.Indexer
+	objects  map[client.ObjectKey]*metav1.PartialObjectMetadata
 	reads    int
-}
-
-func (i *fakeInformer) GetIndexer() toolscache.Indexer {
-	i.reads++
-
-	return i.indexer
 }
 
 func (*fakeInformer) AddEventHandlerWithOptions(toolscache.ResourceEventHandler, toolscache.HandlerOptions) (toolscache.ResourceEventHandlerRegistration, error) {

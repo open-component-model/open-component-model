@@ -15,7 +15,6 @@ import (
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/api/meta"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -245,11 +244,10 @@ func (mgr *InformerManager) IsStopped(parent, obj client.Object) bool {
 	return !ok || !task.parents.Has(client.ObjectKeyFromObject(parent))
 }
 
-// Lookup returns the cached metadata of the object of gvk at key, which the caller must not modify. It reports false
-// while no informer for gvk has synced or the informer does not hold the object, and never starts or waits for an
-// informer. It reads the informer's index, because Register keys informers by the applied object's type, so a read
-// through the cache with a metadata-only object would look for a different informer.
-func (mgr *InformerManager) Lookup(_ context.Context, gvk schema.GroupVersionKind, key client.ObjectKey) (v1.Object, bool) {
+// Lookup returns the cached metadata of the object of gvk at key, which the caller must not modify: the cache does not
+// deep copy. It reports false while no informer for gvk has synced or the informer does not hold the object, and never
+// starts or waits for an informer.
+func (mgr *InformerManager) Lookup(ctx context.Context, gvk schema.GroupVersionKind, key client.ObjectKey) (v1.Object, bool) {
 	mgr.tasksMu.RLock()
 	defer mgr.tasksMu.RUnlock()
 
@@ -257,18 +255,13 @@ func (mgr *InformerManager) Lookup(_ context.Context, gvk schema.GroupVersionKin
 	if !ok || !task.informer.HasSynced() {
 		return nil, false
 	}
-	indexed, ok := task.informer.(interface{ GetIndexer() toolscache.Indexer })
-	if !ok {
+
+	obj := metadataObject(gvk)
+	if err := mgr.cache.Get(ctx, key, obj); err != nil {
 		return nil, false
 	}
 
-	item, exists, err := indexed.GetIndexer().GetByKey(toolscache.NewObjectName(key.Namespace, key.Name).String())
-	if err != nil || !exists {
-		return nil, false
-	}
-	obj, ok := item.(v1.Object)
-
-	return obj, ok
+	return obj, true
 }
 
 // JoinIfActive adds parent to the watchers of the GVK of obj if its informer already runs and doesn't do another
@@ -341,9 +334,7 @@ func (mgr *InformerManager) ActiveForParent(parent client.Object) []client.Objec
 	var active []client.Object
 	for gvk, task := range mgr.tasks {
 		if task.parents.Has(client.ObjectKeyFromObject(parent)) {
-			obj := &v1.PartialObjectMetadata{}
-			obj.SetGroupVersionKind(gvk)
-			active = append(active, obj)
+			active = append(active, metadataObject(gvk))
 		}
 	}
 
@@ -364,8 +355,9 @@ func (mgr *InformerManager) Register(ctx context.Context, parent, obj client.Obj
 		return nil
 	}
 
-	// HasSynced reports the sync, so do not block the other workers while holding the lock.
-	inf, err := mgr.cache.GetInformer(ctx, obj, cache.BlockUntilSynced(false))
+	// HasSynced reports the sync, so do not block the other workers while holding the lock. The informer watches
+	// through the metadata API, because the event handler and Lookup read nothing beyond metadata.
+	inf, err := mgr.cache.GetInformer(ctx, metadataObject(gvk), cache.BlockUntilSynced(false))
 	if err != nil {
 		return fmt.Errorf("failed to get informer for %s: %w", obj.GetName(), err)
 	}
@@ -482,13 +474,19 @@ func (mgr *InformerManager) stopTask(ctx context.Context, gvk schema.GroupVersio
 		return fmt.Errorf("failed to remove event handler for %s: %w", gvk, err)
 	}
 
-	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(gvk)
-	if err := mgr.cache.RemoveInformer(ctx, obj); err != nil {
+	if err := mgr.cache.RemoveInformer(ctx, metadataObject(gvk)); err != nil {
 		return fmt.Errorf("failed to remove informer for %s: %w", gvk, err)
 	}
 	delete(mgr.tasks, gvk)
 	activeTasks.WithLabelValues(mgr.metricsLabel).Dec()
 
 	return nil
+}
+
+// metadataObject returns an object of gvk that selects its metadata informer in the cache.
+func metadataObject(gvk schema.GroupVersionKind) *v1.PartialObjectMetadata {
+	obj := &v1.PartialObjectMetadata{}
+	obj.SetGroupVersionKind(gvk)
+
+	return obj
 }

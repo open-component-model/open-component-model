@@ -233,6 +233,15 @@ func (s *apiServer) namespace(t *testing.T, name string) (string, *v1alpha1.Name
 // reconcilers set up theirs. It builds its HTTP client from cfg, so that cfg.Impersonate applies.
 func (s *apiServer) startDriftCache(t *testing.T, cfg *rest.Config) *dynamic.InformerManager {
 	t.Helper()
+	drift, _ := s.startDriftWatch(t, cfg)
+
+	return drift
+}
+
+// startDriftWatch starts a drift detection informer manager as startDriftCache does and returns the queue its handler
+// enqueues the changed objects to.
+func (s *apiServer) startDriftWatch(t *testing.T, cfg *rest.Config) (*dynamic.InformerManager, workqueue.TypedRateLimitingInterface[ctrl.Request]) {
+	t.Helper()
 	r := require.New(t)
 
 	selector, err := labels.Parse(managedByLabel + "=" + managedBy)
@@ -248,7 +257,8 @@ func (s *apiServer) startDriftCache(t *testing.T, cfg *rest.Config) *dynamic.Inf
 		MetricsLabel:         "applyset-integration",
 	})
 	r.NoError(err)
-	r.NoError(drift.SetQueue(workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())))
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+	r.NoError(drift.SetQueue(queue))
 
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	done := make(chan error, 1)
@@ -258,7 +268,7 @@ func (s *apiServer) startDriftCache(t *testing.T, cfg *rest.Config) *dynamic.Inf
 		assert.NoError(t, <-done)
 	})
 
-	return drift
+	return drift, queue
 }
 
 // watch starts the drift watch on ConfigMaps for deployer, as a reconcile does after its first apply, and waits for
