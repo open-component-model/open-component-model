@@ -1337,3 +1337,35 @@ func TestResolveDoesNotOverwriteConfiguredCredentials(t *testing.T) {
 	r.NoError(err)
 	r.Equal("configured-token", resolved.(*v1.DirectCredentials).Properties["seen"])
 }
+
+// TestResolvePluginResultIsNotReusedForOtherIdentities checks that a plugin result
+// cached for a consumer's own identity is not returned for a different request that
+// selects the same consumer entry. The plugin receives the requesting identity, so its
+// result for one identity is not valid for another.
+func TestResolvePluginResultIsNotReusedForOtherIdentities(t *testing.T) {
+	r := require.New(t)
+	credsType := runtime.NewVersionedType(v1.CredentialsType, v1.Version)
+	refType := runtime.NewVersionedType("VaultRef", "v1")
+	plugin := CredentialPlugin{
+		ConsumerIdentityTypeAttributes: map[runtime.Type]map[string]func(v any) (string, string){
+			refType: {"vault": func(v any) (string, string) { return runtime.IdentityAttributeHostname, v.(string) }},
+		},
+		CredentialFunc: func(_ context.Context, identity runtime.Identity, _ runtime.Typed) (runtime.Typed, error) {
+			return &v1.DirectCredentials{Type: credsType, Properties: map[string]string{"for": identity.String()}}, nil
+		},
+	}
+	consumer := runtime.Identity{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"}
+
+	graph, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{Consumers: []credentialruntime.Consumer{{
+		Identities:  []runtime.Identity{consumer},
+		Credentials: []runtime.Typed{&runtime.Raw{Type: refType, Data: []byte(`{"type":"VaultRef/v1","vault":"vault.example.com"}`)}},
+	}}}, vaultPluginOptions(plugin))
+	r.NoError(err)
+
+	other := runtime.Identity{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io", runtime.IdentityAttributePath: "my-org/repo"}
+	for _, lookup := range []runtime.Identity{consumer, other, consumer, other} {
+		resolved, err := graph.Resolve(t.Context(), lookup)
+		r.NoError(err)
+		r.Equal(lookup.String(), resolved.(*v1.DirectCredentials).Properties["for"])
+	}
+}

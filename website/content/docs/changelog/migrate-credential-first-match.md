@@ -24,7 +24,7 @@ OCM now uses the first matching entry in config order. You can read the result d
 
 - OCM checks the consumer entries in config order and uses the first entry that matches. Put specific entries before general entries.
 - If more than one configuration file defines credentials, the entries of a file that loads later come first. A later file therefore still overrides an earlier one.
-- If an earlier entry matches the identity of a later entry, OCM logs a warning, because the later entry is never selected for its own identity. If both entries have the same identity, OCM ignores the later entry completely.
+- If an earlier entry matches the identity of a later entry, OCM logs a warning, because the later entry is never selected for its own identity. If both entries have the same identity, OCM ignores that identity in the later entry. The other identities of the later entry still apply.
 
 For the complete matching rules, see [Credential Resolution]({{< docref "docs/concepts/credential-resolution.md" >}}).
 
@@ -48,7 +48,7 @@ The output shows the effective credential configuration with the consumers in lo
 Run a command that needs credentials, for example `ocm get cv` for a component in a protected registry. OCM logs warnings at the default log level:
 
 - A message that an identity "is shadowed by an earlier entry" names the earlier entry that hides it.
-- A message that an identity "is configured more than once" names the entry that OCM ignores.
+- A message that an identity "is configured more than once" names the later entry in which OCM ignores that identity.
 
 Each warning points to one of the cases in the next step.
 
@@ -108,9 +108,10 @@ consumers:
 
 | Request | Before | Now |
 | --- | --- | --- |
-| `ghcr.io:443` (no scheme) | always `specific` | always `broad` |
+| `ghcr.io:443` (no scheme, no path) | always `specific` | always `broad` |
+| `ghcr.io:443/my-org/repo` (no scheme) | `specific` or `broad`, different between runs | always `broad` |
 
-Before, an entry whose identity was exactly equal to the request always won. That exception is gone. Both entries match the request (a hostname-only entry also matches the default port `443`), so the first entry wins. OCM logs a shadowing warning for the port entry. **Fix:** put the port entry first.
+Before, an entry whose identity was exactly equal to the request always won, so a request without a path always resolved to `specific`. A request with a path matched both entries without an exact match, so the result changed between runs. Now the exact-match exception is gone. Both entries match each request (a hostname-only entry also matches the default port `443`), so the first entry wins. OCM logs a shadowing warning for the port entry. **Fix:** put the port entry first.
 
 #### A partial override in a second configuration file
 

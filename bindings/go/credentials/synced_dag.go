@@ -16,6 +16,10 @@ const (
 	attributeIdentity = "attributes.ocm.software/identity"
 	//nolint:gosec // gosec thinks this is a hardcoded credential, but it's not.
 	attributeCredentials = "attributes.ocm.software/credentials"
+	// attributeResolved caches credentials that plugins resolved for the vertex's own
+	// identity. It is kept apart from the configured credentials, because a plugin
+	// result is only valid for the identity it was resolved for.
+	attributeResolved = "attributes.ocm.software/resolved-credentials"
 	// attributeOrder is the position of the consumer entry in the merged credential config.
 	attributeOrder = "attributes.ocm.software/order"
 )
@@ -59,6 +63,27 @@ func (g *syncedDag) getCredentials(id string) (runtime.Typed, bool) {
 	}
 	credentials, ok := v.Attributes[attributeCredentials].(runtime.Typed)
 	return credentials, ok
+}
+
+func (g *syncedDag) getResolved(id string) (runtime.Typed, bool) {
+	v, ok := g.getVertex(id)
+	if !ok {
+		return nil, false
+	}
+	g.dagMu.RLock()
+	defer g.dagMu.RUnlock()
+	credentials, ok := v.Attributes[attributeResolved].(runtime.Typed)
+	return credentials, ok
+}
+
+func (g *syncedDag) setResolved(id string, credentials runtime.Typed) {
+	g.dagMu.Lock()
+	defer g.dagMu.Unlock()
+	v, ok := g.dag.Vertices[id]
+	if !ok {
+		return
+	}
+	v.Attributes[attributeResolved] = credentials
 }
 
 func (g *syncedDag) setCredentials(id string, credentials runtime.Typed) {

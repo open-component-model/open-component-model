@@ -69,6 +69,15 @@ func TestIngestWarnsAboutShadowedConsumers(t *testing.T) {
 		{"any-depth glob before nested glob", []cfgRuntime.Consumer{orgDeep, teamGlob}, 1},
 		{"single-segment glob before nested glob", []cfgRuntime.Consumer{orgGlob, teamGlob}, 0},
 		{"one report per shadowed identity", []cfgRuntime.Consumer{hostOnly, orgDeep, teamGlob}, 2},
+		// A legacy pathprefix is converted to a brace path such as "{my-org,my-org/**}".
+		{"shorter pathprefix first", []cfgRuntime.Consumer{entry("pathprefix", "my-org"), entry("pathprefix", "my-org/team")}, 1},
+		{"longer pathprefix first", []cfgRuntime.Consumer{entry("pathprefix", "my-org/team"), entry("pathprefix", "my-org")}, 0},
+		{"shorter brace path first", []cfgRuntime.Consumer{
+			entry(runtime.IdentityAttributePath, "{my-org,my-org/**}"), entry(runtime.IdentityAttributePath, "{my-org/team,my-org/team/**}"),
+		}, 1},
+		{"longer brace path first", []cfgRuntime.Consumer{
+			entry(runtime.IdentityAttributePath, "{my-org/team,my-org/team/**}"), entry(runtime.IdentityAttributePath, "{my-org,my-org/**}"),
+		}, 0},
 		{"identities of the same entry", []cfgRuntime.Consumer{{
 			Identities:  append(hostOnly.Identities, orgGlob.Identities...),
 			Credentials: hostOnly.Credentials,

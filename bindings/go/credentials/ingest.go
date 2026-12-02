@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"strings"
 
 	cfgRuntime "ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
 	v1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
@@ -86,7 +87,7 @@ func warnShadowedConsumers(ctx context.Context, g *Graph) {
 	ordered := g.orderedIdentities()
 	for j, later := range ordered {
 		for _, earlier := range ordered[:j] {
-			if earlier.order == later.order || !later.identity.Match(earlier.identity) {
+			if earlier.order == later.order || !shadows(earlier.identity, later.identity) {
 				continue
 			}
 			slog.WarnContext(ctx, "credential consumer identity is shadowed by an earlier entry and is never selected for its own identity; put more specific entries first",
@@ -95,6 +96,40 @@ func warnShadowedConsumers(ctx context.Context, g *Graph) {
 			break
 		}
 	}
+}
+
+// shadows reports whether earlier hides later: a lookup for later's own identity
+// always selects earlier, because earlier comes first and also matches it. A path with
+// one brace group, such as the "{prefix,prefix/**}" that a legacy pathprefix is
+// converted to, stands for one lookup per alternative, and earlier must match all of
+// them.
+func shadows(earlier, later runtime.Identity) bool {
+	path, ok := later[runtime.IdentityAttributePath]
+	if !ok {
+		return later.Match(earlier)
+	}
+	for _, alternative := range braceAlternatives(path) {
+		lookup := later.Clone()
+		lookup[runtime.IdentityAttributePath] = alternative
+		if !lookup.Match(earlier) {
+			return false
+		}
+	}
+	return true
+}
+
+// braceAlternatives expands a single, unnested "{a,b}" group. Any other pattern is
+// returned unchanged.
+func braceAlternatives(pattern string) []string {
+	open, end := strings.IndexByte(pattern, '{'), strings.LastIndexByte(pattern, '}')
+	if open < 0 || end < open || strings.ContainsAny(pattern[open+1:end], "{}\\") || strings.ContainsAny(pattern[:open]+pattern[end+1:], "{}") {
+		return []string{pattern}
+	}
+	var result []string
+	for _, alternative := range strings.Split(pattern[open+1:end], ",") {
+		result = append(result, pattern[:open]+alternative+pattern[end+1:])
+	}
+	return result
 }
 
 // processDirectCredentials handles the first phase of credential processing:

@@ -34,13 +34,20 @@ func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], i
 	default:
 	}
 
-	// Leaf node: return the credentials directly.
-	creds, cached := g.getCredentials(vertex.ID)
-	if cached {
+	// Leaf node: return the configured credentials directly.
+	if creds, configured := g.getCredentials(vertex.ID); configured {
 		return creds, nil
 	}
 
 	node := identity.String()
+
+	// A plugin result is only reused for the identity it was resolved for, because the
+	// plugin receives the requesting identity.
+	if node == vertex.ID {
+		if creds, cached := g.getResolved(node); cached {
+			return creds, nil
+		}
+	}
 
 	// Non–leaf node: recursively resolve each child and merge the results.
 	var resolved []runtime.Typed
@@ -89,11 +96,11 @@ func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], i
 		return nil, fmt.Errorf("merging credentials for node %q: %w", node, err)
 	}
 
-	// Cache the result only on the vertex that was resolved. If the identity names a
-	// different vertex, that vertex has its own configured credentials, which must not
-	// be replaced by the result of this entry.
+	// Cache the result only for the vertex's own identity. A different identity may
+	// name another vertex, and the plugin result for one identity is not valid for
+	// another.
 	if node == vertex.ID {
-		g.setCredentials(node, merged)
+		g.setResolved(node, merged)
 	}
 
 	return merged, nil
