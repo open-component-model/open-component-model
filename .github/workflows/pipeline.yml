@@ -256,9 +256,9 @@ jobs:
           VERSION: ${{ needs.build_cli.outputs.version }}
         run: |
           set -euo pipefail
-          retry=.github/scripts/registry-retry.sh
-          "$retry" oras cp --from-oci-layout "${LAYOUT}:${VERSION}" "${TARGET_REPO}:${VERSION}"
-          "$retry" oras cp --from-oci-layout "${SLIM_LAYOUT}:${VERSION}-slim" "${TARGET_REPO}:${VERSION}-slim"
+          retry=.github/scripts/registry-retry.js
+          node "$retry" oras cp --from-oci-layout "${LAYOUT}:${VERSION}" "${TARGET_REPO}:${VERSION}"
+          node "$retry" oras cp --from-oci-layout "${SLIM_LAYOUT}:${VERSION}-slim" "${TARGET_REPO}:${VERSION}-slim"
 
       - name: Tag images with main floating tag
         if: ${{ needs.decide_publish.outputs.ref == 'main' }}
@@ -266,9 +266,9 @@ jobs:
           VERSION: ${{ needs.build_cli.outputs.version }}
         run: |
           set -euo pipefail
-          retry=.github/scripts/registry-retry.sh
-          "$retry" oras tag "${TARGET_REPO}:${VERSION}" "main"
-          "$retry" oras tag "${TARGET_REPO}:${VERSION}-slim" "main-slim"
+          retry=.github/scripts/registry-retry.js
+          node "$retry" oras tag "${TARGET_REPO}:${VERSION}" "main"
+          node "$retry" oras tag "${TARGET_REPO}:${VERSION}-slim" "main-slim"
 
       - name: Resolve digests
         id: digest
@@ -277,7 +277,7 @@ jobs:
         run: |
           set -euo pipefail
           for tag in "${VERSION}" "${VERSION}-slim"; do
-            digest="$(.github/scripts/registry-retry.sh oras resolve "${TARGET_REPO}:${tag}")"
+            digest="$(node .github/scripts/registry-retry.js oras resolve "${TARGET_REPO}:${tag}")"
             [[ "$digest" == sha256:* ]] || { echo "::error::oras resolve returned unexpected digest for ${TARGET_REPO}:${tag}: '$digest'"; exit 1; }
             if [[ "$tag" == *-slim ]]; then
               echo "slim_digest=$digest" >> "$GITHUB_OUTPUT"
@@ -557,26 +557,26 @@ jobs:
         working-directory: ${{ env.CONTROLLER_DIR }}
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.js
         run: |
-          "$RETRY" oras cp --from-oci-layout tmp/oci-dir:${VERSION} ${IMAGE_NAME}:${VERSION}
+          node "$RETRY" oras cp --from-oci-layout tmp/oci-dir:${VERSION} ${IMAGE_NAME}:${VERSION}
 
       - name: Tag image with main floating tag
         if: ${{ env.REF == 'main' }}
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.js
         run: |
-          "$RETRY" oras tag "${IMAGE_NAME}:${VERSION}" "main"
+          node "$RETRY" oras tag "${IMAGE_NAME}:${VERSION}" "main"
 
       - name: Resolve image digest
         id: image-digest
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.js
         run: |
           set -euo pipefail
-          digest="$("$RETRY" oras resolve "${IMAGE_NAME}:${VERSION}")"
+          digest="$(node "$RETRY" oras resolve "${IMAGE_NAME}:${VERSION}")"
           [[ "$digest" == sha256:* ]] || { echo "::error::oras resolve returned unexpected digest for ${IMAGE_NAME}:${VERSION}: '$digest'"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -708,28 +708,28 @@ jobs:
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
           IMAGE_DIGEST: ${{ steps.image-digest.outputs.digest }}
-          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.js
         run: |
           set -euo pipefail
           task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
-          "$RETRY" task helm/push VERSION="${VERSION}" REGISTRY="${IMAGE_NAME}"
+          node "$RETRY" task helm/push VERSION="${VERSION}" REGISTRY="${IMAGE_NAME}"
 
       - name: Tag chart with main floating tag
         if: ${{ env.REF == 'main' }}
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.js
         run: |
-          "$RETRY" oras tag "${CHART_REPO}:${VERSION}" "main"
+          node "$RETRY" oras tag "${CHART_REPO}:${VERSION}" "main"
 
       - name: Resolve chart digest
         id: chart-digest
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.js
         run: |
           set -euo pipefail
-          digest="$("$RETRY" oras resolve "${CHART_REPO}:${VERSION}")"
+          digest="$(node "$RETRY" oras resolve "${CHART_REPO}:${VERSION}")"
           [[ "$digest" == sha256:* ]] || { echo "::error::oras resolve returned unexpected digest for ${CHART_REPO}:${VERSION}: '$digest'"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 

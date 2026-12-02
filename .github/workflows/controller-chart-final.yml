@@ -142,19 +142,19 @@ jobs:
         working-directory: ${{ env.CONTROLLER_PATH }}
         env:
           VERSION: ${{ inputs.version }}
-          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.js
         run: |
           set -euo pipefail
-          "$RETRY" task helm/push VERSION="${VERSION}" REGISTRY="$CONTROLLER_IMAGE"
+          node "$RETRY" task helm/push VERSION="${VERSION}" REGISTRY="$CONTROLLER_IMAGE"
 
       - name: Resolve final chart digest
         id: chart-digest
         env:
           VERSION: ${{ inputs.version }}
-          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.sh
+          RETRY: ${{ github.workspace }}/.github/scripts/registry-retry.js
         run: |
           set -euo pipefail
-          digest=$("$RETRY" oras resolve "$CONTROLLER_CHART:${VERSION}")
+          digest=$(node "$RETRY" oras resolve "$CONTROLLER_CHART:${VERSION}")
           [[ "$digest" == sha256:* ]] || { echo "::error::oras resolve returned unexpected digest: $digest"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
