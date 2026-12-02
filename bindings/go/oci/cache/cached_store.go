@@ -6,6 +6,7 @@ import (
 
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/registry"
 
 	"ocm.software/open-component-model/bindings/go/oci/internal/remotestore"
 	"ocm.software/open-component-model/bindings/go/oci/spec"
@@ -27,6 +28,13 @@ type CachedStore struct {
 var (
 	_ spec.Store       = (*CachedStore)(nil)
 	_ content.Untagger = (*CachedStore)(nil)
+	// FetchReference is promoted from the remote repository. Tag-based
+	// version listing relies on it to fetch a manifest with one GET by tag
+	// instead of a resolve and a fetch. A resolve by tag always reaches the
+	// registry (the reference cache serves digests only). The GET does not
+	// fill the blob cache, so a later fetch of the same manifest by digest
+	// reaches the registry once.
+	_ registry.ReferenceFetcher = (*CachedStore)(nil)
 )
 
 func (r *CachedStore) Fetch(ctx context.Context, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {

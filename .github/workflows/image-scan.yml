@@ -32,6 +32,9 @@ on:
       vex_artifact_prefix:
         description: "Prefix of the per-architecture OpenVEX artifacts <prefix>-<arch> (arm64, amd64), each with the ocm.openvex.json its images were scanned with."
         value: ${{ jobs.vex.outputs.vex_artifact_prefix }}
+      vex_merged_artifact:
+        description: "Artifact with the merge of those documents (ocm.openvex.json), for the multi-architecture image indices."
+        value: ${{ jobs.vex.outputs.vex_merged_artifact }}
 
 permissions:
   contents: read

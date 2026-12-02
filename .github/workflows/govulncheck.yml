@@ -13,6 +13,9 @@ on:
       vex_artifact_prefix:
         description: "Prefix of the per-architecture OpenVEX artifacts <prefix>-<arch> (arm64, amd64), each with ocm.openvex.json."
         value: openvex
+      vex_merged_artifact:
+        description: "Artifact with the conservative merge of the per-architecture documents (ocm.openvex.json), for the multi-architecture image indices."
+        value: openvex-merged
 
 permissions:
   contents: read
@@ -123,3 +126,80 @@ jobs:
         if: steps.vex.outputs.affected != '0'
         continue-on-error: true
         run: exit 1
+
+  # A scanner reading OCI referrers takes the first OpenVEX document it finds on a
+  # digest (Trivy: pkg/vex/oci/oci.go, retrieveReferrerVEX), so the multi-architecture
+  # image index can only carry one. This merges the per-architecture documents
+  # conservatively: a (vulnerability, product, subcomponent) triple stays
+  # not_affected only where every architecture says so, otherwise it is affected.
+  merge:
+    name: merged
+    needs: govulncheck
+    runs-on: ubuntu-26.04-arm
+    steps:
+      - name: Download per-architecture OpenVEX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: openvex-*
+          path: tmp/vex
+
+      - name: Merge OpenVEX documents
+        env:
+          ID: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/vex/index
+        run: |
+          shopt -s nullglob
+          docs=(tmp/vex/openvex-*/ocm.openvex.json)
+          (( ${#docs[@]} == 2 )) || { echo "::error::expected one OpenVEX document per architecture, found ${#docs[@]}"; exit 1; }
+          mkdir -p tmp/merged
+          TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)" jq -n \
+            --slurpfile amd64 "tmp/vex/openvex-amd64/ocm.openvex.json" \
+            --slurpfile arm64 "tmp/vex/openvex-arm64/ocm.openvex.json" '
+            def triples:
+              [ .[]
+                | .statements[]?
+                | . as $s
+                | $s.products[]
+                | . as $p
+                | (.subcomponents // [])[]
+                | { vulnerability: $s.vulnerability,
+                    status: $s.status,
+                    justification: $s.justification,
+                    action_statement: $s.action_statement,
+                    impact_statement: $s.impact_statement,
+                    status_notes: $s.status_notes,
+                    product: $p."@id",
+                    subcomponent: ."@id" } ];
+            [$amd64[0], $arm64[0]] as $docs
+            | $docs[0] as $head
+            | { "@context": $head."@context",
+                "@id": $ENV.ID,
+                author: $head.author,
+                timestamp: $ENV.TIMESTAMP,
+                version: 1,
+                statements:
+                  [ ($docs | triples)
+                    | group_by([.vulnerability.name, .product, .subcomponent])
+                    | map(. as $g | (first(.[] | select(.status == "affected")) // $g[0]))
+                    | group_by([.vulnerability.name, .product, .status, .justification // "",
+                                .action_statement // "", .impact_statement // "", .status_notes // ""])
+                    | .[]
+                    | .[0] as $t
+                    | { vulnerability: $t.vulnerability,
+                        status: $t.status,
+                        products: [ { "@id": $t.product,
+                                      subcomponents: ([.[].subcomponent] | unique | map({"@id": .})) } ] }
+                      + (if $t.justification then {justification: $t.justification} else {} end)
+                      + (if $t.action_statement then {action_statement: $t.action_statement} else {} end)
+                      + (if $t.impact_statement then {impact_statement: $t.impact_statement} else {} end)
+                      + (if $t.status_notes then {status_notes: $t.status_notes} else {} end) ] }
+          ' > tmp/merged/ocm.openvex.json
+          jq -r '"### 📄 Merged OpenVEX for the image indices\n\n| Advisory | Status | Binary (main module) | Modules |\n| --- | --- | --- | --- |",
+            (.statements[] | "| \([.vulnerability.name] + (.vulnerability.aliases // []) | join(", ")) | \(.status)\(if .justification then " (\(.justification))" else "" end) | \(.products[0]."@id") | \([.products[0].subcomponents[]."@id"] | join(", ")) |")' \
+            tmp/merged/ocm.openvex.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload merged OpenVEX
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openvex-merged
+          path: tmp/merged/
+          if-no-files-found: error
