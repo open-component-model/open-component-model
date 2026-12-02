@@ -204,6 +204,12 @@ tasks:
       - 'npm run lint'
       - 'npm run lint:sast'
 
+  ui/test:
+    desc: "Run the unit tests of the Open Delivery Gear dashboard"
+    dir: '{{.TASKFILE_DIR}}/ui'
+    deps: [ui/install]
+    cmd: 'npm test'
+
   ui/build:
     desc: "Build the Open Delivery Gear dashboard into internal/odg/ui/dist, where the odg binary embeds it from (build tag odg_ui)"
     dir: '{{.TASKFILE_DIR}}/ui'

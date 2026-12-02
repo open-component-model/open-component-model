@@ -11,6 +11,7 @@ import {
   specialComponentCurrentDependencies,
   artefactsQueryMetadata,
   scanners,
+  scanPolicies,
   scanTasks,
   serviceExtensions,
   dora,
@@ -559,6 +560,16 @@ const useFetchScanners = ({
 }
 
 
+// not cached: the summaries of the policies change with every scan
+const useFetchScanPolicies = () => {
+  return _useFetch({
+    fetchFunction: scanPolicies.list,
+    errorMessage: 'Scan policies could not be fetched',
+    showSnackbar: false,
+  })
+}
+
+
 const useFetchScanTasks = ({
   scanner,
   skipCache = false,
@@ -681,6 +692,7 @@ export {
   useFetchComponentResponsibles,
   useFetchServiceExtensions,
   useFetchScanners,
+  useFetchScanPolicies,
   useFetchScanTasks,
   useFetchDoraMetrics,
   useFetchProfiles,

@@ -204,7 +204,6 @@ export const routes = {
   features: api('features'),
   profiles: api('profiles'),
   artefacts: {
-    metadata: api('artefacts/metadata'),
     queryMetadata: api('artefacts/metadata/query'),
   },
   ocm: {
@@ -245,6 +244,7 @@ export const routes = {
     retry: (id) => `${routes.scanTasks.task(id)}/retry`,
   },
   scanners: api('api/v2/scanners'),
+  scanPolicies: api('api/v2/scan-policies'),
   rescorings: {
     base: api('api/v2/rescorings'),
     rescoring: (id) => `${routes.rescorings.base}/${encodeURIComponent(id)}`,
@@ -259,7 +259,8 @@ const features = async ({profile}) => {
   const url = new URL(routes.features)
   appendPresentParams(url, {profile})
 
-  return (await _toJson(withAuth(url))).features
+  // `null` if the service did not answer: the session is over (see `_toJson`)
+  return (await _toJson(withAuth(url)))?.features ?? null
 }
 
 const profiles = async () => {
@@ -447,30 +448,6 @@ const componentsComplianceSummary = async ({
 }
 
 
-const artefactsMetadata = {
-  put: async ({
-    metadata,
-  }) => {
-    const url = new URL(routes.artefacts.metadata)
-
-    const entries = {
-      entries: metadata,
-    }
-
-    const resp = await withAuth(url, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(entries),
-    })
-    await raiseIfNotOk(resp)
-
-    return true
-  },
-}
-
-
 const artefactsQueryMetadata = async ({
   artefacts,
   types,
@@ -616,7 +593,8 @@ const serviceExtensions = {
   services: async () => {
     const url = new URL(routes.serviceExtensions.base)
 
-    return (await _toJson(withAuth(url))).sort()
+    // `null` if the service did not answer: the session is over (see `_toJson`)
+    return (await _toJson(withAuth(url)))?.sort() ?? null
   },
   backlogItems: {
     // `tenant` says whose usage of the artefacts is meant, absent: that of every tenant
@@ -760,9 +738,35 @@ const scanTasks = {
   },
 }
 
+// `null` if the service did not answer: the session is over (see `_toJson`), which is not the
+// same as a service without scanners
 const scanners = {
   list: async () => {
-    return (await _toJson(withAuth(routes.scanners)))?.scanners ?? []
+    return (await _toJson(withAuth(routes.scanners)))?.scanners ?? null
+  },
+}
+
+// the scan policies the user sees, those of every tenant: they say which components are tracked
+const scanPolicies = {
+  list: async () => {
+    const policies = []
+    let pageToken = null
+
+    do {
+      const url = new URL(routes.scanPolicies)
+      appendPresentParams(url, {
+        page_size: 500,
+        page_token: pageToken,
+      })
+
+      const page = await _toJson(withAuth(url))
+      if (!page) return null
+
+      policies.push(...page.policies)
+      pageToken = page.next_page_token
+    } while (pageToken)
+
+    return policies
   },
 }
 
@@ -777,7 +781,6 @@ const rescorings = {
 }
 
 export {
-  artefactsMetadata,
   auth,
   features,
   profiles,
@@ -789,6 +792,7 @@ export {
   rescore,
   rescorings,
   scanners,
+  scanPolicies,
   scanTasks,
   serviceExtensions,
   toApiV2Resource,

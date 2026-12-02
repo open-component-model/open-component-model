@@ -1,7 +1,6 @@
 import React from 'react'
 
 import {
-  Autocomplete,
   Button,
   Box,
   Card,
@@ -16,7 +15,6 @@ import {
   Divider,
   Drawer,
   FormControl,
-  FormHelperText,
   Grid,
   IconButton,
   InputLabel,
@@ -51,12 +49,10 @@ import { enqueueSnackbar } from 'notistack'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
-import EditNoteIcon from '@mui/icons-material/EditNote'
 import HelpOutlineIcon from '@mui/icons-material/HelpOutlined'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown'
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp'
-import PendingActionsIcon from '@mui/icons-material/PendingActions'
 import TipsAndUpdatesOutlinedIcon from '@mui/icons-material/TipsAndUpdatesOutlined'
 import TrendingFlatIcon from '@mui/icons-material/TrendingFlat'
 import UndoIcon from '@mui/icons-material/Undo'
@@ -66,28 +62,20 @@ import PropTypes from 'prop-types'
 
 import {
   ConfigContext,
-  FeatureRegistrationContext,
   SearchParamContext,
 } from './App'
 import {
-  artefactsMetadata,
   rescore,
   rescorings,
   routes,
-  serviceExtensions,
 } from './api'
-import { registerCallbackHandler } from './feature'
 import {
   copyNotificationCfg,
   errorSnackbarProps,
-  features,
   META_ALLOWED_PROCESSING_TIME,
   META_RESCORING_RULES,
   META_SPRINT_NAMES,
-  PRIORITIES,
   RESCORING_MODES,
-  SCANNER_WRITEBACK_TYPES,
-  SCANNERS_FOR_WRITEBACK_TYPE,
 } from './consts'
 import { OcmNode, OcmNodeDetails } from './ocm/iter'
 import {
@@ -97,7 +85,6 @@ import {
   knownLabelNames,
 } from './ocm/model'
 import {
-  dashCaseToDisplayText,
   formatAndSortSprints,
   normaliseExtraIdentity,
   normaliseDateToUTC,
@@ -1738,494 +1725,6 @@ const diki_rule_url = (finding) => {
 }
 
 
-const LicenseSelectValue = ({ label, marqueeClass }) => {
-  const outerRef = React.useRef(null)
-  const innerRef = React.useRef(null)
-  const [overflow, setOverflow] = React.useState(0)
-
-  React.useEffect(() => {
-    const outer = outerRef.current
-    const inner = innerRef.current
-    if (!outer || !inner) return
-    const delta = inner.offsetWidth - outer.offsetWidth
-    setOverflow(delta > 0 ? delta : 0)
-  }, [label])
-
-  return <Box
-    component='span'
-    ref={outerRef}
-    sx={{
-      display: 'block',
-      overflow: 'hidden',
-      whiteSpace: 'nowrap',
-      ...(overflow > 0 && {
-        '@keyframes marquee': {
-          '0%': { transform: 'translateX(0)' },
-          '100%': { transform: `translateX(-${overflow}px)` },
-        },
-        ...(!marqueeClass && {
-          '&:hover > span': {
-            display: 'inline-block',
-            animation: 'marquee 3s linear infinite',
-          },
-        }),
-      }),
-    }}
-  >
-    <Box component='span' ref={innerRef} className={marqueeClass} sx={{ whiteSpace: 'nowrap' }}>{label}</Box>
-  </Box>
-}
-LicenseSelectValue.displayName = 'LicenseSelectValue'
-LicenseSelectValue.propTypes = {
-  label: PropTypes.string.isRequired,
-  marqueeClass: PropTypes.string,
-}
-
-
-const LicenseOverwriteFields = ({
-  currentLicenses,
-  packageName,
-  licenseFrom,
-  setLicenseFrom,
-  licenseTo,
-  setLicenseTo,
-  packageVersion,
-  setPackageVersion,
-  setButtonText,
-  setHasError,
-}) => {
-  const featureRegistrationContext = React.useContext(FeatureRegistrationContext)
-  const [licensesFeature, setLicensesFeature] = React.useState()
-
-  React.useEffect(() => {
-    return registerCallbackHandler({
-      featureRegistrationContext: featureRegistrationContext,
-      featureName: features.LICENSES,
-      callback: ({feature}) => setLicensesFeature(feature),
-    })
-  }, [featureRegistrationContext])
-
-  const allLicenses = licensesFeature?.isAvailable ? licensesFeature.licenses : []
-  const sortedLicenses = [...currentLicenses].sort((a, b) => a.name.localeCompare(b.name))
-
-  const unknownLicense = licenseTo && !allLicenses.includes(licenseTo) ? 'Must be a known license' : null
-  const equalLicenses = licenseFrom && licenseTo && licenseFrom === licenseTo ? 'Licenses must not be equal' : null
-  const emptyLicenses = !licenseFrom && !licenseTo ? 'At least one license must be set' : null
-
-  const hasError = Boolean(unknownLicense || equalLicenses || emptyLicenses)
-
-  React.useEffect(() => {
-    if (!emptyLicenses) {
-      setButtonText(`${!licenseFrom ? 'Add' : !licenseTo ? 'Remove' : 'Replace'} License`)
-    }
-  }, [licenseFrom, licenseTo])
-
-  React.useEffect(() => {
-    setHasError(hasError)
-  }, [licenseFrom, licenseTo, licensesFeature])
-
-  const licenseMenuItems = [
-    <MenuItem key='' value=''>
-      <Typography variant='inherit' sx={{ color: 'text.secondary' }}>(none)</Typography>
-    </MenuItem>,
-    ...sortedLicenses.map((license) => <MenuItem key={license.name} value={license.name}>
-      <Typography variant='inherit'>{license.name}</Typography>
-    </MenuItem>),
-  ]
-
-  const [licenseToFocused, setLicenseToFocused] = React.useState(false)
-
-  return (
-    <Stack spacing={2}>
-      <Box>
-        <Typography variant='caption' sx={{
-          color: 'text.secondary'
-        }}>Package Name</Typography>
-        <Typography variant='body2'>{packageName}</Typography>
-      </Box>
-      <TextField
-        label='Package Version (optional)'
-        value={packageVersion}
-        onChange={(e) => setPackageVersion(e.target.value)}
-        variant='outlined'
-        size='small'
-        helperText={`Leave empty to apply to all versions of ${packageName}`}
-      />
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <FormControl variant='outlined' size='small' sx={{ flex: 1 }} error={Boolean(equalLicenses || emptyLicenses)}>
-          <InputLabel>Detected License</InputLabel>
-          <Select
-            value={licenseFrom}
-            onChange={(e) => setLicenseFrom(e.target.value)}
-            renderValue={(value) => <LicenseSelectValue label={value}/>}
-            label='Detected License'
-          >
-            {licenseMenuItems}
-          </Select>
-          <FormHelperText>{' '/* this is a dummy for formatting reasons*/}</FormHelperText>
-        </FormControl>
-        <Box sx={{ marginBottom: '1.25rem', display: 'flex' }}>
-          <TrendingFlatIcon/>
-        </Box>
-        <Autocomplete
-          options={allLicenses}
-          value={licenseTo || null}
-          onChange={(_, newValue) => setLicenseTo(newValue ?? '')}
-          onInputChange={(_, newValue, reason) => {
-            if (reason === 'input') setLicenseTo(newValue)
-          }}
-          freeSolo
-          sx={{ flex: 1 }}
-          renderInput={(params) => <Box sx={{
-            position: 'relative',
-            '&:hover .license-to-marquee': {
-              display: 'inline-block',
-              animation: 'marquee 3s linear infinite',
-            },
-          }}>
-            <TextField
-              {...params}
-              label='New License'
-              variant='outlined'
-              size='small'
-              error={hasError}
-              helperText={unknownLicense ?? emptyLicenses ?? equalLicenses ?? ' '}
-              onFocus={() => setLicenseToFocused(true)}
-              onBlur={() => setLicenseToFocused(false)}
-              slotProps={{
-                ...params.slotProps,
-
-                input: {
-                  ...params.slotProps.input,
-                  sx: !licenseToFocused ? { '& input': { color: 'transparent' } } : undefined,
-                }
-              }}
-            />
-            {!licenseToFocused && <Box sx={{
-              position: 'absolute',
-              top: '50%',
-              transform: 'translateY(calc(-50% - 0.65rem))',
-              left: '14px',
-              right: '40px',
-              overflow: 'hidden',
-              pointerEvents: 'none',
-            }}>
-              <LicenseSelectValue label={licenseTo ?? ''} marqueeClass='license-to-marquee'/>
-            </Box>}
-          </Box>}
-          slotProps={{
-            listbox: { style: { maxHeight: '20rem' } }
-          }}
-        />
-      </Box>
-    </Stack>
-  )
-}
-LicenseOverwriteFields.displayName = 'LicenseOverwriteFields'
-LicenseOverwriteFields.propTypes = {
-  currentLicenses: PropTypes.arrayOf(PropTypes.object).isRequired,
-  packageName: PropTypes.string.isRequired,
-  licenseFrom: PropTypes.string.isRequired,
-  setLicenseFrom: PropTypes.func.isRequired,
-  licenseTo: PropTypes.string.isRequired,
-  setLicenseTo: PropTypes.func.isRequired,
-  packageVersion: PropTypes.string.isRequired,
-  setPackageVersion: PropTypes.func.isRequired,
-  setButtonText: PropTypes.func.isRequired,
-  setHasError: PropTypes.func.isRequired,
-}
-
-
-const PackageVersionOverwriteFields = ({
-  currentPackageVersions,
-  packageName,
-  packageVersionFrom,
-  setPackageVersionFrom,
-  packageVersionTo,
-  setPackageVersionTo,
-  setHasError,
-}) => {
-  const sortedPackageVersions = [...currentPackageVersions].sort()
-
-  const equalPackageVersions = packageVersionFrom && packageVersionTo && packageVersionFrom === packageVersionTo ? 'Versions must not be equal' : null
-  const emptyPackageVersion = !packageVersionTo.replaceAll(' ', '') ? 'Package Version To must be set' : null
-
-  const hasError = Boolean(equalPackageVersions || emptyPackageVersion)
-
-  React.useEffect(() => {
-    setHasError(hasError)
-  }, [packageVersionFrom, packageVersionTo])
-
-  const packageVersionMenuItems = [
-    <MenuItem key='' value=''>
-      <Typography variant='inherit' sx={{ color: 'text.secondary' }}>(all versions)</Typography>
-    </MenuItem>,
-    ...sortedPackageVersions.map((packageVersion) => <MenuItem key={packageVersion} value={packageVersion}>
-      <Typography variant='inherit'>{packageVersion}</Typography>
-    </MenuItem>),
-  ]
-
-  return (
-    <Stack spacing={2}>
-      <Box>
-        <Typography variant='caption' sx={{
-          color: 'text.secondary'
-        }}>Package Name</Typography>
-        <Typography variant='body2'>{packageName}</Typography>
-      </Box>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <FormControl variant='outlined' size='small' sx={{ flex: 1 }}>
-          <InputLabel>Detected Package Version</InputLabel>
-          <Select
-            value={packageVersionFrom}
-            onChange={(e) => setPackageVersionFrom(e.target.value)}
-            label='Detected Package Version'
-          >
-            {packageVersionMenuItems}
-          </Select>
-          <FormHelperText>Leave empty to apply to all versions</FormHelperText>
-        </FormControl>
-        <Box sx={{ marginBottom: '1.25rem', display: 'flex' }}>
-          <TrendingFlatIcon/>
-        </Box>
-        <TextField
-          label='New Package Version'
-          variant='outlined'
-          size='small'
-          sx={{ flex: 1 }}
-          error={hasError}
-          helperText={equalPackageVersions ?? emptyPackageVersion ?? ' '}
-          value={packageVersionTo}
-          onChange={(e) => setPackageVersionTo(e.target.value)}
-        />
-      </Box>
-    </Stack>
-  )
-}
-PackageVersionOverwriteFields.displayName = 'PackageVersionOverwriteFields'
-PackageVersionOverwriteFields.propTypes = {
-  currentPackageVersions: PropTypes.arrayOf(PropTypes.string).isRequired,
-  packageName: PropTypes.string.isRequired,
-  packageVersionFrom: PropTypes.string.isRequired,
-  setPackageVersionFrom: PropTypes.func.isRequired,
-  packageVersionTo: PropTypes.string.isRequired,
-  setPackageVersionTo: PropTypes.func.isRequired,
-  setHasError: PropTypes.func.isRequired,
-}
-
-
-const OverwriteDialog = ({
-  rescoring,
-  editRescoring,
-  scannerWritebackType,
-  defaultScope,
-  onClose,
-}) => {
-  const component = rescoring.ocmNode.component
-  const artefact = rescoring.ocmNode.artefact
-  const artefactKind = rescoring.ocmNode.artefactKind
-
-  const [buttonText, setButtonText] = React.useState(scannerWritebackType === SCANNER_WRITEBACK_TYPES.PACKAGE_VERSION ? 'Overwrite Version' : 'Apply')
-  const [scope, setScope] = React.useState(defaultScope)
-  const [isLoading, setIsLoading] = React.useState(false)
-  const [hasError, setHasError] = React.useState(false)
-
-  const [user] = useFetchAuthUser()
-  const route = new URL(routes.artefacts.metadata).pathname
-  const method = 'PUT'
-  const isAuthorised = hasUserAccess({
-    permissions: user?.permissions,
-    route: route,
-    method: method,
-  })
-
-  // license-overwrite fields
-  const [packageVersion, setPackageVersion] = React.useState('')
-  const [licenseFrom, setLicenseFrom] = React.useState(rescoring.finding.licenses?.length > 0 ? rescoring.finding.licenses[0].name : '')
-  const [licenseTo, setLicenseTo] = React.useState('')
-
-  // package-version-overwrite fields
-  const [packageVersionFrom, setPackageVersionFrom] = React.useState(rescoring.finding.package_versions?.length > 0 ? rescoring.finding.package_versions[0] : '')
-  const [packageVersionTo, setPackageVersionTo] = React.useState('')
-
-  const serialiseWriteback = () => {
-    const payloadForType = (type) => {
-      const basePayload = {
-        sub_type: type,
-      }
-
-      if (type === SCANNER_WRITEBACK_TYPES.LICENSE) {
-        return {
-          ...basePayload,
-          package_name: rescoring.finding.package_name,
-          package_version: packageVersion || null,
-          license_from: licenseFrom || null,
-          license_to: licenseTo || null,
-        }
-      } else if (type === SCANNER_WRITEBACK_TYPES.PACKAGE_VERSION) {
-        return {
-          ...basePayload,
-          package_name: rescoring.finding.package_name,
-          package_version_from: packageVersionFrom || null,
-          package_version_to: packageVersionTo || null,
-        }
-      }
-
-      return basePayload
-    }
-
-    return {
-      artefact: scopedComponentArtefactId({scope, component, artefact, artefactKind}),
-      meta: {
-        datasource: datasources.DELIVERY_DASHBOARD,
-        type: artefactMetadataTypes.SCANNER_WRITEBACK,
-      },
-      data: payloadForType(scannerWritebackType),
-    }
-  }
-
-  const triggerRescans = async () => {
-    const scanners = SCANNERS_FOR_WRITEBACK_TYPE[scannerWritebackType]
-
-    await Promise.all(scanners.map(async (scanner) => {
-      await serviceExtensions.backlogItems.create({
-        service: scanner,
-        priority: PRIORITIES.CRITICAL.name,
-        tenant: rescoring.ocmNode.tenant,
-        artefacts: [{
-          component_name: component.name,
-          component_version: component.version,
-          artefact_kind: artefactKind,
-          artefact: {
-            artefact_name: artefact.name,
-            artefact_version: artefact.version,
-            artefact_type: artefact.type,
-            artefact_extra_id: artefact.extraIdentity,
-          },
-        }],
-      })
-    }))
-  }
-
-  const handleApply = async () => {
-    setIsLoading(true)
-    try {
-      const serialisedWriteback = serialiseWriteback()
-      await artefactsMetadata.put({ metadata: [serialisedWriteback] })
-
-      // update local state
-      editRescoring({
-        rescoring: {
-          ...rescoring,
-          pending_scanner_writebacks: [
-            ...(rescoring.pending_scanner_writebacks ?? []),
-            serialisedWriteback,
-          ],
-        },
-      })
-
-      try {
-        await triggerRescans()
-      } catch (error) {
-        enqueueSnackbar('Re-scan could not be triggered automatically.', {
-          ...errorSnackbarProps,
-          details: error.toString(),
-          onRetry: triggerRescans,
-        })
-      }
-
-      enqueueSnackbar('Change was saved successfully. It takes some time until data is updated.', {
-        variant: 'success',
-        anchorOrigin: { vertical: 'bottom', horizontal: 'right' },
-        autoHideDuration: 6000,
-      })
-      onClose()
-    } catch (error) {
-      enqueueSnackbar('Change could not be applied', {
-        ...errorSnackbarProps,
-        details: error.toString(),
-        onRetry: handleApply,
-      })
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  const overwriteFieldsForType = {
-    [SCANNER_WRITEBACK_TYPES.LICENSE]: <LicenseOverwriteFields
-      currentLicenses={rescoring.finding.licenses}
-      packageName={rescoring.finding.package_name}
-      licenseFrom={licenseFrom}
-      setLicenseFrom={setLicenseFrom}
-      licenseTo={licenseTo}
-      setLicenseTo={setLicenseTo}
-      packageVersion={packageVersion}
-      setPackageVersion={setPackageVersion}
-      setButtonText={setButtonText}
-      setHasError={setHasError}
-    />,
-    [SCANNER_WRITEBACK_TYPES.PACKAGE_VERSION]: <PackageVersionOverwriteFields
-      currentPackageVersions={rescoring.finding.package_versions}
-      packageName={rescoring.finding.package_name}
-      packageVersionFrom={packageVersionFrom}
-      setPackageVersionFrom={setPackageVersionFrom}
-      packageVersionTo={packageVersionTo}
-      setPackageVersionTo={setPackageVersionTo}
-      setHasError={setHasError}
-    />,
-  }
-
-  return <Dialog
-    onClose={onClose}
-    onClick={(e) => e.stopPropagation()}
-    maxWidth='sm'
-    fullWidth
-    open
-  >
-    <DialogTitle>
-      {
-        `Change ${dashCaseToDisplayText(scannerWritebackType)}`
-      }
-    </DialogTitle>
-    <DialogContent>
-      {
-        overwriteFieldsForType[scannerWritebackType]
-      }
-    </DialogContent>
-    <DialogActions>
-      <ScopeSelector scope={scope} setScope={setScope}/>
-      <Button onClick={onClose} color='secondary'>Cancel</Button>
-      {
-        isAuthorised ? <Button
-          variant='contained'
-          color='secondary'
-          disabled={isLoading || hasError}
-          startIcon={isLoading && <CircularProgress size='1em'/>}
-          onClick={handleApply}
-        >
-          {
-            buttonText
-          }
-        </Button> : <MissingPermissionsButton
-          route={route}
-          method={method}
-          buttonText={buttonText}
-          fullWidth={false}
-        />
-      }
-    </DialogActions>
-  </Dialog>
-}
-OverwriteDialog.displayName = 'OverwriteDialog'
-OverwriteDialog.propTypes = {
-  rescoring: PropTypes.object.isRequired,
-  editRescoring: PropTypes.func.isRequired,
-  scannerWritebackType: PropTypes.string.isRequired,
-  defaultScope: PropTypes.string.isRequired,
-  onClose: PropTypes.func.isRequired,
-}
-
-
 const Finding = ({
   rescoring,
   findingCfg,
@@ -2593,139 +2092,6 @@ Finding.propTypes = {
 }
 
 
-const PendingScannerWritebacks = ({
-  pendingScannerWritebacks,
-  ocmNode,
-}) => {
-  const [user] = useFetchAuthUser()
-  const isAuthorised = hasUserAccess({
-    permissions: user?.permissions,
-    route: new URL(routes.serviceExtensions.backlogItems()).pathname,
-    method: 'POST',
-  })
-
-  if (!pendingScannerWritebacks || pendingScannerWritebacks.length === 0) return null
-
-  const licenseOverwrites = pendingScannerWritebacks.filter((wb) => wb.data.sub_type === SCANNER_WRITEBACK_TYPES.LICENSE)
-  const packageVersionOverwrites = pendingScannerWritebacks.filter((wb) => wb.data.sub_type === SCANNER_WRITEBACK_TYPES.PACKAGE_VERSION)
-  const scannerWritebackTypes = [...new Set(pendingScannerWritebacks.map((wb) => wb.data.sub_type))]
-  const scanners = [...new Set(scannerWritebackTypes.flatMap((scannerWritebackType) => SCANNERS_FOR_WRITEBACK_TYPE[scannerWritebackType]))]
-
-  const triggerRescans = async (e) => {
-    e.stopPropagation()
-
-    try {
-      await Promise.all(scanners.map(async (scanner) => {
-        await serviceExtensions.backlogItems.create({
-          service: scanner,
-          priority: PRIORITIES.CRITICAL.name,
-          tenant: ocmNode.tenant,
-          artefacts: [{
-            component_name: ocmNode.component.name,
-            component_version: ocmNode.component.version,
-            artefact_kind: ocmNode.artefactKind,
-            artefact: {
-              artefact_name: ocmNode.artefact.name,
-              artefact_version: ocmNode.artefact.version,
-              artefact_type: ocmNode.artefact.type,
-              artefact_extra_id: ocmNode.artefact.extraIdentity,
-            },
-          }],
-        })
-      }))
-      enqueueSnackbar('Re-scan triggered successfully.', {
-        variant: 'success',
-        anchorOrigin: { vertical: 'bottom', horizontal: 'right' },
-        autoHideDuration: 6000,
-      })
-    } catch (error) {
-      enqueueSnackbar('Re-scan could not be triggered.', {
-        ...errorSnackbarProps,
-        details: error.toString(),
-        onRetry: triggerRescans,
-      })
-    }
-  }
-
-  return (
-    <Tooltip
-      title={<Stack spacing={0.5}>
-        <Typography variant='inherit' sx={{
-          fontWeight: 'bold'
-        }}>
-          {`${pendingScannerWritebacks.length} pending change${pendingScannerWritebacks.length > 1 ? 's' : ''}`}
-        </Typography>
-        <Typography variant='inherit' sx={{ opacity: 0.85 }}>
-          {'A re-scan is required before these take effect'}
-          { isAuthorised && ' '}
-          {
-            isAuthorised && <Box
-              component='span'
-              onClick={triggerRescans}
-              sx={{ cursor: 'pointer', textDecoration: 'underline' }}
-            >
-              {'(trigger now)'}
-            </Box>
-          }
-          {'.'}
-        </Typography>
-        {
-          licenseOverwrites.length > 0 && <>
-            <Typography variant='inherit' sx={{
-              fontWeight: 'bold'
-            }}>
-              License Changes
-            </Typography>
-            {
-              licenseOverwrites.map((licenseOverwrite, idx) => {
-                const from = licenseOverwrite.data.license_from
-                const to = licenseOverwrite.data.license_to
-                const version = licenseOverwrite.data.package_version
-                const operation = !from ? 'added' : (!to ? 'removed' : '')
-                return <Box key={`license-${idx}`} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                  {from && <Typography variant='inherit' sx={{ fontFamily: 'monospace' }}>{from}</Typography>}
-                  {from && to && <Typography variant='inherit'>{'→'}</Typography>}
-                  {to && <Typography variant='inherit' sx={{ fontFamily: 'monospace' }}>{to}</Typography>}
-                  {operation && <Typography variant='inherit' sx={{ opacity: 0.7 }}>{`(${operation})`}</Typography>}
-                  {version && <Typography variant='inherit' sx={{ opacity: 0.7 }}>{`(${version})`}</Typography>}
-                </Box>
-              })
-            }
-          </>
-        }
-        {
-          packageVersionOverwrites.length > 0 && <>
-            <Typography variant='inherit' sx={{
-              fontWeight: 'bold'
-            }}>
-              Package Version Changes
-            </Typography>
-            {
-              packageVersionOverwrites.map((packageVersionOverwrite, idx) => {
-                const from = packageVersionOverwrite.data.package_version_from ?? '(any)'
-                const to = packageVersionOverwrite.data.package_version_to
-                return <Box key={`license-${idx}`} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                  <Typography variant='inherit' sx={{ fontFamily: 'monospace' }}>{from}</Typography>
-                  <Typography variant='inherit'>{'→'}</Typography>
-                  <Typography variant='inherit' sx={{ fontFamily: 'monospace' }}>{to}</Typography>
-                </Box>
-              })
-            }
-          </>
-        }
-      </Stack>}
-    >
-      <PendingActionsIcon color='levelWarning'/>
-    </Tooltip>
-  )
-}
-PendingScannerWritebacks.displayName = 'PendingScannerWritebacks'
-PendingScannerWritebacks.propTypes = {
-  pendingScannerWritebacks: PropTypes.arrayOf(PropTypes.object),
-  ocmNode: PropTypes.object.isRequired,
-}
-
-
 const RescoringContentTableRow = ({
   ocmRepo,
   rescoring,
@@ -2742,7 +2108,6 @@ const RescoringContentTableRow = ({
     applicable_rescorings,
     discovery_date,
     due_date,
-    pending_scanner_writebacks,
     ocmNode,
     originalSeverityProposal,
     originalMatchingRules,
@@ -2750,10 +2115,6 @@ const RescoringContentTableRow = ({
   } = rescoring
 
   const [expanded, setExpanded] = React.useState(false)
-  const [overwriteOpen, setOverwriteOpen] = React.useState(false)
-  const [scannerWritebackType, setScannerWritebackType] = React.useState()
-  const licenseOverwriteKey = '_licenseOverwrite'
-  const packageVersionOverwriteKey = '_packageVersionOverwrite'
 
   const matchingRules = matching_rules
   const applicableRescorings = applicable_rescorings
@@ -2841,15 +2202,6 @@ const RescoringContentTableRow = ({
 
   return (
     <>
-      {
-        overwriteOpen && <OverwriteDialog
-          rescoring={rescoring}
-          editRescoring={editRescoring}
-          scannerWritebackType={scannerWritebackType}
-          defaultScope={findingCfg.default_scope}
-          onClose={() => setOverwriteOpen(false)}
-        />
-      }
       <TableRow
         onClick={() => {
           if (applicableRescorings.length > 0) {
@@ -2928,17 +2280,6 @@ const RescoringContentTableRow = ({
                 value={severity}
                 onChange={(e) => {
                   const id = e.target.value
-
-                  if (id === licenseOverwriteKey) {
-                    setScannerWritebackType(SCANNER_WRITEBACK_TYPES.LICENSE)
-                    setOverwriteOpen(true)
-                    return
-                  } else if (id === packageVersionOverwriteKey) {
-                    setScannerWritebackType(SCANNER_WRITEBACK_TYPES.PACKAGE_VERSION)
-                    setOverwriteOpen(true)
-                    return
-                  }
-
                   const categorisation = findCategorisationById({id, findingCfg})
                   const dueDate = categorisation.allowed_processing_time === META_ALLOWED_PROCESSING_TIME.INPUT
                     ? originalDueDate
@@ -2963,38 +2304,6 @@ const RescoringContentTableRow = ({
                   },
                 }}
               >
-                {
-                  [
-                    FINDING_TYPES.IP,
-                  ].includes(findingCfg.type) && <MenuItem key={licenseOverwriteKey} value={licenseOverwriteKey}>
-                    <EditNoteIcon fontSize='small'/>
-                    <Typography
-                      variant='body2'
-                      sx={{
-                        fontStyle: 'italic',
-                        marginLeft: '0.25em'
-                      }}>
-                      Change License
-                    </Typography>
-                  </MenuItem>
-                }
-                {
-                  [
-                    FINDING_TYPES.IP,
-                    FINDING_TYPES.LICENSE,
-                    FINDING_TYPES.VULNERABILITY,
-                  ].includes(findingCfg.type) && <MenuItem key={packageVersionOverwriteKey} value={packageVersionOverwriteKey}>
-                    <EditNoteIcon fontSize='small'/>
-                    <Typography
-                      variant='body2'
-                      sx={{
-                        fontStyle: 'italic',
-                        marginLeft: '0.25em'
-                      }}>
-                      Change Package Version
-                    </Typography>
-                  </MenuItem>
-                }
                 {
                   findingCfg.categorisations.filter((categorisation) => {
                     return categorisation.rescoring?.includes(RESCORING_MODES.MANUAL)
@@ -3035,7 +2344,6 @@ const RescoringContentTableRow = ({
                 </IconButton>
               </Tooltip>
             }
-            <PendingScannerWritebacks pendingScannerWritebacks={pending_scanner_writebacks} ocmNode={ocmNode}/>
             <AppliedRulesExtraInfo matchingRules={matchingRules}/>
           </div>
         </TableCell>

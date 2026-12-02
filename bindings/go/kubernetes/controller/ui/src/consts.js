@@ -187,19 +187,12 @@ export const VERSION_FILTER = {
   },
 }
 
-// these services work with backlog items
+// the extensions of odg-core the dashboard still names: neither is a scanner of the service, and
+// what uses them is hidden while the service does not report them. The scanners are those the
+// service is configured with (see `scanners.js`)
 export const COMPLIANCE_TOOLS = {
-  BDBA: 'bdba',
-  BLACKDUCK: 'blackduck',
-  CLAMAV: 'clamav',
-  CODEQL: 'codeql',
-  CRYPTO: 'crypto',
   ISSUE_REPLICATOR: 'issueReplicator',
-  OSID: 'osid',
-  RESPONSIBLES: 'responsibles',
-  SAST: 'sast',
   SBOM_GENERATOR: 'sbomGenerator',
-  TRIVY: 'trivy',
 }
 
 export const PRIORITIES = {
@@ -282,21 +275,4 @@ export const SUMMARY_CATEGORISATIONS = {
 export const RESCORING_MODES = {
   'AUTOMATIC': 'automatic',
   'MANUAL': 'manual',
-}
-
-
-export const SCANNER_WRITEBACK_TYPES = {
-  LICENSE: 'license',
-  PACKAGE_VERSION: 'package-version',
-}
-
-
-export const SCANNERS_FOR_WRITEBACK_TYPE = {
-  [SCANNER_WRITEBACK_TYPES.LICENSE]: [
-    COMPLIANCE_TOOLS.BLACKDUCK,
-  ],
-  [SCANNER_WRITEBACK_TYPES.PACKAGE_VERSION]: [
-    COMPLIANCE_TOOLS.BDBA,
-    COMPLIANCE_TOOLS.BLACKDUCK,
-  ],
 }

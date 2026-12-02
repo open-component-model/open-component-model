@@ -55,6 +55,7 @@ import { FeatureRegistrationContext, SearchParamContext } from '../App'
 import { generateArtefactID } from '../ocm/util'
 import { Responsibles } from '../responsibles'
 import {
+  camelCaseToDisplayText,
   componentPathQuery,
   enhanceComponentRefFromPath,
   normaliseExtraIdentity,
@@ -82,6 +83,7 @@ import {
   useFetchQueryMetadata,
   useFetchComplianceSummary,
   useFetchBom,
+  useFetchScanners,
   useFetchSpecialComponentCurrentDependencies,
 } from '../fetch'
 import { registerCallbackHandler } from '../feature'
@@ -92,6 +94,7 @@ import { OcmNode } from '../ocm/iter'
 import { artefactMetadataFilter } from '../ocm/util'
 import { MetadataViewerPopover, artefactMetadataTypes, datasources } from '../ocm/model'
 import { TenantChip, TenantSelect, useSelectedTenant } from '../util/tenantFilter'
+import { scannerChips } from '../scanners'
 import { OpenSbomPopoverButton } from '../util/downloadButtons'
 import { SprintInfo } from '../util/sprint'
 import ErrorBoundary from '../util/errorBoundary'
@@ -102,7 +105,6 @@ import {
   categorisationValueToColor,
   categorisationValueToIndicator,
   findCategorisationById,
-  FINDING_TYPES,
   findingCfgForType,
   findingTypeToDisplayName,
   rescorableFindingTypes,
@@ -2002,6 +2004,7 @@ const UsageCompliance = ({
   complianceDataFetchDetails,
   fetchComplianceSummary,
   extensionsCfg,
+  scanners,
   findingCfgs,
 }) => {
   const {complianceData, state} = complianceDataFetchDetails
@@ -2103,55 +2106,17 @@ const UsageCompliance = ({
 
   const osData = complianceFiltered?.find((d) => d.meta.type === artefactMetadataTypes.OSID)
 
-  const lastBdbaScan = findLastScan(complianceFiltered, datasources.BDBA)
-  const lastCryptoScan = findLastScan(complianceFiltered, datasources.CRYPTO)
-  const lastMalwareScan = findLastScan(complianceFiltered, datasources.CLAMAV)
-  const lastOsIdScan = findLastScan(complianceFiltered, datasources.OSID)
-  const lastSastScan = findLastScan(complianceFiltered, datasources.SAST)
-  const lastCodeqlScan = findLastScan(complianceFiltered, datasources.CODEQL)
-  const lastIPScan = findLastScan(complianceFiltered, datasources.BLACKDUCK)
-  const lastTrivyScan = findLastScan(complianceFiltered, datasources.TRIVY)
-
-  const retrieveCryptoFindings = retrieveFindingsForType({
-    findingType: FINDING_TYPES.CRYPTO,
+  // one chip per scanner the service is configured with and finding type it reports, as far as
+  // the scanner scans the artefact and the finding type is configured for it
+  const chips = scannerChips({
+    scanners: scanners,
+    artefactKind: ocmNode.artefactKind,
+    artefactType: ocmNode.artefact.type,
+  }).filter((chip) => retrieveFindingsForType({
+    findingType: chip.findingType,
     findingCfgs: findingCfgs,
     ocmNode: ocmNode,
-  })
-  const retrieveLicenseFindings = retrieveFindingsForType({
-    findingType: FINDING_TYPES.LICENSE,
-    findingCfgs: findingCfgs,
-    ocmNode: ocmNode,
-  })
-  const retrieveMalwareFindings = retrieveFindingsForType({
-    findingType: FINDING_TYPES.MALWARE,
-    findingCfgs: findingCfgs,
-    ocmNode: ocmNode,
-  })
-  const retrieveOsIdFindings = retrieveFindingsForType({
-    findingType: FINDING_TYPES.OSID,
-    findingCfgs: findingCfgs,
-    ocmNode: ocmNode,
-  })
-  const retrieveVulnerabilityFindings = retrieveFindingsForType({
-    findingType: FINDING_TYPES.VULNERABILITY,
-    findingCfgs: findingCfgs,
-    ocmNode: ocmNode,
-  })
-  const retrieveSastFindings = retrieveFindingsForType({
-    findingType: FINDING_TYPES.SAST,
-    findingCfgs: findingCfgs,
-    ocmNode: ocmNode,
-  })
-  const retrieveCodeqlFindings = retrieveFindingsForType({
-    findingType: FINDING_TYPES.CODEQL,
-    findingCfgs: findingCfgs,
-    ocmNode: ocmNode,
-  })
-  const retrieveIPFindings = retrieveFindingsForType({
-    findingType: FINDING_TYPES.IP,
-    findingCfgs: findingCfgs,
-    ocmNode: ocmNode,
-  })
+  }))
 
   return <Box>
     <Grid container direction='row-reverse' spacing={1}>
@@ -2162,122 +2127,21 @@ const UsageCompliance = ({
         />
       }
       {
-        extensionsCfg?.bdba?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.RESOURCE && retrieveLicenseFindings && <RescoringCell
+        // the row is filled from the right: reversed, the chips read in their order
+        [...chips].reverse().map((chip) => <RescoringCell
+          key={`${chip.findingType}|${chip.scanner}`}
           ocmNodes={ocmNodes}
           ocmRepo={ocmRepo}
-          datasource={datasources.BDBA}
-          type={FINDING_TYPES.LICENSE}
-          categorisation={getCategorisation(FINDING_TYPES.LICENSE)}
-          lastScan={lastBdbaScan}
-          findingCfgs={findingCfgs}
-          fetchComplianceSummary={fetchComplianceSummary}
-          isLoading={state.isLoading}
-        />
-      }
-      {
-        extensionsCfg?.clamav?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.RESOURCE && retrieveMalwareFindings && <RescoringCell
-          ocmNodes={ocmNodes}
-          ocmRepo={ocmRepo}
-          datasource={datasources.CLAMAV}
-          type={FINDING_TYPES.MALWARE}
-          categorisation={getCategorisation(FINDING_TYPES.MALWARE)}
-          lastScan={lastMalwareScan}
-          findingCfgs={findingCfgs}
-          fetchComplianceSummary={fetchComplianceSummary}
-          isLoading={state.isLoading}
-        />
-      }
-      {
-        extensionsCfg?.crypto?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.RESOURCE && retrieveCryptoFindings && <RescoringCell
-          ocmNodes={ocmNodes}
-          ocmRepo={ocmRepo}
-          datasource={datasources.CRYPTO}
-          type={FINDING_TYPES.CRYPTO}
-          categorisation={getCategorisation(FINDING_TYPES.CRYPTO)}
-          lastScan={lastCryptoScan}
-          findingCfgs={findingCfgs}
-          fetchComplianceSummary={fetchComplianceSummary}
-          isLoading={state.isLoading}
-        />
-      }
-      {
-        extensionsCfg?.osid?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.RESOURCE && retrieveOsIdFindings && <RescoringCell
-          ocmNodes={ocmNodes}
-          ocmRepo={ocmRepo}
-          datasource={datasources.OSID}
-          type={FINDING_TYPES.OSID}
-          categorisation={getCategorisation(FINDING_TYPES.OSID)}
-          lastScan={lastOsIdScan}
+          datasource={chip.scanner}
+          showDatasource={chip.isSharedType}
+          type={chip.findingType}
+          categorisation={getCategorisation(chip.findingType)}
+          lastScan={findLastScan(complianceFiltered, chip.scanner)}
           findingCfgs={findingCfgs}
           fetchComplianceSummary={fetchComplianceSummary}
           isLoading={state.isLoading}
           osData={osData}
-        />
-      }
-      {
-        extensionsCfg?.bdba?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.RESOURCE && retrieveVulnerabilityFindings && <RescoringCell
-          ocmNodes={ocmNodes}
-          ocmRepo={ocmRepo}
-          datasource={datasources.BDBA}
-          type={FINDING_TYPES.VULNERABILITY}
-          categorisation={getCategorisation(FINDING_TYPES.VULNERABILITY)}
-          lastScan={lastBdbaScan}
-          findingCfgs={findingCfgs}
-          fetchComplianceSummary={fetchComplianceSummary}
-          isLoading={state.isLoading}
-        />
-      }
-      {
-        extensionsCfg?.trivy?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.RESOURCE && retrieveVulnerabilityFindings && <RescoringCell
-          ocmNodes={ocmNodes}
-          ocmRepo={ocmRepo}
-          datasource={datasources.TRIVY}
-          type={FINDING_TYPES.VULNERABILITY}
-          categorisation={getCategorisation(FINDING_TYPES.VULNERABILITY)}
-          lastScan={lastTrivyScan}
-          findingCfgs={findingCfgs}
-          fetchComplianceSummary={fetchComplianceSummary}
-          isLoading={state.isLoading}
-        />
-      }
-      {
-        extensionsCfg?.sast?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.SOURCE && retrieveSastFindings && <RescoringCell
-          ocmNodes={ocmNodes}
-          ocmRepo={ocmRepo}
-          datasource={datasources.SAST}
-          type={FINDING_TYPES.SAST}
-          categorisation={getCategorisation(FINDING_TYPES.SAST)}
-          lastScan={lastSastScan}
-          findingCfgs={findingCfgs}
-          fetchComplianceSummary={fetchComplianceSummary}
-          isLoading={state.isLoading}
-        />
-      }
-      {
-        extensionsCfg?.codeql?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.SOURCE && retrieveCodeqlFindings && <RescoringCell
-          ocmNodes={ocmNodes}
-          ocmRepo={ocmRepo}
-          datasource={datasources.CODEQL}
-          type={FINDING_TYPES.CODEQL}
-          categorisation={getCategorisation(FINDING_TYPES.CODEQL)}
-          lastScan={lastCodeqlScan}
-          findingCfgs={findingCfgs}
-          fetchComplianceSummary={fetchComplianceSummary}
-          isLoading={state.isLoading}
-        />
-      }
-      {
-        extensionsCfg?.blackduck?.enabled && ocmNode.artefactKind === ARTEFACT_KIND.RESOURCE && retrieveIPFindings && <RescoringCell
-          ocmNodes={ocmNodes}
-          ocmRepo={ocmRepo}
-          datasource={datasources.BLACKDUCK}
-          type={FINDING_TYPES.IP}
-          categorisation={getCategorisation(FINDING_TYPES.IP)}
-          lastScan={lastIPScan}
-          findingCfgs={findingCfgs}
-          fetchComplianceSummary={fetchComplianceSummary}
-          isLoading={state.isLoading}
-        />
+        />)
       }
       {
         // last, so it is shown first: the row is filled from the right
@@ -2298,6 +2162,7 @@ UsageCompliance.propTypes = {
   complianceDataFetchDetails: PropTypes.object.isRequired,
   fetchComplianceSummary: PropTypes.func.isRequired,
   extensionsCfg: PropTypes.object,
+  scanners: PropTypes.arrayOf(PropTypes.object).isRequired,
   findingCfgs: PropTypes.arrayOf(PropTypes.object).isRequired,
 }
 
@@ -2317,6 +2182,8 @@ const ComplianceCell = ({
 }) => {
   const {complianceSummary, isSummaryError} = complianceSummaryFetchDetails
   const selectedTenant = useSelectedTenant()
+  // the scanners the service is configured with: fetched once, every cell reads the same answer
+  const [scanners] = useFetchScanners({})
 
   const componentSummary = complianceSummary?.complianceSummary.find((componentSummary) => {
     return (
@@ -2357,6 +2224,7 @@ const ComplianceCell = ({
             complianceDataFetchDetails={complianceDataFetchDetails}
             fetchComplianceSummary={fetchComplianceSummary}
             extensionsCfg={extensionsCfg}
+            scanners={scanners ?? []}
             findingCfgs={findingCfgs}
           />
         })
@@ -2497,6 +2365,7 @@ const RescoringCell = ({
   ocmNodes,
   ocmRepo,
   datasource,
+  showDatasource,
   type,
   categorisation,
   lastScan,
@@ -2512,6 +2381,11 @@ const RescoringCell = ({
   }
 
   const title = findingTypeToDisplayName(type)
+  const scanner = camelCaseToDisplayText(datasource)
+
+  // chips of one finding type look the same for every scanner that reports it: they say whose
+  // they are
+  const withScanner = (label) => showDatasource ? `${label} (${scanner})` : label
 
   const chipLabel = () => {
     if (
@@ -2522,10 +2396,10 @@ const RescoringCell = ({
     }
 
     if (categorisation.value === 0) {
-      return `No ${title} Findings`
+      return withScanner(`No ${title} Findings`)
     }
 
-    return `${title} ${capitalise(categorisation.display_name)}`
+    return withScanner(`${title} ${capitalise(categorisation.display_name)}`)
   }
 
   return (
@@ -2566,10 +2440,23 @@ const RescoringCell = ({
                 />)
               }
             </List>
+            <Typography variant='inherit'>
+              {
+                `Scanner: ${scanner}`
+              }
+            </Typography>
             {
               isLoading ? <Skeleton/> : <Typography variant='inherit'>
                 {
                   lastScanTimestampStr(lastScan)
+                }
+              </Typography>
+            }
+            {
+              // the summary of an artefact has one categorisation per finding type
+              showDatasource && <Typography variant='caption'>
+                {
+                  `The categorisation is the worst of the ${title} findings of every scanner.`
                 }
               </Typography>
             }
@@ -2586,7 +2473,7 @@ const RescoringCell = ({
             clickable={false}
           /> : <Chip
             color='default'
-            label={`No ${title} Scan`}
+            label={withScanner(`No ${title} Scan`)}
             variant='outlined'
             size='small'
             icon={<UnfoldMoreIcon/>}
@@ -2602,6 +2489,7 @@ RescoringCell.propTypes = {
   ocmNodes: PropTypes.arrayOf(PropTypes.instanceOf(OcmNode)).isRequired,
   ocmRepo: PropTypes.string,
   datasource: PropTypes.string.isRequired,
+  showDatasource: PropTypes.bool.isRequired,
   type: PropTypes.string.isRequired,
   categorisation: PropTypes.object.isRequired,
   lastScan: PropTypes.object,

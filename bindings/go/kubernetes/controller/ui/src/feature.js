@@ -37,18 +37,30 @@ const FeatureProvider = () => {
   const featureContext = React.useContext(FeatureContext)
   const [profile, setProfile] = React.useState(localStorage.getItem(PROFILE_KEY))
   const [token, setToken] = React.useState(JSON.parse(localStorage.getItem(TOKEN_KEY)))
+  // the service did not answer the features for the session there is
+  const [isUnanswered, setIsUnanswered] = React.useState(false)
 
   addEventListener('profile', () => {
     // re-fetch features as they may differ based on the profile selection
     setAllFeatures()
     setProfile(localStorage.getItem(PROFILE_KEY))
   })
-  addEventListener('token', () => setToken(JSON.parse(localStorage.getItem(TOKEN_KEY))))
+  addEventListener('token', () => {
+    setIsUnanswered(false)
+    setToken(JSON.parse(localStorage.getItem(TOKEN_KEY)))
+  })
 
   React.useEffect(() => {
     const loadFeatures = async () => {
       setIsFeaturesLoading(true)
       const remoteFeatures = await features({profile})
+      if (!remoteFeatures) {
+        // no answer: the session is over and the user is sent to the login. The features are
+        // asked for with the next session, not again with this one
+        setIsUnanswered(true)
+        setIsFeaturesLoading(false)
+        return
+      }
       const localFeatures = featureCfgsFromEnv()
       setAllFeatures([...remoteFeatures, ...localFeatures])
       setIsFeaturesLoading(false)
@@ -81,9 +93,9 @@ const FeatureProvider = () => {
 
     if (allFeatures)
       callCallbacks()
-    else
+    else if (!isUnanswered)
       loadFeatures()
-  }, [featureContext, allFeatures, isFeaturesLoading, profile, token])
+  }, [featureContext, allFeatures, isFeaturesLoading, profile, token, isUnanswered])
 
   return null
 }

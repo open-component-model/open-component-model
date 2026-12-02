@@ -76,6 +76,7 @@ import {
 import FeatureDependent from './util/featureDependent'
 import ErrorBoundary from './util/errorBoundary'
 import { VersionOverview, evaluateVersionMatch } from './util/versionOverview'
+import { TrackedComponentsOverview } from './util/trackedComponentsOverview'
 import { registerCallbackHandler } from './feature'
 
 
@@ -91,6 +92,7 @@ export const LandingPage = () => {
     >
       <Typography variant='h4'>Component Overview</Typography>
       <SpecialComponents/>
+      <TrackedComponentsOverview/>
     </Stack>
   </PersistentDrawerLeft>
 }

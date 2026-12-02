@@ -40,8 +40,12 @@ import { routes } from '../api'
 import {
   useFetchAuthUser,
   useFetchBom,
-  useFetchServiceExtensions,
+  useFetchScanners,
 } from '../fetch'
+import {
+  scannerAccepts,
+  scannerNames,
+} from '../scanners'
 import {
   camelCaseToDisplayText,
   matchObjectWithSearchQuery,
@@ -51,7 +55,6 @@ import {
 } from '../util'
 import {
   ARTEFACT_KIND,
-  COMPLIANCE_TOOLS,
   fetchBomPopulate,
   PRIORITIES,
 } from '../consts'
@@ -411,6 +414,7 @@ const TriggerComplianceTool = ({
   priority,
   selectedOcmNodes,
   setSelectedOcmNodes,
+  acceptsOcmNode,
 }) => {
   const [isLoading, setIsLoading] = React.useState(false)
 
@@ -426,10 +430,8 @@ const TriggerComplianceTool = ({
     method: method,
   })
 
-  const filteredOcmNodes = selectedOcmNodes.filter((ocmNode) => {
-    if (service === 'bdba' && ocmNode.artefactKind !== ARTEFACT_KIND.RESOURCE) return false
-    return true
-  })
+  // what was selected for another scanner may be nothing this one scans
+  const filteredOcmNodes = selectedOcmNodes.filter(acceptsOcmNode)
 
   const ocmNodesLength = filteredOcmNodes.length
 
@@ -479,6 +481,7 @@ TriggerComplianceTool.propTypes = {
   priority: PropTypes.string.isRequired,
   selectedOcmNodes: PropTypes.arrayOf(PropTypes.object).isRequired,
   setSelectedOcmNodes: PropTypes.func.isRequired,
+  acceptsOcmNode: PropTypes.func.isRequired,
 }
 
 
@@ -499,8 +502,20 @@ const ComplianceToolPopover = ({
   const [ocmNodes, setOcmNodes] = React.useState([])
   const [selectedOcmNodes, setSelectedOcmNodes] = React.useState([])
 
-  const [services, servicesState] = useFetchServiceExtensions()
+  // offered is every scanner the service is configured with, and for each what it scans
+  const [scanners, servicesState] = useFetchScanners({})
+  const services = React.useMemo(() => scannerNames(scanners ?? []), [scanners])
   const [service, setService] = React.useState()
+
+  const acceptsOcmNode = React.useCallback((ocmNode) => {
+    const scanner = scanners?.find((scanner) => scanner.name === service)
+    if (!scanner) return false
+
+    return scannerAccepts(scanner, {
+      artefactKind: ocmNode.artefactKind,
+      artefactType: ocmNode.artefact.type,
+    })
+  }, [scanners, service])
 
   const [priority, setPriority] = React.useState(PRIORITIES.CRITICAL)
 
@@ -511,10 +526,8 @@ const ComplianceToolPopover = ({
   React.useEffect(() => {
     if (servicesState.isLoading || servicesState.error) return
 
-    const servicesWithBLIs = services.filter((s) => Object.values(COMPLIANCE_TOOLS).includes(s))
-
-    if (!service && servicesWithBLIs.length > 0) {
-      setService(servicesWithBLIs[0])
+    if (!service && services.length > 0) {
+      setService(services[0])
     }
   }, [services, servicesState, service])
 
@@ -620,7 +633,7 @@ const ComplianceToolPopover = ({
               serviceConfigsAgg={{
                 service,
                 setService,
-                services: services.filter((s) => Object.values(COMPLIANCE_TOOLS).includes(s)),
+                services,
               }}
             />
             <PriorityConfiguration
@@ -633,7 +646,7 @@ const ComplianceToolPopover = ({
             service={service}
             addOrUpdateFilter={addOrUpdateFilter}
             removeFilter={removeFilter}
-            ocmNodes={filterOcmNodes(ocmNodes)}
+            ocmNodes={filterOcmNodes(ocmNodes.filter(acceptsOcmNode))}
             selectedOcmNodes={selectedOcmNodes}
             setSelectedOcmNodes={setSelectedOcmNodes}
           />
@@ -662,6 +675,7 @@ const ComplianceToolPopover = ({
                 priority={priority.name}
                 selectedOcmNodes={selectedOcmNodes}
                 setSelectedOcmNodes={setSelectedOcmNodes}
+                acceptsOcmNode={acceptsOcmNode}
               />
             </Box>
           </Grid>

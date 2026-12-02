@@ -68,6 +68,10 @@ import {
   rescorableFindingTypes,
 } from '../findings'
 import MultilineTextViewer from '../util/multilineTextViewer'
+import {
+  canFilterByResponsibility,
+  githubIdentifierOf,
+} from '../responsibility'
 import { severalTenants } from '../tenant'
 import {
   TenantChip,
@@ -702,8 +706,9 @@ const Header = ({
   setFindingType,
   findingCfgs,
   user,
+  offersPersonalFilter,
 }) => {
-  const githubUserIdentifier = user?.identifiers.find((userIdentifier) => userIdentifier.type === 'github')?.identifier
+  const githubUserIdentifier = githubIdentifierOf(user)
   const username = githubUserIdentifier?.username ?? 'no username found'
   const email_address = githubUserIdentifier?.email_address ?? 'no email found'
 
@@ -717,30 +722,33 @@ const Header = ({
           setFindingType={setFindingType}
           findingCfgs={findingCfgs}
         />
-        <Grid size={2}>
-          <Box
-            sx={{
-              display: 'flex',
-              justifyContent: 'center',
-              padding: 1
-            }}>
-            <FormGroup>
-              <Tooltip
-                title={`Filter artefacts for your responsibility (${username}, ${email_address}).`}
-              >
-                <FormControlLabel
-                  control={
-                    <Switch
-                      checked={filterMode === filterModes.PERSONAL}
-                      onChange={() => toggleFilterMode()}
-                    />
-                  }
-                  label='My Action Items'
-                />
-              </Tooltip>
-            </FormGroup>
-          </Box>
-        </Grid>
+        {
+          // the switch would hide every artefact without what it compares, see `responsibility.js`
+          offersPersonalFilter && <Grid size={2}>
+            <Box
+              sx={{
+                display: 'flex',
+                justifyContent: 'center',
+                padding: 1
+              }}>
+              <FormGroup>
+                <Tooltip
+                  title={`Filter artefacts for your responsibility (${username}, ${email_address}).`}
+                >
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={filterMode === filterModes.PERSONAL}
+                        onChange={() => toggleFilterMode()}
+                      />
+                    }
+                    label='My Action Items'
+                  />
+                </Tooltip>
+              </FormGroup>
+            </Box>
+          </Grid>
+        }
         <Grid
           size={3}
           sx={{
@@ -830,6 +838,7 @@ Header.propTypes = {
   setFindingType: PropTypes.func.isRequired,
   findingCfgs: PropTypes.arrayOf(PropTypes.object).isRequired,
   user: PropTypes.object,
+  offersPersonalFilter: PropTypes.bool.isRequired,
 }
 
 
@@ -912,6 +921,7 @@ const Artefacts = ({
   setMountRescoring,
   refreshComplianceSummary,
   user,
+  offersPersonalFilter,
 }) => {
   return (
     <Box>
@@ -936,6 +946,7 @@ const Artefacts = ({
         setFindingType={setFindingType}
         findingCfgs={findingCfgs}
         user={user}
+        offersPersonalFilter={offersPersonalFilter}
       />
       <div style={{ padding: '1em' }} />
       {
@@ -985,6 +996,7 @@ Artefacts.propTypes = {
   setMountRescoring: PropTypes.func.isRequired,
   refreshComplianceSummary: PropTypes.func.isRequired,
   user: PropTypes.object,
+  offersPersonalFilter: PropTypes.bool.isRequired,
 }
 
 
@@ -998,7 +1010,7 @@ const ComplianceTab = ({
 
   const tenant = useSelectedTenant()
   const [user] = useFetchAuthUser()
-  const githubUserIdentifier = user?.identifiers.find((userIdentifier) => userIdentifier.type === 'github')?.identifier
+  const githubUserIdentifier = githubIdentifierOf(user)
 
   const [complianceSummary, complianceSummaryState, refreshComplianceSummary] = useFetchComplianceSummary({
     componentName: component.name,
@@ -1043,6 +1055,12 @@ const ComplianceTab = ({
   const setSelected = filterMode === filterModes.CUSTOM ? setCustomSelectedAggregatedOcmNodes : setSelectedAggregatedOcmNodes
 
   const [mountRescoring, setMountRescoring] = React.useState(false)
+
+  // "My Action Items" is offered if it has something to compare, and for as long as it is on
+  const offersPersonalFilter = filterMode === filterModes.PERSONAL || canFilterByResponsibility({
+    user: user,
+    artefacts: aggregatedOcmNodes,
+  })
 
   const addOrUpdateFilter = React.useCallback((filter) => {
     setCustomFilters((prev) => {
@@ -1141,6 +1159,7 @@ const ComplianceTab = ({
       setFindingType={setFindingType}
       findingCfgs={findingCfgs}
       user={user}
+      offersPersonalFilter={offersPersonalFilter}
     />
     <div style={{ padding: '1em' }} />
     <ArtefactList
@@ -1167,6 +1186,7 @@ const ComplianceTab = ({
     setMountRescoring={setMountRescoring}
     refreshComplianceSummary={refreshComplianceSummary}
     user={user}
+    offersPersonalFilter={offersPersonalFilter}
   />
 }
 ComplianceTab.displayName = 'ComplianceTab'
