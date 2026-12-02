@@ -3,6 +3,7 @@ package legacymodel
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"slices"
 	"strconv"
 	"strings"
@@ -173,4 +174,66 @@ func (e *Entry) MetadataID() (string, error) {
 	}
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// Kept is an entry of a datatype the service has no table for, as the service keeps it
+// (the table legacy_metadata): the three members of its envelope as they are, under the
+// id of its key, with the coordinates of its artefact beside them.
+type Kept struct {
+	// ID is [Entry.MetadataID].
+	ID         string
+	Type       string
+	Datasource string
+
+	ComponentName    string
+	ComponentVersion string
+	ArtefactKind     string
+	ArtefactName     string
+	ArtefactVersion  string
+	ArtefactType     string
+	// ExtraIdentityKey is the normalised extra identity of the artefact.
+	ExtraIdentityKey string
+	ReferencedType   string
+
+	// Artefact is [Entry.Artefact]; Meta and Data are those of the entry.
+	Artefact jsontext.Value
+	Meta     jsontext.Value
+	Data     jsontext.Value
+}
+
+// Kept returns the entry as the service keeps one it has no table for. An imported row
+// and an envelope a client uploads that are the same entry to odg-core get the same id,
+// so that the one replaces the other.
+func (e *Entry) Kept() (Kept, error) {
+	if err := e.Storable(); err != nil {
+		return Kept{}, err
+	}
+	id, err := e.MetadataID()
+	if err != nil {
+		return Kept{}, err
+	}
+	extra, err := e.ExtraID()
+	if err != nil {
+		return Kept{}, err
+	}
+	artefact, err := e.Artefact()
+	if err != nil {
+		return Kept{}, err
+	}
+	return Kept{
+		ID:               id,
+		Type:             e.Type,
+		Datasource:       e.Datasource,
+		ComponentName:    e.ComponentName,
+		ComponentVersion: e.ComponentVersion,
+		ArtefactKind:     e.ArtefactKind,
+		ArtefactName:     e.ArtefactName,
+		ArtefactVersion:  e.ArtefactVersion,
+		ArtefactType:     e.ArtefactType,
+		ExtraIdentityKey: scan.NormaliseExtraIdentity(extra, false),
+		ReferencedType:   e.ReferencedType,
+		Artefact:         artefact,
+		Meta:             e.Meta,
+		Data:             e.Data,
+	}, nil
 }

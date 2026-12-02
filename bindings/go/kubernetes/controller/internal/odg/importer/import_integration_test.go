@@ -934,7 +934,7 @@ func Test_Integration_ImportLease(t *testing.T) {
 		require.Zero(t, report.FindingsOpened)
 	})
 
-	t.Run("the import of another source waits for one that was begun and not finished", func(t *testing.T) {
+	t.Run("the import of another source does not wait for one that was begun and not finished", func(t *testing.T) {
 		db, legacy, second := newTarget(t), legacytest.New(t), legacytest.New(t)
 		synthetic(t, db, legacy, 200)
 		other := synthetic(t, db, second, 100)
@@ -947,17 +947,96 @@ func Test_Integration_ImportLease(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		begun := operation(t, db)
 
-		_, err = run(t, t.Context(), db, second, nil)
-		require.ErrorIs(t, err, importer.ErrOtherImport)
-		require.ErrorContains(t, err, fmt.Sprintf("operation %d", begun.ID))
-
-		_, err = run(t, t.Context(), db, legacy, func(o *importer.Options) { o.BatchSize = batch })
-		require.NoError(t, err, "the unfinished one was not taken from its source")
 		report, err := run(t, t.Context(), db, second, nil)
-		require.NoError(t, err)
+		require.NoError(t, err, "the import of the other source runs beside the unfinished one")
+		require.NotEqual(t, begun.ID, report.Operation)
 		require.EqualValues(t, other.Rescorings, report.Types["rescorings"].Rows)
-		require.EqualValues(t, 2, count(t, db, `SELECT count(*) FROM operations WHERE kind = 'legacy_import' AND state = 'succeeded'`))
+		left, err := db.Store.GetOperation(t.Context(), begun.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.OperationRunning, left.State, "and leaves it to its source")
+
+		// A process that holds the import of one source keeps none out of another.
+		db.Exec(t, `UPDATE operations SET lease_owner = 'test/held', lease_expires_at = now() + interval '1 hour' WHERE id = $1`, begun.ID)
+		_, err = run(t, t.Context(), db, legacy, nil)
+		require.ErrorIs(t, err, importer.ErrRunning)
+		_, err = run(t, t.Context(), db, second, func(o *importer.Options) { o.Force = true })
+		require.NoError(t, err)
+
+		expire(t, db)
+		continued, err := run(t, t.Context(), db, legacy, func(o *importer.Options) { o.BatchSize = batch })
+		require.NoError(t, err)
+		require.Equal(t, begun.ID, continued.Operation, "the unfinished one was not taken from its source")
+		require.True(t, continued.Resumed)
+		require.EqualValues(t, 3, count(t, db, `SELECT count(*) FROM operations WHERE kind = 'legacy_import' AND state = 'succeeded'`))
 	})
+}
+
+// Test_Integration_ImportTenants pins what an import means to tenants: what is imported
+// belongs to no tenant. A rescoring of no tenant applies to the usage a tenant's scan
+// policy creates later for the same resource; that usage is the tenant's own, and the
+// imported usage keeps its artifact and its assessments beside it.
+func Test_Integration_ImportTenants(t *testing.T) {
+	db, legacy := newTarget(t), legacytest.New(t)
+	ctx := t.Context()
+	now := db.Now(t).Truncate(time.Second)
+	openssl := map[string]any{"package_name": "openssl", "cve": "CVE-2024-0001"}
+
+	legacy.Insert(t,
+		image(legacytest.Row{
+			Type: "finding/vulnerability", Datasource: "bdba", Data: vulnerability("CVE-2024-0001", 7.5, "HIGH"),
+			CreatedAt: now.Add(-50 * day), UpdatedAt: now.Add(-20 * day),
+		}),
+		legacytest.Row{
+			Type: "rescorings", Datasource: "delivery-dashboard", CreatedAt: now.Add(-10 * day),
+			ComponentName: "example.org/app", ArtefactKind: "resource", ArtefactName: "image", ArtefactType: "ociImage",
+			ExtraID: map[string]string{"os": "linux"},
+			Data:    rescoringOf(openssl, "finding/vulnerability", "MEDIUM", "artefact"),
+		},
+	)
+	_, err := run(t, ctx, db, legacy, nil)
+	require.NoError(t, err)
+
+	require.Empty(t, storetest.Value[string](t, db, `SELECT tenant FROM resources`), "the imported usage belongs to no tenant")
+	require.Empty(t, storetest.Value[string](t, db, `SELECT tenant FROM rescorings`), "nor does the imported rescoring")
+	imported := storetest.Value[int64](t, db, `SELECT id FROM resources`)
+	importedArtifact := storetest.Value[int64](t, db, `SELECT artifact_id FROM resources WHERE id = $1`, imported)
+	rescoring := storetest.Value[string](t, db, `SELECT id::text FROM rescorings`)
+	effective := func(resource int64) string {
+		return storetest.Value[string](t, db,
+			`SELECT effective_severity || '/' || COALESCE(rescoring_id::text, '') FROM assessments WHERE resource_id = $1`, resource)
+	}
+	require.Equal(t, "MEDIUM/"+rescoring, effective(imported))
+
+	// A scan policy of a tenant selects the same resource, and a scanner finds the same
+	// vulnerability in its content.
+	resource := scan.Resource{
+		ComponentName: "example.org/app", ComponentVersion: "1.2.0", Name: "image", Version: "1.2.0", Type: "ociImage",
+		ExtraIdentity: map[string]string{"os": "linux"}, Digest: "sha256:" + strings.Repeat("cd", 32),
+	}
+	own, err := db.Store.UpsertResource(ctx, "team-a", resource, store.OriginPolicy, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, own.ArtifactID)
+	require.NotEqual(t, imported, own.ID, "the tenant has a usage of its own")
+	require.NotEqual(t, importedArtifact, *own.ArtifactID, "which is no usage of what was imported without a digest")
+	_, _, err = db.Store.UpsertFindings(ctx, []store.FindingUpload{{
+		ArtifactID: *own.ArtifactID, Datasource: "trivy", Type: scan.FindingTypeVulnerability, Data: vulnerability("CVE-2024-0001", 7.5, "HIGH"),
+	}}, store.UpsertFindingsOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "MEDIUM/"+rescoring, effective(own.ID), "the imported rescoring of no tenant decides in the usage of the tenant")
+	require.EqualValues(t, 1, count(t, db, `SELECT count(*) FROM assessments WHERE resource_id = $1`, imported),
+		"the imported usage has no assessment of the tenant's finding")
+
+	// What the tenant decides for itself changes its own usage alone.
+	decided, err := db.Store.CreateRescoring(ctx, store.NewRescoring{
+		Tenant: "team-a", FindingType: scan.FindingTypeVulnerability, Selector: openssl,
+		Scope:         triage.ScopeFor(resource, triage.ScopeSingle),
+		ExtraIdentity: resource.ExtraIdentity, Severity: "NONE", Comment: "not reachable for team-a",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "NONE/"+decided.ID, effective(own.ID))
+	require.Equal(t, "MEDIUM/"+rescoring, effective(imported), "the imported usage keeps its own assessment")
+	require.EqualValues(t, 1, count(t, db, `SELECT count(*) FROM resources WHERE tenant = ''`))
+	require.EqualValues(t, 1, count(t, db, `SELECT count(*) FROM resources WHERE tenant = 'team-a'`))
 }
 
 // Test_Integration_ImportSourceLogin opens a legacy database whose URL carries no login.

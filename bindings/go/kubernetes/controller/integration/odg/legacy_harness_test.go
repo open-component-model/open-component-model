@@ -33,6 +33,11 @@ import (
 // of the database, an id): the answer must have a value there, whatever it is.
 const legacyAny = "<any>"
 
+// legacyPolicy is the id of the scan policy of tenant "team" most tests have: the name
+// of the tenant, a dot and a name of one label, as the service asks of a policy that no
+// cluster mirrors.
+const legacyPolicy = "team.app"
+
 // legacyFixtures is where the fixtures of the legacy package are, seen from this
 // package.
 var legacyFixtures = filepath.Join("..", "..", "internal", "odg", "legacy", "testdata")

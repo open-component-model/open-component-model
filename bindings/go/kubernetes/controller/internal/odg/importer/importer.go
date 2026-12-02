@@ -50,10 +50,6 @@ const releaseTimeout = 5 * time.Second
 // second one does not run beside it.
 var ErrRunning = errors.New("the legacy import is running in another process")
 
-// ErrOtherImport says that the import of another source was begun and never finished.
-// Imports are run one after the other.
-var ErrOtherImport = errors.New("the import of another legacy database is unfinished")
-
 // Options configures an import.
 type Options struct {
 	// Store is the database of the service, migrated and with a triage policy in force.
@@ -229,20 +225,15 @@ func (r *run) begin(ctx context.Context, size extent) (*Report, error) {
 			continue
 		}
 
-		claimed, err := db.ClaimOperation(ctx, kinds, r.o.Owner, r.o.Lease)
+		// The operation is taken by its subject: the import of another source, begun or
+		// running, is neither taken nor waited for.
+		claimed, err := db.ClaimOperationBySubject(ctx, store.OperationLegacyImport, subject, r.o.Owner, r.o.Lease)
 		if err != nil {
 			return nil, err
 		}
-		switch {
-		case claimed == nil:
+		if claimed == nil {
 			return nil, fmt.Errorf("%w (operation %d, held by %s): run the command again when it has ended, or when its lease of %s has run out",
 				ErrRunning, last.ID, last.LeaseOwner, r.o.Lease)
-		case claimed.ID != last.ID:
-			// The claim takes the oldest unfinished import, and that is one of another source.
-			r.op = claimed
-			r.processed = claimed.Processed
-			r.release(ctx)
-			return nil, fmt.Errorf("%w (operation %d): run the command with its --from first, to its end", ErrOtherImport, claimed.ID)
 		}
 		r.op = claimed
 		if r.o.Force {

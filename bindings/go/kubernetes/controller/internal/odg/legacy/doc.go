@@ -17,10 +17,19 @@
 //   - instants are written as RFC 3339 in UTC and read in every form Python's
 //     datetime.fromisoformat reads, an instant without offset being UTC.
 //
+// The envelope, and what an entry in it is to the service (a finding of a usage, scan
+// information, a rescoring, or an entry that is kept as it is, under which key), are
+// those of the package importer/legacymodel, which maps the rows of an imported odg-core
+// database with the same rules.
+//
+// odg-core knows no tenants; here a usage, its assessments and the rescorings that
+// decide them belong to one. Every route takes the query parameter tenant, every entry
+// that is answered carries the member tenant, and an entry that is sent may carry it.
+// What the parameter selects is said with each handler, the rules are in tenants.go.
+//
 // A few things the services do not offer are done on the store here, each behind one
-// function that checks the role and the tenant of the principal first: single findings,
-// scan information and metadata of other datatypes that are uploaded (uploads belong to
-// no tenant). They are listed in uploads.go.
+// function that checks the roles of the caller first: single findings, scan information
+// and metadata of other datatypes that are uploaded. They are listed in uploads.go.
 //
 // Routes of odg-core that are not listed in Mount are not provided; the features that
 // would make the dashboard call them are reported as unavailable.

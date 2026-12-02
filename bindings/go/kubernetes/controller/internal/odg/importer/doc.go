@@ -51,7 +51,17 @@
 // it: what a batch wrote and the position after it are committed together or not at
 // all. An import that was interrupted therefore continues after the last batch it
 // committed, and every row is imported exactly once. While a process runs an import it
-// holds the lease of the operation, and a second process is refused.
+// holds the lease of the operation, and a second process is refused. The operation is
+// taken by its subject: imports of different sources neither wait for each other nor
+// take each other's operation.
+//
+// # Tenants
+//
+// odg-core knew no tenants. Every usage is imported as a usage of the empty tenant, and
+// every rescoring as a rescoring of no tenant, which applies to the usages of every
+// tenant: also to those a scan policy of a tenant creates later for the same resource.
+// Such a usage is the tenant's own; the imported usage keeps its findings and its
+// assessments beside it.
 //
 // A source that was imported is not imported again unless that is forced. A forced
 // import goes over every row again under a new operation. Findings, scan information

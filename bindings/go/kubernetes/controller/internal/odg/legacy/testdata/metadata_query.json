@@ -39,6 +39,7 @@
       "summary": "a vulnerability of the tests",
       "urls": ["https://nvd.nist.gov/vuln/detail/CVE-2024-0001"]
     },
+    "tenant": "",
     "discovery_date": "2026-11-01",
     "allowed_processing_time": "2592000s"
   },
@@ -66,6 +67,7 @@
     "data": {
       "report_url": "https://bdba.example.org/products/1"
     },
+    "tenant": "",
     "discovery_date": null,
     "allowed_processing_time": null
   },
@@ -96,6 +98,7 @@
       "licenses": [{"name": "Apache-2.0", "id": null}],
       "filesystem_paths": []
     },
+    "tenant": "",
     "discovery_date": null,
     "allowed_processing_time": null
   }

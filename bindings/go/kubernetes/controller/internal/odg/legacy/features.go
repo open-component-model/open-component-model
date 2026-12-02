@@ -43,6 +43,14 @@ func newFeature(name, state string, more map[string]any) feature {
 // odg-core with their state. What the new model serves is available, with the
 // configuration the dashboard reads from it; everything whose routes are not provided
 // is unavailable, which hides the parts of the dashboard that would call them.
+//
+// No feature says anything about authentication: odg-core has none (its dashboard reads
+// how to log in from /auth/configs, which is why that route needs no credentials and
+// this one does), and the ported dashboard reads none. A service that runs with
+// authentication turned off serves this route to everybody, as odg-core does when it is
+// started with --shortcut-auth, and lists the same features.
+//
+// The parameter tenant selects whose scan policies the listed repositories are of.
 func (a *API) features(r *http.Request, in *request) (answer, error) {
 	ctx := r.Context()
 	policy, err := a.policy(ctx)

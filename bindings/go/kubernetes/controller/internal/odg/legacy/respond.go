@@ -116,9 +116,15 @@ func errorAnswer(r *http.Request, err error) answer {
 // request is what a handler is given of a request: who asks, the query and the body,
 // which was read to its end.
 type request struct {
+	// caller is who asks, with every role it holds.
+	caller auth.Principal
+	// principal is who the request is served as: the caller, and for a request that
+	// names a tenant the caller with its roles for that tenant alone (see tenants.go).
 	principal auth.Principal
-	query     url.Values
-	body      []byte
+	// tenant is the tenant the request names with its parameter, nil when it names none.
+	tenant *string
+	query  url.Values
+	body   []byte
 }
 
 // handler serves one route.

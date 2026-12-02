@@ -10,35 +10,29 @@ import (
 	"slices"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/importer/legacymodel"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/service"
-	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
-// The roles that permit reading and changing what belongs to no tenant.
-var (
-	readRoles  = []string{odgv1alpha1.AccessReader, odgv1alpha1.AccessWriter, odgv1alpha1.AccessAdmin}
-	writeRoles = []string{odgv1alpha1.AccessWriter, odgv1alpha1.AccessAdmin}
-)
-
-// selectResources returns the resources the principal sees that one of the ids selects,
-// ordered by id. An id is a filter (see componentArtefactID.selects); it has to name a
-// component or an artefact.
-func (a *API) selectResources(ctx context.Context, p auth.Principal, ids []componentArtefactID) ([]store.TrackedResource, error) {
+// selectResources returns the usages the principal sees that one of the ids selects,
+// ordered by id: those of every tenant the principal sees. An id is a filter (see
+// selects); it has to name a component or an artefact.
+func (a *API) selectResources(ctx context.Context, p auth.Principal, ids []legacymodel.ComponentArtefactID) ([]store.TrackedResource, error) {
 	// The resources are listed once per component version, or per artefact name for
 	// ids without component, and the ids are matched against what was listed.
 	var filters []service.ResourceFilter
 	for i := range ids {
 		id := &ids[i]
-		if _, err := id.kind(); err != nil {
+		if _, err := kindOf(id); err != nil {
 			return nil, badRequestf("entries[%d]: %v", i, err)
 		}
 		filter := service.ResourceFilter{ComponentName: value(id.ComponentName), ComponentVersion: value(id.ComponentVersion)}
 		if filter.ComponentName == "" {
-			filter = service.ResourceFilter{Name: value(id.local().Name)}
+			filter = service.ResourceFilter{Name: value(id.Local().Name)}
 			if filter.Name == "" {
 				return nil, badRequestf("entries[%d]: an entry has to name a component or an artefact", i)
 			}
@@ -62,7 +56,7 @@ func (a *API) selectResources(ctx context.Context, p auth.Principal, ids []compo
 				if _, seen := selected[resources[i].ID]; seen {
 					continue
 				}
-				if slices.ContainsFunc(ids, func(id componentArtefactID) bool { return id.selects(&resources[i].Resource.Resource) }) {
+				if slices.ContainsFunc(ids, func(id legacymodel.ComponentArtefactID) bool { return selects(&id, &resources[i].Resource.Resource) }) {
 					selected[resources[i].ID] = resources[i]
 				}
 			}
@@ -85,21 +79,29 @@ func (a *API) selectResources(ctx context.Context, p auth.Principal, ids []compo
 // when none is named) about the artefacts of the body, narrowed by datasource and
 // referenced_type.
 //
-//   - A finding type returns the open findings of the resources the artefacts select,
-//     each as it is assessed in one resource. As in odg-core for findings kept across
-//     component versions, the envelope names no component version.
+//   - A finding type returns the open findings of the usages the artefacts select, each
+//     as it is assessed in one usage. As in odg-core for findings kept across component
+//     versions, the envelope names no component version.
 //   - meta/artefact_scan_info returns one entry per scanner that scanned the artifact of
-//     such a resource successfully.
+//     such a usage successfully.
 //   - rescorings returns the rescorings in force that apply to the artefacts, the one
 //     that decides first; all of them when the body names no artefact.
 //   - Every other datatype returns what was uploaded under it.
 //
 // Findings and scan information are only returned for artefacts: a request for them has
 // to name some.
+//
+// Every entry says in its member tenant whose it is. Without the parameter tenant the
+// usages of every tenant the principal sees are read: an artefact two of them use gives
+// its findings and its scan information once per tenant. With it only the usages of
+// that tenant are read. A rescoring is returned once, with the tenant it belongs to
+// (empty for one that applies to every tenant), and only when it applies to a usage
+// that was selected: when it is of no tenant or of the tenant of that usage. What was
+// uploaded under another datatype belongs to no tenant.
 func (a *API) queryMetadata(r *http.Request, in *request) (answer, error) {
 	ctx := r.Context()
 	var body struct {
-		Entries []componentArtefactID `json:"entries"`
+		Entries []legacymodel.ComponentArtefactID `json:"entries"`
 	}
 	if err := in.decode(&body); err != nil {
 		return answer{}, err
@@ -112,9 +114,9 @@ func (a *API) queryMetadata(r *http.Request, in *request) (answer, error) {
 	var otherTypes []string
 	for _, datatype := range types {
 		switch {
-		case isFindingType(datatype):
+		case legacymodel.IsFinding(datatype):
 			findingTypes = append(findingTypes, scan.FindingType(datatype))
-		case datatype != typeScanInfo && datatype != typeRescoring && datatype != typeComplianceSnapshot:
+		case datatype != legacymodel.TypeArtefactScanInfo && datatype != legacymodel.TypeRescoring && datatype != legacymodel.TypeComplianceSnapshots:
 			otherTypes = append(otherTypes, datatype)
 		}
 	}
@@ -122,8 +124,8 @@ func (a *API) queryMetadata(r *http.Request, in *request) (answer, error) {
 	// Only rescorings and uploaded entries refer to a datatype: a filter on the
 	// referenced type leaves nothing else.
 	wantFindings := (all || len(findingTypes) > 0) && len(referencedTypes) == 0
-	wantScanInfos := (all || slices.Contains(types, typeScanInfo)) && len(referencedTypes) == 0
-	wantRescorings := (all || slices.Contains(types, typeRescoring)) &&
+	wantScanInfos := (all || slices.Contains(types, legacymodel.TypeArtefactScanInfo)) && len(referencedTypes) == 0
+	wantRescorings := (all || slices.Contains(types, legacymodel.TypeRescoring)) &&
 		(len(datasources) == 0 || slices.Contains(datasources, datasourceDashboard))
 	wantOthers := all || len(otherTypes) > 0
 
@@ -157,7 +159,7 @@ func (a *API) queryMetadata(r *http.Request, in *request) (answer, error) {
 		entries = append(entries, found...)
 	}
 	if wantRescorings {
-		found, err := a.rescoringEntries(ctx, in.principal, body.Entries, resources, referencedTypes)
+		found, err := a.rescoringEntries(ctx, in, body.Entries, resources, referencedTypes)
 		if err != nil {
 			return answer{}, err
 		}
@@ -256,7 +258,7 @@ func (a *API) findingEntries(
 
 // findingEntry is the envelope of a finding with the resource it is assessed in.
 type findingEntry struct {
-	artefactMetadata
+	legacymodel.ArtefactMetadata
 
 	resourceID int64
 }
@@ -277,11 +279,12 @@ func findingEnvelope(policy triage.Policy, finding *service.Finding) (findingEnt
 	if err != nil {
 		return findingEntry{}, err
 	}
-	artefact := artefactOf(&finding.Resource)
+	artefact := legacymodel.ArtefactOf(&finding.Resource)
 	artefact.ComponentVersion = nil
-	envelope := artefactMetadata{
+	envelope := legacymodel.ArtefactMetadata{
 		Artefact: artefact,
-		Meta: metadata{
+		Tenant:   finding.Tenant,
+		Meta: legacymodel.Metadata{
 			Datasource: finding.Finding.Datasource, Type: string(finding.Finding.Type),
 			CreationDate: formatTime(finding.Finding.FirstSeenAt), LastUpdate: formatTime(finding.Finding.LastSeenAt),
 			Responsibles: jsonNull,
@@ -294,7 +297,7 @@ func findingEnvelope(policy triage.Policy, finding *service.Finding) (findingEnt
 			envelope.AllowedProcessingTime = orNull(categorisation.AllowedProcessingTime.String())
 		}
 	}
-	return findingEntry{artefactMetadata: envelope, resourceID: finding.ResourceID}, nil
+	return findingEntry{ArtefactMetadata: envelope, resourceID: finding.ResourceID}, nil
 }
 
 // scanInfoEntries returns, for every resource and every scanner that scanned its
@@ -333,10 +336,11 @@ func (a *API) scanInfoEntries(ctx context.Context, p auth.Principal, resources [
 			if isNull(data) {
 				data = jsontext.Value("{}")
 			}
-			entries = append(entries, artefactMetadata{
-				Artefact: artefactOf(&resource.Resource.Resource),
-				Meta: metadata{
-					Datasource: last.Scanner, Type: typeScanInfo,
+			entries = append(entries, legacymodel.ArtefactMetadata{
+				Artefact: legacymodel.ArtefactOf(&resource.Resource.Resource),
+				Tenant:   resource.Tenant,
+				Meta: legacymodel.Metadata{
+					Datasource: last.Scanner, Type: legacymodel.TypeArtefactScanInfo,
 					CreationDate: formatTime(*last.SucceededAt), LastUpdate: formatTime(*last.SucceededAt),
 					Responsibles: jsonNull,
 				},
@@ -349,33 +353,44 @@ func (a *API) scanInfoEntries(ctx context.Context, p auth.Principal, resources [
 
 // rescoringEntries returns the rescorings in force the principal sees, for the given
 // referenced types, the most specific scope first and within a scope the newest first:
-// the order in which they decide. With artefacts they are those that apply to a
-// resource the artefacts select, or to an artefact as the request names it.
+// the order in which they decide. With artefacts they are those that apply to a usage
+// the artefacts select, or to an artefact as the request names it.
+//
+// A rescoring applies to a usage when its scope does and it is of no tenant or of the
+// tenant of the usage: a rescoring of one tenant is never listed for the usage another
+// tenant has of the same artefact. An artefact as the request names it is no usage and
+// has no tenant: rescorings of no tenant apply to it, and those of the tenant the
+// request names.
 func (a *API) rescoringEntries(
-	ctx context.Context, p auth.Principal, ids []componentArtefactID, resources []store.TrackedResource, referencedTypes []string,
+	ctx context.Context, in *request, ids []legacymodel.ComponentArtefactID, resources []store.TrackedResource, referencedTypes []string,
 ) ([]any, error) {
 	filter := service.RescoringFilter{}
 	for _, referenced := range referencedTypes {
 		filter.FindingTypes = append(filter.FindingTypes, scan.FindingType(referenced))
 	}
-	rescorings, err := a.listRescorings(ctx, p, filter)
+	rescorings, err := a.listRescorings(ctx, in.principal, filter)
 	if err != nil {
 		return nil, err
 	}
 	if len(ids) > 0 {
-		candidates := make([]scan.Resource, 0, len(resources)+len(ids))
-		for i := range resources {
-			candidates = append(candidates, resources[i].Resource.Resource)
-		}
+		named := make([]scan.Resource, 0, len(ids))
 		for i := range ids {
-			named, err := ids[i].resource()
+			selector, err := selectorOf(&ids[i])
 			if err != nil {
 				return nil, badRequestf("entries[%d]: %v", i, err)
 			}
-			candidates = append(candidates, named)
+			named = append(named, selector)
 		}
 		rescorings = slices.DeleteFunc(rescorings, func(rescoring store.Rescoring) bool {
-			return !slices.ContainsFunc(candidates, rescoring.Scope.Applies)
+			if slices.ContainsFunc(resources, func(usage store.TrackedResource) bool {
+				return (rescoring.Tenant == "" || rescoring.Tenant == usage.Tenant) && rescoring.Scope.Applies(usage.Resource.Resource)
+			}) {
+				return false
+			}
+			if rescoring.Tenant != "" && (in.tenant == nil || *in.tenant != rescoring.Tenant) {
+				return true
+			}
+			return !slices.ContainsFunc(named, rescoring.Scope.Applies)
 		})
 	}
 	slices.SortStableFunc(rescorings, func(x, y store.Rescoring) int {
@@ -390,7 +405,7 @@ func (a *API) rescoringEntries(
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, envelope.artefactMetadata)
+		entries = append(entries, envelope.ArtefactMetadata)
 	}
 	return entries, nil
 }
@@ -461,18 +476,19 @@ func rescoringEnvelope(rescoring *store.Rescoring) (identifiedMetadata, error) {
 	}
 	return identifiedMetadata{
 		ID: rescoring.ID,
-		artefactMetadata: artefactMetadata{
-			Artefact: componentArtefactID{
+		ArtefactMetadata: legacymodel.ArtefactMetadata{
+			Tenant: rescoring.Tenant,
+			Artefact: legacymodel.ComponentArtefactID{
 				ComponentName:    orNull(scope.ComponentName),
 				ComponentVersion: orNull(scope.ComponentVersion),
 				ArtefactKind:     orNull(scope.Kind),
-				Artefact: &localArtefactID{
+				Artefact: &legacymodel.LocalArtefactID{
 					Name: orNull(scope.ResourceName), Version: orNull(scope.ResourceVersion), ExtraID: extra,
 				},
-				References: []componentArtefactID{},
+				References: []legacymodel.ComponentArtefactID{},
 			},
-			Meta: metadata{
-				Datasource: datasourceDashboard, Type: typeRescoring,
+			Meta: legacymodel.Metadata{
+				Datasource: datasourceDashboard, Type: legacymodel.TypeRescoring,
 				CreationDate: formatTime(rescoring.CreatedAt), LastUpdate: formatTime(rescoring.CreatedAt),
 				Responsibles: jsonNull,
 			},
@@ -507,16 +523,18 @@ func legacyUser(author jsontext.Value) (jsontext.Value, error) {
 	return json.Marshal(user, ocmruntime.JSONOptions)
 }
 
-// uploadedEntries returns the entries of other datatypes that were uploaded, as they
-// were sent. They belong to no tenant: a principal that does not see the empty tenant
-// sees none.
-func (a *API) uploadedEntries(ctx context.Context, p auth.Principal, filter store.LegacyMetadataFilter, ids []componentArtefactID) ([]any, error) {
+// uploadedEntries returns the entries of other datatypes the service keeps as they are,
+// uploaded or imported. They belong to no tenant: a principal that does not see the
+// empty tenant sees none.
+func (a *API) uploadedEntries(
+	ctx context.Context, p auth.Principal, filter store.LegacyMetadataFilter, ids []legacymodel.ComponentArtefactID,
+) ([]any, error) {
 	if !p.Scope(readRoles...).Matches("") {
 		return nil, nil
 	}
 	for i := range ids {
 		id := &ids[i]
-		local := id.local()
+		local := id.Local()
 		artefact := store.LegacyArtefact{
 			ComponentName: value(id.ComponentName), ComponentVersion: value(id.ComponentVersion), ArtefactKind: value(id.ArtefactKind),
 			ArtefactName: value(local.Name), ArtefactVersion: value(local.Version), ArtefactType: value(local.Type),
@@ -535,37 +553,15 @@ func (a *API) uploadedEntries(ctx context.Context, p auth.Principal, filter stor
 			return nil, err
 		}
 		for i := range stored {
-			var envelope artefactMetadata
-			if err := json.Unmarshal(stored[i].Artefact, &envelope.Artefact); err != nil {
-				return nil, fmt.Errorf("artefact of uploaded entry %s: %w", stored[i].ID, err)
+			envelope, err := legacymodel.StoredEnvelope(stored[i].Artefact, stored[i].Meta, stored[i].Data)
+			if err != nil {
+				return nil, fmt.Errorf("kept entry %s: %w", stored[i].ID, err)
 			}
-			if err := json.Unmarshal(stored[i].Meta, &envelope.Meta); err != nil {
-				return nil, fmt.Errorf("meta of uploaded entry %s: %w", stored[i].ID, err)
-			}
-			normalise(&envelope.Artefact)
-			if isNull(envelope.Meta.Responsibles) {
-				envelope.Meta.Responsibles = jsonNull
-			}
-			envelope.Data = stored[i].Data
 			entries = append(entries, envelope)
 		}
 		if next == "" {
 			return entries, nil
 		}
 		page.Token = next
-	}
-}
-
-// normalise gives an id the lists and objects odg-core writes where a client left them
-// out.
-func normalise(id *componentArtefactID) {
-	if id.References == nil {
-		id.References = []componentArtefactID{}
-	}
-	for i := range id.References {
-		normalise(&id.References[i])
-	}
-	if id.Artefact != nil && id.Artefact.ExtraID == nil {
-		id.Artefact.ExtraID = map[string]string{}
 	}
 }

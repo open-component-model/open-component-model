@@ -151,38 +151,27 @@ func (r *run) mapEntries(entries []legacymodel.Entry) *batch {
 }
 
 // legacyMetadata maps a row of a datatype the service has no table for: it is kept as
-// it is.
+// it is ([legacymodel.Entry.Kept]).
 func legacyMetadata(e *legacymodel.Entry) (store.LegacyMetadata, error) {
-	if err := e.Storable(); err != nil {
-		return store.LegacyMetadata{}, err
-	}
-	id, err := e.MetadataID()
-	if err != nil {
-		return store.LegacyMetadata{}, err
-	}
-	extra, err := e.ExtraID()
-	if err != nil {
-		return store.LegacyMetadata{}, err
-	}
-	artefact, err := e.Artefact()
+	kept, err := e.Kept()
 	if err != nil {
 		return store.LegacyMetadata{}, err
 	}
 	return store.LegacyMetadata{
-		ID:               id,
-		Type:             e.Type,
-		Datasource:       e.Datasource,
-		ComponentName:    e.ComponentName,
-		ComponentVersion: e.ComponentVersion,
-		ArtefactKind:     e.ArtefactKind,
-		ArtefactName:     e.ArtefactName,
-		ArtefactVersion:  e.ArtefactVersion,
-		ArtefactType:     e.ArtefactType,
-		ExtraIdentityKey: scan.NormaliseExtraIdentity(extra, false),
-		ReferencedType:   e.ReferencedType,
-		Artefact:         artefact,
-		Meta:             e.Meta,
-		Data:             e.Data,
+		ID:               kept.ID,
+		Type:             kept.Type,
+		Datasource:       kept.Datasource,
+		ComponentName:    kept.ComponentName,
+		ComponentVersion: kept.ComponentVersion,
+		ArtefactKind:     kept.ArtefactKind,
+		ArtefactName:     kept.ArtefactName,
+		ArtefactVersion:  kept.ArtefactVersion,
+		ArtefactType:     kept.ArtefactType,
+		ExtraIdentityKey: kept.ExtraIdentityKey,
+		ReferencedType:   kept.ReferencedType,
+		Artefact:         kept.Artefact,
+		Meta:             kept.Meta,
+		Data:             kept.Data,
 	}, nil
 }
 
@@ -414,14 +403,15 @@ func upsertResources(ctx context.Context, q store.Queries, resources map[string]
 	return refs, nil
 }
 
-// lookupArtifact returns the artifact a usage is linked to, nil when the service does
-// not know the usage. It is what a dry run does where an import records the usage.
+// lookupArtifact returns the artifact the usage of no tenant is linked to, nil when the
+// service does not know that usage. It is what a dry run does where an import records
+// the usage; the usages tenants have of the same resource are theirs and not looked at.
 func lookupArtifact(ctx context.Context, q store.Queries, resource scan.Resource) (*int64, error) {
 	extra := scan.NormaliseExtraIdentity(resource.ExtraIdentity, false)
 	page := store.Page{Size: store.MaxPageSize}
 	for {
 		found, next, err := q.ListResources(ctx, store.ResourceFilter{
-			Visible: store.AllTenants(), ComponentName: resource.ComponentName, ComponentVersion: resource.ComponentVersion,
+			Visible: store.OnlyTenants(""), ComponentName: resource.ComponentName, ComponentVersion: resource.ComponentVersion,
 			Kind: resource.EffectiveKind(), Name: resource.Name, Type: resource.Type, Version: resource.Version,
 			ExtraIdentityKey: &extra,
 		}, page)

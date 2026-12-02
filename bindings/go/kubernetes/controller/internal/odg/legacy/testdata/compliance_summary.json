@@ -19,6 +19,7 @@
             },
             "references": []
           },
+          "tenant": "",
           "entries": [
             {"type": "finding/vulnerability", "source": "bdba", "categorisation": "CRITICAL", "value": 8, "scanStatus": "ok"}
           ]

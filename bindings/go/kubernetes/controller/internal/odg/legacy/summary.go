@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/importer/legacymodel"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/service"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -42,10 +43,13 @@ type summaryEntry struct {
 	ScanStatus     string `json:"scanStatus"`
 }
 
-// artefactSummary is odg-core's ArtefactComplianceSummary.
+// artefactSummary is odg-core's ArtefactComplianceSummary, with the tenant whose usage
+// of the artefact is summarised: null for an artefact the service tracks no usage of
+// when the request names no tenant.
 type artefactSummary struct {
-	Artefact componentArtefactID `json:"artefact"`
-	Entries  []summaryEntry      `json:"entries"`
+	Artefact legacymodel.ComponentArtefactID `json:"artefact"`
+	Tenant   *string                         `json:"tenant"`
+	Entries  []summaryEntry                  `json:"entries"`
 }
 
 // componentIdentity is the ComponentIdentity of the OCM library odg-core uses.
@@ -82,6 +86,12 @@ func usageKeyOf(resource *scan.Resource) usageKey {
 // The artefacts are those of the descriptors. What the service knows about one is what
 // service.Findings.Summary says; an artefact it does not track was never scanned.
 // ocm_repo_url and profile are accepted and change nothing.
+//
+// The parameter tenant selects whose view is summarised: the repository the component is
+// read from is one a scan policy of that tenant names, and an artefact is summarised as
+// that tenant's usage of it is assessed. Without the parameter the usage of every
+// tenant the principal sees is summarised, each as an entry of artefacts of its own
+// with its tenant, and the component is as bad as the worst of them.
 func (a *API) complianceSummary(r *http.Request, in *request) (answer, error) {
 	ctx := r.Context()
 	depth := -1
@@ -131,9 +141,14 @@ func (a *API) complianceSummary(r *http.Request, in *request) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	known := make(map[usageKey]*service.ResourceSummary, len(summaries))
+	// The usages the tenants have of an artefact, in the order of the tenant names.
+	known := make(map[usageKey][]*service.ResourceSummary, len(summaries))
 	for i := range summaries {
-		known[usageKeyOf(&summaries[i].Resource.Resource)] = &summaries[i]
+		key := usageKeyOf(&summaries[i].Resource.Resource)
+		known[key] = append(known[key], &summaries[i])
+	}
+	for _, usages := range known {
+		slices.SortFunc(usages, func(x, y *service.ResourceSummary) int { return cmp.Compare(x.Resource.Tenant, y.Resource.Tenant) })
 	}
 	policy, err := a.policy(ctx)
 	if err != nil {
@@ -152,8 +167,9 @@ func (a *API) complianceSummary(r *http.Request, in *request) (answer, error) {
 		}
 		worst := map[string]summaryEntry{}
 		for _, artefact := range artefactsOf(desc) {
-			var entries []summaryEntry
-			if tracked, ok := known[usageKeyOf(&artefact)]; ok {
+			views := []artefactSummary{}
+			for _, tracked := range known[usageKeyOf(&artefact)] {
+				view := artefactSummary{Tenant: &tracked.Resource.Tenant}
 				for _, e := range tracked.Entries {
 					entry := summaryEntry{
 						Type: string(e.Type), Source: e.Source, Categorisation: e.Categorisation, Value: e.Value, ScanStatus: e.ScanStatus,
@@ -161,19 +177,24 @@ func (a *API) complianceSummary(r *http.Request, in *request) (answer, error) {
 					if entry.Source == "" {
 						entry.Source = sources[e.Type]
 					}
-					entries = append(entries, entry)
+					view.Entries = append(view.Entries, entry)
 				}
-			} else {
-				entries = untracked(policy, &artefact, sources)
+				views = append(views, view)
 			}
-			if len(entries) == 0 {
-				// No finding type is assessed for the artefact: odg-core leaves it out.
-				continue
+			if len(views) == 0 {
+				views = append(views, artefactSummary{Tenant: in.tenant, Entries: untracked(policy, &artefact, sources)})
 			}
-			summary.Artefacts = append(summary.Artefacts, artefactSummary{Artefact: artefactOf(&artefact), Entries: entries})
-			for _, entry := range entries {
-				if current, seen := worst[entry.Type]; !seen || entry.Value > current.Value {
-					worst[entry.Type] = entry
+			for _, view := range views {
+				if len(view.Entries) == 0 {
+					// No finding type is assessed for the artefact: odg-core leaves it out.
+					continue
+				}
+				view.Artefact = legacymodel.ArtefactOf(&artefact)
+				summary.Artefacts = append(summary.Artefacts, view)
+				for _, entry := range view.Entries {
+					if current, seen := worst[entry.Type]; !seen || entry.Value > current.Value {
+						worst[entry.Type] = entry
+					}
 				}
 			}
 		}

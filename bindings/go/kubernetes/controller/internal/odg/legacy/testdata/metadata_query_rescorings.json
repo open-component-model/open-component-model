@@ -30,6 +30,7 @@
       "allowed_processing_time": null,
       "due_date": null
     },
+    "tenant": "",
     "discovery_date": null,
     "allowed_processing_time": null
   }

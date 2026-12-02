@@ -4,11 +4,14 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/importer/legacymodel"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/service"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -86,11 +89,13 @@ func (a *API) containerStatuses(r *http.Request, in *request) (answer, error) {
 }
 
 // backlogItem is a task of the scan queue as a backlog item of odg-core
-// (service_extensions.py, iter_backlog_items; k8s/backlog.py, BacklogItem).
+// (service_extensions.py, iter_backlog_items; k8s/backlog.py, BacklogItem), with the
+// tenant of the usage its artefact is: null when the item shows no artefact.
 type backlogItem struct {
 	Metadata backlogMetadata `json:"metadata"`
 	Spec     backlogSpec     `json:"spec"`
 	Status   backlogStatus   `json:"status"`
+	Tenant   *string         `json:"tenant"`
 }
 
 type backlogMetadata struct {
@@ -100,9 +105,9 @@ type backlogMetadata struct {
 
 type backlogSpec struct {
 	// Priority is the number odg-core writes: 1, 2, 4 or 8.
-	Priority  int                  `json:"priority"`
-	Timestamp *string              `json:"timestamp"`
-	Artefact  *componentArtefactID `json:"artefact"`
+	Priority  int                              `json:"priority"`
+	Timestamp *string                          `json:"timestamp"`
+	Artefact  *legacymodel.ComponentArtefactID `json:"artefact"`
 }
 
 type backlogStatus struct {
@@ -131,7 +136,12 @@ func taskOf(name string) (int64, bool) {
 
 // listBacklogItems serves GET /service-extensions/backlog-items (service_extensions.py,
 // BacklogItems.get): the tasks of the queue for one scanner. The artefact of an item is
-// a resource that is the artifact of the task.
+// a usage of the artifact of the task.
+//
+// A task belongs to an artifact, whoever uses it: it is listed once. Without the
+// parameter tenant the tasks are those of every artifact a tenant of the principal
+// uses, each shown with one of these usages; with it those of the artifacts that
+// tenant uses, shown with its usage.
 func (a *API) listBacklogItems(r *http.Request, in *request) (answer, error) {
 	ctx := r.Context()
 	scanner, err := in.param("service")
@@ -139,7 +149,7 @@ func (a *API) listBacklogItems(r *http.Request, in *request) (answer, error) {
 		return answer{}, err
 	}
 	items := []backlogItem{}
-	usages := map[string]*componentArtefactID{}
+	usages := map[string]*store.Resource{}
 	page := store.Page{Size: store.MaxPageSize}
 	for {
 		tasks, next, err := a.services.Scans.ListTasks(ctx, in.principal, service.TaskFilter{Scanner: scanner}, page)
@@ -163,9 +173,10 @@ func (a *API) listBacklogItems(r *http.Request, in *request) (answer, error) {
 			if task.LastError != "" {
 				item.Status.Error = &backlogError{Message: task.LastError}
 			}
+			var shown *store.Resource
 			switch {
 			case task.Resource != nil:
-				item.Spec.Artefact = new(artefactOf(&task.Resource.Resource))
+				shown = task.Resource
 			case task.Digest != "":
 				usage, read := usages[task.Digest]
 				if !read {
@@ -174,11 +185,14 @@ func (a *API) listBacklogItems(r *http.Request, in *request) (answer, error) {
 						return answer{}, err
 					}
 					if len(resources) > 0 {
-						usage = new(artefactOf(&resources[0].Resource.Resource))
+						usage = &resources[0].Resource
 					}
 					usages[task.Digest] = usage
 				}
-				item.Spec.Artefact = usage
+				shown = usage
+			}
+			if shown != nil {
+				item.Spec.Artefact, item.Tenant = new(legacymodel.ArtefactOf(&shown.Resource)), &shown.Tenant
 			}
 			items = append(items, item)
 		}
@@ -206,6 +220,10 @@ func backlogPriority(name string) (store.Priority, error) {
 // (service_extensions.py, BacklogItems.post): scans of the artefacts by one scanner are
 // asked for, with priority CRITICAL unless another is named. The answer is 201; an
 // artefact no scan policy covers is a conflict (409).
+//
+// The parameter tenant names whose usage of an artefact is meant. Without it an
+// artefact stands for the usage of every tenant the caller may ask scans for; the
+// content they share is scanned once.
 func (a *API) createBacklogItems(r *http.Request, in *request) (answer, error) {
 	scanner, err := in.param("service")
 	if err != nil {
@@ -218,14 +236,14 @@ func (a *API) createBacklogItems(r *http.Request, in *request) (answer, error) {
 		}
 	}
 	var body struct {
-		Artefacts []componentArtefactID `json:"artefacts"`
+		Artefacts []legacymodel.ComponentArtefactID `json:"artefacts"`
 	}
 	if err := in.decode(&body); err != nil {
 		return answer{}, err
 	}
 	selectors := make([]scan.Resource, 0, len(body.Artefacts))
 	for i := range body.Artefacts {
-		selector, err := body.Artefacts[i].resource()
+		selector, err := selectorOf(&body.Artefacts[i])
 		if err != nil {
 			return answer{}, badRequestf("artefacts[%d]: %v", i, err)
 		}
@@ -234,10 +252,55 @@ func (a *API) createBacklogItems(r *http.Request, in *request) (answer, error) {
 	if len(selectors) == 0 {
 		return emptyAnswer(http.StatusCreated), nil
 	}
-	if _, err := a.services.Scans.Trigger(r.Context(), in.principal, service.TriggerInput{
-		Resources: selectors, Scanners: []string{scanner}, Priority: priority,
-	}); err != nil {
-		return answer{}, err
+	ctx := r.Context()
+	trigger := func(p auth.Principal, selectors []scan.Resource) error {
+		_, err := a.services.Scans.Trigger(ctx, p, service.TriggerInput{Resources: selectors, Scanners: []string{scanner}, Priority: priority})
+		return err
+	}
+	// The scan service asks for one usage per artefact. An artefact several tenants of
+	// the caller use is asked for once per tenant, as that tenant alone.
+	writer := writing(in.principal)
+	byTenant := map[string][]scan.Resource{}
+	// unmatched are the artefacts the caller may ask no scan for: the scan service says
+	// why (403 or 409).
+	var unmatched []scan.Resource
+	several := false
+	for _, selector := range selectors {
+		var tenants []string
+		if len(writer.Bindings) > 0 {
+			matched, err := a.services.Inventory.Select(ctx, writer, selector)
+			if err != nil {
+				return answer{}, err
+			}
+			tenants = tenantsOf(matched)
+		}
+		several = several || len(tenants) > 1
+		if len(tenants) == 0 {
+			unmatched = append(unmatched, selector)
+		}
+		for _, tenant := range tenants {
+			byTenant[tenant] = append(byTenant[tenant], selector)
+		}
+	}
+	if !several {
+		if err := trigger(in.principal, selectors); err != nil {
+			return answer{}, err
+		}
+		return emptyAnswer(http.StatusCreated), nil
+	}
+	if len(unmatched) > 0 {
+		if err := trigger(in.principal, unmatched); err != nil {
+			return answer{}, err
+		}
+	}
+	for _, tenant := range slices.Sorted(maps.Keys(byTenant)) {
+		only, err := restricted(in.principal, tenant)
+		if err != nil {
+			return answer{}, err
+		}
+		if err := trigger(only, byTenant[tenant]); err != nil {
+			return answer{}, err
+		}
 	}
 	return emptyAnswer(http.StatusCreated), nil
 }
@@ -245,6 +308,10 @@ func (a *API) createBacklogItems(r *http.Request, in *request) (answer, error) {
 // updateBacklogItem serves PUT /service-extensions/backlog-items (service_extensions.py,
 // BacklogItems.put): the priority of the task behind a backlog item is changed. An item
 // that does not exist (anymore) is ignored, as in odg-core. The answer is 204.
+//
+// A task is named by its item and belongs to an artifact, not to a tenant: the
+// parameter tenant selects nothing here, and what the caller may change is decided by
+// the scan service with every role the caller holds.
 func (a *API) updateBacklogItem(r *http.Request, in *request) (answer, error) {
 	name, err := in.param("name")
 	if err != nil {
@@ -281,7 +348,7 @@ func (a *API) updateBacklogItem(r *http.Request, in *request) (answer, error) {
 	if !ok {
 		return emptyAnswer(http.StatusNoContent), nil
 	}
-	if _, err := a.services.Scans.UpdatePriority(r.Context(), in.principal, id, priority); err != nil && !errors.Is(err, service.ErrNotFound) {
+	if _, err := a.services.Scans.UpdatePriority(r.Context(), in.caller, id, priority); err != nil && !errors.Is(err, service.ErrNotFound) {
 		return answer{}, err
 	}
 	return emptyAnswer(http.StatusNoContent), nil
@@ -289,7 +356,8 @@ func (a *API) updateBacklogItem(r *http.Request, in *request) (answer, error) {
 
 // deleteBacklogItems serves DELETE /service-extensions/backlog-items
 // (service_extensions.py, BacklogItems.delete): the tasks behind the named backlog
-// items are removed from the queue. The answer is 204.
+// items are removed from the queue. The answer is 204. As for a change of priority, the
+// parameter tenant selects nothing.
 func (a *API) deleteBacklogItems(r *http.Request, in *request) (answer, error) {
 	if _, err := in.param("name"); err != nil {
 		return answer{}, err
@@ -299,7 +367,7 @@ func (a *API) deleteBacklogItems(r *http.Request, in *request) (answer, error) {
 		if !ok {
 			continue
 		}
-		if err := a.services.Scans.DeleteTask(r.Context(), in.principal, id); err != nil && !errors.Is(err, service.ErrNotFound) {
+		if err := a.services.Scans.DeleteTask(r.Context(), in.caller, id); err != nil && !errors.Is(err, service.ErrNotFound) {
 			return answer{}, err
 		}
 	}

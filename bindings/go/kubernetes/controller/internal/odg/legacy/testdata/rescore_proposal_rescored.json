@@ -50,10 +50,12 @@
           "allowed_processing_time": null,
           "due_date": null
         },
+        "tenant": "",
         "discovery_date": null,
         "allowed_processing_time": null
       }
     ],
+    "tenant": "",
     "discovery_date": "2026-11-01",
     "due_date": null,
     "sprint": null,

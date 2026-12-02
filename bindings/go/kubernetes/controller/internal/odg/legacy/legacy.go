@@ -3,6 +3,7 @@ package legacy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -163,8 +164,8 @@ func (a *API) Handler() http.Handler {
 	return mux
 }
 
-// route wraps a handler: it finds out who asks, reads the body to its end before any
-// work is done, and writes the answer or the error.
+// route wraps a handler: it finds out who asks and for which tenant, reads the body to
+// its end before any work is done, and writes the answer or the error.
 func (a *API) route(serve handler, public bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		in := &request{query: r.URL.Query()}
@@ -179,7 +180,19 @@ func (a *API) route(serve handler, public bool) http.Handler {
 			textAnswer(http.StatusUnauthorized, unauthenticatedMessage).write(w)
 			return
 		}
-		in.principal = principal
+		in.caller, in.principal = principal, principal
+		if known && in.query.Has(tenantParam) {
+			tenant := in.query.Get(tenantParam)
+			in.tenant = &tenant
+			if in.principal, err = restricted(principal, tenant); err != nil {
+				errorAnswer(r, err).write(w)
+				return
+			}
+			if len(in.principal.Bindings) == 0 {
+				textAnswer(http.StatusForbidden, fmt.Sprintf("no role of the principal is for tenant %q", tenant)).write(w)
+				return
+			}
+		}
 		answered, err := serve(r, in)
 		if err != nil {
 			answered = errorAnswer(r, err)

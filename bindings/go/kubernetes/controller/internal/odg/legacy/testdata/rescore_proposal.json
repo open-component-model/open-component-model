@@ -18,6 +18,7 @@
     "severity": "CRITICAL",
     "matching_rules": ["original-severity"],
     "applicable_rescorings": [],
+    "tenant": "",
     "discovery_date": "2026-11-01",
     "due_date": "2026-12-01",
     "sprint": null,

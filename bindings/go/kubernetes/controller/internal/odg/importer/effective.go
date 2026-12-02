@@ -214,6 +214,24 @@ func (r *run) legacyEffective(ctx context.Context) error {
 			if err != nil {
 				return 0, 0, err
 			}
+			// The findings of the batch are read by what identifies them, all at once.
+			keys := make([]store.FindingKey, 0, len(findings))
+			for i := range findings {
+				f := &findings[i].finding
+				keys = append(keys, store.FindingKey{
+					ArtifactID: *refs[identity(f.Resource)].ArtifactID, Datasource: f.Datasource, Type: f.Type, Key: f.Key,
+				})
+			}
+			found, err := tx.FindFindings(ctx, keys)
+			if err != nil {
+				return 0, 0, err
+			}
+			ids := make(map[store.FindingKey]int64, len(found))
+			for i := range found {
+				ids[store.FindingKey{
+					ArtifactID: found[i].ArtifactID, Datasource: found[i].Datasource, Type: found[i].Type, Key: found[i].Key,
+				}] = found[i].ID
+			}
 			// Rows that are one finding in one usage to the service get one event: that
 			// of the last row, whose data the finding has.
 			type pair struct{ resource, finding int64 }
@@ -226,12 +244,9 @@ func (r *run) legacyEffective(ctx context.Context) error {
 			for i := range findings {
 				f := &findings[i].finding
 				ref := refs[identity(f.Resource)]
-				stored, err := tx.FindFinding(ctx, *ref.ArtifactID, f.Datasource, f.Type, f.Key)
-				if errors.Is(err, store.ErrNotFound) {
+				findingID, stored := ids[keys[i]]
+				if !stored {
 					continue
-				}
-				if err != nil {
-					return 0, 0, err
 				}
 				subject, err := triage.FindingSubject(f.Type, f.Data)
 				if err != nil {
@@ -249,13 +264,13 @@ func (r *run) legacyEffective(ctx context.Context) error {
 				}
 				event := store.Event{
 					Kind: store.EventImportLegacyEffective, Actor: store.ActorSystem,
-					ArtifactID: ref.ArtifactID, ResourceID: &ref.ID, FindingID: &stored.ID, Data: data,
+					ArtifactID: ref.ArtifactID, ResourceID: &ref.ID, FindingID: &findingID, Data: data,
 				}
-				if at, ok := position[pair{ref.ID, stored.ID}]; ok {
+				if at, ok := position[pair{ref.ID, findingID}]; ok {
 					events[at], rescored[at] = event, state.Rescoring != nil
 					continue
 				}
-				position[pair{ref.ID, stored.ID}] = len(events)
+				position[pair{ref.ID, findingID}] = len(events)
 				events, rescored = append(events, event), append(rescored, state.Rescoring != nil)
 			}
 			if err := tx.AppendEvents(ctx, events); err != nil {

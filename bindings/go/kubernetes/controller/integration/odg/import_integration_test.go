@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -256,4 +257,59 @@ func Test_Integration_LegacyImport(t *testing.T) {
 		}
 		require.Equal(t, 2, count(`SELECT count(*) FROM operations WHERE kind = 'legacy_import' AND state = 'succeeded'`))
 	})
+}
+
+// Test_Integration_LegacyImportThenUpload pins that an entry an extension uploads after
+// a migration is the entry that was imported: both are mapped by the same rules and
+// kept under the same id, so the upload replaces the imported entry and a query lists
+// one.
+func Test_Integration_LegacyImportThenUpload(t *testing.T) {
+	env := startAPI(t)
+	legacy := legacytest.New(t)
+	created := env.db.Now(t).Truncate(time.Second).Add(-30 * 24 * time.Hour)
+	// What the upload of the tests sends as its entry of type structure_info, as
+	// odg-core stored it before the migration, with other licences.
+	legacy.Insert(t, legacytest.Row{
+		Type: "structure_info", Datasource: "bdba", CreatedAt: created, UpdatedAt: created,
+		ComponentName: legacyApp, ComponentVersion: "1.0.0",
+		ArtefactKind: "resource", ArtefactName: "img", ArtefactVersion: "1.0.0", ArtefactType: "ociImage",
+		Data: map[string]any{
+			"package_name": "openssl", "package_version": "1.1.1", "licenses": []any{map[string]any{"name": "imported", "id": nil}},
+			"filesystem_paths": []any{},
+		},
+	})
+	source, err := importer.OpenSource(t.Context(), legacy.URL(true), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = source.Close(context.Background()) })
+	report, err := importer.Run(t.Context(), importer.Options{Store: env.store, Source: source, Owner: "test/import-then-upload"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, report.Types["structure_info"].Imported)
+
+	img := legacyArtefact(legacyApp, "1.0.0", "img", "1.0.0")
+	listed := func() []string {
+		t.Helper()
+		var licences []string
+		for _, entry := range legacyEntries(t, env.legacyQuery("", []string{"structure_info"}, img)) {
+			var envelope struct {
+				Tenant *string `json:"tenant"`
+				Data   struct {
+					Licenses []struct {
+						Name string `json:"name"`
+					} `json:"licenses"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(entry, &envelope))
+			require.NotNil(t, envelope.Tenant)
+			require.Empty(t, *envelope.Tenant, "what the service only keeps belongs to no tenant")
+			require.Len(t, envelope.Data.Licenses, 1)
+			licences = append(licences, envelope.Data.Licenses[0].Name)
+		}
+		return licences
+	}
+	require.Equal(t, []string{"imported"}, listed(), "the imported entry is answered in the envelope of odg-core")
+
+	answered := env.do("", http.MethodPut, "/artefacts/metadata", legacyFixture(t, "put_metadata.json"))
+	require.Equal(t, http.StatusCreated, answered.Status, "%s", answered.Body)
+	require.Equal(t, []string{"Apache-2.0"}, listed(), "the upload replaced the imported entry")
+	require.EqualValues(t, 1, env.count("legacy_metadata"), "one entry, not two")
 }

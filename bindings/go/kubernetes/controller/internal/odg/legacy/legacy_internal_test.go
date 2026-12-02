@@ -21,6 +21,7 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/importer/legacymodel"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/service"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -173,10 +174,10 @@ func TestRequestsRefusedBeforeAnythingIsAsked(t *testing.T) {
 		},
 		"a finding of an unknown kind of artefact": {
 			http.MethodPut, PathMetadata, envelope(`{"component_name":"c","artefact_kind":"thing","artefact":{"artefact_name":"a"}}`, finding, `{}`, ""),
-			http.StatusBadRequest, `artefact_kind "thing"`,
+			http.StatusBadRequest, `unknown artefact kind: "thing"`,
 		},
 		"a finding whose data is no object": {
-			http.MethodPut, PathMetadata, envelope(artefact, finding, `[1]`, ""), http.StatusBadRequest, "must be an object",
+			http.MethodPut, PathMetadata, envelope(artefact, finding, `[1]`, ""), http.StatusBadRequest, "data is not a JSON object",
 		},
 		"a finding nothing can categorise": {
 			http.MethodPut, PathMetadata, envelope(artefact, finding, `{"package_name":"p","package_version":"1","cve":"CVE-1"}`, ""),
@@ -191,12 +192,22 @@ func TestRequestsRefusedBeforeAnythingIsAsked(t *testing.T) {
 			http.StatusBadRequest, "datatype not supported",
 		},
 		"a rescoring without finding": {
-			http.MethodPut, PathMetadata, envelope(artefact, `{"datasource":"x","type":"rescorings"}`, `{"severity":"NONE"}`, ""),
-			http.StatusBadRequest, "data.finding of a rescoring is required",
+			http.MethodPut, PathMetadata, envelope(artefact, `{"datasource":"x","type":"rescorings"}`,
+				`{"referenced_type":"finding/vulnerability","severity":"NONE"}`, ""),
+			http.StatusBadRequest, "invalid finding selector",
 		},
 		"a rescoring with a processing time that is none": {
-			http.MethodPost, PathRescore, envelope(artefact, `{"datasource":"x","type":"rescorings"}`, `{"finding":{},"allowed_processing_time":"soon"}`, ""),
-			http.StatusBadRequest, "allowed_processing_time",
+			http.MethodPost, PathRescore, envelope(artefact, `{"datasource":"x","type":"rescorings"}`,
+				`{"finding":{"package_name":"p","cve":"CVE-1"},"referenced_type":"finding/vulnerability","severity":"NONE","allowed_processing_time":"soon"}`, ""),
+			http.StatusBadRequest, "invalid allowed processing time",
+		},
+		"an entry that names another tenant than the request": {
+			http.MethodPut, PathMetadata + "?tenant=team-a", envelope(artefact, finding, `{"severity":"LOW","package_name":"p","package_version":"1","cve":"CVE-1"}`, `,"tenant":"team-b"`),
+			http.StatusBadRequest, `the entry names tenant "team-b", the parameter tenant names "team-a"`,
+		},
+		"an entry the service only keeps that names a tenant": {
+			http.MethodPut, PathMetadata, envelope(artefact, `{"datasource":"bdba","type":"structure_info"}`, `{"package_name":"p"}`, `,"tenant":"team-a"`),
+			http.StatusBadRequest, "belongs to no tenant",
 		},
 		"a rescoring that is none": {
 			http.MethodPost, PathRescore, envelope(artefact, finding, `{}`, ""), http.StatusBadRequest, "rescoring.meta.type='finding/vulnerability'",
@@ -328,40 +339,18 @@ func TestErrorsOfTheServicesKeepTheirStatus(t *testing.T) {
 	assert.Equal(t, "500: Internal Server Error", string(internal.body), "what went wrong inside is for the log")
 }
 
-func TestParseTime(t *testing.T) {
+func TestTimesAsOdgCoreWritesThem(t *testing.T) {
 	utc := func(year int, month time.Month, day, hour, minute, second, nanosecond int) time.Time {
 		return time.Date(year, month, day, hour, minute, second, nanosecond, time.UTC)
-	}
-	for written, expected := range map[string]time.Time{
-		// datetime.now().isoformat(): no offset, which odg-core reads as UTC
-		"2026-11-01T10:00:00.123456": utc(2026, 11, 1, 10, 0, 0, 123456000),
-		"2026-11-01T10:00:00":        utc(2026, 11, 1, 10, 0, 0, 0),
-		// datetime.now(datetime.UTC).isoformat()
-		"2026-11-01T10:00:00.123456+00:00": utc(2026, 11, 1, 10, 0, 0, 123456000),
-		"2026-11-01T12:00:00+02:00":        utc(2026, 11, 1, 10, 0, 0, 0),
-		"2026-11-01T10:00:00Z":             utc(2026, 11, 1, 10, 0, 0, 0),
-		// str(datetime)
-		"2026-11-01 10:00:00.5":     utc(2026, 11, 1, 10, 0, 0, 500000000),
-		"2026-11-01 10:00:00+00:00": utc(2026, 11, 1, 10, 0, 0, 0),
-		// date.isoformat()
-		"2026-11-01": utc(2026, 11, 1, 0, 0, 0, 0),
-	} {
-		parsed, err := parseTime(written)
-		require.NoError(t, err, written)
-		assert.True(t, expected.Equal(parsed), "%s: %s", written, parsed)
-	}
-	for _, written := range []string{"", "soon", "01.11.2026", "2026-13-01"} {
-		_, err := parseTime(written)
-		require.Error(t, err, written)
 	}
 	assert.Equal(t, "2026-11-01T10:00:00.123456Z", *formatTime(utc(2026, 11, 1, 10, 0, 0, 123456789)))
 	assert.Equal(t, "2026-11-01T10:00:00Z", *formatTime(time.Date(2026, 11, 1, 11, 0, 0, 0, time.FixedZone("CET", 3600))))
 	assert.Equal(t, "2026-11-01", *formatDate(utc(2026, 11, 1, 23, 59, 0, 0)))
 }
 
-func decodeID(t *testing.T, document string) componentArtefactID {
+func decodeID(t *testing.T, document string) legacymodel.ComponentArtefactID {
 	t.Helper()
-	var id componentArtefactID
+	var id legacymodel.ComponentArtefactID
 	require.NoError(t, json.Unmarshal([]byte(document), &id))
 	return id
 }
@@ -390,14 +379,14 @@ func TestAnArtefactIDSelectsResources(t *testing.T) {
 		`{"artefact":{"artefact_extra_id":{"architecture":"arm64"}}}`:                   false,
 	} {
 		id := decodeID(t, document)
-		assert.Equal(t, selected, id.selects(&resource), document)
+		assert.Equal(t, selected, selects(&id, &resource), document)
 	}
 }
 
 func TestAResourceAsArtefactID(t *testing.T) {
 	// ComponentArtefactId and LocalArtefactId of odg/model.py, encoded as mashumaro
 	// encodes the dataclasses: every field, None as null.
-	full := artefactOf(&scan.Resource{
+	full := legacymodel.ArtefactOf(&scan.Resource{
 		ComponentName: "example.org/app", ComponentVersion: "1.0.0", Name: "img", Version: "1.0.0", Type: "ociImage",
 		ExtraIdentity: map[string]string{"architecture": "amd64"}, Kind: scan.KindSource,
 	})
@@ -407,28 +396,29 @@ func TestAResourceAsArtefactID(t *testing.T) {
 		"artefact":{"artefact_name":"img","artefact_type":"ociImage","artefact_version":"1.0.0","artefact_extra_id":{"architecture":"amd64"}},
 		"references":[]}`, string(document))
 
-	sparse, err := marshal(artefactOf(&scan.Resource{ComponentName: "example.org/app", Name: "img"}))
+	sparse, err := marshal(legacymodel.ArtefactOf(&scan.Resource{ComponentName: "example.org/app", Name: "img"}))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"component_name":"example.org/app","component_version":null,"artefact_kind":"resource",
 		"artefact":{"artefact_name":"img","artefact_type":null,"artefact_version":null,"artefact_extra_id":{}},"references":[]}`, string(sparse))
 
-	back, err := full.resource()
+	back, err := selectorOf(&full)
 	require.NoError(t, err)
 	assert.Equal(t, scan.KindSource, back.Kind)
 	assert.Equal(t, map[string]string{"architecture": "amd64"}, back.ExtraIdentity)
 }
 
-func entryOf(t *testing.T, artefact, meta, data string) *entry {
+func entryOf(t *testing.T, artefact, meta, data string) *legacymodel.Envelope {
 	t.Helper()
-	decoded, err := decodeEntry(jsontext.Value(`{"artefact":` + artefact + `,"meta":` + meta + `,"data":` + data + `}`))
+	decoded, err := legacymodel.ReadEnvelope(jsontext.Value(`{"artefact":`+artefact+`,"meta":`+meta+`,"data":`+data+`}`), time.Now())
 	require.NoError(t, err)
 	return &decoded
 }
 
 func TestTheScopeOfARescoringIsSaidByWhatItsArtefactLeavesOut(t *testing.T) {
 	const meta = `{"datasource":"delivery-dashboard","type":"rescorings"}`
-	const data = `{"finding":{"package_name":"openssl","cve":"CVE-1"},"referenced_type":"finding/vulnerability","severity":"NONE",` +
-		`"comment":"why","matching_rules":["custom-rescoring"],"user":{"username":"somebody"},"allowed_processing_time":"864000s","due_date":"2027-01-31"}`
+	const decision = `"finding":{"package_name":"openssl","cve":"CVE-1"},"referenced_type":"finding/vulnerability","severity":"NONE"`
+	const data = `{` + decision + `,"comment":"why","matching_rules":["custom-rescoring"],"user":{"username":"somebody"},` +
+		`"allowed_processing_time":"864000s","due_date":"2027-01-31"}`
 	for artefact, scope := range map[string]triage.Scope{
 		`{"component_name":null,"artefact":{"artefact_name":null}}`: triage.ScopeGlobal,
 		`{}`: triage.ScopeGlobal,
@@ -440,119 +430,106 @@ func TestTheScopeOfARescoringIsSaidByWhatItsArtefactLeavesOut(t *testing.T) {
 		rescoring, err := newRescoring(entryOf(t, artefact, meta, data))
 		require.NoError(t, err, artefact)
 		assert.Equal(t, scope, rescoring.Scope, artefact)
+		assert.Equal(t, scope, scopeOf(&rescoring.NewRescoring).Scope, artefact)
 		assert.Equal(t, scan.FindingTypeVulnerability, rescoring.FindingType)
 		assert.Equal(t, map[string]any{"package_name": "openssl", "cve": "CVE-1"}, rescoring.Subject)
 		assert.Equal(t, "NONE", rescoring.Severity)
 		assert.Equal(t, "why", rescoring.Comment)
-		assert.Empty(t, rescoring.Tenant, "a rescoring of the legacy API belongs to no tenant")
+		assert.Nil(t, rescoring.named, "an entry that names no tenant leaves the tenant to the request")
 		require.NotNil(t, rescoring.AllowedProcessingTime)
 		assert.Equal(t, 240*time.Hour, *rescoring.AllowedProcessingTime)
 		require.NotNil(t, rescoring.DueDate)
 		assert.Equal(t, "2027-01-31", rescoring.DueDate.Format(time.DateOnly))
 	}
 
-	for data, check := range map[string]func(service.NewRescoring){
-		`{"finding":{},"allowed_processing_time":null,"due_date":null}`: func(r service.NewRescoring) {
+	for more, check := range map[string]func(service.NewRescoring){
+		`"allowed_processing_time":null,"due_date":null`: func(r service.NewRescoring) {
 			assert.Nil(t, r.AllowedProcessingTime)
 			assert.Nil(t, r.DueDate)
 		},
-		`{"finding":{},"allowed_processing_time":"input","due_date":"2027-01-31T12:00:00"}`: func(r service.NewRescoring) {
+		`"allowed_processing_time":"input","due_date":"2027-01-31T12:00:00"`: func(r service.NewRescoring) {
 			assert.Nil(t, r.AllowedProcessingTime, "the deadline is given with the decision")
 			assert.Equal(t, "2027-01-31T00:00:00Z", r.DueDate.Format(time.RFC3339))
 		},
 	} {
-		rescoring, err := newRescoring(entryOf(t, `{}`, meta, data))
-		require.NoError(t, err, data)
-		check(rescoring)
+		rescoring, err := newRescoring(entryOf(t, `{}`, meta, `{`+decision+`,`+more+`}`))
+		require.NoError(t, err, more)
+		check(rescoring.NewRescoring)
 	}
-	_, err := newRescoring(entryOf(t, `{}`, meta, `{"finding":{},"allowed_processing_time":30}`))
+	_, err := newRescoring(entryOf(t, `{}`, meta, `{`+decision+`,"allowed_processing_time":30}`))
 	require.Error(t, err, "odg-core writes a processing time as a string")
+
+	t.Run("the tenant an entry names", func(t *testing.T) {
+		named, err := legacymodel.ReadEnvelope(jsontext.Value(`{"artefact":{},"meta":`+meta+`,"data":`+data+`,"tenant":"team-a"}`), time.Now())
+		require.NoError(t, err)
+		rescoring, err := newRescoring(&named)
+		require.NoError(t, err)
+		require.NotNil(t, rescoring.named)
+		assert.Equal(t, "team-a", *rescoring.named)
+	})
 }
 
-func TestKeysOfUploadedMetadata(t *testing.T) {
+// TestAnUploadIsTheEntryAnImportKeeps pins that an envelope a client uploads and the
+// row of odg-core's table that holds the same entry are one entry to the service: the
+// same id, the same coordinates, the same artefact document.
+func TestAnUploadIsTheEntryAnImportKeeps(t *testing.T) {
 	const artefact = `{"component_name":"example.org/app","component_version":"1.0.0","artefact_kind":"resource",` +
-		`"artefact":{"artefact_name":"img","artefact_version":"1.0.0","artefact_type":"ociImage","artefact_extra_id":{"b":"2","a":"1"}}}`
-	// The keys are written out by the rules of odg/model.py: _as_key joins with "|" and
-	// writes None for an absent part; LocalArtefactId.key is name|version|type|extra id,
-	// ComponentArtefactId.key is component|version|<artefact key>|kind|<reference keys>.
-	const artefactKey = "example.org/app|1.0.0|img|1.0.0|ociImage|a:1_b:2|resource|"
-
-	id := decodeID(t, artefact)
-	assert.Equal(t, artefactKey, id.key())
-	empty := decodeID(t, `{}`)
-	assert.Equal(t, "None|None|None|None|", empty.key())
-	referencing := decodeID(t, `{"component_name":"c","references":[{"component_name":"z"},{"component_name":"a"}]}`)
-	assert.Equal(t, "c|None|None|None|a|None|None|None||z|None|None|None|", referencing.key())
-
-	for name, tc := range map[string]struct {
-		datatype, data string
-		key            *string
-	}{
-		"structure info: StructureInfo.key": {
-			typeStructureInfo, `{"package_name":"openssl","package_version":null,"licenses":[]}`, new("openssl|None"),
-		},
-		"responsibles: ResponsibleInfo.key": {typeResponsibles, `{"referenced_type":"finding/vulnerability"}`, new("finding/vulnerability")},
-		"a licence writeback: LicenseScannerWriteback.key": {
-			typeScannerWriteback, `{"sub_type":"license","package_name":"p","package_version":"1","license_from":null,"license_to":"MIT"}`,
-			new("license|p|1|None|MIT"),
-		},
-		"a version writeback: PackageVersionScannerWriteback.key": {
-			typeScannerWriteback, `{"sub_type":"package-version","package_name":"p","package_version_from":"1","package_version_to":"2"}`,
-			new("package-version|p|1|2"),
-		},
-		"an algorithm: CryptoAsset.key over AlgorithmProperties.key": {
-			typeCryptoAsset, `{"asset_type":"algorithm","properties":{"name":"AES","primitive":"block-cipher","parameter_set_identifier":"256","curve":null,"padding":null}}`,
-			new("algorithm|AES|block-cipher|256|None|None"),
-		},
-		"a certificate: str() of its validity": {
-			typeCryptoAsset, `{"asset_type":"certificate","properties":{"kind":"root-ca","validity_years":null,"signature_algorithm_ref":"a","subject_public_key_ref":"b"}}`,
-			new("certificate|root-ca|None|a|b"),
-		},
-		"a library: its settings sorted": {
-			typeCryptoAsset, `{"asset_type":"library","properties":{"name":"go","version":"1.27","crypto_settings":["b","a"]}}`, new("library|go|1.27|a|b"),
-		},
-		"a protocol": {typeCryptoAsset, `{"asset_type":"protocol","properties":{"type":"tls","version":"1.3"}}`, new("protocol|tls|1.3")},
-		"key material: str() of its size": {
-			typeCryptoAsset, `{"asset_type":"related-crypto-material","properties":{"type":"public-key","algorithm_ref":"rsa","curve":null,"size":2048}}`,
-			new("related-crypto-material|public-key|rsa|None|2048"),
-		},
-		"a datatype without class has the key its data names": {"osid", `{"key":"k","NAME":"Alpine"}`, new("k")},
-		"or none": {"osid", `{"NAME":"Alpine"}`, nil},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var data map[string]any
-			require.NoError(t, json.Unmarshal([]byte(tc.data), &data))
-			assert.Equal(t, tc.key, dataKey(tc.datatype, data))
-		})
+		`"artefact":{"artefact_name":"img","artefact_version":"1.0.0","artefact_type":"ociImage","artefact_extra_id":{"b":"2","a":"1"}},"references":[]}`
+	const data = `{"package_name":"openssl","package_version":"1.1.1"}`
+	row := legacymodel.Entry{
+		ID: "0123456789abcdef0123456789abcdef", Type: "structure_info", Datasource: "bdba",
+		ComponentName: "example.org/app", ComponentVersion: "1.0.0", ArtefactKind: "resource",
+		ArtefactName: "img", ArtefactVersion: "1.0.0", ArtefactType: "ociImage",
+		ExtraIdentity: jsontext.Value(`{"a":"1","b":"2"}`),
+		Meta:          jsontext.Value(`{"datasource":"bdba","type":"structure_info","creation_date":"2026-01-01T10:00:00","last_update":"2026-01-01T10:00:00"}`),
+		Data:          jsontext.Value(data),
 	}
+	imported, err := row.Kept()
+	require.NoError(t, err)
 
-	t.Run("an entry is stored under the hash of its key and found by its coordinates", func(t *testing.T) {
-		first, err := uploadedMetadata(entryOf(t, artefact, `{"datasource":"bdba","type":"structure_info","last_update":"2026-11-01T10:00:00"}`,
-			`{"package_name":"openssl","package_version":"1.1.1"}`))
-		require.NoError(t, err)
-		again, err := uploadedMetadata(entryOf(t, artefact, `{"datasource":"bdba","type":"structure_info"}`,
-			`{"package_name":"openssl","package_version":"1.1.1","licenses":[{"name":"MIT"}]}`))
-		require.NoError(t, err)
-		other, err := uploadedMetadata(entryOf(t, artefact, `{"datasource":"bdba","type":"structure_info"}`,
-			`{"package_name":"openssl","package_version":"3.0.0"}`))
-		require.NoError(t, err)
-		assert.Len(t, first.ID, 64)
-		assert.Equal(t, first.ID, again.ID, "the same package again replaces the entry")
-		assert.NotEqual(t, first.ID, other.ID)
+	first, err := kept(entryOf(t, artefact, `{"datasource":"bdba","type":"structure_info","last_update":"2026-11-01T10:00:00"}`, data))
+	require.NoError(t, err)
+	assert.Len(t, first.ID, 64)
+	assert.Equal(t, imported.ID, first.ID, "the upload replaces the imported entry")
+	assert.JSONEq(t, string(imported.Artefact), string(first.Artefact))
+	assert.Equal(t, imported.ExtraIdentityKey, first.ExtraIdentityKey)
 
-		assert.Equal(t, "example.org/app", first.ComponentName)
-		assert.Equal(t, "1.0.0", first.ComponentVersion)
-		assert.Equal(t, "resource", first.ArtefactKind)
-		assert.Equal(t, "img", first.ArtefactName)
-		assert.Equal(t, "ociImage", first.ArtefactType)
-		assert.Equal(t, "a:1_b:2", first.ExtraIdentityKey)
-		assert.JSONEq(t, `{"datasource":"bdba","type":"structure_info","creation_date":null,"last_update":"2026-11-01T10:00:00",
-			"responsibles":null,"assignee_mode":null}`, string(first.Meta))
+	again, err := kept(entryOf(t, artefact, `{"datasource":"bdba","type":"structure_info"}`,
+		`{"package_name":"openssl","package_version":"1.1.1","licenses":[{"name":"MIT"}]}`))
+	require.NoError(t, err)
+	other, err := kept(entryOf(t, artefact, `{"datasource":"bdba","type":"structure_info"}`,
+		`{"package_name":"openssl","package_version":"3.0.0"}`))
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, again.ID, "the same package again replaces the entry")
+	assert.NotEqual(t, first.ID, other.ID)
 
-		responsibles, err := uploadedMetadata(entryOf(t, artefact, `{"datasource":"responsibles","type":"meta/responsibles"}`,
-			`{"referenced_type":"finding/vulnerability"}`))
-		require.NoError(t, err)
-		assert.Equal(t, "finding/vulnerability", responsibles.ReferencedType)
+	assert.Equal(t, "example.org/app", first.ComponentName)
+	assert.Equal(t, "1.0.0", first.ComponentVersion)
+	assert.Equal(t, "resource", first.ArtefactKind)
+	assert.Equal(t, "img", first.ArtefactName)
+	assert.Equal(t, "ociImage", first.ArtefactType)
+	assert.Equal(t, "a:1_b:2", first.ExtraIdentityKey)
+	var meta legacymodel.Metadata
+	require.NoError(t, json.Unmarshal(first.Meta, &meta))
+	require.NotNil(t, meta.LastUpdate)
+	assert.Equal(t, "2026-11-01T10:00:00", *meta.LastUpdate, "what the entry says is kept")
+	require.NotNil(t, meta.CreationDate, "what it does not say is the time of the upload, as in odg-core")
+
+	responsibles, err := kept(entryOf(t, artefact, `{"datasource":"responsibles","type":"meta/responsibles"}`,
+		`{"referenced_type":"finding/vulnerability"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "finding/vulnerability", responsibles.ReferencedType)
+
+	t.Run("and is answered in the envelope of odg-core", func(t *testing.T) {
+		for _, stored := range []store.LegacyMetadata{first, {Artefact: imported.Artefact, Meta: imported.Meta, Data: imported.Data}} {
+			envelope, err := legacymodel.StoredEnvelope(stored.Artefact, stored.Meta, stored.Data)
+			require.NoError(t, err)
+			document, err := marshal(envelope.Artefact)
+			require.NoError(t, err)
+			assert.JSONEq(t, artefact, string(document))
+			assert.Empty(t, envelope.Tenant, "an entry the service only keeps belongs to no tenant")
+			assert.JSONEq(t, "null", string(envelope.Meta.Responsibles))
+		}
 	})
 }
 
@@ -568,6 +545,7 @@ func TestARescoringAsOdgCoreStoresOne(t *testing.T) {
 			Severity: "MEDIUM", Comment: "mitigated", AllowedProcessingTime: new(240 * time.Hour),
 			DueDate: new(time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)), MatchingRules: []string{"custom-rescoring"}, CreatedAt: created,
 		},
+		Tenant:        "team-a",
 		ExtraIdentity: map[string]string{"architecture": "amd64"},
 		Selector:      jsontext.Value(`{"package_name":"openssl","cve":"CVE-2024-0001"}`),
 		Author:        jsontext.Value(`{"id":"7","issuer":"https://idp.example.org","subject":"sub-1","email":"jane@example.org","display_name":"Jane"}`),
@@ -588,6 +566,7 @@ func TestARescoringAsOdgCoreStoresOne(t *testing.T) {
 		"data": {"finding":{"package_name":"openssl","cve":"CVE-2024-0001"},"referenced_type":"finding/vulnerability","severity":"MEDIUM",
 			"user":{"username":"Jane","type":"oidc-user","issuer":"https://idp.example.org"},"matching_rules":["custom-rescoring"],
 			"comment":"mitigated","allowed_processing_time":"864000s","due_date":"2027-01-31"},
+		"tenant": "team-a",
 		"discovery_date": null,
 		"allowed_processing_time": null
 	}`, string(document))
@@ -726,9 +705,35 @@ func TestSmallRules(t *testing.T) {
 		}
 	})
 
-	t.Run("datatypes", func(t *testing.T) {
-		assert.True(t, isFindingType("finding/vulnerability"))
-		assert.False(t, isFindingType("meta/artefact_scan_info"))
-		assert.False(t, isFindingType("rescorings"))
+	t.Run("a principal restricted to a tenant", func(t *testing.T) {
+		reader, err := auth.NewBinding("reader", "a/.*")
+		require.NoError(t, err)
+		admin, err := auth.NewBinding("admin", ".*")
+		require.NoError(t, err)
+		p := auth.Principal{Subject: "somebody", Bindings: []auth.Binding{reader, admin}}
+
+		only, err := restricted(p, "a/x")
+		require.NoError(t, err)
+		require.Len(t, only.Bindings, 2)
+		assert.Equal(t, "somebody", only.Subject)
+		for _, binding := range only.Bindings {
+			assert.True(t, binding.Matches("a/x"))
+			assert.False(t, binding.Matches("a/y"))
+			assert.False(t, binding.Matches(""))
+			assert.False(t, binding.Matches("a/xx"))
+		}
+		none, err := restricted(p, "")
+		require.NoError(t, err)
+		require.Len(t, none.Bindings, 1, "only the administrator holds a role for what belongs to no tenant")
+		assert.Equal(t, "admin", none.Bindings[0].Role())
+		assert.True(t, none.Bindings[0].Matches(""))
+		assert.False(t, none.Bindings[0].Matches("a/x"))
+		// A name is taken as it is, never as a pattern.
+		literal, err := restricted(p, "a/.*")
+		require.NoError(t, err)
+		for _, binding := range literal.Bindings {
+			assert.False(t, binding.Matches("a/x"))
+		}
+		assert.Len(t, writing(p).Bindings, 1)
 	})
 }

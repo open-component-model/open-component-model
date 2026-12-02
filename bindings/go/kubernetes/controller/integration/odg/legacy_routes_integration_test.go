@@ -18,13 +18,22 @@ import (
 // Test_Integration_LegacyFeatures pins what GET /features tells the dashboard: the
 // features the new model serves, with the configuration of the service, and as
 // unavailable everything whose routes do not exist.
+//
+// The service of the tests runs with authentication turned off, and the requests carry
+// no credentials: as odg-core with --shortcut-auth, the route is then served to
+// everybody, with the same features as with authentication. odg-core has no feature
+// that says how to log in (its dashboard reads that from /auth/configs), and none is
+// reported here: the dashboard would not read it.
 func Test_Integration_LegacyFeatures(t *testing.T) {
 	env := startAPI(t)
-	env.putPolicy("app", "team", legacyApp, odgv2.Origin{})
-	env.putPolicy("other", "team", "example.org/other", odgv2.Origin{})
+	env.putPolicy(legacyPolicy, "team", legacyApp, odgv2.Origin{})
+	env.putPolicy("team.other", "team", "example.org/other", odgv2.Origin{})
 
 	answered := env.do("", http.MethodGet, "/features?profile=", "")
 	legacyRequireFixture(t, "features.json", answered)
+	env.as("everything", "reader:.*")
+	authenticated := env.do("everything", http.MethodGet, "/features", "")
+	assert.JSONEq(t, string(answered.Body), string(authenticated.Body), "with and without authentication the features are the same")
 
 	var listed struct {
 		Features []struct {
@@ -40,6 +49,7 @@ func Test_Integration_LegacyFeatures(t *testing.T) {
 	require.NoError(t, err)
 	for _, feature := range listed.Features {
 		assert.NotEqual(t, "jokes-api", feature.Name, "the dashboard would send cookies to a third party")
+		assert.NotContains(t, feature.Name, "auth", "no feature of odg-core is about authentication")
 		if feature.Name == "finding-configurations" {
 			assert.Equal(t, legacyDocument(t, expected), any(feature.FindingCfgs), "the finding configurations of the policy in force")
 			// The dashboard computes with seconds: 30 days for a critical vulnerability.
@@ -56,6 +66,15 @@ func Test_Integration_LegacyFeatures(t *testing.T) {
 		require.Equal(t, http.StatusOK, restricted.Status)
 		assert.Contains(t, string(restricted.Body), `"ocm_repository_cfgs":[]`)
 	})
+
+	t.Run("the parameter tenant selects whose repositories are listed", func(t *testing.T) {
+		own := env.do("", http.MethodGet, "/features?tenant=team", "")
+		assert.JSONEq(t, string(answered.Body), string(own.Body))
+		other := env.do("", http.MethodGet, "/features?tenant=nobody", "")
+		require.Equal(t, http.StatusOK, other.Status)
+		assert.Contains(t, string(other.Body), `"ocm_repository_cfgs":[]`)
+		legacyRequireError(t, http.StatusForbidden, env.do("reader-x", http.MethodGet, "/features?tenant=team", ""), `tenant "team"`)
+	})
 }
 
 // Test_Integration_LegacyComponents reads component versions through the legacy API
@@ -68,7 +87,7 @@ func Test_Integration_LegacyComponents(t *testing.T) {
 	archive.publish(legacyApp, "0.9.0", []string{"img"}, legacyReference{"example.org/gone", "9.9.9"})
 	archive.publish(legacyApp, "1.0.0", []string{"img"})
 	archive.publish(legacyApp, "1.1.0", []string{"img"}, legacyReference{lib, "2.0.0"})
-	env.legacyPutPolicy("app", "team", legacyApp, archive.specification())
+	env.legacyPutPolicy(legacyPolicy, "team", legacyApp, archive.specification())
 
 	get := func(path string, query url.Values) apiAnswer {
 		return env.do("", http.MethodGet, path+"?"+query.Encode(), "")
@@ -123,7 +142,7 @@ func Test_Integration_LegacyComponents(t *testing.T) {
 
 	t.Run("a component only another one references is read from where its resources were resolved", func(t *testing.T) {
 		legacyRequireError(t, http.StatusNotFound, get("/ocm/component", url.Values{"component_name": {lib}}), "not found")
-		env.legacyTrack("app", archive.specification(), apiResource(lib, "2.0.0", "runtime", "2.0.0", 5))
+		env.legacyTrack(legacyPolicy, archive.specification(), apiResource(lib, "2.0.0", "runtime", "2.0.0", 5))
 		answered := get("/ocm/component", url.Values{"component_name": {lib}})
 		require.Equal(t, http.StatusOK, answered.Status, "%s", answered.Body)
 		assert.Contains(t, string(answered.Body), `"name":"example.org/lib"`)
@@ -174,8 +193,8 @@ func Test_Integration_LegacyComponents(t *testing.T) {
 // odg-core and lists the scanners as its extensions.
 func Test_Integration_LegacyBacklog(t *testing.T) {
 	env := startAPI(t)
-	env.putPolicy("app", "team", legacyApp, odgv2.Origin{})
-	env.expand("app", "", apiResource(legacyApp, "1.0.0", "img", "1.0.0", 1))
+	env.putPolicy(legacyPolicy, "team", legacyApp, odgv2.Origin{})
+	env.expand(legacyPolicy, "", apiResource(legacyApp, "1.0.0", "img", "1.0.0", 1))
 	img := legacyArtefact(legacyApp, "1.0.0", "img", "1.0.0")
 	const items = "/service-extensions/backlog-items"
 

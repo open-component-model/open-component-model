@@ -17,6 +17,7 @@
         "references": []
       }
     },
-    "status": {"phase": "Pending", "claimed_at": null, "claimed_by": null, "error": null}
+    "status": {"phase": "Pending", "claimed_at": null, "claimed_by": null, "error": null},
+    "tenant": "team"
   }
 ]

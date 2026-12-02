@@ -145,6 +145,13 @@ func (e *Entry) Rescoring() (Rescoring, error) {
 			rescoring.MatchingRules = append(rescoring.MatchingRules, name)
 		}
 	}
+	// odg-core writes both as texts (CustomRescoring); anything else it never wrote.
+	if _, written := data.AllowedProcessingTime.(string); data.AllowedProcessingTime != nil && !written {
+		return Rescoring{}, skipped(ReasonProcessingTime, errors.New("data.allowed_processing_time is not a text"))
+	}
+	if _, written := data.DueDate.(string); data.DueDate != nil && !written {
+		return Rescoring{}, skipped(ReasonDueDate, errors.New("data.due_date is not a text"))
+	}
 	if allowed := text(data.AllowedProcessingTime); allowed != "" {
 		apt, err := triage.ParseAPT(allowed)
 		if err != nil {
