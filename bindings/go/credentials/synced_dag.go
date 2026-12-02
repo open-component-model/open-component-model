@@ -156,12 +156,20 @@ func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error
 // entry in the merged credential config wins; see matchRank.beats for the full order.
 // This wildcard search is the reason there can be undiscovered cycles at runtime.
 func (g *syncedDag) matchAnyNode(identity runtime.Identity) (*dag.Vertex[string], error) {
+	return g.matchAnyNodeExcluding(identity, nil)
+}
+
+// matchAnyNodeExcluding is matchAnyNode without the vertices whose IDs are in exclude.
+func (g *syncedDag) matchAnyNodeExcluding(identity runtime.Identity, exclude map[string]struct{}) (*dag.Vertex[string], error) {
 	g.dagMu.RLock()
 	defer g.dagMu.RUnlock()
 
 	var best *dag.Vertex[string]
 	var bestRank matchRank
 	for _, vertex := range g.dag.Vertices {
+		if _, excluded := exclude[vertex.ID]; excluded {
+			continue
+		}
 		existing, ok := vertex.Attributes[attributeIdentity].(runtime.Identity)
 		if !ok {
 			continue

@@ -182,7 +182,7 @@ OCM logs a shadowing warning for the `my-org/team/*` entry. **Fix:** put the `my
 
 ### 4. Check the result
 
-Run `ocm get config` and the command from step 2 again. The consumers are in the order that you want, and OCM logs no shadowing or duplicate warnings.
+Run `ocm get config` and the command from step 2 again. The consumers are in the order that you want, and OCM logs no shadowing warnings. A duplicate warning stays for each identity that you configure more than once on purpose, for example in a configuration file that overrides an earlier one. To remove the warning, remove the entry that does not win.
 
 ## Related documentation
 

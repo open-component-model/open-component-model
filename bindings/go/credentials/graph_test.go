@@ -1369,3 +1369,26 @@ func TestResolvePluginResultIsNotReusedForOtherIdentities(t *testing.T) {
 		r.Equal(lookup.String(), resolved.(*v1.DirectCredentials).Properties["for"])
 	}
 }
+
+// TestResolvePluginEdgeFallbackSkipsAncestors checks that resolving a plugin edge target
+// without its own entry terminates when the only other matching entry is the consumer
+// that owns the edge. A lookup of the target would select that consumer again and follow
+// the same edge without end; the target is resolved by itself instead, which gives the
+// plugin no credentials.
+func TestResolvePluginEdgeFallbackSkipsAncestors(t *testing.T) {
+	const yaml = `
+type: credentials.config.ocm.software
+consumers:
+  - identity:
+      type: RecursionTest
+    credentials:
+      - type: RecursionTest
+        path: "team/*"
+`
+	graph, err := GetGraph(t, yaml)
+	require.NoError(t, err)
+
+	// The RecursionTest plugin cannot resolve without credentials, as on the merge base.
+	_, err = graph.Resolve(t.Context(), runtime.Identity{"type": "RecursionTest"})
+	require.ErrorIs(t, err, credentials.ErrUnknown)
+}
