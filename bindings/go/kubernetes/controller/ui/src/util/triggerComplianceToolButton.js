@@ -22,6 +22,7 @@ import {
   camelCaseToDisplayText,
   hasUserAccess,
 } from '../util'
+import { retryHint } from '../serviceError'
 
 
 export const triggerComplianceTool = ({
@@ -52,6 +53,26 @@ export const triggerComplianceTool = ({
           {
             ...errorSnackbarProps,
             details: error.toString(),
+          },
+        )
+      } else if (error.status === 400) {
+        // the request is refused as it is (the artefact is a usage of several tenants and they
+        // are not the same content, the scanner is not configured, ...): the service says why,
+        // and nothing changes by trying again
+        enqueueSnackbar(
+          error.serviceMessage ?? `Could not schedule ${artefactPhrase} for ${camelCaseToDisplayText(service).toLowerCase()}`,
+          {
+            ...errorSnackbarProps,
+            details: error.toString(),
+          },
+        )
+      } else if (error.status === 429) {
+        enqueueSnackbar(
+          `${error.serviceMessage ?? 'The service is busy'}, ${retryHint(error.retryAfter)}`,
+          {
+            ...errorSnackbarProps,
+            details: error.toString(),
+            onRetry: () => fetchBacklogItems({artefacts}),
           },
         )
       } else {
@@ -87,8 +108,11 @@ export const triggerComplianceTool = ({
     return true
   }
 
+  // the usage a node stands for is named by its tenant; a node of the component descriptor
+  // alone names none and stands for the usage of every tenant (see `toApiV2Resource`)
   const artefacts = ocmNodes.map((ocmNode) => {
     return {
+      ...(ocmNode.tenant !== null && {tenant: ocmNode.tenant}),
       component_name: ocmNode.component.name,
       component_version: ocmNode.component.version,
       artefact_kind: ocmNode.artefactKind,

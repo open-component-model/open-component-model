@@ -12,6 +12,13 @@ import {
   copyNotificationCfg,
   TOKEN_KEY,
 } from './consts'
+import { withDescriptorDefaults } from './ocm/descriptor'
+import {
+  retryAfterSeconds,
+  serviceMessage,
+} from './serviceError'
+import { isSessionEnded } from './session'
+import { distinctTenants } from './tenant'
 
 
 export const API_RESPONSES = {
@@ -28,8 +35,33 @@ const api = (path) => {
 }
 
 
+// taken for every refresh, in whichever tab of this browser
+const REFRESH_LOCK = 'token-refresh-request'
+
+// how long the service forgives a second presentation of a refresh token that was just spent
+const REFRESH_RACE_GRACE_MS = 30 * 1000
+
+let lastRefreshRace = 0
+
+
+// the session cannot be renewed (anymore): the user logs in again
+const endSession = () => {
+  if (!localStorage.getItem(TOKEN_KEY)) return
+
+  enqueueSnackbar('Session expired, please login again', copyNotificationCfg)
+  localStorage.removeItem(TOKEN_KEY)
+  dispatchEvent(new Event('token'))
+}
+
+
+/**
+ * Renews the session. Resolves to `true` if the refresh lost a race against another one (409):
+ * that is no logout, the caller sends its request again with the cookies the browser holds now.
+ */
 const refreshToken = async () => {
-  await navigator.locks.request('token-refresh-request', async () => {
+  let raced = false
+
+  await navigator.locks.request(REFRESH_LOCK, async () => {
     const token = JSON.parse(localStorage.getItem(TOKEN_KEY))
 
     if (!token) {
@@ -44,6 +76,20 @@ const refreshToken = async () => {
       return
     }
 
+    // a session that has reached its end is not renewed: asking would only be refused
+    if (isSessionEnded(token)) {
+      endSession()
+      return
+    }
+
+    // the refresh token this browser held when it lost a race is spent: presenting it once more
+    // would end every session of the user. Either the browser has the cookies of the request that
+    // won by now, or the session is lost; the request that is sent again tells
+    if (Date.now() - lastRefreshRace < REFRESH_RACE_GRACE_MS) {
+      raced = true
+      return
+    }
+
     const resp = await fetch(routes.auth.refresh(), {
       method: 'POST',
       credentials: 'include',
@@ -52,9 +98,15 @@ const refreshToken = async () => {
     // if the token refresh fails with 401, it means the refresh token is not valid anymore and the
     // user has to re-authenticate
     if (resp.status === 401) {
-      enqueueSnackbar('Session expired, please login again', copyNotificationCfg)
-      localStorage.removeItem(TOKEN_KEY)
-      dispatchEvent(new Event('token'))
+      endSession()
+      return
+    }
+
+    // another request renewed the session at the same moment and this one came second: the
+    // service sets no cookies and ends nothing
+    if (resp.status === 409) {
+      lastRefreshRace = Date.now()
+      raced = true
       return
     }
 
@@ -66,6 +118,8 @@ const refreshToken = async () => {
     const session_meta = await _toJson(resp)
     localStorage.setItem(TOKEN_KEY, JSON.stringify(session_meta))
   })
+
+  return raced
 }
 
 
@@ -79,8 +133,14 @@ const withAuth = async (url, config) => {
   // if the user is logged in but the server responds 401, it means the credentials are not valid
   // anymore -> try to refresh (login does not use `withAuth`, so it is never re-sent)
   if (resp.status === 401) {
-    await refreshToken()
-    return await fetch(url, cfg)
+    const raced = await refreshToken()
+    const retried = await fetch(url, cfg)
+
+    // the answer to the refresh that won the race never reached this browser: nothing it holds
+    // renews the session
+    if (raced && retried.status === 401) endSession()
+
+    return retried
   }
 
   return resp
@@ -95,7 +155,26 @@ const raiseIfNotOk = async (resp) => {
 
   const error = Error(`${statusText} - ${statusBody}`)
   error.status = resp.status
+  // what the service says went wrong, and when to try again if it says so
+  error.serviceMessage = serviceMessage(statusBody)
+  error.retryAfter = retryAfterSeconds(resp.headers.get('Retry-After'))
   throw error
+}
+
+
+// the tenants of the usages the service has answered about so far
+const seenTenants = new Set()
+
+export const TENANTS_SEEN_EVENT = 'tenants'
+
+export const tenantsSeen = () => [...seenTenants]
+
+const noteTenants = (entries) => {
+  const unseen = distinctTenants(entries ?? []).filter((tenant) => !seenTenants.has(tenant))
+  if (unseen.length === 0) return
+
+  unseen.forEach((tenant) => seenTenants.add(tenant))
+  dispatchEvent(new Event(TENANTS_SEEN_EVENT))
 }
 
 
@@ -135,7 +214,6 @@ export const routes = {
       versions: () => `${routes.ocm.component.base}/versions`,
       responsibles: () => `${routes.ocm.component.base}/responsibles`,
     },
-    artefactsBlob: api('/ocm/artefacts/blob'),
   },
   components: {
     base: api('components'),
@@ -205,7 +283,19 @@ const ocmComponent = async ({
     raw: raw,
   })
 
-  return await _toJson(withAuth(url), absentOk)
+  const descriptor = await _toJson(withAuth(url), absentOk)
+  if (!descriptor) return descriptor
+
+  if (raw) {
+    // the document as text: odg-core answered with the text itself, the service answers with
+    // the same descriptor it answers without `raw`
+    return typeof descriptor === 'string' ? descriptor : JSON.stringify(descriptor, null, 2)
+  }
+
+  return {
+    ...descriptor,
+    component: withDescriptorDefaults(descriptor.component),
+  }
 }
 
 
@@ -225,7 +315,13 @@ const ocmComponentDependencies = async ({
     ignore_missing: ignoreMissing,
   })
 
-  return await _toJson(withAuth(url))
+  const dependencies = await _toJson(withAuth(url))
+  if (!dependencies) return dependencies
+
+  return {
+    ...dependencies,
+    componentDependencies: dependencies.componentDependencies.map(withDescriptorDefaults),
+  }
 }
 ocmComponentDependencies.propTypes = {
   componentName: PropTypes.string.isRequired,
@@ -329,6 +425,7 @@ const componentsComplianceSummary = async ({
   ocmRepo,
   recursionDepth,
   profile,
+  tenant,
   headers,
 }) => {
   const url = new URL(routes.components.complianceSummary())
@@ -338,11 +435,15 @@ const componentsComplianceSummary = async ({
     ocm_repo_url: ocmRepo,
     recursion_depth: recursionDepth,
     profile: profile,
+    tenant: tenant,
   })
 
-  return await _toJson(withAuth(url, {
+  const summary = await _toJson(withAuth(url, {
     headers,
   }))
+  noteTenants(summary?.complianceSummary.flatMap((componentSummary) => componentSummary.artefacts))
+
+  return summary
 }
 
 
@@ -374,10 +475,12 @@ const artefactsQueryMetadata = async ({
   artefacts,
   types,
   referenced_types,
+  tenant,
 }) => {
   const url = new URL(routes.artefacts.queryMetadata)
   types?.map((type) => appendPresentParams(url, {type}))
   referenced_types?.map((referenced_type) => appendPresentParams(url, {referenced_type}))
+  appendPresentParams(url, {tenant})
 
   const entries = {
     entries: artefacts,
@@ -392,6 +495,8 @@ const artefactsQueryMetadata = async ({
       body: JSON.stringify(entries),
     })
   )
+  // the tenant of a rescoring is not that of a usage: an empty one applies to every tenant
+  noteTenants(artefactMetadata?.filter((metadata) => metadata.meta.type !== 'rescorings'))
 
   return artefactMetadata
 }
@@ -421,6 +526,7 @@ const rescore = {
     artefactType,
     artefactExtraId,
     types,
+    tenant,
   }) => {
     const url = new URL(routes.rescore)
     appendPresentParams(url, {
@@ -431,10 +537,14 @@ const rescore = {
       artefactVersion,
       artefactType,
       artefactExtraId: JSON.stringify(artefactExtraId),
+      tenant,
     })
     types?.map((type) => appendPresentParams(url, {type}))
 
-    return await _toJson(withAuth(url))
+    const proposals = await _toJson(withAuth(url))
+    noteTenants(proposals)
+
+    return proposals
   },
   create: async ({rescorings}) => {
     const url = new URL(routes.rescore)
@@ -468,16 +578,30 @@ const auth = {
   authConfigs: async () => {
     return await _toJson(fetch(routes.auth.configs()))
   },
-  refresh: async () => {
-    // no `withAuth`: it would answer a 401 with another refresh
-    const resp = await fetch(routes.auth.refresh(), {
-      method: 'POST',
-      credentials: 'include',
+  /**
+   * Restores the session from its cookies, which a page cannot read: the session metadata is
+   * fetched and stored. Resolves to whether there is a session.
+   *
+   * One tab at a time (the lock spans the tabs of this browser): two tabs asking at once would
+   * present the same refresh token, and the second finds what the first one stored instead.
+   */
+  restoreSession: async () => {
+    return await navigator.locks.request(REFRESH_LOCK, async () => {
+      if (localStorage.getItem(TOKEN_KEY)) return true
+
+      // no `withAuth`: it would answer a 401 with another refresh
+      const resp = await fetch(routes.auth.refresh(), {
+        method: 'POST',
+        credentials: 'include',
+      })
+
+      // 401: there is no session. 409: something else presented this refresh token a moment ago,
+      // it is spent and must not be presented again
+      if (!resp.ok) return false
+
+      localStorage.setItem(TOKEN_KEY, JSON.stringify(await resp.json()))
+      return true
     })
-
-    if (!resp.ok) return null
-
-    return await resp.json()
   },
   logout: async () => {
     const resp = await withAuth(routes.auth.logout())
@@ -495,11 +619,13 @@ const serviceExtensions = {
     return (await _toJson(withAuth(url))).sort()
   },
   backlogItems: {
-    create: async ({service, priority, artefacts}) => {
+    // `tenant` says whose usage of the artefacts is meant, absent: that of every tenant
+    create: async ({service, priority, artefacts, tenant}) => {
       const url = new URL(routes.serviceExtensions.backlogItems())
       appendPresentParams(url, {
         service: service,
         priority: priority,
+        tenant: tenant,
       })
 
       const resp = await withAuth(url, {
@@ -541,13 +667,16 @@ const dora = {
 }
 
 /**
- * Converts a legacy component artefact id to the `Resource` of api/v2.
+ * Converts a legacy component artefact id to the `UsageSelector` of api/v2. A `tenant` beside
+ * the members of the id says whose usage is meant; without it the selector matches the usages of
+ * every tenant, which the service refuses (400) when they are not one artifact.
  */
 const toApiV2Resource = (legacyArtefactId) => {
   const artefact = legacyArtefactId.artefact
   const kind = legacyArtefactId.artefact_kind
 
   return {
+    ...(typeof legacyArtefactId.tenant === 'string' && {tenant: legacyArtefactId.tenant}),
     component_name: legacyArtefactId.component_name,
     component_version: legacyArtefactId.component_version,
     name: artefact.artefact_name,
@@ -592,10 +721,16 @@ const scanTasks = {
 
     return tasks
   },
-  trigger: async ({resources, scanners, priority}) => {
+  // usages are named by id (`resourceIds`) where the caller knows it, else by selector
+  trigger: async ({resources, resourceIds, scanners, priority}) => {
     const resp = await withAuth(
       routes.scanTasks.base,
-      jsonRequest('POST', {resources, scanners, priority}),
+      jsonRequest('POST', {
+        ...(resources?.length > 0 && {resources}),
+        ...(resourceIds?.length > 0 && {resource_ids: resourceIds}),
+        scanners,
+        priority,
+      }),
     )
 
     await raiseIfNotOk(resp)

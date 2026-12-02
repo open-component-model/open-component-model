@@ -365,6 +365,7 @@ const useFetchComplianceSummary = ({
   ocmRepo,
   recursionDepth,
   profile,
+  tenant = null, // whose usages are summarised, `null`: those of every tenant the user sees
   isError = false,
 }) => {
   const featureRegistrationContext = React.useContext(FeatureRegistrationContext)
@@ -388,12 +389,14 @@ const useFetchComplianceSummary = ({
     ocmRepo,
     recursionDepth,
     profile,
+    tenant,
   }), [
     componentName,
     componentVersion,
     ocmRepo,
     recursionDepth,
     profile,
+    tenant,
   ])
 
   return _useFetch({
@@ -487,6 +490,7 @@ const useFetchQueryMetadata = ({
   artefacts,
   types,
   referenced_types = React.useMemo(() => {[]}, []),
+  tenant = null, // whose usages are read, `null`: those of every tenant the user sees
 }) => {
   const featureRegistrationContext = React.useContext(FeatureRegistrationContext)
   const [deliveryDbAvailable, setDeliveryDbAvailable] = React.useState(false)
@@ -507,10 +511,12 @@ const useFetchQueryMetadata = ({
     artefacts,
     types,
     referenced_types,
+    tenant,
   }), [
     artefacts,
     types,
     referenced_types,
+    tenant,
   ])
 
   return _useFetch({

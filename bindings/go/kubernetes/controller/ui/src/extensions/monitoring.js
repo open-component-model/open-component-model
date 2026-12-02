@@ -59,6 +59,7 @@ import { ServiceStatus } from './service'
 import { ConfigContext, SearchParamContext } from '../App'
 import ExtraWideTooltip from '../util/extraWideTooltip'
 import MissingPermissionsButton from '../util/missingPermissionsButton'
+import { tenantLabel } from '../tenant'
 
 
 // api/v2 names the priority of a scan task (`low`, `medium`, `high`, `critical`)
@@ -69,6 +70,16 @@ const priorityOfScanTask = (scanTask) => {
 
 const scanTaskIsRunning = (scanTask) => {
   return scanTask.state === scanTaskStates.RUNNING
+}
+
+
+// A task is shown by the resource the service names for it: a usage the user sees of the artifact
+// the task scans, or the resource whose digest is not known yet. A task without one (no usage of
+// its artifact is visible to the user) is shown by the digest.
+const artifactOfScanTask = (scanTask) => {
+  const resource = [scanTask.resource?.name, scanTask.resource?.version].filter(Boolean).join(':')
+
+  return resource || scanTask.digest || ''
 }
 
 
@@ -406,7 +417,7 @@ const BacklogItems = ({
     if (orderBy === orderAttributes.KIND)
       return (bli) => bli.kind
     if (orderBy === orderAttributes.ARTIFACT)
-      return (bli) => bli.digest ?? ''
+      return (bli) => artifactOfScanTask(bli)
     if (orderBy === orderAttributes.PRIORITY)
       return (bli) => priorityOfScanTask(bli).value
     if (orderBy === orderAttributes.STATE)
@@ -567,9 +578,15 @@ const BacklogItemRow = ({
   })
 
   const priority = priorityOfScanTask(backlogItem)
-  // a task is identified by the artifact it scans, or by the resource whose digest is yet unknown
-  const artifact = backlogItem.digest
-    || [backlogItem.resource?.name, backlogItem.resource?.version].filter(Boolean).join(':')
+  const artifact = artifactOfScanTask(backlogItem)
+  const resource = backlogItem.resource
+  // what the chip abbreviates: the resource as the service names it, and the artifact it is
+  const artifactDetails = [
+    resource?.component_name && `Component: ${resource.component_name}${resource.component_version ? `:${resource.component_version}` : ''}`,
+    resource && `Resource: ${[resource.name, resource.version].filter(Boolean).join(':')}`,
+    resource && typeof resource.tenant === 'string' && `Tenant: ${tenantLabel(resource.tenant)}`,
+    backlogItem.digest && `Digest: ${backlogItem.digest}`,
+  ].filter(Boolean).join('\n')
 
   const updateBacklogItemPriority = async (backlogItem, priority) => {
     try {
@@ -634,11 +651,12 @@ const BacklogItemRow = ({
     </TableCell>
     <TableCell sx={{width: '30vw'}}>
       {artifact && <CopyOnClickChip
-        value={artifact}
+        // the digest names the artifact whoever uses it
+        value={backlogItem.digest || artifact}
         label={trimLongString(artifact, 26)}
         chipProps={{
           variant: 'outlined',
-          title: artifact,
+          title: artifactDetails,
         }}
       />
       }

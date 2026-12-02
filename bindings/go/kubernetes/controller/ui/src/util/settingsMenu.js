@@ -29,6 +29,7 @@ import ProfileSelector from './profileSelector.js'
 import { ConfigContext, FeatureRegistrationContext } from '../App.js'
 import { registerCallbackHandler } from '../feature.js'
 import { isWinterComing } from '../util.js'
+import { selectTenant } from './tenantFilter.js'
 
 
 export const SettingsMenu = () => {
@@ -160,6 +161,8 @@ const LoginPanel = ({
   const logout = async () => {
     localStorage.removeItem(TOKEN_KEY)
     dispatchEvent(new Event('token'))
+    // whoever logs in next starts with the usages of every tenant it sees
+    selectTenant(null)
     try {
       await auth.logout()
     } catch (e) {

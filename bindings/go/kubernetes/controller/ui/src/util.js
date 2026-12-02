@@ -164,6 +164,12 @@ export const filterRescoringsForFinding = (finding, rescorings) => {
 
   return rescorings.filter((rescoring) => {
     if (rescoring.data.referenced_type !== finding.meta.type) return false
+    // a rescoring of a tenant applies to the usages of that tenant alone, one of no tenant to all
+    if (
+      rescoring.tenant
+      && typeof finding.tenant === 'string'
+      && rescoring.tenant !== finding.tenant
+    ) return false
     if (
       rescoring.artefact.component_name
       && rescoring.artefact.component_name !== finding.artefact.component_name

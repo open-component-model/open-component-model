@@ -8,6 +8,7 @@ import PropTypes from 'prop-types'
 import { NoMaxWidthTooltip, componentPathQuery, normaliseExtraIdentity, toYamlString, trimLongString } from '../util'
 import CopyOnClickChip from '../util/copyOnClickChip'
 import MultilineTextViewer from '../util/multilineTextViewer'
+import { tenantLabel, usageKey } from '../tenant'
 
 
 /**
@@ -18,6 +19,8 @@ import MultilineTextViewer from '../util/multilineTextViewer'
  * path: array of components
  * artefact: optional
  * artefactKind: optional
+ * tenant: optional, the tenant whose usage of the artefact the node stands for ('' is the empty
+ *   tenant); without it the node stands for the artefact as the component descriptor has it
  */
 class OcmNode {
 
@@ -25,6 +28,7 @@ class OcmNode {
     path,
     artefact,
     artefactKind,
+    tenant,
   ) {
     if (
       artefact && !artefactKind
@@ -34,6 +38,7 @@ class OcmNode {
     this.path = path
     this.artefact = artefact
     this.artefactKind = artefactKind
+    this.tenant = typeof tenant === 'string' ? tenant : null
   }
 
   get component() {
@@ -44,13 +49,22 @@ class OcmNode {
     return Boolean(!this.artefact)
   }
 
+  /**
+   * the same node for the usage of a tenant, the node itself if `tenant` is not a tenant
+   */
+  withTenant(tenant) {
+    if (typeof tenant !== 'string' || tenant === this.tenant) return this
+    return new OcmNode(this.path, this.artefact, this.artefactKind, tenant)
+  }
+
   identity() {
     const componentIdentity = `${this.component.name}:${this.component.version}`
 
     if (this.isComponentNode()) return componentIdentity
 
     const artefactIdentity = `${this.artefact.name}:${this.artefact.version}:${this.normalisedExtraIdentity()}`
-    return `${componentIdentity}_${artefactIdentity}_${this.artefactKind}`
+    // the usages two tenants have of an artefact are two nodes
+    return usageKey(`${componentIdentity}_${artefactIdentity}_${this.artefactKind}`, this.tenant)
   }
 
   name() {
@@ -167,6 +181,19 @@ const OcmNodeDetails = ({
             />
           </Stack>
         </Box>
+        {
+          ocmNode.tenant !== null && <Divider/>
+        }
+        {
+          ocmNode.tenant !== null && <Box>
+            <Typography>Tenant</Typography>
+            <Stack spacing={2} direction='row' sx={{
+              padding: 2
+            }}>
+              <Typography variant='body2'>{tenantLabel(ocmNode.tenant)}</Typography>
+            </Stack>
+          </Box>
+        }
         {
           Object.keys(ocmNode.artefact.extraIdentity).length > 0 && <Divider/>
         }

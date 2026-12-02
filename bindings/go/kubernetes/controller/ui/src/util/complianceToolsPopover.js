@@ -59,6 +59,7 @@ import { triggerComplianceTool } from './triggerComplianceToolButton'
 import { OcmNode, OcmNodeDetails } from '../ocm/iter'
 import CopyOnClickChip from './copyOnClickChip'
 import MissingPermissionsButton from './missingPermissionsButton'
+import { useSelectedTenant } from './tenantFilter'
 
 
 const ServiceConfiguration = ({
@@ -416,7 +417,8 @@ const TriggerComplianceTool = ({
   const { enqueueSnackbar } = useSnackbar()
 
   const [user] = useFetchAuthUser()
-  const route = new URL(routes.serviceExtensions.backlogItems()).pathname
+  // the route `triggerComplianceTool` calls
+  const route = new URL(routes.scanTasks.base).pathname
   const method = 'POST'
   const isAuthorised = hasUserAccess({
     permissions: user?.permissions,
@@ -502,6 +504,10 @@ const ComplianceToolPopover = ({
 
   const [priority, setPriority] = React.useState(PRIORITIES.CRITICAL)
 
+  // the artefacts are those of the component descriptors: their scans are asked for the tenant
+  // the view is narrowed to, else for whichever tenants use them
+  const tenant = useSelectedTenant()
+
   React.useEffect(() => {
     if (servicesState.isLoading || servicesState.error) return
 
@@ -526,6 +532,7 @@ const ComplianceToolPopover = ({
             [component],
             resource,
             ARTEFACT_KIND.RESOURCE,
+            tenant,
           )
         }) : [],
         ...component.sources ? component.sources.map((source) => {
@@ -533,11 +540,12 @@ const ComplianceToolPopover = ({
             [component],
             source,
             ARTEFACT_KIND.SOURCE,
+            tenant,
           )
         }) : [],
       ]
     }, []))
-  }, [dependencies, state.isLoading, state.error, service, servicesState.isLoading, servicesState.error])
+  }, [dependencies, state.isLoading, state.error, service, servicesState.isLoading, servicesState.error, tenant])
 
   const addOrUpdateFilter = React.useCallback((newFilter) => {
     setFilters((prevFilters) => {

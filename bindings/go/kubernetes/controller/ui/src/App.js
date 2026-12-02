@@ -373,14 +373,10 @@ const AuthProvider = () => {
 
     // the session is kept in httponly cookies we cannot read here: coming back from the identity
     // provider (or with a refresh token that is still valid) the non-sensitive session metadata
-    // (version + exp) is fetched once, before the login page is shown
+    // (version, exp, session_exp) is fetched and stored once, before the login page is shown
     const restoreSession = async () => {
       try {
-        const sessionMeta = await auth.refresh()
-        if (sessionMeta) {
-          localStorage.setItem(TOKEN_KEY, JSON.stringify(sessionMeta))
-          dispatchEvent(new Event('token'))
-        }
+        if (await auth.restoreSession()) dispatchEvent(new Event('token'))
       } catch {
         // the service cannot be reached: the login page reports it
       }

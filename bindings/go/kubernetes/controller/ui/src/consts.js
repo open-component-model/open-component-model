@@ -131,6 +131,7 @@ export const PATH_KEY = 'path'
 export const PATH_POS_KEY = 'path_pos'
 export const SHOW_SNOWFLAKES = 'show_snowflakes'
 export const PROFILE_KEY = 'profile'
+export const TENANT_KEY = 'tenant'
 
 export const OCM_REPO_AUTO_OPTION = '<auto>'
 export const OCM_REPOSITORY_CFG_TYPES = {

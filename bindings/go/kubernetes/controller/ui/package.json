@@ -35,7 +35,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "eslint --max-warnings 0 .",
-    "lint:sast": "eslint --max-warnings 0 -c eslint.sast.config.mjs ."
+    "lint:sast": "eslint --max-warnings 0 -c eslint.sast.config.mjs .",
+    "test": "node --test \"src/**/*.test.js\""
   },
   "browserslist": {
     "production": [

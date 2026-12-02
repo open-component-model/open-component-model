@@ -68,6 +68,13 @@ import {
   rescorableFindingTypes,
 } from '../findings'
 import MultilineTextViewer from '../util/multilineTextViewer'
+import { severalTenants } from '../tenant'
+import {
+  TenantChip,
+  TenantSelect,
+  useSelectedTenant,
+  useTenantChoice,
+} from '../util/tenantFilter'
 
 
 const filterModes = {
@@ -244,6 +251,7 @@ const Filters = ({
   const CATEGORISATION_FILTER_ID = 'filter-categorisation'
 
   const findingCfg = findingCfgForType({findingType, findingCfgs})
+  const {isOffered: tenantIsOffered} = useTenantChoice()
 
   React.useEffect(() => {
     if (freeTextFilter) {
@@ -263,9 +271,14 @@ const Filters = ({
 
   return (
     <>
-      <Grid size={4}>
+      <Grid size={tenantIsOffered ? 2.5 : 4}>
         <FreeTextFilter setFreeTextFilter={setFreeTextFilter}/>
       </Grid>
+      {
+        tenantIsOffered && <Grid size={1.5}>
+          <TenantSelect/>
+        </Grid>
+      }
       <Grid size={1.5}>
         <TypeFilter
           findingType={findingType}
@@ -336,6 +349,7 @@ const ArtefactRow = ({
   selectedAggregatedOcmNodes,
   setSelectedAggregatedOcmNodes,
   findingCfg,
+  showTenant,
 }) => {
   const theme = useTheme()
 
@@ -395,6 +409,9 @@ const ArtefactRow = ({
           extraId={aggregatedOcmNode.ocmNode.artefact.extraIdentity}
         /> : <Skeleton/>
       }
+      {
+        showTenant && aggregatedOcmNode && <TenantChip tenant={aggregatedOcmNode.ocmNode.tenant}/>
+      }
     </TableCell>
     <TableCell>
       {
@@ -452,6 +469,7 @@ ArtefactRow.propTypes = {
   selectedAggregatedOcmNodes: PropTypes.arrayOf(PropTypes.object).isRequired,
   setSelectedAggregatedOcmNodes: PropTypes.func.isRequired,
   findingCfg: PropTypes.object.isRequired,
+  showTenant: PropTypes.bool,
 }
 
 
@@ -463,6 +481,9 @@ const ArtefactList = ({
 }) => {
   const [order, setOrder] = React.useState('asc')
   const [orderBy, setOrderBy] = React.useState('artefact')
+
+  // two tenants can have a usage of the same artefact: only then the rows say whose they are
+  const showTenant = severalTenants((aggregatedOcmNodes ?? []).map((aggregatedOcmNode) => aggregatedOcmNode.ocmNode))
 
   const orderAttributes = {
     ARTEFACT: 'artefact',
@@ -629,6 +650,7 @@ const ArtefactList = ({
               selectedAggregatedOcmNodes={selectedAggregatedOcmNodes}
               setSelectedAggregatedOcmNodes={setSelectedAggregatedOcmNodes}
               findingCfg={findingCfg}
+              showTenant={showTenant}
             />) : Array.from(Array(initialRowsPerPage).keys()).map((key) => <ArtefactRow
               key={key}
               selectedAggregatedOcmNodes={selectedAggregatedOcmNodes}
@@ -974,6 +996,7 @@ const ComplianceTab = ({
   const [profile, setProfile] = React.useState(localStorage.getItem(PROFILE_KEY))
   addEventListener('profile', () => setProfile(localStorage.getItem(PROFILE_KEY)))
 
+  const tenant = useSelectedTenant()
   const [user] = useFetchAuthUser()
   const githubUserIdentifier = user?.identifiers.find((userIdentifier) => userIdentifier.type === 'github')?.identifier
 
@@ -982,6 +1005,7 @@ const ComplianceTab = ({
     componentVersion: component.version,
     ocmRepo: ocmRepo,
     profile: profile,
+    tenant: tenant,
   })
 
   const [findingType, setFindingType] = React.useState(findingCfgs[0].type) // we checked there is at least one cfg
@@ -1053,7 +1077,7 @@ const ComplianceTab = ({
   React.useEffect(() => {
     setSelectedAggregatedOcmNodes([])
     setCustomSelectedAggregatedOcmNodes([])
-  }, [findingType])
+  }, [findingType, tenant])
 
   React.useEffect(() => {
     if (!complianceSummary) return
@@ -1074,6 +1098,7 @@ const ComplianceTab = ({
             extraIdentity: artefactSummary.artefact.artefact.artefact_extra_id,
           },
           artefactSummary.artefact.artefact_kind,
+          artefactSummary.tenant,
         )
 
         if (!findingCfgMatchesOcmNode({findingCfg, ocmNode})) return nodes
@@ -1094,9 +1119,15 @@ const ComplianceTab = ({
     }, []))
   }, [complianceSummary, findingType])
 
-  if (complianceSummaryState.error) return <Alert severity='error'>
-    Unable to load components
-  </Alert>
+  // a tenant that has no usage of the component is one reason: the choice stays available
+  if (complianceSummaryState.error) return <Stack spacing={2}>
+    <Alert severity='error'>
+      Unable to load components
+    </Alert>
+    <Box sx={{ maxWidth: '16em' }}>
+      <TenantSelect/>
+    </Box>
+  </Stack>
 
   if (complianceSummaryState.isLoading) return <Box>
     <Header

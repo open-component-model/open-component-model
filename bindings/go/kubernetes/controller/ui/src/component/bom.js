@@ -37,7 +37,6 @@ import {
 import AutoAwesomeMosaicIcon from '@mui/icons-material/AutoAwesomeMosaic'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutlined'
-import CloudDownloadIcon from '@mui/icons-material/CloudDownload'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import GitHubIcon from '@mui/icons-material/GitHub'
 import HelpOutlineIcon from '@mui/icons-material/HelpOutlined'
@@ -62,7 +61,6 @@ import {
   trimComponentName,
   trimLongString,
   updatePathFromComponentRef,
-  appendPresentParams,
   capitalise,
   ExtraIdentityHover,
   matchObjectWithSearchQuery,
@@ -93,7 +91,7 @@ import { RescoringModal } from '../rescoring'
 import { OcmNode } from '../ocm/iter'
 import { artefactMetadataFilter } from '../ocm/util'
 import { MetadataViewerPopover, artefactMetadataTypes, datasources } from '../ocm/model'
-import { routes } from '../api'
+import { TenantChip, TenantSelect, useSelectedTenant } from '../util/tenantFilter'
 import { OpenSbomPopoverButton } from '../util/downloadButtons'
 import { SprintInfo } from '../util/sprint'
 import ErrorBoundary from '../util/errorBoundary'
@@ -285,6 +283,7 @@ const Component = React.memo(({
     addEventListener('profile', handler)
     return () => removeEventListener('profile', handler)
   }, [])
+  const tenant = useSelectedTenant()
 
   const name = trimComponentName(component.name)
   const isFailed = Boolean(component.error)
@@ -297,6 +296,7 @@ const Component = React.memo(({
     recursionDepth: 0,
     ocmRepo: ocmRepo,
     profile: profile,
+    tenant: tenant,
     isError: isFailed,
   })
 
@@ -726,9 +726,11 @@ const Artefacts = ({
     artefactMetadataTypes.OSID,
   ])
 
+  const tenant = useSelectedTenant()
+
   const params = React.useMemo(() => {
-    return {artefacts, types}
-  }, [artefacts, types])
+    return {artefacts, types, tenant}
+  }, [artefacts, types, tenant])
 
   const [complianceData, state] = useFetchQueryMetadata(params)
   const complianceDataFetchDetails = {complianceData, state}
@@ -816,10 +818,7 @@ const ArtefactTableRow = ({
 }) => {
   return <TableRow sx={{ '&:last-child td, &:last-child th': { border: 0 } }}>
     <IconCell artefact={ocmNode.artefact}/>
-    <ArtefactCell
-      ocmNode={ocmNode}
-      ocmRepo={ocmRepo}
-    />
+    <ArtefactCell ocmNode={ocmNode}/>
     <FeatureDependent requiredFeatures={[features.DELIVERY_DB]}>
       {
         findingCfgs.length > 0 && <ComplianceCell
@@ -1312,6 +1311,7 @@ const DependenciesTabHeader = React.memo(({
           flexDirection: 'row',
           gap: 1
         }}>
+        <TenantSelect sx={{ maxWidth: '16em' }}/>
         {
           extensionsCfg?.sbom_generator?.enabled &&
             <OpenSbomPopoverButton
@@ -1990,46 +1990,32 @@ const lastScanTimestampStr = (lastScan) => {
 }
 
 
-const ComplianceCell = ({
+/**
+ * The compliance information of one usage of an artefact: the artefact as one tenant uses it.
+ */
+const UsageCompliance = ({
   ocmNode,
   ocmRepo,
-  complianceSummaryFetchDetails,
+  artefactSummary,
+  showTenant,
+  isSummaryError,
   complianceDataFetchDetails,
   fetchComplianceSummary,
   extensionsCfg,
   findingCfgs,
 }) => {
-  const {complianceSummary, isSummaryError} = complianceSummaryFetchDetails
   const {complianceData, state} = complianceDataFetchDetails
 
   const [mountRescoring, setMountRescoring] = React.useState(false)
   const [mountComplianceTool, setMountComplianceTool] = React.useState(false)
 
-  const componentSummary = complianceSummary?.complianceSummary.find((componentSummary) => {
-    return (
-      componentSummary.componentId.name === ocmNode.component.name
-      && componentSummary.componentId.version === ocmNode.component.version
-    )
-  })
-
-  const artefactSummary = componentSummary?.artefacts.find((artefactSummary) => {
-    return (
-      artefactSummary.artefact.artefact_kind === ocmNode.artefactKind
-      && artefactSummary.artefact.artefact.artefact_name === ocmNode.artefact.name
-      && artefactSummary.artefact.artefact.artefact_version === ocmNode.artefact.version
-      && artefactSummary.artefact.artefact.artefact_type === ocmNode.artefact.type
-      && normaliseExtraIdentity(artefactSummary.artefact.artefact.artefact_extra_id)
-        === ocmNode.normalisedExtraIdentity()
-    )
-  })
-
   const handleRescoringClose = React.useCallback(() => setMountRescoring(false), [setMountRescoring])
-  const ocmNodes = React.useMemo(() => [ocmNode], [ocmNode.identity])
+  const ocmNodes = React.useMemo(() => [ocmNode], [ocmNode.identity()])
 
   const manuallyRescorableFindingTypes = rescorableFindingTypes({findingCfgs})
 
   if (isSummaryError || state.error) return (
-    <TableCell>
+    <Box>
       {
         mountRescoring && <RescoringModal
           ocmNodes={ocmNodes}
@@ -2088,8 +2074,13 @@ const ComplianceCell = ({
             />
           </Grid>
         </Tooltip>
+        {
+          showTenant && <Grid>
+            <TenantChip tenant={ocmNode.tenant}/>
+          </Grid>
+        }
       </Grid>
-    </TableCell>
+    </Box>
   )
 
   const getCategorisation = (findingType) => {
@@ -2107,6 +2098,7 @@ const ComplianceCell = ({
     artefactVersion: ocmNode.artefact.version,
     artefactType: ocmNode.artefact.type,
     artefactExtraId: ocmNode.artefact.extraIdentity,
+    tenant: ocmNode.tenant,
   }))
 
   const osData = complianceFiltered?.find((d) => d.meta.type === artefactMetadataTypes.OSID)
@@ -2161,7 +2153,7 @@ const ComplianceCell = ({
     ocmNode: ocmNode,
   })
 
-  return <TableCell>
+  return <Box>
     <Grid container direction='row-reverse' spacing={1}>
       {
         extensionsCfg?.issue_replicator?.enabled && <IssueChip
@@ -2287,7 +2279,89 @@ const ComplianceCell = ({
           isLoading={state.isLoading}
         />
       }
+      {
+        // last, so it is shown first: the row is filled from the right
+        showTenant && <Grid>
+          <TenantChip tenant={ocmNode.tenant}/>
+        </Grid>
+      }
     </Grid>
+  </Box>
+}
+UsageCompliance.displayName = 'UsageCompliance'
+UsageCompliance.propTypes = {
+  ocmNode: PropTypes.instanceOf(OcmNode).isRequired,
+  ocmRepo: PropTypes.string,
+  artefactSummary: PropTypes.object,
+  showTenant: PropTypes.bool.isRequired,
+  isSummaryError: PropTypes.any,
+  complianceDataFetchDetails: PropTypes.object.isRequired,
+  fetchComplianceSummary: PropTypes.func.isRequired,
+  extensionsCfg: PropTypes.object,
+  findingCfgs: PropTypes.arrayOf(PropTypes.object).isRequired,
+}
+
+
+/**
+ * One cell per artefact with one row per usage: an artefact several tenants select is a usage of
+ * its own for each of them, assessed and rescored on its own.
+ */
+const ComplianceCell = ({
+  ocmNode,
+  ocmRepo,
+  complianceSummaryFetchDetails,
+  complianceDataFetchDetails,
+  fetchComplianceSummary,
+  extensionsCfg,
+  findingCfgs,
+}) => {
+  const {complianceSummary, isSummaryError} = complianceSummaryFetchDetails
+  const selectedTenant = useSelectedTenant()
+
+  const componentSummary = complianceSummary?.complianceSummary.find((componentSummary) => {
+    return (
+      componentSummary.componentId.name === ocmNode.component.name
+      && componentSummary.componentId.version === ocmNode.component.version
+    )
+  })
+
+  const artefactSummaries = componentSummary?.artefacts.filter((artefactSummary) => {
+    return (
+      artefactSummary.artefact.artefact_kind === ocmNode.artefactKind
+      && artefactSummary.artefact.artefact.artefact_name === ocmNode.artefact.name
+      && artefactSummary.artefact.artefact.artefact_version === ocmNode.artefact.version
+      && artefactSummary.artefact.artefact.artefact_type === ocmNode.artefact.type
+      && normaliseExtraIdentity(artefactSummary.artefact.artefact.artefact_extra_id)
+        === ocmNode.normalisedExtraIdentity()
+    )
+  }) ?? []
+
+  // an artefact the summary does not list (not fetched yet, or no finding type applies) has one row
+  const usages = artefactSummaries.length > 0 ? artefactSummaries : [null]
+
+  return <TableCell>
+    <Stack spacing={1}>
+      {
+        usages.map((artefactSummary) => {
+          // the summary of an artefact no tenant uses names none: what is asked for it then is
+          // asked for the tenant the view is narrowed to, if it is
+          const usageNode = ocmNode.withTenant(artefactSummary?.tenant ?? selectedTenant)
+
+          return <UsageCompliance
+            key={usageNode.identity()}
+            ocmNode={usageNode}
+            ocmRepo={ocmRepo}
+            artefactSummary={artefactSummary}
+            showTenant={usages.length > 1}
+            isSummaryError={isSummaryError}
+            complianceDataFetchDetails={complianceDataFetchDetails}
+            fetchComplianceSummary={fetchComplianceSummary}
+            extensionsCfg={extensionsCfg}
+            findingCfgs={findingCfgs}
+          />
+        })
+      }
+    </Stack>
   </TableCell>
 }
 ComplianceCell.displayName = 'ComplianceCell'
@@ -2304,22 +2378,9 @@ ComplianceCell.propTypes = {
 
 const ArtefactCell = ({
   ocmNode,
-  ocmRepo,
 }) => {
-  const component = ocmNode.component
   const artefact = ocmNode.artefact
   const artefactDisplayName = `${artefact.name}:${artefact.version}`
-  const downloadUrl = new URL(routes.ocm.artefactsBlob)
-  appendPresentParams(downloadUrl, {
-    component: `${component.name}:${component.version}`,
-    artefact: JSON.stringify({
-      name: artefact.name,
-      version: artefact.version,
-      ...artefact.extraIdentity
-    }),
-    ocm_repository: ocmRepo,
-    unzip: 'true',
-  })
 
   if (artefact.type === 'ociImage')
     return <TableCell>
@@ -2359,38 +2420,6 @@ const ArtefactCell = ({
     </TableCell>
   }
 
-  if (artefact.access.type === 'localBlob/v1') {
-    return (
-      <TableCell>
-        <Box
-          sx={{
-            display: 'flex',
-            flexDirection: 'row',
-            alignItems: 'center'
-          }}>
-          <ExtraIdentityHover
-            displayName={artefactDisplayName}
-            extraIdentity={artefact.extraIdentity}
-          />
-          <div style={{ padding: '0.3em' }} />
-          <Tooltip title='Download'>
-            <span>
-              <a
-                href={downloadUrl}
-                target='_blank'
-                rel='noreferrer'
-              >
-                <IconButton size='small'>
-                  <CloudDownloadIcon/>
-                </IconButton>
-              </a>
-            </span>
-          </Tooltip>
-        </Box>
-      </TableCell>
-    )
-  }
-
   return <TableCell>
     <ExtraIdentityHover
       displayName={artefactDisplayName}
@@ -2401,7 +2430,6 @@ const ArtefactCell = ({
 ArtefactCell.displayName = 'ArtefactCell'
 ArtefactCell.propTypes = {
   ocmNode: PropTypes.instanceOf(OcmNode).isRequired,
-  ocmRepo: PropTypes.string,
 }
 
 

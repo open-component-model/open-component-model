@@ -55,6 +55,8 @@ import {
   worstCategorisation,
 } from '../findings'
 import {noMetadataInfoCfg} from '../consts'
+import { severalTenants } from '../tenant'
+import { TenantChip, useSelectedTenant } from '../util/tenantFilter'
 
 const notificationNoMetadata = 'No metadata available for the selected component.'
 
@@ -245,6 +247,7 @@ const MetadataViewer = ({
   data,
   categorisation,
   timestamp,
+  tenant,
 }) => {
   return (
     <Accordion
@@ -266,7 +269,9 @@ const MetadataViewer = ({
               }
             </Typography>
           </Grid>
-          <Grid size={2} />
+          <Grid size={2}>
+            <TenantChip tenant={tenant}/>
+          </Grid>
           <Grid size={3}>
             <CategorisationIndicator categorisation={categorisation}/>
           </Grid>
@@ -294,6 +299,7 @@ MetadataViewer.propTypes = {
   data: PropTypes.object.isRequired,
   categorisation: PropTypes.object,
   timestamp: PropTypes.string,
+  tenant: PropTypes.string, // given if the entry would look like that of another tenant without
 }
 
 
@@ -541,6 +547,7 @@ const MetadataViewerAccordion = ({
   artefactMetadata,
   findingCfg,
   expandAll,
+  showTenant,
 }) => {
   const [expanded, setExpanded] = React.useState(expandAll)
   const [allExpanded, setAllExpanded] = React.useState(expandAll)
@@ -593,6 +600,7 @@ const MetadataViewerAccordion = ({
       <AccordionDetails>
         {
           artefactMetadata.map((data) => {
+            // an artefact two tenants use has its metadata once per tenant
             const key = asKey({
               props: [
                 data.meta.type,
@@ -600,6 +608,7 @@ const MetadataViewerAccordion = ({
                   type: data.meta.type,
                   data: data.data,
                 }),
+                data.tenant,
               ],
             })
 
@@ -616,6 +625,7 @@ const MetadataViewerAccordion = ({
                   findingCfg: findingCfg,
                 })}
                 timestamp={data.meta.last_update ?? data.meta.creation_date}
+                tenant={showTenant ? data.tenant : undefined}
               />
             )
           })
@@ -630,6 +640,7 @@ MetadataViewerAccordion.propTypes = {
   artefactMetadata: PropTypes.arrayOf(PropTypes.object).isRequired,
   findingCfg: PropTypes.object,
   expandAll: PropTypes.bool.isRequired,
+  showTenant: PropTypes.bool.isRequired,
 }
 
 
@@ -685,9 +696,13 @@ const MetadataViewerPopover = ({
     ...(includeOsId ? [artefactMetadataTypes.OSID] : []),
   ], [artefactMetadataTypes])
 
+  // whose usages are shown, `null`: those of every tenant the user sees
+  const tenant = useSelectedTenant()
+
   const [findings, findingsState] = useFetchQueryMetadata({
     artefacts: components,
     types: types,
+    tenant: tenant,
   })
 
   const rescoringTypes = React.useMemo(() => [artefactMetadataTypes.RESCORINGS], [])
@@ -696,6 +711,7 @@ const MetadataViewerPopover = ({
     artefacts: components,
     types: rescoringTypes,
     referenced_types: types,
+    tenant: tenant,
   })
 
   const [selectedCategorisations, setSelectedCategorisations] = React.useState([])
@@ -906,6 +922,7 @@ const MetadataViewerPopover = ({
                 })}
                 findingCfg={findingCfg}
                 expandAll={expandAll}
+                showTenant={severalTenants(compliance)}
               />
             })
           }

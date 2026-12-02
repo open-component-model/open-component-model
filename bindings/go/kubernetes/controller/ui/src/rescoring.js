@@ -116,6 +116,8 @@ import {
   useFetchAuthUser,
   useFetchComponentDescriptor,
 } from './fetch'
+import { severalTenants, tenantLabel } from './tenant'
+import { TenantChip, useSelectedTenant } from './util/tenantFilter'
 import {
   categorisationValueToColor,
   categoriseRescoringProposal,
@@ -187,7 +189,8 @@ const scopeHelp = (
   "Global" indicates the rescoring is applied independently of any component or artefact. All findings with the same identity in the same package will receive the rescoring.
   "Component" implies the rescoring is done among all component versions and for all artefacts of this component.
   "Artefact" means the rescoring is applied to all matching findings which share the same component name as well as artefact name (the rescoring is re-used across version updates).
-  "Single" indicates the rescoring is only valid for the exact pair of component name and version as well as artefact name and version (the rescoring is not transported across any version updates).`
+  "Single" indicates the rescoring is only valid for the exact pair of component name and version as well as artefact name and version (the rescoring is not transported across any version updates).
+  Whatever the scope, a rescoring is made for the tenant whose finding is rescored and changes nothing for other tenants.`
 )
 
 
@@ -199,7 +202,8 @@ const patchRescoringProposals = (rescoringProposals, ocmNode) => {
     if (!ocmNode) return rescoringProposal
     return {
       ...rescoringProposal,
-      ocmNode: ocmNode,
+      // a proposal is about the usage one tenant has of the artefact
+      ocmNode: ocmNode.withTenant(rescoringProposal.tenant),
       originalSeverityProposal: rescoringProposal.severity,
       originalMatchingRules: rescoringProposal.matching_rules,
       originalDueDate: rescoringProposal.due_date,
@@ -515,6 +519,9 @@ const RescoringHeader = ({
           {
             ocmNodes.map((ocmNode) => <Box key={ocmNode.identity()}>
               <Typography variant='inherit'>{ocmNode.name()}</Typography>
+              {
+                severalTenants(ocmNodes) && ocmNode.tenant !== null && <Typography variant='inherit'>Tenant: {tenantLabel(ocmNode.tenant)}</Typography>
+              }
               <Typography variant='inherit'>{ocmNode.component.name}:{ocmNode.component.version}</Typography>
               <Divider/>
             </Box>
@@ -1077,6 +1084,7 @@ const ApplicableRescoringsRow = ({
   discoveryDate,
   priority,
   onRevoked,
+  showTenant,
 }) => {
   const [revokeIsLoading, setRevokeIsLoading] = React.useState(false)
 
@@ -1163,6 +1171,14 @@ const ApplicableRescoringsRow = ({
             title: scope,
           }}
         />
+        {
+          // a rescoring of no tenant applies to the usages of every tenant
+          showTenant && <Typography variant='caption' sx={{ display: 'block' }}>
+            {
+              applicableRescoring.tenant ? applicableRescoring.tenant : 'all tenants'
+            }
+          </Typography>
+        }
       </TableCell>
       <TableCell align='center'>
         <Typography
@@ -1213,6 +1229,7 @@ ApplicableRescoringsRow.propTypes = {
   discoveryDate: PropTypes.string.isRequired,
   priority: PropTypes.number.isRequired,
   onRevoked: PropTypes.func.isRequired,
+  showTenant: PropTypes.bool.isRequired,
 }
 
 
@@ -1288,6 +1305,7 @@ const ApplicableRescorings = ({
                     discoveryDate={rescoring.discovery_date}
                     priority={idx + 1}
                     onRevoked={onRevoked}
+                    showTenant={severalTenants(rescoring.applicable_rescorings)}
                   />)
                 }
               </TableBody>
@@ -2073,6 +2091,7 @@ const OverwriteDialog = ({
       await serviceExtensions.backlogItems.create({
         service: scanner,
         priority: PRIORITIES.CRITICAL.name,
+        tenant: rescoring.ocmNode.tenant,
         artefacts: [{
           component_name: component.name,
           component_version: component.version,
@@ -2600,6 +2619,7 @@ const PendingScannerWritebacks = ({
         await serviceExtensions.backlogItems.create({
           service: scanner,
           priority: PRIORITIES.CRITICAL.name,
+          tenant: ocmNode.tenant,
           artefacts: [{
             component_name: ocmNode.component.name,
             component_version: ocmNode.component.version,
@@ -2714,6 +2734,7 @@ const RescoringContentTableRow = ({
   selectRescoring,
   sprints,
   findingCfg,
+  showTenant,
 }) => {
   const {
     severity,
@@ -2749,6 +2770,7 @@ const RescoringContentTableRow = ({
         artefactType: ocmNode.artefact.type,
         artefactExtraId: ocmNode.artefact.extraIdentity,
         types: [rescoring.finding_type],
+        tenant: ocmNode.tenant,
       }),
       ocmNode,
     )
@@ -2856,6 +2878,9 @@ const RescoringContentTableRow = ({
             ocmNode={ocmNode}
             ocmRepo={ocmRepo}
           />
+          {
+            showTenant && <TenantChip tenant={ocmNode.tenant}/>
+          }
         </TableCell>
         <TableCell>
           <Finding rescoring={rescoring} findingCfg={findingCfg}/>
@@ -3098,6 +3123,7 @@ RescoringContentTableRow.propTypes = {
   selectRescoring: PropTypes.func.isRequired,
   sprints: PropTypes.arrayOf(PropTypes.object).isRequired,
   findingCfg: PropTypes.object.isRequired,
+  showTenant: PropTypes.bool.isRequired,
 }
 
 
@@ -3115,6 +3141,9 @@ const RescoringContent = ({
 }) => {
   const theme = useTheme()
   const context = React.useContext(ConfigContext)
+
+  // findings of the same artefact are listed once per tenant that uses it: then the rows say whose
+  const showTenant = severalTenants((rescorings ?? []).map((rescoring) => rescoring.ocmNode))
 
   const orderDirections = React.useMemo(() => {
     return {
@@ -3359,6 +3388,7 @@ const RescoringContent = ({
                 selectRescoring={selectRescoring}
                 sprints={sprints}
                 findingCfg={findingCfg}
+                showTenant={showTenant}
               />)
           }
         </TableBody>
@@ -3555,6 +3585,7 @@ const Rescoring = ({
 }) => {
   const [isLoading, setIsLoading] = React.useState(false)
   const [isError, setIsError] = React.useState(false)
+  const selectedTenant = useSelectedTenant()
 
   React.useEffect(() => {
     if (!ocmNodes || isLoading || isError || rescorings) return
@@ -3587,6 +3618,8 @@ const Rescoring = ({
               artefactType: ocmNode.artefact.type,
               artefactExtraId: ocmNode.artefact.extraIdentity,
               types: rescorableFindingTypes({findingCfgs}),
+              // the usage of the node, else what the view is narrowed to, else those of every tenant
+              tenant: ocmNode.tenant ?? selectedTenant,
             }),
             ocmNode,
           )
@@ -3627,6 +3660,7 @@ const Rescoring = ({
     setProgress,
     setShowProgress,
     setRescoringsLoading,
+    selectedTenant,
   ])
 
   if (isError) return (
@@ -3820,6 +3854,8 @@ const Rescore = ({
       artefact: scopedComponentArtefactId({scope, component, artefact, artefactKind}),
       meta: meta,
       data: data,
+      // the rescoring is made for the tenant whose usage the finding was shown for
+      ...(rescoring.ocmNode.tenant !== null && {tenant: rescoring.ocmNode.tenant}),
     }
   }, [scope])
 
