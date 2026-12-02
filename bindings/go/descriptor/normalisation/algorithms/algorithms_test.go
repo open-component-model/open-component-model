@@ -300,10 +300,8 @@ func TestVerifyNullLabelValue(t *testing.T) {
 	recorded, err := algorithms.Digest(desc, algorithms.LegacyV3, crypto.SHA256.String())
 	require.NoError(t, err)
 	require.Equal(t, v4alpha2, recorded.NormalisationAlgorithm, "minting with the v3 alias must still record v4alpha2")
-	frozen, err := normalisation.Normalise(desc, v4alpha2)
-	require.NoError(t, err)
-	require.NotContains(t, string(frozen), `"value":null`, "v4alpha2 must stay byte-frozen")
-	require.Equal(t, sha(string(frozen)), recorded.Value)
+	// Captured on main before null values were kept for v3: v4alpha2 must stay byte-frozen.
+	require.Equal(t, "c2d26ffd12ba665c41b47e53ba308b3b3c0055de0bb6a619599109d99bcb57e8", recorded.Value)
 
 	tests := []struct {
 		name    string
