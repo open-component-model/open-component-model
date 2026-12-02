@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
@@ -55,10 +56,13 @@ type Authorizer struct {
 	// reviewSameNamespace also reviews configuration in the namespace of the object. Without it the namespace is the
 	// trust boundary, as it is for a Pod that mounts a Secret.
 	reviewSameNamespace bool
+	// fallback is reviewed for an object that names no service account. If empty, such an object is not reviewed
+	// and reads with the controller's own permissions, which is deprecated.
+	fallback string
 }
 
-func NewAuthorizer(reader client.Reader, reviews client.Writer, reviewSameNamespace bool) *Authorizer {
-	return &Authorizer{reader: reader, reviews: reviews, reviewSameNamespace: reviewSameNamespace}
+func NewAuthorizer(reader client.Reader, reviews client.Writer, reviewSameNamespace bool, fallback string) *Authorizer {
+	return &Authorizer{reader: reader, reviews: reviews, reviewSameNamespace: reviewSameNamespace, fallback: fallback}
 }
 
 // Watch is a resource that is watched for drift in Namespace. An empty Namespace means cluster-scoped.
@@ -162,8 +166,20 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 		return nil
 	}
 
+	name := obj.GetServiceAccountName()
+	if name == "" {
+		name = a.fallback
+	}
+	if name == "" {
+		// Kept for a deprecation period, so that objects predating the service account do not break on upgrade.
+		log.FromContext(ctx).Info("deprecated: spec.serviceAccountName is empty, so access is not reviewed and the " +
+			"controller's permissions apply; a future release reviews the default service account of the namespace")
+
+		return nil
+	}
+
 	// A review of a missing service account could still be allowed through the groups of its namespace.
-	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: Name(obj.GetServiceAccountName())}
+	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: name}
 	if err := a.reader.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
 		return fmt.Errorf("failed to get service account %s: %w", key, err)
 	}

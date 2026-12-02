@@ -168,8 +168,8 @@ Discovery uses the shared OCM configuration propagation of the controller chain:
 - **Explicit `spec.ocmConfig`:** resolve those entries instead of the implicit
   inheritance.
 
-The `Discovery`'s service account must be allowed to `get` every effective entry in another namespace, inherited
-ones included, and every OCM object in another namespace that `spec.ocmConfig` names, see
+If the `Discovery` names a service account, that account must be allowed to `get` every effective entry in another
+namespace, inherited ones included, and every OCM object in another namespace that `spec.ocmConfig` names, see
 [Configuration Access]({{< relref "ocm-controllers.md#configuration-access" >}}).
 
 The effective configuration is published in `status.effectiveOCMConfig` and used

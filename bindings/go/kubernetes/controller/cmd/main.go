@@ -172,6 +172,8 @@ func main() {
 	flag.BoolVar(&reviewSameNamespaceConfig, "review-same-namespace-config", false,
 		"Review OCM configuration in the namespace of an object against its service account as well. "+
 			"By default only configuration in other namespaces is reviewed. "+
+			"An object without spec.serviceAccountName is not reviewed, except a NamespacedDeployer, "+
+			"which is reviewed as the default service account it impersonates. "+
 			"The cluster-scoped Deployer has no service account and is never reviewed.")
 
 	opts := zap.Options{

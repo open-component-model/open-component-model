@@ -54,7 +54,8 @@ type ComponentSpec struct {
 	// every Secret, ConfigMap and OCM object in another namespace the effective OCM configuration references, including the configuration
 	// propagated from the Repository. Configuration in the same
 	// namespace is only reviewed if the controller is started with --review-same-namespace-config.
-	// If empty, the default service account of the namespace is used.
+	// If empty, the configuration is read with the controller's own permissions and is not reviewed. Leaving it
+	// empty is deprecated: a future release reviews the default service account of the namespace instead.
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 

@@ -446,7 +446,8 @@ func TestReconcile_DeniedConfigurationIsNotReady(t *testing.T) {
 	discovery := &v1alpha1.Discovery{
 		ObjectMeta: metav1.ObjectMeta{Name: "discovery", Namespace: "default"},
 		Spec: v1alpha1.DiscoverySpec{
-			ComponentRef: corev1.LocalObjectReference{Name: component.Name},
+			ComponentRef:       corev1.LocalObjectReference{Name: component.Name},
+			ServiceAccountName: "reader",
 			OCMConfig: []v1alpha1.OCMConfiguration{{
 				NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{Kind: "Secret", Name: "creds", Namespace: "other"},
 			}},

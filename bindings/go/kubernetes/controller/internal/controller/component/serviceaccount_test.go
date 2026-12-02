@@ -11,7 +11,6 @@ import (
 
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount/serviceaccounttest"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 )
@@ -78,33 +77,31 @@ var _ = Describe("Component service account", func() {
 		test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{"Status.Component.Version": Version1})
 	})
 
-	Context("without a service account", func() {
-		BeforeEach(func(ctx SpecContext) {
-			serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, serviceaccount.DefaultName)
+	It("reads a Secret in another namespace without a service account", func(ctx SpecContext) {
+		component := newComponent(ctx, func(c *v1alpha1.Component) {
+			c.Spec.OCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
 		})
 
-		It("denies a Secret in another namespace until default may get it", func(ctx SpecContext) {
-			component := newComponent(ctx, func(c *v1alpha1.Component) {
-				c.Spec.OCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
-			})
+		test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{"Status.Component.Version": Version1})
+	})
 
-			test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, component, v1alpha1.GetConfigurationFailedReason, forbiddenForeign)
-
-			serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, serviceaccount.DefaultName)
-			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{"Status.Component.Version": Version1})
-		})
-
+	Context("with a service account", func() {
 		It("denies config a Repository propagates from another namespace", func(ctx SpecContext) {
+			serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
 			repositoryObj.Status.EffectiveOCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
 			Expect(k8sClient.Status().Update(ctx, repositoryObj)).To(Succeed())
 
-			component := newComponent(ctx, func(*v1alpha1.Component) {})
+			component := newComponent(ctx, func(c *v1alpha1.Component) {
+				c.Spec.ServiceAccountName = reader
+			})
 
 			test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, component, v1alpha1.GetConfigurationFailedReason, forbiddenForeign)
 		})
 
 		It("denies a Repository in another namespace before reading it", func(ctx SpecContext) {
+			serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
 			component := newComponent(ctx, func(c *v1alpha1.Component) {
+				c.Spec.ServiceAccountName = reader
 				c.Spec.OCMConfig = []v1alpha1.OCMConfiguration{{
 					NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{
 						APIVersion: v1alpha1.GroupVersion.String(),
@@ -119,9 +116,7 @@ var _ = Describe("Component service account", func() {
 			test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, component, v1alpha1.GetConfigurationFailedReason,
 				`repositories.delivery.ocm.software "team-b-repository" is forbidden`)
 		})
-	})
 
-	Context("with a service account", func() {
 		It("denies a Secret in another namespace until it may get it", func(ctx SpecContext) {
 			serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
 			component := newComponent(ctx, func(c *v1alpha1.Component) {

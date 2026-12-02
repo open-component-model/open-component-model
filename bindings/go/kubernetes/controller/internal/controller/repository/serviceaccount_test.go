@@ -8,7 +8,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount/serviceaccounttest"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 )
@@ -28,8 +27,7 @@ var _ = Describe("Repository service account", func() {
 		for _, name := range []string{namespace, other} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 		}
-		// envtest runs no service account controller, so the default service account has to be created.
-		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, serviceaccount.DefaultName)
+		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
 
 		_, specData = test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), nil)
 		local = serviceaccounttest.CreateConfigSecret(ctx, k8sClient, namespace)
@@ -49,20 +47,28 @@ var _ = Describe("Repository service account", func() {
 		return repository
 	}
 
-	It("denies a Secret in another namespace until default may get it", func(ctx SpecContext) {
+	It("reads a Secret in another namespace without a service account", func(ctx SpecContext) {
 		repository := newRepository(ctx, func(r *v1alpha1.Repository) {
+			r.Spec.OCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
+		})
+
+		test.WaitForReadyObject(ctx, k8sClient, repository, map[string]any{})
+	})
+
+	It("denies a Secret in another namespace until its service account may get it", func(ctx SpecContext) {
+		repository := newRepository(ctx, func(r *v1alpha1.Repository) {
+			r.Spec.ServiceAccountName = reader
 			r.Spec.OCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
 		})
 
 		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, repository, v1alpha1.GetConfigurationFailedReason,
 			`secrets "creds" is forbidden`)
 
-		serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, serviceaccount.DefaultName)
+		serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, reader)
 		test.WaitForReadyObject(ctx, k8sClient, repository, map[string]any{})
 	})
 
 	It("reads a Secret in its own namespace its service account was not granted", func(ctx SpecContext) {
-		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
 		repository := newRepository(ctx, func(r *v1alpha1.Repository) {
 			r.Spec.ServiceAccountName = reader
 			r.Spec.OCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(local)}

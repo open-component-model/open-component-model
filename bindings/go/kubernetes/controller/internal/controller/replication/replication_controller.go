@@ -63,7 +63,7 @@ type Reconciler struct {
 var _ ocm.Reconciler = (*Reconciler)(nil)
 
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, concurrency int) error {
-	r.authorizer = serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(), r.ReviewSameNamespaceConfig)
+	r.authorizer = serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(), r.ReviewSameNamespaceConfig, "")
 
 	// Index replications by the component they reference so component changes can be mapped back.
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &v1alpha1.Replication{}, componentRefIndex, func(obj client.Object) []string {

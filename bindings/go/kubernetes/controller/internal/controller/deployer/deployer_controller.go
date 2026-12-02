@@ -135,7 +135,8 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, con
 
 	r.apiReader = mgr.GetAPIReader()
 	r.restConfig = mgr.GetConfig()
-	r.authorizer = serviceaccount.NewAuthorizer(r.apiReader, mgr.GetClient(), r.ReviewSameNamespaceConfig)
+	// A NamespacedDeployer without a service account is reviewed as the default one it impersonates.
+	r.authorizer = serviceaccount.NewAuthorizer(r.apiReader, mgr.GetClient(), r.ReviewSameNamespaceConfig, serviceaccount.DefaultName)
 
 	// Build index for deployers that reference a resource to get notified about resource changes.
 	const fieldName = ".spec.resourceRef"

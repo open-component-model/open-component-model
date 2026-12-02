@@ -209,13 +209,17 @@ It covers the object's own `ocmConfig` and everything it inherits through propag
 inherits a `Secret` in another namespace from its `Repository` needs `get` on that `Secret` as well. If any review
 fails, the object is not ready with reason `GetConfigurationFailed`.
 
-- **No service account set:** the `default` service account of the namespace is reviewed. On a fresh cluster it
-  usually has no permissions. Every pod that names no service account runs as `default`, so prefer a dedicated
-  service account for a grant into another namespace.
+- **No service account set:** nothing is reviewed. The object reads configuration from any namespace with the
+  controller's permissions, as it did before service accounts existed. This fallback is deprecated. A future release
+  reviews the `default` service account of the namespace instead, so set `spec.serviceAccountName` on every object
+  that reads from another namespace, see
+  [Grant Service Accounts Access to Cross-Namespace OCM Configuration]({{< relref "docs/changelog/migrate-to-service-account-config-access.md" >}}).
+  Every pod that names no service account runs as `default`, so prefer a dedicated service account.
 - **The access review doesn't change anything:** the controller never acts as the service account to read
   configuration. It only asks the API server "can this service account read this object?".
 - **`NamespacedDeployer`:** its service account also applies and prunes, and needs `list` and `watch` on every kind it
-  deploys, in its own namespace too, because the drift watches run with the controller's identity as well.
+  deploys, in its own namespace too, because the drift watches run with the controller's identity as well. Without
+  `spec.serviceAccountName` it impersonates `default` and is reviewed as `default`, never as the controller.
 - **`Deployer`:** it is cluster-scoped and has no service account, so its configuration is not reviewed.
 
 Reviews run on every reconcile, but the controller does not watch RBAC. A new `Role` or `RoleBinding` takes effect on
@@ -227,6 +231,7 @@ Trusting the namespace means that whoever may create an OCM object in a namespac
 `Secrets` of that namespace. To review those references as well, set the Helm value
 `manager.configAccess.reviewSameNamespace` to `true`, which starts the controller with
 `--review-same-namespace-config`. The service account then needs `get` on the configuration in its own namespace too.
+An object without a service account is not reviewed here either, as long as the deprecated fallback exists.
 
 The review checks the service account, not the user who created the object. Whoever may create an OCM object in a
 namespace can name any service account of that namespace in `spec.serviceAccountName`, and so use whatever that

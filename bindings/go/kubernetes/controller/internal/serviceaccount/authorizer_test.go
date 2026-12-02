@@ -14,7 +14,10 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 )
 
-const namespace = "team-a"
+const (
+	namespace = "team-a"
+	reader    = "reader"
+)
 
 // serviceAccounts counts the lookups of the only service account that exists.
 type serviceAccounts struct {
@@ -66,6 +69,7 @@ func TestAuthorizeConfigs(t *testing.T) {
 	tests := []struct {
 		name                string
 		reviewSameNamespace bool
+		fallback            string
 		serviceAccount      string
 		configs             []v1alpha1.OCMConfiguration
 		reviewed            []string
@@ -73,8 +77,9 @@ func TestAuthorizeConfigs(t *testing.T) {
 		err                 string
 	}{
 		{
-			name:    "trusts its own namespace without looking up the service account",
-			configs: []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", namespace)},
+			name:           "trusts its own namespace without looking up the service account",
+			serviceAccount: reader,
+			configs:        []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", namespace)},
 		},
 		{
 			name:           "trusts its own namespace even if the service account is missing",
@@ -82,11 +87,29 @@ func TestAuthorizeConfigs(t *testing.T) {
 			configs:        []v1alpha1.OCMConfiguration{config("Secret", namespace)},
 		},
 		{
-			name:     "reviews another namespace only, and once",
-			configs:  []v1alpha1.OCMConfiguration{config("Secret", namespace), config("Secret", "team-b"), config("Secret", "team-b")},
+			name:           "reviews another namespace only, and once",
+			serviceAccount: reader,
+			configs:        []v1alpha1.OCMConfiguration{config("Secret", namespace), config("Secret", "team-b"), config("Secret", "team-b")},
+			reviewed:       []string{"team-b"},
+			lookups:        1,
+			err:            "service account team-a/reader may not get it in namespace team-b",
+		},
+		{
+			name:    "does not review without a service account",
+			configs: []v1alpha1.OCMConfiguration{config("Secret", "team-b")},
+		},
+		{
+			name:                "does not review its own namespace without a service account",
+			reviewSameNamespace: true,
+			configs:             []v1alpha1.OCMConfiguration{config("Secret", "")},
+		},
+		{
+			name:     "reviews the fallback without a service account",
+			fallback: reader,
+			configs:  []v1alpha1.OCMConfiguration{config("Secret", "team-b")},
 			reviewed: []string{"team-b"},
 			lookups:  1,
-			err:      "service account team-a/default may not get it in namespace team-b",
+			err:      "service account team-a/reader may not get it in namespace team-b",
 		},
 		{
 			name:           "does not review for a missing service account",
@@ -98,19 +121,20 @@ func TestAuthorizeConfigs(t *testing.T) {
 		{
 			name:                "reviews its own namespace if asked to",
 			reviewSameNamespace: true,
+			serviceAccount:      reader,
 			configs:             []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", "team-b")},
 			reviewed:            []string{namespace, "team-b"},
 			lookups:             1,
-			err:                 "service account team-a/default may not get it in namespace team-a",
+			err:                 "service account team-a/reader may not get it in namespace team-a",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := require.New(t)
-			accounts := &serviceAccounts{existing: DefaultName}
+			accounts := &serviceAccounts{existing: reader}
 			recorded := &reviews{}
-			authorizer := NewAuthorizer(accounts, recorded, tt.reviewSameNamespace)
+			authorizer := NewAuthorizer(accounts, recorded, tt.reviewSameNamespace, tt.fallback)
 
 			err := authorizer.AuthorizeConfigs(t.Context(), component(tt.serviceAccount), tt.configs)
 
@@ -128,9 +152,9 @@ func TestAuthorizeConfigs(t *testing.T) {
 func TestAuthorizeConfigsReportsEvaluationErrors(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{evaluationError: "webhook unavailable"}
-	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded, false)
+	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, false, "")
 
-	err := authorizer.AuthorizeConfigs(t.Context(), component(""), []v1alpha1.OCMConfiguration{config("Secret", "team-b")})
+	err := authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{config("Secret", "team-b")})
 
 	r.ErrorContains(err, "webhook unavailable")
 	r.False(apierrors.IsForbidden(err), "a review that was not evaluated is no missing permission")
@@ -139,10 +163,10 @@ func TestAuthorizeConfigsReportsEvaluationErrors(t *testing.T) {
 func TestAuthorizeWatchesReviewsItsOwnNamespace(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{}
-	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded, false)
+	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, false, "")
 	configMaps := Watch{Resource: corev1.Resource("configmaps"), Namespace: namespace}
 
-	err := authorizer.AuthorizeWatches(t.Context(), component(""), []Watch{configMaps, configMaps})
+	err := authorizer.AuthorizeWatches(t.Context(), component(reader), []Watch{configMaps, configMaps})
 
 	r.True(apierrors.IsForbidden(err), "the drift watch is reviewed where the configuration is trusted")
 	r.ErrorContains(err, "may not list it in namespace team-a")
@@ -154,10 +178,10 @@ func TestEffectiveConfig(t *testing.T) {
 	t.Run("reviews a Secret of the spec once", func(t *testing.T) {
 		r := require.New(t)
 		recorded := &reviews{}
-		authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded, false)
+		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, false, "")
 
 		// Without a client, as Secrets are not read to resolve the configuration.
-		_, err := authorizer.EffectiveConfig(t.Context(), nil, component("", config("Secret", "team-b")), nil)
+		_, err := authorizer.EffectiveConfig(t.Context(), nil, component(reader, config("Secret", "team-b")), nil)
 
 		r.ErrorContains(err, `secrets "creds" is forbidden`)
 		r.Equal([]string{"team-b"}, recorded.namespaces)
@@ -166,10 +190,10 @@ func TestEffectiveConfig(t *testing.T) {
 	t.Run("reviews an OCM object of the spec before reading it", func(t *testing.T) {
 		r := require.New(t)
 		recorded := &reviews{}
-		authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded, false)
+		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, false, "")
 
 		// Without a client, as reading the Repository would panic.
-		_, err := authorizer.EffectiveConfig(t.Context(), nil, component("", config(v1alpha1.KindRepository, "team-b")), nil)
+		_, err := authorizer.EffectiveConfig(t.Context(), nil, component(reader, config(v1alpha1.KindRepository, "team-b")), nil)
 
 		r.ErrorContains(err, `repositories.delivery.ocm.software "creds" is forbidden`)
 		r.Equal([]string{"team-b"}, recorded.namespaces)

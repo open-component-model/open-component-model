@@ -12,13 +12,13 @@ import (
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount/serviceaccounttest"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 )
 
 var _ = Describe("Replication service account", func() {
 	const (
+		reader        = "ocm-reader"
 		componentName = "ocm.software/sa-component"
 		forbidden     = `secrets "creds" is forbidden`
 	)
@@ -36,8 +36,7 @@ var _ = Describe("Replication service account", func() {
 		for _, name := range []string{namespace, other} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 		}
-		// envtest runs no service account controller, so the default service account has to be created.
-		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, serviceaccount.DefaultName)
+		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
 		foreign = serviceaccounttest.CreateConfigSecret(ctx, k8sClient, other)
 
 		_, sourceSpecData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), []*descruntime.Descriptor{{
@@ -69,7 +68,7 @@ var _ = Describe("Replication service account", func() {
 		targetRepository = test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace, "target-repository", targetSpecData)
 	})
 
-	newReplication := func(ctx SpecContext, configs []v1alpha1.OCMConfiguration) *v1alpha1.Replication {
+	newReplication := func(ctx SpecContext, serviceAccount string, configs []v1alpha1.OCMConfiguration) *v1alpha1.Replication {
 		GinkgoHelper()
 
 		replication := &v1alpha1.Replication{
@@ -77,6 +76,7 @@ var _ = Describe("Replication service account", func() {
 			Spec: v1alpha1.ReplicationSpec{
 				ComponentRef:        corev1.LocalObjectReference{Name: component.GetName()},
 				TargetRepositoryRef: corev1.LocalObjectReference{Name: targetRepository.GetName()},
+				ServiceAccountName:  serviceAccount,
 				OCMConfig:           configs,
 			},
 		}
@@ -90,12 +90,18 @@ var _ = Describe("Replication service account", func() {
 		return replication
 	}
 
-	It("denies a Secret in another namespace until default may get it", func(ctx SpecContext) {
-		replication := newReplication(ctx, []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)})
+	It("reads a Secret in another namespace without a service account", func(ctx SpecContext) {
+		replication := newReplication(ctx, "", []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)})
+
+		test.WaitForReadyObject(ctx, k8sClient, replication, map[string]any{"Status.LastTransferredVersion": "1.0.0"})
+	})
+
+	It("denies a Secret in another namespace until its service account may get it", func(ctx SpecContext) {
+		replication := newReplication(ctx, reader, []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)})
 
 		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, replication, v1alpha1.GetConfigurationFailedReason, forbidden)
 
-		serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, serviceaccount.DefaultName)
+		serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, reader)
 		test.WaitForReadyObject(ctx, k8sClient, replication, map[string]any{"Status.LastTransferredVersion": "1.0.0"})
 	})
 
@@ -104,7 +110,7 @@ var _ = Describe("Replication service account", func() {
 		targetRepository.Status.EffectiveOCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
 		Expect(k8sClient.Status().Update(ctx, targetRepository)).To(Succeed())
 
-		replication := newReplication(ctx, nil)
+		replication := newReplication(ctx, reader, nil)
 
 		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, replication, v1alpha1.GetConfigurationFailedReason, forbidden)
 	})

@@ -168,7 +168,7 @@ spec:
 ```
 
 The secret sits in the namespace of the `Repository`, so by default the controller reads it without further RBAC. A
-secret in another namespace needs a grant, see
+secret in another namespace needs a grant as soon as the `Repository` names a service account, see
 [Configuration Access]({{< relref "docs/concepts/ocm-controllers.md#configuration-access" >}}).
 
 Apply the resource:
@@ -317,7 +317,7 @@ spec:
 
 3. Ensure the `ocmConfig` field references the correct secret name in your resource.
 
-### Symptom: "secrets \"ocm-secret\" is forbidden: service account my-team/default may not get it in namespace shared"
+### Symptom: "secrets \"ocm-secret\" is forbidden: service account my-team/ocm-reader may not get it in namespace shared"
 
 **Cause:** The object references or inherits a secret in another namespace, and its service account may not `get`
 it. The object is not ready with reason `GetConfigurationFailed`. A secret in the object's own namespace needs a

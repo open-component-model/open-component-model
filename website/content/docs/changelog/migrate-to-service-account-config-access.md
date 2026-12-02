@@ -11,11 +11,17 @@ toc: true
 Grant the service accounts of your OCM Controller objects read access to the `Secrets`, `ConfigMaps` and OCM objects
 that their `ocmConfig` uses from another namespace.
 
-{{< callout context="caution" title="Breaking change" icon="outline/alert-triangle" >}}
+{{< callout context="caution" title="Deprecation" icon="outline/alert-triangle" >}}
 The controller used to read any `Secret`, `ConfigMap` or OCM object an `ocmConfig` referenced, in any namespace, with
-its own permissions. It now reads a reference into another namespace only if the object's service account may `get`
-it, see [Configuration Access]({{< relref "docs/concepts/ocm-controllers.md#configuration-access" >}}). An object
-without that grant is no longer ready and reports `GetConfigurationFailed`.
+its own permissions. For an object that names a service account in `spec.serviceAccountName`, it now reads a
+reference into another namespace only if that service account may `get` it, see
+[Configuration Access]({{< relref "docs/concepts/ocm-controllers.md#configuration-access" >}}).
+
+An object without a service account keeps reading with the controller's permissions. This fallback is deprecated. A
+future release reviews the `default` service account of the object's namespace instead, and an object without a grant
+is then no longer ready and reports `GetConfigurationFailed`. Set a service account before that release.
+
+A `NamespacedDeployer` has no fallback. It is reviewed from this release on, as the service account it impersonates.
 
 By default, configuration in the object's own namespace is not affected. If all your `ocmConfig` references stay
 within one namespace, you have nothing to do, unless you turn on
@@ -26,7 +32,7 @@ within one namespace, you have nothing to do, unless you turn on
 
 - A list of the objects that read configuration from another namespace
 - A service account per namespace that may `get` that configuration
-- Objects that are still ready after the upgrade
+- Objects that stay ready when the fallback to the controller's permissions is removed
 
 **Estimated time:** ~5 minutes per namespace
 
@@ -43,7 +49,7 @@ The examples use an object in namespace `my-team` that reads the `Secret` `regis
 
 ### Find the affected objects
 
-Run this before the upgrade. It lists every object whose own or effective configuration points to another namespace:
+List every object whose own or effective configuration points to another namespace:
 
 ```bash
 kubectl get repositories,components,resources,namespaceddeployers,discoveries,replications -A -o json \
@@ -60,29 +66,21 @@ Component my-team/my-component reads Secret shared-credentials/registry-credenti
 No output means no object is affected. Inherited configuration counts as well. A `Component` that inherits the
 `ocmConfig` of its `Repository` needs `get` on the `Repository`'s `Secret`.
 
-After the upgrade, an affected object without a grant is not ready with reason `GetConfigurationFailed`. Its
-condition message names the service account and every object it may not read:
+For every listed object without `spec.serviceAccountName`, the controller logs a line that starts with
+`deprecated: spec.serviceAccountName is empty` on each reconcile.
 
-```text
-secrets "registry-credentials" is forbidden: service account my-team/default may not get it in namespace shared-credentials
-```
+### Create the service account
 
-### Choose the service account
-
-Without `spec.serviceAccountName`, the controller checks the `default` service account of the object's namespace.
-Every pod in the namespace that names no service account runs as `default`, so prefer a dedicated one:
+A future release reviews the `default` service account of the namespace for an object without
+`spec.serviceAccountName`. Every pod in the namespace that names no service account runs as `default`, so create a
+dedicated one:
 
 ```bash
 kubectl create serviceaccount ocm-reader -n my-team
 ```
 
-Set it on every listed object, except `NamespacedDeployer` objects. A `NamespacedDeployer` keeps its existing service
-account. Grant that account `get` on the configuration it reads from other namespaces:
-
-```yaml
-spec:
-  serviceAccountName: ocm-reader
-```
+A `NamespacedDeployer` keeps its existing service account. Grant that account `get` on the configuration it reads
+from other namespaces.
 
 ### Grant read access
 
@@ -110,8 +108,24 @@ kubectl auth can-i get secret/registry-credentials -n shared-credentials \
 
 You should see: `yes`.
 
+### Set the service account
+
+Set it on every listed object, except `NamespacedDeployer` objects:
+
+```yaml
+spec:
+  serviceAccountName: ocm-reader
+```
+
+From then on the object is reviewed. Without a grant it is not ready with reason `GetConfigurationFailed`, and its
+condition message names the service account and every object it may not read:
+
+```text
+secrets "registry-credentials" is forbidden: service account my-team/ocm-reader may not get it in namespace shared-credentials
+```
+
 The controller does not watch RBAC. An object that was not ready becomes ready on its next retry, at most 5 minutes
-later. Grant access before the upgrade to avoid the wait.
+later. Grant access before you set the service account to avoid the wait.
 
 ## Troubleshooting
 
