@@ -52,6 +52,7 @@ CREATE TABLE artifact_scans (                            -- current scan state p
   last_report_hash BYTEA,                                -- triage.ReportHash of the last succeeded scan; NULL when findings were changed since by something else than a full report (CommitScan then compares them all)
   last_succeeded_at TIMESTAMPTZ,                         -- when the last succeeded scan finished: an open finding of the scanner was seen then; NULL before the first
   last_changed_scan_id BIGINT,                           -- the last succeeded scan whose report differed from the one before it; equal to last_scan_id when the last scan changed something
+  last_scanner_version TEXT NOT NULL DEFAULT '',         -- the version the scanner reported with the last scan, whatever it came to; '' when it gave none
   PRIMARY KEY (artifact_id, scanner)                     -- ArtifactScans, EnqueueMatchForScanner (keyset on artifact_id), TrackedDigests
 );
 CREATE INDEX artifact_scans_succeeded_idx ON artifact_scans (scanner, last_succeeded_at);   -- StaleScans: the artifacts a scanner never scanned successfully or last did long ago
@@ -69,7 +70,8 @@ CREATE TABLE resources (                                 -- a usage: one resourc
   lineage_key TEXT NOT NULL,                             -- scan.Resource.LineageKey (prefixed with the kind for non-resource kinds)
   labels JSONB NOT NULL DEFAULT '[]',                    -- resource labels of the descriptor (risk profile source)
   repository JSONB,                                      -- OCM repository spec it was resolved from; NULL for uploads and imports
-  artifact_id BIGINT REFERENCES artifacts(id),           -- NULL until the digest is known
+  artifact_id BIGINT REFERENCES artifacts(id),           -- NULL until the digest is known, and while the usage may not be linked (link_error)
+  link_error TEXT NOT NULL DEFAULT '',                   -- why the usage is not linked to the artifact its descriptor names (its tenant may not read the location); '' when nothing forbids the link
   origin TEXT NOT NULL CHECK (origin IN ('policy','upload','import')),
   first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -94,6 +96,7 @@ CREATE TABLE scan_policies (                             -- what to scan; API ob
   expansion_failures INT NOT NULL DEFAULT 0,             -- failed expansions in a row; the scheduler derives its backoff from it
   summary JSONB NOT NULL DEFAULT '{}',
   summary_revision BIGINT NOT NULL DEFAULT 0,
+  summary_generation BIGINT NOT NULL DEFAULT 0,          -- the expanded_generation the stored summary was computed for (read when the summariser claimed it); 0 before the first summary
   traceparent TEXT,                                      -- W3C traceparent of the last PUT; cleared by the expansion that picks it up
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -124,6 +127,7 @@ CREATE TABLE summary_marks (                             -- which policy summari
   claim_seq BIGINT,                                      -- number of the last claim by a summariser (ClaimDirty); a mark with a higher number was set after it
   claimed_at TIMESTAMPTZ,                                -- when that claim was made
   claimed_until TIMESTAMPTZ,                             -- lease of that claim; NULL once the summary was saved
+  claim_generation BIGINT,                               -- expanded_generation of the policy when that claim was made: what SaveSummary stores as summary_generation
   CHECK ((dirty_seq IS NULL) = (dirty_at IS NULL))
 );
 CREATE INDEX summary_marks_dirty_idx ON summary_marks (dirty_at) WHERE dirty_at IS NOT NULL;   -- ClaimDirty (dirty longest first), SummaryDirtyAge

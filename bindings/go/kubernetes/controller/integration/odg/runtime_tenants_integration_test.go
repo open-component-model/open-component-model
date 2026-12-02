@@ -3,6 +3,9 @@ package odg_test
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,8 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
+	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
@@ -291,6 +296,7 @@ func Test_Integration_AllowList(t *testing.T) {
 			var summary odgv2.PolicySummary
 			policy, summary = rtSummaryOf(c, db, "team-a.app")
 			assert.Equal(c, policy.Generation, policy.ExpandedGeneration)
+			assert.Equal(c, policy.Generation, policy.SummaryGeneration, "the summary is that of the spec that was expanded")
 			assert.Nil(c, policy.SummaryDirtyAt)
 			assert.Equal(c, 3, summary.Resources, "the policy selects it, so it is one of its resources")
 			assert.Equal(c, 2, summary.Artifacts)
@@ -301,8 +307,15 @@ func Test_Integration_AllowList(t *testing.T) {
 		}, "the policy of the restricted tenant was not expanded and summarised")
 		rtQueueIsEmpty(t, db)
 
-		assert.Equal(t, `1 of 3 selected resources are not scanned: `+rtNotAllowed+`: resource "secret" of `+rtAppComponent+`:1.0.0 is read from `+
-			registry.address+`/secret/app`, policy.LastError, "the policy says what is not scanned and why")
+		// The expansion did all there was to do: it has not failed, and it says per usage
+		// what it did not link and why.
+		assert.Empty(t, policy.LastError, "leaving a usage out is no failure of the expansion")
+		assert.NotNil(t, policy.LastExpandedAt)
+		assert.Zero(t, policy.ExpansionFailures)
+		assert.Equal(t, rtNotAllowed+`: resource "secret" of `+rtAppComponent+`:1.0.0 is read from `+registry.address+`/secret/app`,
+			storetest.Value[string](t, db, `SELECT link_error FROM resources WHERE tenant = 'team-a' AND name = 'secret'`),
+			"the usage says why it is not linked")
+		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM resources WHERE link_error <> '' AND NOT (tenant = 'team-a' AND name = 'secret')`))
 		assert.Equal(t, []string{"notes", "open"}, usages(t, "team-a", true))
 		assert.Equal(t, []string{"secret"}, usages(t, "team-a", false))
 		assert.Len(t, rtUsagesOf(t, db, "team-a.app"), 3)
@@ -455,4 +468,248 @@ func Test_Integration_AllowList(t *testing.T) {
 		}, "the task did not fail with the reason")
 		assert.Equal(t, []string{"data"}, usages(t, "team-d", false), "the resource is not linked")
 	})
+}
+
+// Test_Integration_AllowListTightened pins what happens to a tenant that was scanned
+// while it was allowed to read a registry, when the configuration of the service is
+// changed so that it no longer is: with the next expansion of its policy the usage
+// loses its link to the artifact, and with the link the findings and the SBOMs of the
+// artifact. The tenant is told why, per usage; another tenant that uses the same
+// artifact notices nothing; nothing is deleted, and the history says what happened.
+// Everything is read through /api/v2, as the tenants themselves read it.
+func Test_Integration_AllowListTightened(t *testing.T) {
+	db := storetest.New(t)
+	registry := rtStartRegistry(t)
+	platform := rtPlatformImage{os: "linux", architecture: "amd64"}
+	openRef, openIndex := rtPushImage(t, registry, "open/app", "1.0.0", platform)
+	secretRef, secretIndex := rtPushImage(t, registry, "secret/app", "1.0.0", platform)
+	published := rtNewPublisher(t, registry).component(rtAppComponent, "1.0.0").
+		image("open", openRef, openIndex).image("secret", secretRef, secretIndex)
+	published.publish()
+	secretDigest := published.digestOf("secret")
+	trivy := rtNewStub(t, "trivy")
+	trivy.change(func(s *rtStub) { s.findings = rtEverywhere(rtCVE) })
+
+	// start runs a service with every role, the given allow-list, and principals of the
+	// two tenants.
+	start := func(t *testing.T, tenants ...entry) *apiEnv {
+		t.Helper()
+		env := &apiEnv{t: t, db: db, store: db.Store, principals: map[string]auth.Principal{}}
+		entries := serviceEntries(t, db.Config, "api", "scheduler", "dispatcher")
+		for _, configured := range entries {
+			if configured["type"] == "odg.config.ocm.software/v1alpha1" {
+				configured["tenants"] = tenants
+			}
+		}
+		entries = append(entries, rtScanEntry(nil, rtScannerEntry("trivy", trivy.URL, nil)), rtPlainHTTPEntry(registry.address))
+		env.service = startService(t, append(rtComponents(rtQuickScheduler, rtQuickDispatcher), env.principalsComponent()), configFile(t, entries...))
+		env.service.waitReady()
+		env.admin = env.client("")
+		env.as("reader-a", "reader:team-a")
+		env.as("reader-b", "reader:team-b")
+		return env
+	}
+	type view struct {
+		policy    odgv2.ScanPolicy
+		findings  []odgv2.Finding
+		resources []odgv2.TrackedResource
+		sbom      int
+	}
+	// seen reads what a tenant sees of its policy: the findings, the usages, and whether
+	// it is given the SBOM of the artifact both tenants use.
+	seen := func(env *apiEnv, principal, tenant string) (view, error) {
+		var v view
+		for _, read := range []struct {
+			method, path, body string
+			into               func(body []byte) error
+		}{
+			{http.MethodGet, "/api/v2/scan-policies/" + tenant + ".app", "", func(body []byte) error { return json.Unmarshal(body, &v.policy) }},
+			{http.MethodPost, "/api/v2/findings/query", `{"policy_id":"` + tenant + `.app"}`, func(body []byte) error {
+				var list odgv2.FindingList
+				err := json.Unmarshal(body, &list)
+				v.findings = list.Findings
+				return err
+			}},
+			{http.MethodGet, "/api/v2/resources?policy_id=" + tenant + ".app", "", func(body []byte) error {
+				var list odgv2.ResourceList
+				err := json.Unmarshal(body, &list)
+				v.resources = list.Resources
+				return err
+			}},
+		} {
+			answer := env.do(principal, read.method, read.path, read.body)
+			if answer.Status != http.StatusOK {
+				return v, fmt.Errorf("%s %s: %d %s", read.method, read.path, answer.Status, answer.Body)
+			}
+			if err := read.into(answer.Body); err != nil {
+				return v, fmt.Errorf("%s %s: %w", read.method, read.path, err)
+			}
+		}
+		v.sbom = env.do(principal, http.MethodGet, "/api/v2/artifacts/"+secretDigest+"/sbom", "").Status
+		return v, nil
+	}
+	named := func(resources []odgv2.TrackedResource, name string) odgv2.TrackedResource {
+		for _, resource := range resources {
+			if resource.Resource.Name == name {
+				return resource
+			}
+		}
+		return odgv2.TrackedResource{}
+	}
+	spec, err := json.Marshal(rtPolicySpec(registry.specification(), rtAppComponent, nil), ocmruntime.JSONOptions)
+	require.NoError(t, err)
+
+	// While both tenants may read the registry, both have everything scanned.
+	env := start(t, rtTenantEntry("team-a", registry.address), rtTenantEntry("team-b", registry.address))
+	for _, tenant := range []string{"team-a", "team-b"} {
+		put := env.do("", http.MethodPut, "/api/v2/scan-policies/"+tenant+".app", `{"tenant":"`+tenant+`","spec":`+string(spec)+`}`)
+		require.Equal(t, http.StatusOK, put.Status, "%s", put.Body)
+	}
+	var before, others view
+	eventually(t, func(c *assert.CollectT) {
+		var err error
+		before, err = seen(env, "reader-a", "team-a")
+		require.NoError(c, err)
+		others, err = seen(env, "reader-b", "team-b")
+		require.NoError(c, err)
+		for _, v := range []view{before, others} {
+			require.NotNil(c, v.policy.Summary)
+			assert.Equal(c, v.policy.Generation, v.policy.SummaryGeneration)
+			assert.Equal(c, 2, v.policy.Summary.Scanned)
+			assert.Zero(c, v.policy.Summary.Pending)
+			assert.Len(c, v.findings, 2)
+			assert.Equal(c, http.StatusOK, v.sbom)
+		}
+	}, "the two tenants were not scanned")
+	rtQueueIsEmpty(t, db)
+	require.Equal(t, secretDigest, named(before.resources, "secret").Resource.Digest)
+	require.Empty(t, named(before.resources, "secret").LinkError)
+	require.Len(t, named(before.resources, "secret").LastScans, 1)
+	scans := rtCount(t, db, `SELECT count(*) FROM scans`)
+	rows := func() [4]int {
+		return [4]int{
+			rtCount(t, db, `SELECT count(*) FROM findings`), rtCount(t, db, `SELECT count(*) FROM assessments`),
+			rtCount(t, db, `SELECT count(*) FROM artifact_sboms`), rtCount(t, db, `SELECT count(*) FROM resources`),
+		}
+	}
+	kept := rows()
+	events := rtCount(t, db, `SELECT count(*) FROM events`)
+	require.NoError(t, env.service.shutdown())
+
+	// The configuration is tightened: team-a may read the component repository and the
+	// open images, and no longer the secret ones. The service is started with it.
+	env = start(t,
+		rtTenantEntry("team-a", registry.address+"/components", registry.address+"/open"),
+		rtTenantEntry("team-b", registry.address))
+	still, err := seen(env, "reader-a", "team-a")
+	require.NoError(t, err)
+	assert.Len(t, still.findings, 2, "nothing changes before the policy is expanded again")
+	rtExpandNow(t, db, "team-a.app")
+
+	var after view
+	eventually(t, func(c *assert.CollectT) {
+		var err error
+		after, err = seen(env, "reader-a", "team-a")
+		require.NoError(c, err)
+		assert.Greater(c, after.policy.SummaryRevision, before.policy.SummaryRevision)
+		require.NotNil(c, after.policy.Summary)
+		assert.Equal(c, 1, after.policy.Summary.Failed)
+		assert.Len(c, after.findings, 1)
+	}, "the tightened allow-list did not take the link away")
+	rtQueueIsEmpty(t, db)
+
+	// The tenant sees no finding and no SBOM of the artifact, and why.
+	require.Len(t, after.findings, 1)
+	assert.Equal(t, "open", after.findings[0].Resource.Name)
+	assert.Equal(t, http.StatusNotFound, after.sbom, "the SBOM of the artifact is no longer the tenant's to read")
+	secret := named(after.resources, "secret")
+	assert.Empty(t, secret.Resource.Digest)
+	assert.Empty(t, secret.LastScans)
+	assert.Empty(t, secret.Summary)
+	assert.Equal(t, rtNotAllowed+`: resource "secret" of `+rtAppComponent+`:1.0.0 is read from `+registry.address+`/secret/app`, secret.LinkError)
+	assert.Empty(t, named(after.resources, "open").LinkError)
+	assert.Equal(t, published.digestOf("open"), named(after.resources, "open").Resource.Digest)
+	listed := env.do("reader-a", http.MethodGet, "/api/v2/scans?digest="+secretDigest, "")
+	require.Equal(t, http.StatusOK, listed.Status, "%s", listed.Body)
+	assert.Empty(t, apiDecoded[odgv2.ScanList](t, listed.Body).Scans, "nor are its scans")
+	reports := env.do("reader-a", http.MethodGet, "/api/v2/resource-reports?policy_id=team-a.app", "")
+	require.Equal(t, http.StatusOK, reports.Status, "%s", reports.Body)
+	for _, report := range apiDecoded[odgv2.ResourceReportList](t, reports.Body).Reports {
+		if report.Resource.Resource.Name == "secret" {
+			assert.Equal(t, secret.LinkError, report.Resource.LinkError, "the report of the usage says why as well")
+			assert.Zero(t, report.Open)
+			assert.Empty(t, report.Tasks)
+		}
+	}
+
+	// The expansion has not failed, and the summary counts what is left.
+	assert.Empty(t, after.policy.LastError)
+	assert.Equal(t, after.policy.Generation, after.policy.ExpandedGeneration)
+	assert.Equal(t, 2, after.policy.Summary.Resources, "the policy still selects the resource")
+	assert.Equal(t, 1, after.policy.Summary.Artifacts)
+	assert.Equal(t, 1, after.policy.Summary.Scanned)
+	assert.Equal(t, []odgv2.FindingSummary{{Type: string(scan.FindingTypeVulnerability), Severity: "CRITICAL", Open: 1}}, after.policy.Summary.Findings)
+
+	// The other tenant is unaffected, and nothing was scanned or fetched because of it.
+	unaffected, err := seen(env, "reader-b", "team-b")
+	require.NoError(t, err)
+	assert.Len(t, unaffected.findings, 2)
+	assert.Equal(t, http.StatusOK, unaffected.sbom)
+	assert.Equal(t, others.policy.SummaryRevision, unaffected.policy.SummaryRevision, "nothing it is shown changed")
+	assert.Equal(t, secretDigest, named(unaffected.resources, "secret").Resource.Digest)
+	assert.Equal(t, scans, rtCount(t, db, `SELECT count(*) FROM scans`))
+
+	// Nothing is deleted, and the history remains: the assessment the tenant had is
+	// resolved, the event that ended it is the tenant's to read, and so is what it was
+	// shown before.
+	assert.Equal(t, kept, rows(), "no row of what was found is gone")
+	assert.Equal(t, 1, rtCount(t, db, `
+		SELECT count(*) FROM assessments a JOIN resources r ON r.id = a.resource_id
+		WHERE r.tenant = 'team-a' AND r.name = 'secret' AND a.state = 'resolved'`))
+	assert.Greater(t, rtCount(t, db, `SELECT count(*) FROM events`), events)
+	history := env.do("reader-a", http.MethodGet, "/api/v2/events?kind=assessment.changed&resource_id="+strconv.FormatInt(secret.ID, 10), "")
+	require.Equal(t, http.StatusOK, history.Status, "%s", history.Body)
+	changes := apiDecoded[odgv2.EventList](t, history.Body).Events
+	require.Len(t, changes, 2, "the assessment that was made, and the one that ended it")
+	said := func(event odgv2.Event) map[string]any {
+		var data map[string]any
+		require.NoError(t, json.Unmarshal(event.Data, &data))
+		return data
+	}
+	assert.Equal(t, "resolved", said(changes[0])["state"])
+	assert.Equal(t, "link", said(changes[0])["cause"])
+	assert.Equal(t, "open", said(changes[1])["state"])
+
+	// The next expansion says the same and wakes nobody. That it ran shows in when the
+	// policy is due next: far beyond the lease of an expansion in progress.
+	expandedAgain := func(c *assert.CollectT) {
+		done, err := rtCountRows(db, `
+			SELECT count(*) FROM scan_policies p
+			WHERE p.id = 'team-a.app' AND p.next_expand_at > now() + interval '10 minutes'
+			  AND NOT EXISTS (SELECT 1 FROM summary_marks m WHERE m.policy_id = p.id AND m.dirty_at IS NOT NULL)`)
+		require.NoError(c, err)
+		assert.Equal(c, 1, done)
+	}
+	rtExpandNow(t, db, "team-a.app")
+	eventually(t, expandedAgain, "the policy was not expanded again")
+	again, err := seen(env, "reader-a", "team-a")
+	require.NoError(t, err)
+	assert.Equal(t, after.policy.SummaryRevision, again.policy.SummaryRevision)
+	assert.Empty(t, again.policy.LastError)
+	assert.Len(t, again.findings, 1)
+
+	// When the tenant is allowed again, the link and the findings come back.
+	require.NoError(t, env.service.shutdown())
+	env = start(t, rtTenantEntry("team-a", registry.address), rtTenantEntry("team-b", registry.address))
+	rtExpandNow(t, db, "team-a.app")
+	eventually(t, func(c *assert.CollectT) {
+		back, err := seen(env, "reader-a", "team-a")
+		require.NoError(c, err)
+		assert.Len(c, back.findings, 2)
+		assert.Equal(c, http.StatusOK, back.sbom)
+		assert.Empty(c, named(back.resources, "secret").LinkError)
+		require.NotNil(c, back.policy.Summary)
+		assert.Zero(c, back.policy.Summary.Failed)
+	}, "the usage was not linked again")
+	assert.Equal(t, scans, rtCount(t, db, `SELECT count(*) FROM scans`), "what is scanned is not scanned again for it")
 }

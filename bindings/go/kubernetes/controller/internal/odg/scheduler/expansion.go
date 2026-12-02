@@ -9,7 +9,6 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -32,33 +31,9 @@ import (
 // clients.
 const maxErrorText = 4096
 
-// maxRefusalsNamed is the number of resources the error of an expansion names that are
-// not scanned; the others are counted.
-const maxRefusalsNamed = 5
-
 // errOutdated says that the policy an expansion works on was put again or deleted while
 // it ran: what the expansion worked out is that of a spec nobody wants any more.
 var errOutdated = errors.New("the policy changed while it was expanded")
-
-// notScannedError is the error of an expansion that did all of its work and left
-// resources out: the policy selects them, and its tenant may not read where their
-// content is. Everything else the policy selects is recorded and scanned; the error is
-// what tells the owner of the policy why these resources are not.
-type notScannedError struct {
-	// selected is the number of resources the policy selects.
-	selected int
-	// reasons says, per resource that is left out, why.
-	reasons []string
-}
-
-func (e *notScannedError) Error() string {
-	named := e.reasons[:min(len(e.reasons), maxRefusalsNamed)]
-	text := fmt.Sprintf("%d of %d selected resources are not scanned: %s", len(e.reasons), e.selected, strings.Join(named, "; "))
-	if more := len(e.reasons) - len(named); more > 0 {
-		text += fmt.Sprintf("; and %d more", more)
-	}
-	return text
-}
 
 // expansionWorker expands the policies that are due, one after the other, until ctx is
 // done.
@@ -106,7 +81,6 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 
 	finishCtx, cancel := finishing(ctx)
 	defer cancel()
-	var left *notScannedError
 	switch {
 	case errors.Is(err, errOutdated):
 		// The policy is due at once (it was put again) or gone (it was deleted): there
@@ -118,13 +92,6 @@ func (s *Scheduler) expand(ctx context.Context, policy *store.Policy) {
 		if err := s.store.ExtendExpansion(finishCtx, policy.ID, policy.Generation, 0); err != nil && !errors.Is(err, store.ErrLeaseLost) {
 			slog.WarnContext(ctx, "the claim of a policy could not be given back", "policy", policy.ID, "error", err.Error())
 		}
-	case errors.As(err, &left):
-		// The expansion is complete, and the policy is due again as after any other; its
-		// error is the place the service has for saying what it did not scan and why.
-		slog.WarnContext(ctx, "a policy selects resources its tenant may not read; they are not scanned", "policy", policy.ID,
-			"tenant", policy.Tenant, "resources", len(left.reasons), "error", err.Error())
-		s.finishExpansion(finishCtx, policy, s.nextExpansion(policy.ID, spec), errorText(err))
-		s.metrics.expansions.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.AttrOutcome, telemetry.OutcomeError)))
 	case err != nil:
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -260,8 +227,10 @@ type usage struct {
 // from, ends the expansion before a request is sent there. A resource whose content is
 // somewhere the tenant is not allowed is recorded as a usage, because the policy selects
 // it, but is not linked to its artifact: the link is what gives a tenant the findings
-// and the SBOMs of an artifact, whoever had it scanned. Such an expansion is complete,
-// and ends with a notScannedError that names the resources.
+// and the SBOMs of an artifact, whoever had it scanned. The reason is recorded on the
+// usage, where the owner of the policy reads it, and a usage that was linked before its
+// tenant was restricted loses the link. Such an expansion is complete and has not
+// failed: everything else the policy selects is recorded and scanned.
 func (s *Scheduler) expandPolicy(ctx context.Context, policy *store.Policy, spec plan.Spec) error {
 	triagePolicy, err := s.triagePolicy(ctx)
 	if err != nil {
@@ -277,7 +246,7 @@ func (s *Scheduler) expandPolicy(ctx context.Context, policy *store.Policy, spec
 	}
 
 	var usages []*usage
-	var refused []string
+	refused := 0
 	seen := make(map[string]bool)
 	for _, version := range versions {
 		descriptors, err := s.descriptors(ctx, ocm, spec, version)
@@ -294,7 +263,7 @@ func (s *Scheduler) expandPolicy(ctx context.Context, policy *store.Policy, spec
 			case errors.Is(err, ocmaccess.ErrNotAllowed):
 				u.refused = err.Error()
 				u.resource.Digest = ""
-				refused = append(refused, u.refused)
+				refused++
 			case err != nil:
 				return err
 			}
@@ -307,16 +276,9 @@ func (s *Scheduler) expandPolicy(ctx context.Context, policy *store.Policy, spec
 	if err := s.schedule(ctx, policy, spec, triagePolicy, usages); err != nil {
 		return err
 	}
-	for _, u := range usages {
-		if u.refused != "" && u.ref.ArtifactID != nil {
-			// The store keeps the link of a usage that is recorded without digest, and
-			// offers nothing that takes a link back.
-			slog.WarnContext(ctx, "a resource the tenant may not read any more is still linked to the artifact it was linked to before",
-				"policy", policy.ID, "tenant", policy.Tenant, "resource", u.ref.ID, "artifact", *u.ref.ArtifactID, "reason", u.refused)
-		}
-	}
-	if len(refused) > 0 {
-		return &notScannedError{selected: len(usages), reasons: refused}
+	if refused > 0 {
+		slog.InfoContext(ctx, "a policy selects resources its tenant may not read; they are not linked to their artifacts and not scanned",
+			"policy", policy.ID, "tenant", policy.Tenant, "resources", refused, "selected", len(usages))
 	}
 	return nil
 }
@@ -459,29 +421,38 @@ func selects(selector odgv2.ResourceSelector, res *descriptor.Resource) bool {
 
 // record records the selected resources of one covered version as usages of the tenant
 // of the policy, in one transaction: each is inserted or refreshed and linked to the
-// artifact its descriptor names, and those that were linked to another artifact than
-// before are assessed, because the findings of that artifact concern them from now on.
+// artifact its descriptor names, or, when the tenant may not read its content, recorded
+// with that reason and without a link. Those that were linked to another artifact than
+// before are assessed, because the findings of that artifact concern them from now on,
+// and so are those whose link was taken away, which ends the assessments they had: one
+// assessment for all of them, as the store asks.
 func (s *Scheduler) record(ctx context.Context, tenant string, spec plan.Spec, batch []*usage) error {
 	if len(batch) == 0 {
 		return nil
 	}
 	return s.store.InTx(ctx, func(tx *store.Tx) error {
 		// The function may run again: nothing is kept from an earlier run.
-		var linked []int64
+		var changed []int64
 		for _, u := range batch {
-			ref, err := tx.UpsertResource(ctx, tenant, u.resource, store.OriginPolicy, spec.Repository, u.labels)
+			var ref store.ResourceRef
+			var err error
+			if u.refused != "" {
+				ref, err = tx.UpsertRefusedResource(ctx, tenant, u.resource, spec.Repository, u.labels, u.refused)
+			} else {
+				ref, err = tx.UpsertResource(ctx, tenant, u.resource, store.OriginPolicy, spec.Repository, u.labels)
+			}
 			if err != nil {
 				return err
 			}
 			u.ref = ref
-			if ref.ArtifactChanged {
-				linked = append(linked, ref.ID)
+			if ref.ArtifactChanged || ref.Unlinked {
+				changed = append(changed, ref.ID)
 			}
 		}
-		if len(linked) == 0 {
+		if len(changed) == 0 {
 			return nil
 		}
-		_, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: linked, Cause: store.AssessLink})
+		_, err := tx.Reassess(ctx, store.AssessScope{ResourceIDs: changed, Cause: store.AssessLink})
 		return err
 	})
 }

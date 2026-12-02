@@ -158,11 +158,11 @@ func (a *API) component(r *http.Request, in *request) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	return jsonAnswer(http.StatusOK, converted)
+	return jsonAnswer(http.StatusOK, wireDescriptorOf(converted))
 }
 
-// toV2 returns a descriptor in the form odg-core serialises: version 2 of the component
-// descriptor, with lists where it has lists.
+// toV2 returns a descriptor in version 2 of the component descriptor, the version
+// odg-core serialises; how it is written is the business of wireDescriptorOf.
 func toV2(desc *descriptor.Descriptor) (*v2.Descriptor, error) {
 	converted, err := descriptor.ConvertToV2(descriptorScheme, desc)
 	if err != nil {
@@ -230,9 +230,9 @@ type componentReference struct {
 }
 
 // populatedDependency is a dependency with everything its descriptor says about the
-// component.
+// component, written as odg-core writes a component.
 type populatedDependency struct {
-	v2.Component `json:",inline"`
+	wireComponent `json:",inline"`
 
 	CompRef []componentReference `json:"comp_ref"`
 }
@@ -314,7 +314,7 @@ func (a *API) componentDependencies(r *http.Request, in *request) (answer, error
 			dependencies = append(dependencies, referencedDependency{componentReference: referenceTo(component), CompRef: paths[i]})
 			continue
 		}
-		dependencies = append(dependencies, populatedDependency{Component: *component, CompRef: paths[i]})
+		dependencies = append(dependencies, populatedDependency{wireComponent: wireComponentOf(component), CompRef: paths[i]})
 	}
 	return jsonAnswer(http.StatusOK, map[string]any{"componentDependencies": dependencies})
 }

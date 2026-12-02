@@ -61,7 +61,8 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 
 	// The Component resolved version 1.0.0 from the repository of the registry. Its
 	// status carries the specification of its Repository object, which names the
-	// repository with the type Repository objects usually have.
+	// repository with the type Repository objects usually have: a legacy name of the
+	// type, which the controller passes on as it is and the service knows.
 	repository := fmt.Appendf(nil, `{"type":"OCIRegistry","baseUrl":"http://%s","subPath":"components"}`, registry.address)
 	component := env.component(namespace, "app", repository, rtAppComponent, "1.0.0")
 
@@ -100,7 +101,9 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Nil(t, stored.DeletedAt)
 		assert.Equal(t, rtAppComponent, stored.Spec.Component)
 		assert.Equal(t, []string{"1.0.0"}, stored.Spec.Versions.Exact, "the policy follows the version the Component resolved")
-		assert.JSONEq(t, string(registry.specification()), string(stored.Spec.Repository), "the repository is put with the type the service reads")
+		assert.JSONEq(t, string(registry.specification()), string(stored.Spec.Repository),
+			"the repository was put under a legacy name of its type, and is stored under the canonical one")
+		require.Contains(t, string(repository), `"type":"OCIRegistry"`, "the Component of this test spells the legacy name")
 
 		policy, err := env.get(key)
 		require.NoError(t, err)
@@ -174,6 +177,7 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		stored := env.policy(id)
 		assert.Equal(t, generation, stored.Generation, "putting what is stored changes nothing")
 		assert.Equal(t, stored.Generation, stored.ExpandedGeneration)
+		assert.Equal(t, stored.Generation, stored.SummaryGeneration, "the summary the status shows is that of this generation")
 	})
 
 	t.Run("findings show up in the status without the policy being put", func(t *testing.T) {
@@ -189,6 +193,9 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		require.Len(t, policy.Status.Versions, 1)
 		assert.Equal(t, critical(2), policy.Status.Versions[0].Worst)
 		assert.Equal(t, int32(2), policy.Status.Scanned)
+		// The stored specification is not the one the controller sends (the service
+		// writes the canonical name of the repository type): the controller knows from the
+		// answer to its put that the two are the same, and does not put again.
 		assert.Equal(t, puts, env.requests.of(http.MethodPut), "what the poller listed was enough")
 		assert.Equal(t, 2, rtCount(t, db, `SELECT count(*) FROM findings`))
 	})
@@ -220,6 +227,7 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Equal(t, 2, *stored.Spec.Versions.Latest)
 		assert.Empty(t, stored.Spec.Versions.Exact)
 		assert.Equal(t, stored.Generation, stored.ExpandedGeneration)
+		assert.Equal(t, stored.Generation, stored.SummaryGeneration)
 		assert.Equal(t, 3, rtCount(t, db, `SELECT count(*) FROM scans WHERE kind = 'content' AND status = 'succeeded'`),
 			"the one artifact the new version brought was scanned; the one both versions share was not scanned again")
 
@@ -240,6 +248,15 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		}
 		require.GreaterOrEqual(t, pendingAt, 0, "the object was never pending for its changed spec: %+v", states)
 		require.Greater(t, observedAt, pendingAt, "the status described the new generation before the service had resolved it: %+v", states)
+		// And once it described the new generation it was never ready with the counts of
+		// the spec before: between the end of the expansion and the summary of what it
+		// selected, the service still returns the old summary, and says for which
+		// generation it is.
+		for _, state := range states {
+			if state.observed == 2 && state.ready {
+				assert.Equal(t, int32(4), state.resources, "ready for the changed spec with the counts of the spec before: %+v", states)
+			}
+		}
 	})
 
 	t.Run("deleting the object ends the policy and keeps what was found", func(t *testing.T) {

@@ -34,6 +34,20 @@ import (
 // tenantParam is the query parameter that names the tenant a request is about.
 const tenantParam = "tenant"
 
+// validTenant checks a tenant a request names, with its parameter or in an entry,
+// against the form the service gives the tenants of scan policies
+// (service.ValidPolicyTenant). A usage or a rescoring is only ever of a tenant a policy
+// could have: one of another form could never be told from, or shared with, the usages
+// of a policy, and a role pattern written for tenants of the form might match it by
+// accident.
+func validTenant(tenant string) error {
+	if !service.ValidPolicyTenant(tenant) {
+		return badRequestf("%q is not the name of a tenant: it is empty, one DNS label (lower-case letters, digits and '-', "+
+			"at most 63 characters), or two of them joined by '/'", tenant)
+	}
+	return nil
+}
+
 // The roles that permit reading and changing things.
 var (
 	readRoles  = []string{odgv1alpha1.AccessReader, odgv1alpha1.AccessWriter, odgv1alpha1.AccessAdmin}

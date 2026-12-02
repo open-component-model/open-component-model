@@ -13,7 +13,9 @@
 //     tenant of the policy, and everything is read as that tenant may read it: a
 //     resource whose content is outside the repositories its tenant is allowed is
 //     recorded and not linked to its artifact, gets no task and counts as failed in the
-//     summary, and the error of the policy names it.
+//     summary; the usage says why (its link error), and one that was linked before its
+//     tenant was restricted loses the link, and with it the findings of the artifact.
+//     Such an expansion has not failed.
 //   - The re-match trigger notices that a scanner refreshed its vulnerability database
 //     and starts a wave: a match task for every artifact the scanner has scanned. A
 //     refreshed database that was recorded and never got its wave, because the process

@@ -363,8 +363,8 @@ func TestRequiredArraysAndObjectsAreNeverNull(t *testing.T) {
 
 	policy, err := toPolicy(&store.Policy{ID: "app", Spec: []byte(`{"repository":{"type":"oci"},"component":"c"}`), Summary: []byte(`{}`), CreatedAt: at, UpdatedAt: at})
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"id":"app","tenant":"","origin":{},"spec":{"repository":{"type":"oci"},"component":"c"},"generation":0,"expanded_generation":0,"last_expanded_at":null,
-		"summary_revision":0,"created_at":"2026-11-30T12:00:00Z","updated_at":"2026-11-30T12:00:00Z","deleted_at":null}`, marshalled(t, policy))
+	assert.JSONEq(t, `{"id":"app","tenant":"","origin":{},"spec":{"repository":{"type":"oci"},"component":"c"},"generation":0,"expanded_generation":0,"summary_generation":0,
+		"last_expanded_at":null,"summary_revision":0,"created_at":"2026-11-30T12:00:00Z","updated_at":"2026-11-30T12:00:00Z","deleted_at":null}`, marshalled(t, policy))
 
 	summarised, err := toPolicy(&store.Policy{
 		ID: "app", Spec: []byte(`{"repository":{},"component":"c"}`),
@@ -383,6 +383,12 @@ func TestRequiredArraysAndObjectsAreNeverNull(t *testing.T) {
 	tracked := marshalled(t, toTracked(&store.TrackedResource{Resource: store.Resource{ID: 7, Tenant: "prod/team-a", Resource: scan.Resource{Name: "img", Type: "ociImage", Kind: "resource"}}}))
 	assert.JSONEq(t, `{"id":7,"resource":{"tenant":"prod/team-a","name":"img","type":"ociImage","kind":"resource"},"policies":[],"last_scans":[],"summary":[],
 		"first_seen_at":"0001-01-01T00:00:00Z","last_seen_at":"0001-01-01T00:00:00Z"}`, tracked)
+	refused := marshalled(t, toTracked(&store.TrackedResource{Resource: store.Resource{
+		ID: 8, Tenant: "prod/team-a", LinkError: "location not allowed for the tenant", Resource: scan.Resource{Name: "img", Type: "ociImage", Kind: "resource"},
+	}}))
+	assert.JSONEq(t, `{"id":8,"resource":{"tenant":"prod/team-a","name":"img","type":"ociImage","kind":"resource"},"link_error":"location not allowed for the tenant",
+		"policies":[],"last_scans":[],"summary":[],"first_seen_at":"0001-01-01T00:00:00Z","last_seen_at":"0001-01-01T00:00:00Z"}`, refused,
+		"a usage that may not be linked says why, and one that may says nothing")
 
 	state := marshalled(t, toScanState(&store.ArtifactScan{Scanner: "trivy", Status: store.ScanFailed, FinishedAt: at}))
 	assert.JSONEq(t, `{"scanner":"trivy","status":"failed","finished_at":"2026-11-30T12:00:00Z","succeeded_at":null,"db_updated_at":null,"platforms":[]}`, state)

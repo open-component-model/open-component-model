@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -321,7 +322,7 @@ func TestScannerProcess(t *testing.T) {
 	r.Equal("ok\n", body)
 	status, body = a.get("/readyz")
 	r.Equal(http.StatusServiceUnavailable, status)
-	r.Equal("not ready: the stub is warming up\n", body)
+	r.Equal("not ready: scanner\n", body, "the answer names the check; why it failed is for the log")
 	client := a.client()
 	_, err := client.Capabilities(t.Context())
 	var notReady *service.Error
@@ -591,4 +592,54 @@ func TestBusyBeyondTheConfiguredScans(t *testing.T) {
 func TestVersion(t *testing.T) {
 	require.Equal(t, "1.2.3", version("1.2.3"))
 	require.NotEmpty(t, version(""))
+}
+
+// lockedBuffer is a log sink several requests may write to.
+type lockedBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.String()
+}
+
+// TestReadinessSaysTheCheckAndLogsTheReason pins what the readiness endpoint gives
+// away: the name of the check, never the error of the driver, which goes to the log,
+// and there once for as long as it stays the same.
+func TestReadinessSaysTheCheckAndLogsTheReason(t *testing.T) {
+	r := require.New(t)
+	restoreGlobals(t)
+	logged := &lockedBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logged, nil)))
+
+	scanner := newStubScanner()
+	scanner.setReady(false)
+	served := handler(Built{Scanner: scanner, Server: ServerConfig{MaxConcurrentScans: 1}}, prometheus.NewRegistry(), t.TempDir())
+	probe := func() (int, string) {
+		recorder := httptest.NewRecorder()
+		served.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+		return recorder.Code, recorder.Body.String()
+	}
+
+	for range 3 {
+		status, body := probe()
+		r.Equal(http.StatusServiceUnavailable, status)
+		r.Equal("not ready: scanner\n", body)
+	}
+	r.Equal(1, strings.Count(logged.String(), "the stub is warming up"), "the reason is logged, once while it stays the same")
+	r.Contains(logged.String(), "check=scanner")
+
+	scanner.setReady(true)
+	status, body := probe()
+	r.Equal(http.StatusOK, status)
+	r.Equal("ok\n", body)
 }

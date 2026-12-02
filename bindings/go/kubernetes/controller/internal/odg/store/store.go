@@ -27,6 +27,9 @@ var (
 	ErrOperationActive = errors.New("an operation of this kind is already pending or running")
 	// ErrTenantConflict is returned by PutPolicy when the policy exists under another tenant.
 	ErrTenantConflict = errors.New("the scan policy belongs to another tenant")
+	// ErrClusterConflict is returned by PutPolicy when the policy is stored with the uid
+	// of one cluster in its origin and the put names the uid of another.
+	ErrClusterConflict = errors.New("the scan policy is mirrored from a cluster with another uid")
 	// ErrLeaseLost is returned when a caller acts on something it no longer holds: a
 	// worker on a task or an operation whose lease expired and that was reaped, claimed
 	// by someone else or is gone; an expansion on a policy that was put again or deleted
@@ -124,6 +127,10 @@ type Queries struct {
 	// with the last statement before the transaction commits (see staleSummaries). It is
 	// set exactly when tx is.
 	stale *staleSummaries
+	// former collects the artifacts a transaction took usages away from, by linking them
+	// to another artifact or to none. The assessment of those usages locks them with the
+	// artifacts the usages are (see formerArtifacts). It is set exactly when tx is.
+	former *formerArtifacts
 	// retried counts the transactions that were run again because the database ended
 	// them. It is shared by the store and its transactions.
 	retried *atomic.Int64
@@ -175,7 +182,9 @@ func (q Queries) again(ctx context.Context, attempt int, err error) bool {
 func (q Queries) transact(ctx context.Context, fn func(q Queries) error) error {
 	for attempt := 1; ; attempt++ {
 		err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
-			inner := Queries{db: tx, tx: true, policies: q.policies, stale: new(staleSummaries), retried: q.retried}
+			inner := Queries{
+				db: tx, tx: true, policies: q.policies, stale: new(staleSummaries), former: new(formerArtifacts), retried: q.retried,
+			}
 			if err := fn(inner); err != nil {
 				return err
 			}

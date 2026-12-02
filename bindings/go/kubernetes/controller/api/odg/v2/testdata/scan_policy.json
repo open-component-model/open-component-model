@@ -30,6 +30,7 @@
   },
   "generation": 4,
   "expanded_generation": 3,
+  "summary_generation": 3,
   "last_expanded_at": "2026-12-01T10:00:00Z",
   "last_error": "listing versions of example.org/app: connection refused",
   "summary": {

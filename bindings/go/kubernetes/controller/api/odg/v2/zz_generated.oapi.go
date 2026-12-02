@@ -43,13 +43,14 @@ func (e AssessmentState) Valid() bool {
 
 // Defines values for ErrorCode.
 const (
-	ErrorCodeBusy             ErrorCode = "busy"
-	ErrorCodeConflict         ErrorCode = "conflict"
-	ErrorCodeInternal         ErrorCode = "internal"
-	ErrorCodeInvalidArgument  ErrorCode = "invalid_argument"
-	ErrorCodeNotFound         ErrorCode = "not_found"
-	ErrorCodePermissionDenied ErrorCode = "permission_denied"
-	ErrorCodeUnauthenticated  ErrorCode = "unauthenticated"
+	ErrorCodeBusy                 ErrorCode = "busy"
+	ErrorCodeConflict             ErrorCode = "conflict"
+	ErrorCodeInternal             ErrorCode = "internal"
+	ErrorCodeInvalidArgument      ErrorCode = "invalid_argument"
+	ErrorCodeNotFound             ErrorCode = "not_found"
+	ErrorCodePermissionDenied     ErrorCode = "permission_denied"
+	ErrorCodeRepositoryNotAllowed ErrorCode = "repository_not_allowed"
+	ErrorCodeUnauthenticated      ErrorCode = "unauthenticated"
 )
 
 // Valid indicates whether the value is a known member of the ErrorCode enum.
@@ -66,6 +67,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeNotFound:
 		return true
 	case ErrorCodePermissionDenied:
+		return true
+	case ErrorCodeRepositoryNotAllowed:
 		return true
 	case ErrorCodeUnauthenticated:
 		return true
@@ -461,13 +464,15 @@ type Error struct {
 }
 
 // ErrorCode `invalid_argument` (400), `unauthenticated` (401), `permission_denied` (403),
-// `not_found` (404), `conflict` (409), `busy` (429), `internal` (500)
+// `not_found` (404), `conflict` (409), `repository_not_allowed` (422), `busy` (429),
+// `internal` (500)
 type ErrorCode string
 
 // ErrorDetail defines model for ErrorDetail.
 type ErrorDetail struct {
 	// Code `invalid_argument` (400), `unauthenticated` (401), `permission_denied` (403),
-	// `not_found` (404), `conflict` (409), `busy` (429), `internal` (500)
+	// `not_found` (404), `conflict` (409), `repository_not_allowed` (422), `busy` (429),
+	// `internal` (500)
 	Code ErrorCode `json:"code"`
 
 	// Message What went wrong, for a person
@@ -820,7 +825,10 @@ type PolicySummary struct {
 	// Artifacts The number of distinct artifacts among them; a resource whose digest is not known yet has none
 	Artifacts int `json:"artifacts"`
 
-	// Failed The number of resources with a task in state `failed`
+	// Failed The number of resources with a task in state `failed`, and of resources that
+	// are linked to no artifact and have no task that would find out which one they
+	// are: nothing is going to scan those. A resource whose content the tenant may
+	// not read is one of them (`link_error` of the resource says why).
 	Failed int `json:"failed"`
 
 	// Findings The open findings of all resources, one entry per finding type, ordered by type
@@ -1299,7 +1307,7 @@ type ScanPolicy struct {
 	// `last_error`, `last_expanded_at` and what `summary` counts still describe an
 	// older spec. When it reaches `generation` the policy gets a new
 	// `summary_revision`; the summary of the new selection follows a few seconds
-	// later, with a revision of its own when it differs.
+	// later (see `summary_generation`).
 	ExpandedGeneration int64 `json:"expanded_generation"`
 
 	// Generation Counts the changes of spec and origin, starting at 1
@@ -1327,8 +1335,18 @@ type ScanPolicy struct {
 	// Summary Absent until the first summary was computed
 	Summary *PolicySummary `json:"summary,omitempty"`
 
-	// SummaryRevision Orders the policies by when their `summary`, `last_error` or
-	// `expanded_generation` last changed; 0 before the first change (see
+	// SummaryGeneration The `expanded_generation` the stored `summary` was computed for; 0 before the
+	// first summary. The summary was computed after the expansion of that generation
+	// had finished, so it counts what that spec, or a later one, selects. While it is
+	// lower than `generation`, `summary` still counts the selection of an older
+	// spec: a client that shows counts for the spec it put waits until both
+	// `expanded_generation` and `summary_generation` have reached `generation`. A
+	// change of it gives the policy a new `summary_revision`, also when the summary
+	// itself is the same as before.
+	SummaryGeneration int64 `json:"summary_generation"`
+
+	// SummaryRevision Orders the policies by when their `summary`, `summary_generation`, `last_error`
+	// or `expanded_generation` last changed; 0 before the first change (see
 	// `listScanPolicies`)
 	SummaryRevision int64 `json:"summary_revision"`
 
@@ -1573,6 +1591,19 @@ type TrackedResource struct {
 	// LastSeenAt When an expansion, upload or import last saw the resource
 	LastSeenAt time.Time `json:"last_seen_at"`
 
+	// LinkError Why the resource is not linked to the artifact its component version names;
+	// absent when nothing forbids the link. It is set when the service configuration
+	// restricts the tenant to an allow-list of registries and the content of the
+	// resource is at a location that is not on it. Such a resource has no `digest`,
+	// no scan state and no findings, whoever else had the same artifact scanned, and
+	// nothing scans it: it counts as `failed` in the summary of the policies that
+	// select it. A resource that was linked before the allow-list was tightened
+	// loses the link with the next expansion of a policy that selects it: its
+	// findings are then resolved (`assessment.changed` events with the cause
+	// `link`), and the SBOMs and scans of the artifact are no longer visible through
+	// it. The expansion itself succeeds.
+	LinkError string `json:"link_error,omitempty"`
+
 	// Policies The ids of the scan policies that select the resource at present, sorted. They
 	// are policies of the tenant of the resource.
 	Policies []string `json:"policies"`
@@ -1727,6 +1758,9 @@ type NotFound = Error
 
 // PermissionDenied defines model for PermissionDenied.
 type PermissionDenied = Error
+
+// RepositoryNotAllowed defines model for RepositoryNotAllowed.
+type RepositoryNotAllowed = Error
 
 // Unauthenticated defines model for Unauthenticated.
 type Unauthenticated = Error
@@ -2298,8 +2332,8 @@ type ClientInterface interface {
 	// `since_revision` is how a client follows changes: it remembers the highest
 	// `summary_revision` it has seen and asks for the policies with a greater one. A
 	// revision is assigned whenever what a client shows of a policy changes (its summary,
-	// `last_error`, `expanded_generation`), and revisions become visible in their order,
-	// so nothing is missed.
+	// `summary_generation`, `last_error`, `expanded_generation`), and revisions become
+	// visible in their order, so nothing is missed.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 	// request matches; `tenant` narrows the list to one tenant.
@@ -2356,10 +2390,13 @@ type ClientInterface interface {
 	// that names no `cluster_uid` keeps the stored one.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of the body (403 otherwise). 403 also when the service configuration restricts
-	// the tenant to an allow-list of registries and the repository of the spec is not at
-	// a location of that list (the message names the location), or is an archive: a
-	// restricted tenant reads registries only.
+	// of the body (403 otherwise).
+	//
+	// 422 `repository_not_allowed` when the service configuration restricts the tenant
+	// to an allow-list of registries and the repository of the spec is not at a location
+	// of that list (the message names the location), or is an archive: a restricted
+	// tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+	// depend on who asks.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2392,10 +2429,13 @@ type ClientInterface interface {
 	// that names no `cluster_uid` keeps the stored one.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of the body (403 otherwise). 403 also when the service configuration restricts
-	// the tenant to an allow-list of registries and the repository of the spec is not at
-	// a location of that list (the message names the location), or is an archive: a
-	// restricted tenant reads registries only.
+	// of the body (403 otherwise).
+	//
+	// 422 `repository_not_allowed` when the service configuration restricts the tenant
+	// to an allow-list of registries and the repository of the spec is not at a location
+	// of that list (the message names the location), or is an archive: a restricted
+	// tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+	// depend on who asks.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -3076,8 +3116,8 @@ func (c *Client) ListResources(ctx context.Context, params *ListResourcesParams,
 // `since_revision` is how a client follows changes: it remembers the highest
 // `summary_revision` it has seen and asks for the policies with a greater one. A
 // revision is assigned whenever what a client shows of a policy changes (its summary,
-// `last_error`, `expanded_generation`), and revisions become visible in their order,
-// so nothing is missed.
+// `summary_generation`, `last_error`, `expanded_generation`), and revisions become
+// visible in their order, so nothing is missed.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 // request matches; `tenant` narrows the list to one tenant.
@@ -3164,10 +3204,13 @@ func (c *Client) GetScanPolicy(ctx context.Context, id ScanPolicyID, reqEditors 
 // that names no `cluster_uid` keeps the stored one.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of the body (403 otherwise). 403 also when the service configuration restricts
-// the tenant to an allow-list of registries and the repository of the spec is not at
-// a location of that list (the message names the location), or is an archive: a
-// restricted tenant reads registries only.
+// of the body (403 otherwise).
+//
+// 422 `repository_not_allowed` when the service configuration restricts the tenant
+// to an allow-list of registries and the repository of the spec is not at a location
+// of that list (the message names the location), or is an archive: a restricted
+// tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+// depend on who asks.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3210,10 +3253,13 @@ func (c *Client) PutScanPolicyWithBody(ctx context.Context, id ScanPolicyID, con
 // that names no `cluster_uid` keeps the stored one.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of the body (403 otherwise). 403 also when the service configuration restricts
-// the tenant to an allow-list of registries and the repository of the spec is not at
-// a location of that list (the message names the location), or is an archive: a
-// restricted tenant reads registries only.
+// of the body (403 otherwise).
+//
+// 422 `repository_not_allowed` when the service configuration restricts the tenant
+// to an allow-list of registries and the repository of the spec is not at a location
+// of that list (the message names the location), or is an archive: a restricted
+// tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+// depend on who asks.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -5661,8 +5707,8 @@ type ClientWithResponsesInterface interface {
 	// `since_revision` is how a client follows changes: it remembers the highest
 	// `summary_revision` it has seen and asks for the policies with a greater one. A
 	// revision is assigned whenever what a client shows of a policy changes (its summary,
-	// `last_error`, `expanded_generation`), and revisions become visible in their order,
-	// so nothing is missed.
+	// `summary_generation`, `last_error`, `expanded_generation`), and revisions become
+	// visible in their order, so nothing is missed.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 	// request matches; `tenant` narrows the list to one tenant.
@@ -5725,10 +5771,13 @@ type ClientWithResponsesInterface interface {
 	// that names no `cluster_uid` keeps the stored one.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of the body (403 otherwise). 403 also when the service configuration restricts
-	// the tenant to an allow-list of registries and the repository of the spec is not at
-	// a location of that list (the message names the location), or is an archive: a
-	// restricted tenant reads registries only.
+	// of the body (403 otherwise).
+	//
+	// 422 `repository_not_allowed` when the service configuration restricts the tenant
+	// to an allow-list of registries and the repository of the spec is not at a location
+	// of that list (the message names the location), or is an archive: a restricted
+	// tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+	// depend on who asks.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5761,10 +5810,13 @@ type ClientWithResponsesInterface interface {
 	// that names no `cluster_uid` keeps the stored one.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-	// of the body (403 otherwise). 403 also when the service configuration restricts
-	// the tenant to an allow-list of registries and the repository of the spec is not at
-	// a location of that list (the message names the location), or is an archive: a
-	// restricted tenant reads registries only.
+	// of the body (403 otherwise).
+	//
+	// 422 `repository_not_allowed` when the service configuration restricts the tenant
+	// to an allow-list of registries and the repository of the spec is not at a location
+	// of that list (the message names the location), or is an archive: a restricted
+	// tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+	// depend on who asks.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -7105,6 +7157,8 @@ type PutScanPolicyResponse struct {
 	JSON403 *PermissionDenied
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *Conflict
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *RepositoryNotAllowed
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *Internal
 }
@@ -7132,6 +7186,11 @@ func (r PutScanPolicyResponse) GetJSON403() *PermissionDenied {
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
 func (r PutScanPolicyResponse) GetJSON409() *Conflict {
 	return r.JSON409
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r PutScanPolicyResponse) GetJSON422() *RepositoryNotAllowed {
+	return r.JSON422
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -8359,8 +8418,8 @@ func (c *ClientWithResponses) ListResourcesWithResponse(ctx context.Context, par
 // `since_revision` is how a client follows changes: it remembers the highest
 // `summary_revision` it has seen and asks for the policies with a greater one. A
 // revision is assigned whenever what a client shows of a policy changes (its summary,
-// `last_error`, `expanded_generation`), and revisions become visible in their order,
-// so nothing is missed.
+// `summary_generation`, `last_error`, `expanded_generation`), and revisions become
+// visible in their order, so nothing is missed.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 // request matches; `tenant` narrows the list to one tenant.
@@ -8441,10 +8500,13 @@ func (c *ClientWithResponses) GetScanPolicyWithResponse(ctx context.Context, id 
 // that names no `cluster_uid` keeps the stored one.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of the body (403 otherwise). 403 also when the service configuration restricts
-// the tenant to an allow-list of registries and the repository of the spec is not at
-// a location of that list (the message names the location), or is an archive: a
-// restricted tenant reads registries only.
+// of the body (403 otherwise).
+//
+// 422 `repository_not_allowed` when the service configuration restricts the tenant
+// to an allow-list of registries and the repository of the spec is not at a location
+// of that list (the message names the location), or is an archive: a restricted
+// tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+// depend on who asks.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8483,10 +8545,13 @@ func (c *ClientWithResponses) PutScanPolicyWithBodyWithResponse(ctx context.Cont
 // that names no `cluster_uid` keeps the stored one.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-// of the body (403 otherwise). 403 also when the service configuration restricts
-// the tenant to an allow-list of registries and the repository of the spec is not at
-// a location of that list (the message names the location), or is an archive: a
-// restricted tenant reads registries only.
+// of the body (403 otherwise).
+//
+// 422 `repository_not_allowed` when the service configuration restricts the tenant
+// to an allow-list of registries and the repository of the spec is not at a location
+// of that list (the message names the location), or is an archive: a restricted
+// tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+// depend on who asks.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -9729,6 +9794,13 @@ func ParsePutScanPolicyResponse(rsp *http.Response) (*PutScanPolicyResponse, err
 			return nil, err
 		}
 		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest RepositoryNotAllowed
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal

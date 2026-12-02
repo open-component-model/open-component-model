@@ -11,6 +11,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"time"
 
@@ -116,14 +117,28 @@ func duration(text odgv2.Duration) (time.Duration, error) {
 	if text == "" {
 		return 0, nil
 	}
-	d, err := time.ParseDuration(text)
+	return ParseDuration(text)
+}
+
+// durationForm is the Duration of the contract.
+var durationForm = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`)
+
+// ParseDuration reads a duration of the contract: exactly the strings the Duration
+// pattern of the contract matches and whose value time.ParseDuration can hold. That is
+// narrower than what time.ParseDuration reads: a sign, a zero without unit and a number
+// without a digit on either side of its point are refused. It is the one reading of a
+// duration of a scan policy: the service checks a spec that is put with it, and the
+// scheduler and the dispatcher read a stored spec with it.
+func ParseDuration(value string) (time.Duration, error) {
+	if !durationForm.MatchString(value) {
+		return 0, fmt.Errorf("%q is not a duration: decimal numbers, each followed by a unit (ns, us, ms, s, m, h), "+
+			"such as 90m, 24h or 1h30m", value)
+	}
+	duration, err := time.ParseDuration(value)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%q is not a duration the service can hold", value)
 	}
-	if d < 0 {
-		return 0, fmt.Errorf("%s is negative", text)
-	}
-	return d, nil
+	return duration, nil
 }
 
 // Scanners is what planning needs to know about the scanners of the service;
@@ -133,6 +148,9 @@ type Scanners interface {
 	Select(res scan.Resource, policy triage.Policy, requested []string) ([]string, error)
 	// Get returns the settings of a scanner.
 	Get(name string) (scanners.Scanner, bool)
+	// Status returns what the scanner last reported about itself; its version is read
+	// from it.
+	Status(name string) (scanners.Status, bool)
 }
 
 // ArtifactTasks returns the tasks the artifact of a resource needs under a scan policy,
@@ -147,10 +165,12 @@ type Scanners interface {
 //     finished: the rescan interval of the policy, or the resync interval of the
 //     scanner, or DefaultRetryInterval. It is asked for sooner when the scanner whose
 //     SBOMs it reads (sbomFrom) has scanned the artifact successfully since: what it
-//     was skipped for want of is there now. Asking again is what brings a failed task
-//     of the scanner back; until then it stays failed, and a skipped scan stays the
-//     last word. (A task that is still being retried is in the queue, and needs nobody
-//     to ask for it.)
+//     was skipped for want of is there now; and when the scanner reports another
+//     version than the one that skipped or failed (store.ArtifactScan.ScannerVersion,
+//     both known): another version may come to another result. Asking again is what
+//     brings a failed task of the scanner back, in the mode the policy has now; until
+//     then it stays failed, and a skipped scan stays the last word. (A task that is
+//     still being retried is in the queue, and needs nobody to ask for it.)
 //   - a match task with the cause "resync" for every scanner whose last success is
 //     longer ago than the interval of the policy or, without one, the resync interval
 //     of the scanner. Without either interval the scanner is only asked again when it
@@ -194,12 +214,15 @@ func ArtifactTasks(
 				}
 				source := stateOf(settings.SBOMFrom)
 				supplied := settings.SBOMFrom != "" && source != nil && source.SucceededAt != nil && source.SucceededAt.After(state.FinishedAt)
-				if state.FinishedAt.Add(retry).After(now) && !supplied {
+				status, _ := reg.Status(name)
+				reported := status.Capabilities.Version
+				upgraded := reported != "" && state.ScannerVersion != "" && reported != state.ScannerVersion
+				if state.FinishedAt.Add(retry).After(now) && !supplied && !upgraded {
 					continue
 				}
 			}
 			tasks = append(tasks, store.NewTask{
-				Kind: store.TaskContent, Scanner: name, ArtifactID: artifactID, Mode: spec.Mode,
+				Kind: store.TaskContent, Scanner: name, ArtifactID: artifactID, Mode: spec.Mode, ModeOfPolicy: true,
 				Priority: PriorityContent, Cause: contentCause,
 			})
 			continue

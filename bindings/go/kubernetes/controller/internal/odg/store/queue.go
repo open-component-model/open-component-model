@@ -144,9 +144,13 @@ type NewTask struct {
 	// ResourceID is the resource of a resolve task.
 	ResourceID int64
 	// Mode is how a content task prepares its target; empty is scan.DefaultMode.
-	Mode     scan.Mode
-	Priority Priority
-	Cause    string
+	Mode scan.Mode
+	// ModeOfPolicy says that Mode is what a scan policy wants for the artifact, and not
+	// merely what somebody asked for once: a content task that had failed and that the
+	// request revives then takes Mode. Without it such a task keeps the mode it has.
+	ModeOfPolicy bool
+	Priority     Priority
+	Cause        string
 	// Traceparent is the trace context of what causes the task.
 	Traceparent string
 	// TraceLink makes the task's span link to Traceparent instead of becoming its child.
@@ -206,11 +210,15 @@ func scanTask(row pgx.Row) (Task, error) {
 }
 
 // What an enqueue does to a task that exists already. A row is only written when
-// something changes, so that enqueueing what is queued is cheap.
+// something changes, so that enqueueing what is queued is cheap. The mode is that of
+// the request when the request makes a match task a content task, and when it speaks
+// for a scan policy ($11, NewTask.ModeOfPolicy) and revives a content task that had
+// failed: a policy whose mode was changed gets its artifacts scanned in the new mode.
+// A task that is queued or running keeps the mode it was queued with.
 const enqueueConflict = ` DO UPDATE SET
 	priority = GREATEST(q.priority, EXCLUDED.priority),
 	kind = CASE WHEN q.kind = 'content' THEN 'content' ELSE EXCLUDED.kind END,
-	mode = CASE WHEN q.kind <> 'content' AND EXCLUDED.kind = 'content' THEN EXCLUDED.mode ELSE q.mode END,
+	mode = CASE WHEN EXCLUDED.kind = 'content' AND (q.kind <> 'content' OR (q.state = 'failed' AND $11)) THEN EXCLUDED.mode ELSE q.mode END,
 	state = CASE WHEN q.state = 'failed' THEN 'pending' ELSE q.state END,
 	attempts = CASE WHEN q.state = 'failed' THEN 0 ELSE q.attempts END,
 	enqueued_at = CASE WHEN q.state = 'failed' THEN now() ELSE q.enqueued_at END,
@@ -319,8 +327,9 @@ var (
 // There is one task per scanner and artifact, and one resolve task per resource. When
 // the task exists, the request is merged into it: the higher priority wins; a content
 // task stays one and a match task becomes one when content is asked for; a failed task
-// becomes pending again with its attempts reset. A task that is pending keeps its place,
-// and a task that is running or waiting satisfies the request unless
+// becomes pending again with its attempts reset, and, when content is asked for with
+// NewTask.ModeOfPolicy, with the mode of the request. A task that is pending keeps its
+// place, and a task that is running or waiting satisfies the request unless
 // NewTask.RerunIfRunning asks for another run.
 //
 // A request that writes the task makes the summaries of the policies it matters to
@@ -360,7 +369,7 @@ func (q Queries) Enqueue(ctx context.Context, t NewTask) (*Task, error) {
 	for range upsertRetries {
 		task, err := q.changeTask(ctx, request,
 			t.Kind, t.Scanner, artifactID, resourceID, mode, t.Priority, t.Cause, nullIfEmpty(t.Traceparent),
-			t.RerunIfRunning, t.TraceLink)
+			t.RerunIfRunning, t.TraceLink, t.ModeOfPolicy)
 		if err == nil && task == nil {
 			task, err = one(q.db.QueryRow(ctx, read, t.Scanner, key), scanTask)
 		}

@@ -218,6 +218,7 @@ func TestRejected(t *testing.T) {
 		{name: "conflict", err: &ResponseError{Status: http.StatusConflict}, want: true},
 		{name: "cannot be processed", err: &ResponseError{Status: http.StatusUnprocessableEntity}, want: true},
 		{name: "wrapped", err: fmt.Errorf("failed to put scan policy: %w", &ResponseError{Status: http.StatusConflict}), want: true},
+		{name: "the tenant may not read the repository", err: &ResponseError{Status: http.StatusUnprocessableEntity, Code: odgv2.ErrorCodeRepositoryNotAllowed}, want: true},
 		{name: "not authenticated", err: &ResponseError{Status: http.StatusUnauthorized}},
 		{name: "not permitted", err: &ResponseError{Status: http.StatusForbidden}},
 		{name: "not found", err: &ResponseError{Status: http.StatusNotFound}},
@@ -245,7 +246,7 @@ func TestUpToDate(t *testing.T) {
 	stored := func(change func(policy *odgv2.ScanPolicy)) *odgv2.ScanPolicy {
 		policy := &odgv2.ScanPolicy{
 			ID: "kind.team-a.web", Tenant: request.Tenant, Origin: request.Origin, Spec: spec,
-			Generation: 3, ExpandedGeneration: 3,
+			Generation: 3, ExpandedGeneration: 3, SummaryGeneration: 3,
 		}
 		change(policy)
 		return policy
@@ -262,7 +263,9 @@ func TestUpToDate(t *testing.T) {
 		"the UID of another cluster": func(policy *odgv2.ScanPolicy) { policy.Origin.ClusterUID = "uid-2" },
 		"another origin":             func(policy *odgv2.ScanPolicy) { policy.Origin.Name = "worker" },
 		"not expanded yet":           func(policy *odgv2.ScanPolicy) { policy.Generation = 4 },
-		"another spec":               func(policy *odgv2.ScanPolicy) { policy.Spec.Component = "example.org/other" },
+		// Not "not summarised yet": the listed policy is the latest there is, a put would
+		// return nothing newer, and the summary arrives with a revision of its own.
+		"another spec": func(policy *odgv2.ScanPolicy) { policy.Spec.Component = "example.org/other" },
 	} {
 		r.False(upToDate(stored(change), request), name)
 	}

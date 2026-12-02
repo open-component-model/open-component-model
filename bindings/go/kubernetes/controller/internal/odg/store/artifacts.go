@@ -43,6 +43,10 @@ type ArtifactScan struct {
 	Status string
 	// FinishedAt is when the last scan finished, whatever it came to.
 	FinishedAt time.Time
+	// ScannerVersion is the version the scanner reported with the last scan, whatever it
+	// came to; empty when it gave none. A scanner of another version may come to
+	// another result for an artifact this one skipped or failed on.
+	ScannerVersion string
 	// DBUpdatedAt is the vulnerability database the last succeeded scan used, nil when
 	// the scanner has none.
 	DBUpdatedAt *time.Time
@@ -99,12 +103,12 @@ func (q Queries) GetArtifacts(ctx context.Context, ids []int64) ([]Artifact, err
 func (q Queries) ArtifactScans(ctx context.Context, artifactIDs []int64) ([]ArtifactScan, error) {
 	rows, err := q.db.Query(ctx, `
 		SELECT artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_succeeded_at, last_changed_scan_id,
-		       last_db_updated_at, last_platforms, last_report_hash
+		       last_db_updated_at, last_platforms, last_report_hash, last_scanner_version
 		FROM artifact_scans WHERE artifact_id = ANY($1) ORDER BY artifact_id, scanner`, artifactIDs)
 	scans, err := collect(rows, err, func(row pgx.Row) (ArtifactScan, error) {
 		var s ArtifactScan
 		err := row.Scan(&s.ArtifactID, &s.Scanner, &s.ScanID, &s.Status, &s.FinishedAt, &s.SucceededAt, &s.ChangedScanID,
-			&s.DBUpdatedAt, &s.Platforms, &s.ReportHash)
+			&s.DBUpdatedAt, &s.Platforms, &s.ReportHash, &s.ScannerVersion)
 		return s, err
 	})
 	if err != nil {

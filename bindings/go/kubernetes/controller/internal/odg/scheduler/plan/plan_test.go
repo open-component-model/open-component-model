@@ -66,7 +66,8 @@ func TestDecode(t *testing.T) {
 		"no repository":          {`{"component": "example.org/app"}`, "repository is empty"},
 		"an unknown mode":        {`{"repository": {}, "component": "c", "mode": "fast"}`, `mode: unknown scan mode "fast"`},
 		"an unreadable interval": {`{"repository": {}, "component": "c", "rescan_interval": "daily"}`, "rescan_interval:"},
-		"a negative interval":    {`{"repository": {}, "component": "c", "interval": "-1h"}`, "interval: -1h is negative"},
+		"a negative interval":    {`{"repository": {}, "component": "c", "interval": "-1h"}`, `interval: "-1h" is not a duration`},
+		"a zero without unit":    {`{"repository": {}, "component": "c", "interval": "0"}`, `interval: "0" is not a duration`},
 		"no version at all":      {`{"repository": {}, "component": "c", "versions": {"latest": 0}}`, "versions.latest is 0"},
 	} {
 		t.Run("a spec with "+name+" is refused", func(t *testing.T) {
@@ -83,8 +84,33 @@ type registry struct {
 	resync   map[string]time.Duration
 	// sbomFrom names, per scanner, the scanner whose SBOMs it reads.
 	sbomFrom map[string]string
+	// version is the version each scanner reports now; none for a scanner that never
+	// answered.
+	version map[string]string
 	// asked records the scanners the policy asked for.
 	asked []string
+}
+
+func (r *registry) Status(name string) (scanners.Status, bool) {
+	return scanners.Status{Capabilities: scan.Capabilities{Name: name, Version: r.version[name]}}, true
+}
+
+// TestParseDuration pins the one reading of a duration of the contract: what the
+// pattern of the schema matches, and nothing else that time.ParseDuration would read.
+func TestParseDuration(t *testing.T) {
+	for text, want := range map[string]time.Duration{
+		"90m": 90 * time.Minute, "24h": 24 * time.Hour, "1h30m": 90 * time.Minute, "0s": 0, "1.5h": 90 * time.Minute, "250ms": 250 * time.Millisecond,
+	} {
+		got, err := plan.ParseDuration(text)
+		require.NoError(t, err, text)
+		assert.Equal(t, want, got, text)
+	}
+	for _, text := range []string{"", "0", "-1h", "+1h", "1", "h", ".5h", "1.h", "1d", "1h ", " 1h", "daily"} {
+		_, err := plan.ParseDuration(text)
+		require.ErrorContains(t, err, "is not a duration", text)
+	}
+	_, err := plan.ParseDuration("99999999999999h")
+	require.ErrorContains(t, err, "not a duration the service can hold")
 }
 
 func (r *registry) Select(_ scan.Resource, _ triage.Policy, requested []string) ([]string, error) {
@@ -106,7 +132,7 @@ func TestArtifactTasks(t *testing.T) {
 	resource := scan.Resource{ComponentName: "example.org/app", ComponentVersion: "1.0.0", Name: "img", Type: "ociImage"}
 	content := func(scanner string) store.NewTask {
 		return store.NewTask{
-			Kind: store.TaskContent, Scanner: scanner, ArtifactID: artifact, Mode: scan.ModeSBOM,
+			Kind: store.TaskContent, Scanner: scanner, ArtifactID: artifact, Mode: scan.ModeSBOM, ModeOfPolicy: true,
 			Priority: store.PriorityHigh, Cause: store.CauseExpansion,
 		}
 	}
@@ -118,6 +144,7 @@ func TestArtifactTasks(t *testing.T) {
 		selected []string
 		resync   map[string]time.Duration
 		sbomFrom map[string]string
+		version  map[string]string
 		interval time.Duration
 		states   []store.ArtifactScan
 		want     []store.NewTask
@@ -194,6 +221,31 @@ func TestArtifactTasks(t *testing.T) {
 			},
 			want: []store.NewTask{content("trivy")},
 		},
+		"a scanner that reports another version than the one that skipped or failed is asked again at once": {
+			selected: []string{"grype", "trivy"},
+			version:  map[string]string{"grype": "0.123.0", "trivy": "0.77.0"},
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "grype", Status: store.ScanSkipped, FinishedAt: *ago(time.Minute), ScannerVersion: "0.122.1"},
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(time.Minute), ScannerVersion: "0.76.2"},
+			},
+			want: []store.NewTask{content("grype"), content("trivy")},
+		},
+		"and not one that reports the same version, or none, or whose last scan recorded none": {
+			selected: []string{"blackduck", "grype", "trivy"},
+			version:  map[string]string{"grype": "0.122.1", "trivy": "0.77.0"},
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "blackduck", Status: store.ScanSkipped, FinishedAt: *ago(time.Minute), ScannerVersion: "2026.1"},
+				{ArtifactID: artifact, Scanner: "grype", Status: store.ScanSkipped, FinishedAt: *ago(time.Minute), ScannerVersion: "0.122.1"},
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(time.Minute)},
+			},
+		},
+		"another version is no reason to scan what was scanned successfully again": {
+			selected: []string{"trivy"},
+			version:  map[string]string{"trivy": "0.77.0"},
+			states: []store.ArtifactScan{
+				{ArtifactID: artifact, Scanner: "trivy", Status: store.ScanFailed, FinishedAt: *ago(time.Minute), SucceededAt: ago(time.Hour), ScannerVersion: "0.76.2"},
+			},
+		},
 		"a scanner that succeeded and has no interval is only asked again when it says so": {
 			selected: []string{"trivy"},
 			states:   []store.ArtifactScan{{ArtifactID: artifact, Scanner: "trivy", SucceededAt: ago(1000 * time.Hour)}},
@@ -224,7 +276,7 @@ func TestArtifactTasks(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			reg := &registry{selected: tc.selected, resync: tc.resync, sbomFrom: tc.sbomFrom}
+			reg := &registry{selected: tc.selected, resync: tc.resync, sbomFrom: tc.sbomFrom, version: tc.version}
 			// The interval at which the policy is expanded is none of the business of a scan:
 			// it is set to a value under which every case would be due, and changes nothing.
 			spec := plan.Spec{Mode: scan.ModeSBOM, RescanInterval: tc.interval, Interval: time.Minute, Scanners: []string{"asked"}}

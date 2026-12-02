@@ -469,6 +469,64 @@ func Test_Integration_APIPolicyIdentity(t *testing.T) {
 		assert.Equal(t, "uid-1", read.Origin.ClusterUID, "another cluster with the same cluster id does not take the policy over")
 		assert.EqualValues(t, 2, read.Generation)
 	})
+
+	// Two clusters configured with the same cluster id put the same policy for the
+	// first time at the same moment: one of them creates it, the others are refused,
+	// and the policy is the winner's from then on.
+	t.Run("of two clusters that put a policy first at once, one gets it", func(t *testing.T) {
+		const clusters = 4
+		client := env.as("clusters", "writer:prod/.*")
+		for round := range 10 {
+			name := fmt.Sprintf("raced-%d", round)
+			id := "prod.team-a." + name
+			type outcome struct {
+				uid    string
+				status int
+				code   odgv2.ErrorCode
+				err    error
+			}
+			outcomes := make(chan outcome, clusters)
+			start := make(chan struct{})
+			for cluster := range clusters {
+				uid := fmt.Sprintf("uid-%d", cluster)
+				go func() {
+					<-start
+					var request odgv2.PutScanPolicyRequest
+					request.Tenant = "prod/team-a"
+					request.Origin = odgv2.Origin{Cluster: "prod", Namespace: "team-a", Name: name, ClusterUID: uid}
+					request.Spec = odgv2.ScanPolicySpec{Repository: jsontext.Value(apiRepository), Component: "example.org/c"}
+					answer, err := client.PutScanPolicyWithResponse(t.Context(), id, request)
+					got := outcome{uid: uid, err: err}
+					if err == nil {
+						got.status = answer.StatusCode()
+						if answer.JSON409 != nil {
+							got.code = answer.JSON409.Error.Code
+						}
+					}
+					outcomes <- got
+				}()
+			}
+			close(start)
+			winner := ""
+			for range clusters {
+				got := <-outcomes
+				require.NoError(t, got.err)
+				if got.status == http.StatusConflict {
+					assert.Equal(t, odgv2.ErrorCodeConflict, got.code)
+					continue
+				}
+				require.Equal(t, http.StatusOK, got.status, "round %d", round)
+				require.Empty(t, winner, "round %d: two clusters were given the policy", round)
+				winner = got.uid
+			}
+			require.NotEmpty(t, winner, "round %d", round)
+			read := apiDecoded[odgv2.ScanPolicy](t, env.do("", http.MethodGet, "/api/v2/scan-policies/"+id, "").Body)
+			assert.Equal(t, winner, read.Origin.ClusterUID)
+			assert.EqualValues(t, 1, read.Generation)
+			assert.Equal(t, 1, storetest.Value[int](t, env.db, `SELECT count(*) FROM events WHERE kind = 'scan_policy.put' AND policy_id = $1`, id),
+				"round %d: one put is recorded", round)
+		}
+	})
 }
 
 // Test_Integration_APIRepositories pins what a scan policy is checked for when it is
@@ -505,9 +563,9 @@ func Test_Integration_APIRepositories(t *testing.T) {
 		}{
 			{"a location of the list", "prod.team-a.one", "prod/team-a", allowed, http.StatusOK, ""},
 			{"a location of the list, with its port", "prod.team-a.two", "prod/team-a", ported, http.StatusOK, ""},
-			{"a location beside the list", "prod.team-a.three", "prod/team-a", beside, http.StatusForbidden, "ghcr.io/acme-evil/ocm"},
-			{"an archive", "prod.team-a.four", "prod/team-a", archive, http.StatusForbidden, "an archive repository cannot be used"},
-			{"a tenant that may read nothing", "sandbox.x.one", "sandbox/x", allowed, http.StatusForbidden, "ghcr.io/acme/ocm"},
+			{"a location beside the list", "prod.team-a.three", "prod/team-a", beside, http.StatusUnprocessableEntity, "ghcr.io/acme-evil/ocm"},
+			{"an archive", "prod.team-a.four", "prod/team-a", archive, http.StatusUnprocessableEntity, "an archive repository cannot be used"},
+			{"a tenant that may read nothing", "sandbox.x.one", "sandbox/x", allowed, http.StatusUnprocessableEntity, "ghcr.io/acme/ocm"},
 			{"a tenant that may read everything", "prod.platform.one", "prod/platform", beside, http.StatusOK, ""},
 			{"its archive", "prod.platform.two", "prod/platform", archive, http.StatusOK, ""},
 			{"a tenant no entry restricts", "prod.team-b.one", "prod/team-b", beside, http.StatusOK, ""},
@@ -519,15 +577,28 @@ func Test_Integration_APIRepositories(t *testing.T) {
 			if c.status == http.StatusOK {
 				continue
 			}
-			assert.Equal(t, odgv2.ErrorCodePermissionDenied, answer.code(t), c.name)
+			// Not a 403: who asks plays no part in it, and asking again is no use.
+			assert.Equal(t, odgv2.ErrorCodeRepositoryNotAllowed, answer.code(t), c.name)
 			assert.Contains(t, string(answer.Body), c.message, c.name)
 			assert.Equal(t, http.StatusNotFound, env.do("", http.MethodGet, "/api/v2/scan-policies/"+c.id, "").Status, c.name)
 		}
 		// Replacing the repository of a policy is checked as putting it is.
 		moved := put("prod.team-a.one", "prod/team-a", in(beside))
-		require.Equal(t, http.StatusForbidden, moved.Status, "%s", moved.Body)
+		require.Equal(t, http.StatusUnprocessableEntity, moved.Status, "%s", moved.Body)
 		kept := apiDecoded[odgv2.ScanPolicy](t, env.do("", http.MethodGet, "/api/v2/scan-policies/prod.team-a.one", "").Body)
 		assert.JSONEq(t, allowed, string(kept.Spec.Repository))
+
+		// 403 stays the answer to who may not write for the tenant, and it comes first:
+		// a principal without a role for the tenant does not learn what the tenant may read.
+		env.as("writer-b", "writer:prod/team-b")
+		foreign := env.do("writer-b", http.MethodPut, "/api/v2/scan-policies/prod.team-a.six", `{"tenant":"prod/team-a","spec":`+in(beside)+`}`)
+		require.Equal(t, http.StatusForbidden, foreign.Status, "%s", foreign.Body)
+		assert.Equal(t, odgv2.ErrorCodePermissionDenied, foreign.code(t))
+		assert.NotContains(t, string(foreign.Body), "allow-list")
+		env.as("writer-a", "writer:prod/team-a")
+		own := env.do("writer-a", http.MethodPut, "/api/v2/scan-policies/prod.team-a.six", `{"tenant":"prod/team-a","spec":`+in(beside)+`}`)
+		require.Equal(t, http.StatusUnprocessableEntity, own.Status, "%s", own.Body)
+		assert.Equal(t, odgv2.ErrorCodeRepositoryNotAllowed, own.code(t))
 	})
 
 	t.Run("every name of a repository type is one repository", func(t *testing.T) {
@@ -543,7 +614,7 @@ func Test_Integration_APIRepositories(t *testing.T) {
 		assert.JSONEq(t, archive, string(short.Spec.Repository))
 		// The allow-list reads the legacy names as well.
 		legacy := put("prod.team-a.five", "prod/team-a", in(strings.Replace(beside, "OCIRepository/v1", "OCIRegistry", 1)))
-		assert.Equal(t, http.StatusForbidden, legacy.Status, "%s", legacy.Body)
+		assert.Equal(t, http.StatusUnprocessableEntity, legacy.Status, "%s", legacy.Body)
 	})
 
 	t.Run("what can be wrong without asking the repository is refused at once", func(t *testing.T) {

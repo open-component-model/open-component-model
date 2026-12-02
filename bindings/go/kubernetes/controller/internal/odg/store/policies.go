@@ -22,9 +22,9 @@ type PolicyOrigin struct {
 	Name      string `json:"name,omitempty"`
 	// ClusterUID is what tells two clusters apart that were configured with the same
 	// Cluster name (the UID of the cluster's kube-system namespace); empty when the
-	// client gave none. The store keeps and returns it as part of the origin; that a
-	// policy is not taken over by a cluster with another UID is for the caller to check
-	// before it puts.
+	// client gave none. The store keeps and returns it as part of the origin, and
+	// PutPolicy sees to it that a policy is not taken over by a cluster with another
+	// UID.
 	ClusterUID string `json:"cluster_uid,omitempty"`
 }
 
@@ -42,6 +42,11 @@ type Policy struct {
 	// While it is lower than Generation, LastError, LastExpandedAt and what the summary
 	// counts still describe an older spec.
 	ExpandedGeneration int64
+	// SummaryGeneration is the ExpandedGeneration the stored Summary was computed for: the
+	// one the policy had when the summariser claimed the summary it then saved
+	// (ClaimDirty, SaveSummary); 0 before the first summary. While it is lower than
+	// Generation, the summary still counts the selection of an older spec.
+	SummaryGeneration int64
 	// NextExpandAt is when the policy is expanded next. While an expansion runs it is the
 	// end of that expansion's lease.
 	NextExpandAt time.Time
@@ -95,15 +100,16 @@ type PolicyFilter struct {
 	IncludeDeleted bool
 }
 
-const policyColumns = `p.id, p.tenant, p.spec, p.origin, p.generation, p.expanded_generation, p.next_expand_at, p.last_expanded_at,
-	COALESCE(p.last_error, ''), p.expansion_failures, p.summary, p.summary_revision,
+const policyColumns = `p.id, p.tenant, p.spec, p.origin, p.generation, p.expanded_generation, p.summary_generation, p.next_expand_at,
+	p.last_expanded_at, COALESCE(p.last_error, ''), p.expansion_failures, p.summary, p.summary_revision,
 	(SELECT m.dirty_at FROM summary_marks m WHERE m.policy_id = p.id),
 	COALESCE(p.traceparent, ''), p.created_at, p.updated_at, p.deleted_at`
 
 func scanPolicy(row pgx.Row) (Policy, error) {
 	var p Policy
 	var origin []byte
-	err := row.Scan(&p.ID, &p.Tenant, (*[]byte)(&p.Spec), &origin, &p.Generation, &p.ExpandedGeneration, &p.NextExpandAt, &p.LastExpandedAt,
+	err := row.Scan(&p.ID, &p.Tenant, (*[]byte)(&p.Spec), &origin, &p.Generation, &p.ExpandedGeneration, &p.SummaryGeneration,
+		&p.NextExpandAt, &p.LastExpandedAt,
 		&p.LastError, &p.ExpansionFailures, (*[]byte)(&p.Summary), &p.SummaryRevision, &p.SummaryDirtyAt,
 		&p.Traceparent, &p.CreatedAt, &p.UpdatedAt, &p.DeletedAt)
 	if err != nil {
@@ -122,6 +128,13 @@ func scanPolicy(row pgx.Row) (Policy, error) {
 // policy due for expansion at once. Putting what is stored already changes nothing: a
 // client may put a policy as often as it likes without causing expansions. A policy that
 // exists under another tenant is ErrTenantConflict.
+//
+// A policy that is stored with a cluster uid in its origin is not taken over by a put
+// whose origin names another one: that is ErrClusterConflict, and nothing changes. A put
+// with an origin that names no uid keeps the stored one. Both are decided by the
+// statement that writes, on the row as it is then: of two first puts of one id that
+// arrive together with different uids, one creates the policy and the other gets
+// ErrClusterConflict, whichever order they are committed in.
 func (q Queries) PutPolicy(ctx context.Context, in PolicyInput) (policy *Policy, changed bool, err error) {
 	if len(in.Spec) == 0 {
 		return nil, false, fmt.Errorf("putting policy %q: the spec is empty", in.ID)
@@ -130,13 +143,19 @@ func (q Queries) PutPolicy(ctx context.Context, in PolicyInput) (policy *Policy,
 	if err != nil {
 		return nil, false, fmt.Errorf("putting policy %q: origin: %w", in.ID, err)
 	}
+	// merged is the origin the put stores over an existing policy: its own, with the
+	// cluster uid of the stored origin when it has an origin and names no uid itself.
+	const merged = `CASE
+		WHEN EXCLUDED.origin->>'cluster' IS NOT NULL AND EXCLUDED.origin->>'cluster_uid' IS NULL AND p.origin->>'cluster_uid' IS NOT NULL
+		THEN EXCLUDED.origin || jsonb_build_object('cluster_uid', p.origin->>'cluster_uid')
+		ELSE EXCLUDED.origin END`
 	err = q.atomic(ctx, func(q Queries) error {
 		changed = false
 		policy, err = one(q.db.QueryRow(ctx, `
 INSERT INTO scan_policies AS p (id, tenant, spec, origin, traceparent) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (id) DO UPDATE SET
 	spec = EXCLUDED.spec,
-	origin = EXCLUDED.origin,
+	origin = `+merged+`,
 	generation = p.generation + 1,
 	next_expand_at = now(),
 	expansion_failures = 0,
@@ -144,13 +163,15 @@ ON CONFLICT (id) DO UPDATE SET
 	updated_at = now(),
 	deleted_at = NULL
 WHERE p.tenant = EXCLUDED.tenant
-  AND (p.spec IS DISTINCT FROM EXCLUDED.spec OR p.origin IS DISTINCT FROM EXCLUDED.origin OR p.deleted_at IS NOT NULL)
+  AND NOT COALESCE(EXCLUDED.origin->>'cluster_uid' <> p.origin->>'cluster_uid', false)
+  AND (p.spec IS DISTINCT FROM EXCLUDED.spec OR p.origin IS DISTINCT FROM `+merged+` OR p.deleted_at IS NOT NULL)
 RETURNING `+policyColumns, in.ID, in.Tenant, []byte(in.Spec), origin, nullIfEmpty(in.Traceparent)), scanPolicy)
 		if err != nil || policy != nil {
 			changed = policy != nil
 			return err
 		}
-		// Nothing was written: the policy is stored as given, or it is another tenant's.
+		// Nothing was written: the policy is stored as given, or it is another tenant's
+		// or another cluster's.
 		policy, err = found(one(q.db.QueryRow(ctx, `SELECT `+policyColumns+` FROM scan_policies p WHERE p.id = $1`, in.ID), scanPolicy))
 		if err != nil {
 			return err
@@ -158,10 +179,16 @@ RETURNING `+policyColumns, in.ID, in.Tenant, []byte(in.Spec), origin, nullIfEmpt
 		if policy.Tenant != in.Tenant {
 			return ErrTenantConflict
 		}
+		if in.Origin.ClusterUID != "" && policy.Origin.ClusterUID != "" && in.Origin.ClusterUID != policy.Origin.ClusterUID {
+			return ErrClusterConflict
+		}
 		return nil
 	})
 	if errors.Is(err, ErrTenantConflict) {
 		return nil, false, ErrTenantConflict
+	}
+	if errors.Is(err, ErrClusterConflict) {
+		return nil, false, ErrClusterConflict
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("putting policy %q: %w", in.ID, err)

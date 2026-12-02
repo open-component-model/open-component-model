@@ -219,7 +219,8 @@ WITH due AS (
 	LIMIT $2
 	FOR NO KEY UPDATE SKIP LOCKED
 )
-UPDATE summary_marks m SET claim_seq = nextval('summary_mark_seq'), claimed_at = now(), claimed_until = now() + $3::interval
+UPDATE summary_marks m SET claim_seq = nextval('summary_mark_seq'), claimed_at = now(), claimed_until = now() + $3::interval,
+	claim_generation = (SELECT p.expanded_generation FROM scan_policies p WHERE p.id = m.policy_id)
 FROM due WHERE m.policy_id = due.policy_id
 RETURNING m.policy_id, m.claim_seq, m.dirty_at`, olderThan, limit, lease)
 	claimed, err := collect(rows, err, func(row pgx.Row) (DirtyPolicy, error) {
@@ -240,9 +241,12 @@ RETURNING m.policy_id, m.claim_seq, m.dirty_at`, olderThan, limit, lease)
 }
 
 // SaveSummary stores the summary a summariser computed for a policy it claimed with
-// ClaimDirty; seenSeq is the Seq of that claim. Only a summary that differs from the
-// stored one gets a new revision; it returns the revision the policy has afterwards and
-// whether it is new.
+// ClaimDirty; seenSeq is the Seq of that claim. With the summary it stores the
+// generation it was computed for (Policy.SummaryGeneration): the generation the policy
+// was last expanded at when the claim was made, which is before the summariser read
+// anything. Only a summary that differs from the stored one, or that is for another
+// generation, gets a new revision; it returns the revision the policy has afterwards
+// and whether it is new.
 //
 // The dirty mark is cleared only when no change marked the summary after the claim. A
 // mark that was set while the summariser computed survives: the policy stays dirty and
@@ -259,12 +263,15 @@ RETURNING m.policy_id, m.claim_seq, m.dirty_at`, olderThan, limit, lease)
 // that does nothing else.
 func (q Queries) SaveSummary(ctx context.Context, id string, summary jsontext.Value, seenSeq int64) (revision int64, changed bool, err error) {
 	err = q.undoable(ctx, func(q Queries) error {
-		var claim *int64
+		var claim, generation *int64
 		err := q.db.QueryRow(ctx, `
-			SELECT p.summary IS DISTINCT FROM $2::jsonb, p.summary_revision,
-			       (SELECT m.claim_seq FROM summary_marks m WHERE m.policy_id = p.id AND m.claimed_until IS NOT NULL)
-			FROM scan_policies p WHERE p.id = $1 FOR NO KEY UPDATE OF p`,
-			id, []byte(summary)).Scan(&changed, &revision, &claim)
+			SELECT p.summary_revision, m.claim_seq, COALESCE(m.claim_generation, p.summary_generation),
+			       p.summary IS DISTINCT FROM $2::jsonb
+			       OR p.summary_generation IS DISTINCT FROM COALESCE(m.claim_generation, p.summary_generation)
+			FROM scan_policies p
+			LEFT JOIN summary_marks m ON m.policy_id = p.id AND m.claimed_until IS NOT NULL
+			WHERE p.id = $1 FOR NO KEY UPDATE OF p`,
+			id, []byte(summary)).Scan(&revision, &claim, &generation, &changed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -279,8 +286,8 @@ func (q Queries) SaveSummary(ctx context.Context, id string, summary jsontext.Va
 				return err
 			}
 			err := q.db.QueryRow(ctx, `
-				UPDATE scan_policies SET summary = $2, summary_revision = nextval('scan_policy_revision')
-				WHERE id = $1 RETURNING summary_revision`, id, []byte(summary)).Scan(&revision)
+				UPDATE scan_policies SET summary = $2, summary_generation = $3, summary_revision = nextval('scan_policy_revision')
+				WHERE id = $1 RETURNING summary_revision`, id, []byte(summary), generation).Scan(&revision)
 			if err != nil {
 				return err
 			}

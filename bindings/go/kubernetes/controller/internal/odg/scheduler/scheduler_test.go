@@ -32,6 +32,10 @@ func (s oneScanner) Get(name string) (scanners.Scanner, bool) {
 	return scanners.Scanner{Name: name}, name == string(s)
 }
 
+func (s oneScanner) Status(string) (scanners.Status, bool) {
+	return scanners.Status{}, true
+}
+
 // TestIntervalsOfASpec pins which interval of a scan policy drives what: `interval` is
 // how often the policy is expanded and nothing else, `rescan_interval` is how often its
 // artifacts are scanned again and nothing else.
@@ -234,27 +238,6 @@ func TestErrorTextIsBounded(t *testing.T) {
 	long := errorText(errors.New(strings.Repeat("x", 3*maxErrorText)))
 	assert.LessOrEqual(t, len(long), maxErrorText+8)
 	assert.True(t, strings.HasSuffix(long, "…"))
-}
-
-func TestNotScannedError(t *testing.T) {
-	reason := func(n int) string {
-		return "location not allowed for the tenant: resource \"img-" + string(rune('a'+n)) + "\" of example.org/app:1.0.0 is read from registry.example/secret"
-	}
-	one := &notScannedError{selected: 3, reasons: []string{reason(0)}}
-	assert.Equal(t, "1 of 3 selected resources are not scanned: "+reason(0), one.Error())
-
-	many := &notScannedError{selected: 40}
-	for n := range maxRefusalsNamed + 4 {
-		many.reasons = append(many.reasons, reason(n))
-	}
-	text := many.Error()
-	assert.True(t, strings.HasPrefix(text, "9 of 40 selected resources are not scanned: "+reason(0)+"; "+reason(1)))
-	assert.Contains(t, text, reason(maxRefusalsNamed-1))
-	assert.NotContains(t, text, reason(maxRefusalsNamed), "only the first few are named")
-	assert.True(t, strings.HasSuffix(text, "; and 4 more"))
-
-	var left *notScannedError
-	require.ErrorAs(t, error(many), &left)
 }
 
 func TestWaveDatabase(t *testing.T) {

@@ -338,7 +338,8 @@ func TestPermitted(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.ErrorIs(t, err, ErrPermissionDenied)
+			require.ErrorIs(t, err, ErrRepositoryNotAllowed, "the refusal is about the repository, whoever asks")
+			require.NotErrorIs(t, err, ErrPermissionDenied)
 			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}

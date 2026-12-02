@@ -93,6 +93,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, odgv2.ErrorCodeNotFound, err.Error())
 	case errors.Is(err, service.ErrConflict):
 		writeError(w, http.StatusConflict, odgv2.ErrorCodeConflict, err.Error())
+	case errors.Is(err, service.ErrRepositoryNotAllowed):
+		writeError(w, http.StatusUnprocessableEntity, odgv2.ErrorCodeRepositoryNotAllowed, err.Error())
 	default:
 		if r.Context().Err() != nil {
 			// The caller is gone or the process shuts down: nobody reads the answer.

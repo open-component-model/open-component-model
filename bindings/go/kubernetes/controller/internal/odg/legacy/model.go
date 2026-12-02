@@ -67,6 +67,10 @@ func decodeEntries(in *request) ([]legacymodel.Envelope, error) {
 			decoded.Tenant = in.tenant
 		case in.tenant != nil && *in.tenant != *decoded.Tenant:
 			return nil, badRequestf("entries[%d]: the entry names tenant %q, the parameter %s names %q", i, *decoded.Tenant, tenantParam, *in.tenant)
+		default:
+			if err := validTenant(*decoded.Tenant); err != nil {
+				return nil, badRequestf("entries[%d]: %v", i, err)
+			}
 		}
 		entries = append(entries, decoded)
 	}

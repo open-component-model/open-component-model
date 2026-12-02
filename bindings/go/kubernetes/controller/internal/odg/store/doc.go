@@ -20,8 +20,9 @@
 //
 // A method that fails on a Tx may have left the transaction unusable; return the error
 // from the InTx function so that everything is rolled back. The sentinel errors of this
-// package ([ErrNotFound], [ErrOperationActive], [ErrTenantConflict], [ErrOtherTenant],
-// [ErrLeaseLost], [ErrNotFailed], [ErrInvalidPageToken], [ErrFindingNotKeyed]) and the
+// package ([ErrNotFound], [ErrOperationActive], [ErrTenantConflict], [ErrClusterConflict],
+// [ErrOtherTenant], [ErrLeaseLost], [ErrNotFailed], [ErrInvalidPageToken],
+// [ErrFindingNotKeyed]) and the
 // [ReportError] of a report that is refused for its content are the exception: they are
 // detected without a failing statement, and the transaction stays usable after them.
 // Where a method could have written before it finds one of them out
@@ -55,9 +56,9 @@
 //     to resources ([Queries.PutPolicy], [Queries.DeletePolicy],
 //     [Queries.SetPolicyResources], [Queries.FinishExpansion], [Queries.SaveSummary]).
 //     A transaction is about one policy at most.
-//  2. Resources ([Queries.UpsertResource], [Queries.LinkArtifact], which create the
-//     artifacts they link to), in a stable order of the caller, for example sorted by
-//     identity.
+//  2. Resources ([Queries.UpsertResource], [Queries.UpsertRefusedResource],
+//     [Queries.LinkArtifact], which create the artifacts they link to), in a stable
+//     order of the caller, for example sorted by identity.
 //  3. Artifacts: the rows of the artifacts whose scan state, SBOMs, findings or
 //     assessments the transaction writes, in the order of their ids
 //     ([Queries.CommitScan], [Queries.RecordScan], [Queries.PutSBOM],
@@ -65,7 +66,13 @@
 //     [Queries.ReassessAll]). What belongs to an artifact, that is its scan state and
 //     SBOMs, the findings reported for it and what their source says about them, is
 //     only written by a transaction that holds the lock of the artifact. Those rows
-//     therefore need no order among themselves.
+//     therefore need no order among themselves. A transaction that takes a usage away
+//     from an artifact, by linking it to another one or to none
+//     ([Queries.UpsertRefusedResource]), locks that artifact as well, here and not
+//     when it writes the resource: the Reassess that brings the assessments of the
+//     usage to an end takes it together with the artifacts the usages are linked to,
+//     in the one order. Until then a report committed for the artifact may still
+//     assess the usage; after it none does.
 //  4. The triage lock: shared by a transaction that assesses, exclusive for one that
 //     creates or revokes a rescoring or puts a triage policy in force. A transaction
 //     that takes it exclusively holds none of the locks 1 to 3; it then writes
@@ -94,8 +101,11 @@
 //
 //   - [Queries.SetPolicyResources] comes first, resources are upserted next, then
 //     [Queries.Reassess] is called once with everything there is to assess (the usages
-//     that were linked to an artifact), and tasks are enqueued after that.
-//     [Queries.FinishExpansion] has a transaction of its own.
+//     that were linked to an artifact, and those whose link was taken away: their
+//     assessments from the artifact they were are brought to an end, each with its
+//     event, and the summaries of the usages follow in the same transaction), and
+//     tasks are enqueued after that. [Queries.FinishExpansion] has a transaction of
+//     its own.
 //   - [Queries.RecordScan] comes before the call that releases, fails or finishes the
 //     task of the scan.
 //   - Several resources are upserted, and several tasks enqueued, in a stable order.
@@ -182,7 +192,12 @@
 // computes them without holding any lock or transaction ([Queries.PolicySummary]) and
 // saves each with the number of its claim ([Queries.SaveSummary]). Marks and claims are
 // numbered by one sequence: a mark that was set after the claim survives the save, and
-// the policy stays dirty until a summary was computed after its last change.
+// the policy stays dirty until a summary was computed after its last change. A claim
+// also remembers the generation the policy was last expanded at when the claim was
+// made, and the save stores it with the summary ([Policy.SummaryGeneration]): the
+// summary was computed after that expansion, so it counts the selection of that
+// generation or a later one, and a reader that waits for the summary of a changed spec
+// waits for this number to reach the generation.
 //
 // # What is never deleted
 //

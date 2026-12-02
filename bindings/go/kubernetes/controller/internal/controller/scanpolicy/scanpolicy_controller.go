@@ -20,8 +20,10 @@
 // why not:
 //
 //   - ScanPending: the service has not resolved the spec yet (also after a change of the
-//     object or of the version it follows), or scans are queued or running.
-//   - ScanFailed: resolving the resources failed, or the scan of a resource did.
+//     object or of the version it follows), has not yet summarised what the resolved
+//     spec selects, or scans are queued or running.
+//   - ScanFailed: resolving the resources failed, or the scan of a resource did, or a
+//     resource cannot be scanned at all (the tenant may not read where its content is).
 //   - Suspended: the object is suspended.
 //   - ResourceIsNotAvailable, GetReferenceFailed: the referenced Component or Resource is
 //     missing, not ready, or its status cannot be used. The service keeps scanning what
@@ -30,9 +32,11 @@
 //     (401), does not let it change the policy (403) or fails (5xx). Retried with
 //     backoff.
 //   - ScanPolicyRejected, with the Stalled condition: the service refuses the policy for
-//     what it says (400, 422), or its id is taken by another tenant or by another cluster
-//     with the same cluster id (409), or the id is longer than the service accepts. Not
-//     retried: the object is reconciled again when it, or what it references, changes.
+//     what it says (400), or because the tenant may not read the repository (422
+//     repository_not_allowed: the allow-list of the service configuration), or its id
+//     is taken by another tenant or by another cluster with the same cluster id (409),
+//     or the id is longer than the service accepts. Not retried: the object is
+//     reconciled again when it, or what it references, changes.
 //   - DeletionFailed: the object is being deleted and the service could not be told.
 //
 // # Which policies belong to this cluster
@@ -121,6 +125,9 @@ type Reconciler struct {
 
 	// timeout bounds one request to the service; 0 is requestTimeout.
 	timeout time.Duration
+	// forms is what the answers to puts taught about how the service stores the
+	// repository specifications that were sent.
+	forms repositoryForms
 }
 
 var _ ocm.Reconciler = (*Reconciler)(nil)
@@ -410,14 +417,23 @@ func (r *Reconciler) desiredSpec(ctx context.Context, policy *v1alpha1.ScanPolic
 // What the poller listed of the policy since the last reconciliation is used first:
 // when the service already stores what the request says and has expanded it, nothing is
 // put. In every other case the policy is put, which also returns its latest state.
+//
+// The repository specification is sent as the Repository object spells it and stored by
+// the service in the form it gives it. The answer to a put shows that form, and it is
+// remembered, so that the listed policy is compared with what the service is known to
+// make of the request.
 func (r *Reconciler) mirror(ctx context.Context, id string, request *odgv2.PutScanPolicyRequest) (*odgv2.ScanPolicy, error) {
 	if r.Poller != nil {
 		listed, err := r.Poller.take(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		if listed != nil && upToDate(listed, request) {
-			return listed, nil
+		if listed != nil {
+			wanted := *request
+			wanted.Spec.Repository = r.forms.asStored(id, request.Spec.Repository)
+			if upToDate(listed, &wanted) {
+				return listed, nil
+			}
 		}
 	}
 
@@ -435,6 +451,7 @@ func (r *Reconciler) mirror(ctx context.Context, id string, request *odgv2.PutSc
 	if err != nil {
 		return nil, err
 	}
+	r.forms.remember(id, request.Spec.Repository, response.JSON200.Spec.Repository)
 	return response.JSON200, nil
 }
 
@@ -467,8 +484,9 @@ func rejected(err error) bool {
 	}
 }
 
-// forget drops what the poller listed of a policy.
+// forget drops what the poller listed of a policy, and what was learned about it.
 func (r *Reconciler) forget(id string) {
+	r.forms.forget(id)
 	if r.Poller != nil {
 		r.Poller.forget(id)
 	}

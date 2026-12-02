@@ -268,8 +268,8 @@ WITH art AS MATERIALIZED (
 	RETURNING id, finished_at
 ), state AS (
 	INSERT INTO artifact_scans AS s (artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_db_updated_at,
-		last_succeeded_at, last_platforms, last_report_hash, last_changed_scan_id)
-	SELECT $1, $2, scan.id, 'succeeded', scan.finished_at, $6, scan.finished_at, $7, $12, scan.id FROM scan
+		last_succeeded_at, last_platforms, last_report_hash, last_changed_scan_id, last_scanner_version)
+	SELECT $1, $2, scan.id, 'succeeded', scan.finished_at, $6, scan.finished_at, $7, $12, scan.id, COALESCE($5, '') FROM scan
 	ON CONFLICT (artifact_id, scanner) DO UPDATE SET
 		last_scan_id = EXCLUDED.last_scan_id,
 		last_status = EXCLUDED.last_status,
@@ -278,6 +278,7 @@ WITH art AS MATERIALIZED (
 		last_db_updated_at = EXCLUDED.last_db_updated_at,
 		last_platforms = CASE WHEN $15 THEN s.last_platforms ELSE EXCLUDED.last_platforms END,
 		last_report_hash = EXCLUDED.last_report_hash,
+		last_scanner_version = EXCLUDED.last_scanner_version,
 		last_changed_scan_id = CASE
 			WHEN s.last_status = 'succeeded' AND s.last_report_hash = EXCLUDED.last_report_hash THEN s.last_changed_scan_id
 			ELSE EXCLUDED.last_scan_id END
@@ -407,12 +408,13 @@ WITH art AS MATERIALIZED (
 	RETURNING id, finished_at
 ), state AS (
 	INSERT INTO artifact_scans AS s (artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_db_updated_at,
-		last_platforms, last_succeeded_at)
-	SELECT $1, $2, scan.id, $4, scan.finished_at, $7, $8, CASE WHEN $4 = 'succeeded' THEN scan.finished_at END FROM scan
+		last_platforms, last_succeeded_at, last_scanner_version)
+	SELECT $1, $2, scan.id, $4, scan.finished_at, $7, $8, CASE WHEN $4 = 'succeeded' THEN scan.finished_at END, COALESCE($6, '') FROM scan
 	ON CONFLICT (artifact_id, scanner) DO UPDATE SET
 		last_scan_id = EXCLUDED.last_scan_id,
 		last_status = EXCLUDED.last_status,
 		last_finished_at = EXCLUDED.last_finished_at,
+		last_scanner_version = EXCLUDED.last_scanner_version,
 		last_succeeded_at = COALESCE(EXCLUDED.last_succeeded_at, s.last_succeeded_at),
 		last_db_updated_at = CASE WHEN $4 = 'succeeded' THEN EXCLUDED.last_db_updated_at ELSE s.last_db_updated_at END,
 		last_platforms = CASE WHEN $4 = 'succeeded' THEN EXCLUDED.last_platforms ELSE s.last_platforms END

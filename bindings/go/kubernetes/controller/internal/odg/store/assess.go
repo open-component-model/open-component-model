@@ -27,7 +27,8 @@ type AssessCause string
 const (
 	// AssessScan: a scan report opened, changed, reopened or resolved the finding.
 	AssessScan AssessCause = "scan"
-	// AssessLink: the usage was linked to the artifact, or a policy began to select it.
+	// AssessLink: the usage was linked to the artifact or a policy began to select it, or
+	// the link of the usage to the artifact was taken away.
 	AssessLink AssessCause = "link"
 	// AssessRescoring: a rescoring was created or revoked.
 	AssessRescoring AssessCause = "rescoring"
@@ -242,7 +243,11 @@ func (q Queries) reassess(ctx context.Context, scope AssessScope, evidenceFor *R
 		}
 		source = pairsOfFindings(scope.FindingIDs)
 	case len(scope.ResourceIDs) > 0:
-		if err := q.lockArtifacts(ctx, `SELECT r.artifact_id FROM resources r WHERE r.id = ANY($1::bigint[])`, scope.ResourceIDs); err != nil {
+		// With the artifacts the usages are, the ones this transaction took them away
+		// from: see formerArtifacts.
+		if err := q.lockArtifacts(ctx, `
+			SELECT r.artifact_id FROM resources r WHERE r.id = ANY($1::bigint[])
+			UNION ALL SELECT former.id FROM unnest($2::bigint[]) AS former(id)`, scope.ResourceIDs, q.former.all()); err != nil {
 			return AssessResult{}, 0, err
 		}
 		source = pairsOfResources(scope.ResourceIDs)
@@ -290,9 +295,38 @@ func (q Queries) reassess(ctx context.Context, scope AssessScope, evidenceFor *R
 // in all its usages does so, before anything else: a scan report being committed, a
 // finding being uploaded or resolved and a usage being linked to the artifact at the
 // same time would otherwise each miss what the other adds, or wait for each other.
-func (q Queries) lockArtifacts(ctx context.Context, artifactIDs string, arg any) error {
-	_, err := q.db.Exec(ctx, `SELECT a.id FROM artifacts a WHERE a.id IN (`+artifactIDs+`) ORDER BY a.id FOR NO KEY UPDATE`, arg)
+func (q Queries) lockArtifacts(ctx context.Context, artifactIDs string, args ...any) error {
+	_, err := q.db.Exec(ctx, `SELECT a.id FROM artifacts a WHERE a.id IN (`+artifactIDs+`) ORDER BY a.id FOR NO KEY UPDATE`, args...)
 	return err
+}
+
+// formerArtifacts collects, for one transaction, the artifacts usages were linked to
+// until the transaction linked them to another artifact or to none.
+//
+// The assessments such a usage has from the former artifact are brought to an end by
+// the Reassess that names the usage. A scan report that is committed for the former
+// artifact at the same time assesses every usage of the artifact it can see, and it
+// still sees this one as long as the transaction has not committed: it would write open
+// assessments for the usage after they were ended. Reassess therefore locks the former
+// artifacts together with the ones the usages are now, in the order of their ids. The
+// report then either committed before, and what it assessed is ended with the rest, or
+// waits, and no longer finds the usage.
+type formerArtifacts struct {
+	ids []int64
+}
+
+func (f *formerArtifacts) add(artifactID *int64) {
+	if f != nil && artifactID != nil {
+		f.ids = append(f.ids, *artifactID)
+	}
+}
+
+// all returns what was collected, never nil.
+func (f *formerArtifacts) all() []int64 {
+	if f == nil || f.ids == nil {
+		return []int64{}
+	}
+	return f.ids
 }
 
 // countPairs returns how many pairs of a usage and a finding of its artifact there are.

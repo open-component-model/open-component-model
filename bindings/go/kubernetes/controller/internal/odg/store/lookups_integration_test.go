@@ -265,32 +265,62 @@ func Test_Integration_ExpandedGeneration(t *testing.T) {
 	first := expand(t, "")
 	assert.EqualValues(t, 1, first.ExpandedGeneration)
 	assert.Positive(t, first.SummaryRevision, "the first finished expansion is news")
-	summarise(t, db, "p", `{"resources":0}`)
+	assert.Zero(t, first.SummaryGeneration, "and nothing was summarised yet")
+	_, summaryChanged := summarise(t, db, "p", `{"resources":0}`)
+	assert.True(t, summaryChanged)
 	settled, err := db.Store.GetPolicy(ctx, "p")
 	require.NoError(t, err)
+	assert.EqualValues(t, 1, settled.SummaryGeneration, "the summary is that of the generation that was expanded")
 
 	// The same spec expanded again: nothing a client shows has changed.
 	again := expand(t, "")
 	assert.Equal(t, settled.SummaryRevision, again.SummaryRevision)
+	_, summaryChanged = summarise(t, db, "p", `{"resources":0}`)
+	assert.False(t, summaryChanged, "the same summary of the same generation is no revision")
 	assert.Nil(t, since(settled.SummaryRevision))
 
 	// The spec changes in a way that selects nothing else: only the interval differs.
 	changed := put(`{"component":"example.org/app","rescan_interval":"48h"}`)
 	assert.EqualValues(t, 2, changed.Generation)
 	assert.EqualValues(t, 1, changed.ExpandedGeneration, "the summary is still that of the spec before")
+	assert.EqualValues(t, 1, changed.SummaryGeneration)
 	assert.Nil(t, since(settled.SummaryRevision), "a put alone is no revision")
+
+	// A summariser that claimed the summary before the expansion of the new spec ended
+	// saves the summary of what it may have read: the generation before.
+	db.Exec(t, `
+		INSERT INTO summary_marks AS m (policy_id, dirty_seq, dirty_at) VALUES ('p', nextval('summary_mark_seq'), now() - interval '1 year')
+		ON CONFLICT (policy_id) DO UPDATE SET dirty_seq = nextval('summary_mark_seq'), dirty_at = EXCLUDED.dirty_at, claimed_until = NULL`)
+	early, err := db.Store.ClaimDirty(ctx, 0, 1, lease)
+	require.NoError(t, err)
+	require.Len(t, early, 1)
 
 	expanded := expand(t, "")
 	assert.EqualValues(t, 2, expanded.ExpandedGeneration)
-	// The summary that is computed afterwards is the same as before: without a revision
-	// for the expansion a client that follows revisions would never learn that the new
-	// spec was expanded.
-	_, summaryChanged := summarise(t, db, "p", `{"resources":0}`)
-	assert.False(t, summaryChanged)
+	assert.EqualValues(t, 1, expanded.SummaryGeneration, "expanded, and the summary still counts the selection before")
 	woken := since(settled.SummaryRevision)
 	require.NotNil(t, woken, "the finished expansion of a new generation is a new revision")
 	assert.Equal(t, woken.Generation, woken.ExpandedGeneration)
 	assert.Greater(t, woken.SummaryRevision, settled.SummaryRevision)
+
+	_, summaryChanged, err = db.Store.SaveSummary(ctx, "p", jsontext.Value(`{"resources":0}`), early[0].Seq)
+	require.NoError(t, err)
+	assert.False(t, summaryChanged, "the early summary is the one that is stored, for the generation that is stored")
+	behind, err := db.Store.GetPolicy(ctx, "p")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, behind.SummaryGeneration, "it was claimed before the new spec was expanded: it does not vouch for it")
+	assert.NotNil(t, behind.SummaryDirtyAt, "and the expansion marked the summary again")
+
+	// The summary that is computed afterwards is the same as before, and it is the
+	// summary of the new generation: that is a revision of its own, which is how a
+	// client that follows revisions learns that the counts are those of the new spec.
+	_, summaryChanged = summarise(t, db, "p", `{"resources":0}`)
+	assert.True(t, summaryChanged)
+	summarised := since(woken.SummaryRevision)
+	require.NotNil(t, summarised, "the summary of a new generation is a new revision")
+	assert.EqualValues(t, 2, summarised.SummaryGeneration)
+	assert.JSONEq(t, `{"resources":0}`, string(summarised.Summary))
+	woken = summarised
 
 	// An expansion that fails finished as well: the error is that of the new spec.
 	put(`{"component":"example.org/app","rescan_interval":"72h"}`)
@@ -338,15 +368,59 @@ func Test_Integration_PolicyOriginClusterUID(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, changed, "the same origin is no change")
 
-	// The store keeps what it is given: whether another cluster may take the policy over
-	// is for the caller to decide before it puts.
+	// A policy that is stored with the uid of one cluster is not taken over by another.
 	other := in
 	other.Origin.ClusterUID = "5f0c0a52-6a1b-4f43-8a52-0f1a3c1d9e77"
-	replaced, changed, err := db.Store.PutPolicy(ctx, other)
+	other.Spec = jsontext.Value(`{"component":"example.org/taken"}`)
+	_, _, err = db.Store.PutPolicy(ctx, other)
+	require.ErrorIs(t, err, store.ErrClusterConflict)
+	other.Spec = in.Spec
+	_, _, err = db.Store.PutPolicy(ctx, other)
+	require.ErrorIs(t, err, store.ErrClusterConflict, "also when it would change nothing else")
+	kept, err := db.Store.GetPolicy(ctx, in.ID)
+	require.NoError(t, err)
+	assert.Equal(t, in.Origin, kept.Origin)
+	assert.EqualValues(t, 1, kept.Generation, "nothing was written")
+	assert.JSONEq(t, string(in.Spec), string(kept.Spec))
+
+	// The error leaves a transaction usable.
+	require.NoError(t, db.Store.InTx(ctx, func(tx *store.Tx) error {
+		if _, _, err := tx.PutPolicy(ctx, other); !errors.Is(err, store.ErrClusterConflict) {
+			return fmt.Errorf("want the conflict, got %w", err)
+		}
+		_, err := tx.GetPolicy(ctx, in.ID)
+		return err
+	}))
+
+	// A put with the origin and without a uid keeps the stored one, and changes what
+	// else it says.
+	unnamed := in
+	unnamed.Origin.ClusterUID = ""
+	same, changed, err := db.Store.PutPolicy(ctx, unnamed)
+	require.NoError(t, err)
+	assert.False(t, changed, "the origin with the stored uid is the origin that is stored")
+	assert.Equal(t, in.Origin.ClusterUID, same.Origin.ClusterUID)
+	unnamed.Spec = jsontext.Value(`{"component":"example.org/app","suspend":true}`)
+	replaced, changed, err := db.Store.PutPolicy(ctx, unnamed)
 	require.NoError(t, err)
 	assert.True(t, changed)
-	assert.Equal(t, other.Origin.ClusterUID, replaced.Origin.ClusterUID)
+	assert.Equal(t, in.Origin, replaced.Origin, "the uid is kept")
 	assert.EqualValues(t, 2, replaced.Generation)
+
+	// A policy that is stored without one takes the uid of the first put that names one.
+	claimed, changed, err := db.Store.PutPolicy(ctx, store.PolicyInput{
+		ID: "prod.team-a.late", Tenant: "prod/team-a", Spec: in.Spec, Origin: store.PolicyOrigin{Cluster: "prod", Namespace: "team-a", Name: "late"},
+	})
+	require.NoError(t, err)
+	require.True(t, changed)
+	assert.Empty(t, claimed.Origin.ClusterUID)
+	claimed, changed, err = db.Store.PutPolicy(ctx, store.PolicyInput{
+		ID: "prod.team-a.late", Tenant: "prod/team-a", Spec: in.Spec,
+		Origin: store.PolicyOrigin{Cluster: "prod", Namespace: "team-a", Name: "late", ClusterUID: other.Origin.ClusterUID},
+	})
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, other.Origin.ClusterUID, claimed.Origin.ClusterUID)
 
 	// A policy without one has none, and its origin is stored as before.
 	plain, _, err := db.Store.PutPolicy(ctx, store.PolicyInput{
@@ -359,4 +433,61 @@ func Test_Integration_PolicyOriginClusterUID(t *testing.T) {
 	reports, _, err := db.Store.ListPolicyResources(ctx, store.PolicyResourceFilter{Visible: store.AllTenants(), OriginCluster: "prod"}, store.Page{})
 	require.NoError(t, err)
 	assert.Empty(t, reports)
+}
+
+// Test_Integration_PolicyFirstPutsOfTwoClusters pins that two clusters that are
+// configured with the same cluster id and put the same policy for the first time at the
+// same moment do not both get it: one creates it, the other is told that the id is
+// another cluster's, whichever of them is committed first.
+func Test_Integration_PolicyFirstPutsOfTwoClusters(t *testing.T) {
+	t.Parallel()
+	db := storetest.New(t)
+	ctx := t.Context()
+	const rounds, clusters = 20, 4
+
+	for round := range rounds {
+		id := fmt.Sprintf("prod.team-a.app-%d", round)
+		type outcome struct {
+			uid     string
+			changed bool
+			err     error
+		}
+		outcomes := make(chan outcome, clusters)
+		start := make(chan struct{})
+		for cluster := range clusters {
+			uid := fmt.Sprintf("uid-%d", cluster)
+			go func() {
+				<-start
+				var changed bool
+				// In a transaction of the caller, as the service puts.
+				err := db.Store.InTx(ctx, func(tx *store.Tx) error {
+					var err error
+					_, changed, err = tx.PutPolicy(ctx, store.PolicyInput{
+						ID: id, Tenant: "prod/team-a", Spec: jsontext.Value(`{"component":"example.org/app"}`),
+						Origin: store.PolicyOrigin{Cluster: "prod", Namespace: "team-a", Name: fmt.Sprintf("app-%d", round), ClusterUID: uid},
+					})
+					return err
+				})
+				outcomes <- outcome{uid: uid, changed: changed, err: err}
+			}()
+		}
+		close(start)
+
+		winner := ""
+		for range clusters {
+			got := <-outcomes
+			if got.err != nil {
+				require.ErrorIs(t, got.err, store.ErrClusterConflict, "round %d", round)
+				continue
+			}
+			require.Empty(t, winner, "round %d: two clusters were given the policy", round)
+			require.True(t, got.changed)
+			winner = got.uid
+		}
+		require.NotEmpty(t, winner, "round %d: one cluster creates the policy", round)
+		stored, err := db.Store.GetPolicy(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, winner, stored.Origin.ClusterUID)
+		assert.EqualValues(t, 1, stored.Generation, "the policy was written once")
+	}
 }

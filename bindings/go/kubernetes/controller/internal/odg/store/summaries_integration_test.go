@@ -112,9 +112,11 @@ const sastConfiguration = `
 // happens to the inventory, in whatever order, they say exactly what the assessments
 // add up to: reports that open, change and resolve findings on one and two platforms,
 // rescorings of every scope that are created and revoked, findings that are resolved on
-// request, uploads of another finding type, usages that move to another artifact,
-// policies that begin and stop to select usages, and other triage policies that are
-// put in force. The sequences are made up from numbers that are the same in every run.
+// request, uploads of another finding type, usages that move to another artifact and
+// usages whose link is taken away because their tenant may not read the content any
+// more, policies that begin and stop to select usages, and other triage policies that
+// are put in force. The sequences are made up from numbers that are the same in every
+// run.
 func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 	t.Parallel()
 	const (
@@ -194,9 +196,10 @@ func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 				return reportOf(results...)
 			}
 			var rescorings []string
+			unlinked := 0
 			for step := range steps {
 				var did string
-				switch action := d.roll(12); {
+				switch action := d.roll(14); {
 				case step == steps/3 || step == 2*steps/3:
 					next := policies[step*3/steps-1]
 					did = "putting triage policy " + next.Hash[:8] + " in force"
@@ -264,6 +267,30 @@ func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 						_, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{ref.ID}, Cause: store.AssessLink})
 						require.NoError(t, err)
 					}
+				case action < 13:
+					u := d.roll(len(usages))
+					did = fmt.Sprintf("usage %d losing its link", u)
+					var ref store.ResourceRef
+					require.NoError(t, db.Store.InTx(ctx, func(tx *store.Tx) error {
+						var err error
+						if ref, err = tx.UpsertRefusedResource(ctx, tenants[u], usages[u], nil, nil, "location not allowed for the tenant"); err != nil {
+							return err
+						}
+						if ref.Unlinked {
+							_, err = tx.Reassess(ctx, store.AssessScope{ResourceIDs: []int64{ref.ID}, Cause: store.AssessLink})
+						}
+						return err
+					}))
+					require.Equal(t, refs[u].ID, ref.ID, "the usage it was")
+					require.Nil(t, ref.ArtifactID)
+					require.False(t, ref.ArtifactChanged)
+					if ref.Unlinked {
+						unlinked++
+					}
+					require.Zero(t, count(t, db, `SELECT count(*) FROM assessments WHERE resource_id = $1 AND state = 'open'`, ref.ID),
+						"step %d: %s: nothing of the artifact is the usage's any more", step, did)
+					require.Equal(t, "location not allowed for the tenant",
+						storetest.Value[string](t, db, `SELECT link_error FROM resources WHERE id = $1`, ref.ID))
 				default:
 					policy := []string{"one", "two"}[d.roll(2)]
 					tenant := map[string]string{"one": "team-a", "two": "team-b"}[policy]
@@ -286,6 +313,15 @@ func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 					JOIN resources r ON r.id = a.resource_id
 					JOIN rescorings rs ON rs.id = a.rescoring_id
 					WHERE rs.tenant <> '' AND rs.tenant <> r.tenant`), "step %d: %s", step, did)
+				// And no usage has an open assessment of a finding of an artifact it is not
+				// linked to, or is linked while it says why it may not be.
+				require.Zero(t, count(t, db, `
+					SELECT count(*) FROM assessments a
+					JOIN resources r ON r.id = a.resource_id
+					JOIN findings f ON f.id = a.finding_id
+					WHERE a.state = 'open' AND r.artifact_id IS DISTINCT FROM f.artifact_id`), "step %d: %s", step, did)
+				require.Zero(t, count(t, db, `SELECT count(*) FROM resources WHERE link_error <> '' AND artifact_id IS NOT NULL`),
+					"step %d: %s", step, did)
 			}
 
 			// The sequence had something to keep: summaries of both finding types, rows
@@ -293,6 +329,7 @@ func Test_Integration_SummariesFollowAssessments(t *testing.T) {
 			assert.Positive(t, count(t, db, `SELECT count(*) FROM resource_summaries WHERE findings > 0`))
 			assert.Positive(t, count(t, db, `SELECT count(DISTINCT datasource) FROM resource_summaries`))
 			assert.Positive(t, count(t, db, `SELECT count(*) FROM assessments WHERE state = 'resolved'`))
+			assert.Positive(t, unlinked, "and usages that lost their link")
 			assert.Zero(t, db.Store.Retried())
 		})
 	}

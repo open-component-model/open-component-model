@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -415,5 +416,37 @@ func Test_Integration_LegacyTenants(t *testing.T) {
 	t.Run("what was changed is in the history of the tenant it was changed for", func(t *testing.T) {
 		assert.Equal(t, ",a,b", storetest.Value[string](t, env.db,
 			`SELECT string_agg(DISTINCT tenant, ',' ORDER BY tenant) FROM events WHERE kind = 'metadata.put'`))
+	})
+
+	// A tenant is named as the service names the tenants of scan policies: empty, one
+	// DNS label, or two joined by '/'. Whoever may write for every tenant could
+	// otherwise create a usage or a rescoring of a tenant no policy can ever have.
+	t.Run("a name that is not the name of a tenant is refused before anything is created", func(t *testing.T) {
+		counts := func() [3]int64 {
+			return [3]int64{env.count("resources"), env.count("rescorings"), env.count("events")}
+		}
+		before := counts()
+		for _, name := range []string{"Team-A", "a.b", "a/b/c", "a/", "/a", "a b", "-a", "a_b", strings.Repeat("a", 64), "ä"} {
+			quoted := strconv.Quote(name)
+			inParameter := "?tenant=" + url.QueryEscape(name)
+			for what, answer := range map[string]apiAnswer{
+				"an upload with the parameter":   env.do("writer-all", http.MethodPut, "/artefacts/metadata"+inParameter, legacyUpload(extra, "CVE-2024-0200", "")),
+				"an upload with the member":      env.do("writer-all", http.MethodPut, "/artefacts/metadata", legacyUpload(extra, "CVE-2024-0200", `,"tenant":`+quoted)),
+				"a rescoring with the parameter": env.do("writer-all", http.MethodPost, "/rescore"+inParameter, legacyRescoring(img, "NONE", "named wrongly")),
+				"a rescoring with the member": env.do("writer-all", http.MethodPost, "/rescore",
+					strings.Replace(legacyRescoring(img, "NONE", "named wrongly"), `"data":`, `"tenant":`+quoted+`,"data":`, 1)),
+				"a read":   query("writer-all", name, readTypes, img),
+				"a delete": env.do("writer-all", http.MethodDelete, "/artefacts/metadata"+inParameter, legacyUpload(extra, "CVE-2024-0200", "")),
+			} {
+				require.Equal(t, http.StatusBadRequest, answer.Status, "%s for tenant %q: %s", what, name, answer.Body)
+				assert.Contains(t, string(answer.Body), "is not the name of a tenant", "%s for tenant %q", what, name)
+			}
+		}
+		assert.Equal(t, before, counts(), "nothing was created or recorded")
+
+		// A name of the form is taken, whether or not a policy has it yet.
+		created := env.do("writer-all", http.MethodPut, "/artefacts/metadata?tenant="+url.QueryEscape("new/team"), legacyUpload(extra, "CVE-2024-0200", ""))
+		require.Equal(t, http.StatusCreated, created.Status, "%s", created.Body)
+		assert.EqualValues(t, 1, storetest.Value[int64](t, env.db, `SELECT count(*) FROM resources WHERE tenant = 'new/team'`))
 	})
 }

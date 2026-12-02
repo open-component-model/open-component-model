@@ -4,21 +4,17 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	ocirepository "ocm.software/open-component-model/bindings/go/oci/spec/repository"
-	"ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
-	"ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
-	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 // The attributes of a resource identity beside those of the extra identity.
@@ -36,15 +32,6 @@ var modes = map[v1alpha1.ScanMode]odgv2.ScanMode{
 	v1alpha1.ScanModeSBOM:                   odgv2.ScanModeSbom,
 	v1alpha1.ScanModeSBOMWithBinaryFallback: odgv2.ScanModeSbomWithBinaryFallback,
 }
-
-// repositoryScheme knows the repository types a Repository object may spell, including
-// the legacy names, which the controller accepts and the service does not.
-var repositoryScheme = func() *runtime.Scheme {
-	scheme := runtime.NewScheme()
-	ocirepository.MustAddToScheme(scheme)
-	ocirepository.MustAddLegacyToScheme(scheme)
-	return scheme
-}()
 
 // PolicyID returns the id of the scan policy that mirrors the ScanPolicy object with the
 // given namespace and name of the cluster with the given id.
@@ -127,9 +114,13 @@ func commonSpec(spec *v1alpha1.ScanPolicySpec, component *v1alpha1.ComponentInfo
 	if component.RepositorySpec == nil {
 		return odgv2.ScanPolicySpec{}, errors.New("the status names no repository")
 	}
-	repository, err := repositorySpecification(component.RepositorySpec.Raw)
-	if err != nil {
-		return odgv2.ScanPolicySpec{}, err
+	// The specification goes to the service as the Repository object spells it: which
+	// types of repository there are, and under which names, is for the service to say.
+	// It stores the specification under the canonical name of its type and refuses one
+	// it cannot read (400), which shows on the object as the stalled state.
+	repository := jsontext.Value(bytes.Clone(component.RepositorySpec.Raw))
+	if err := repository.Compact(); err != nil {
+		return odgv2.ScanPolicySpec{}, fmt.Errorf("invalid repository specification: %w", err)
 	}
 	mode, ok := modes[spec.Mode]
 	if !ok {
@@ -215,68 +206,84 @@ func sameDuration(a, b odgv2.Duration) bool {
 	return err == nil && first == second
 }
 
-// sameRepository compares two repository specifications in the form the controller puts
-// them in.
+// sameRepository compares two repository specifications as JSON: the same members with
+// the same values, in whatever order and spelling.
+//
+// The service stores a specification under the canonical name of its type, so what it
+// returns for a specification that was put with another name of the type (OCIRegistry)
+// is not the same JSON. The controller does not know the names: it learns from the
+// answer to a put what the service made of what it sent (repositoryForms).
 func sameRepository(a, b jsontext.Value) bool {
-	canonical := func(raw jsontext.Value) (jsontext.Value, bool) {
-		value, err := repositorySpecification(raw)
-		if err != nil {
-			return nil, false
-		}
-		return value, value.Canonicalize() == nil
-	}
-	first, ok := canonical(a)
+	first, ok := canonicalJSON(a)
 	if !ok {
 		return false
 	}
-	second, ok := canonical(b)
+	second, ok := canonicalJSON(b)
 	return ok && bytes.Equal(first, second)
 }
 
-// repositorySpecification returns the repository specification of a Repository object
-// as the service accepts it.
+// canonicalJSON returns a JSON value in its canonical form (RFC 8785), and whether it
+// is one.
+func canonicalJSON(raw jsontext.Value) (jsontext.Value, bool) {
+	value := jsontext.Value(bytes.Clone(raw))
+	return value, value.Canonicalize() == nil
+}
+
+// repositoryForms remembers, per scan policy, the repository specification the
+// controller put last and the form the service stored it in, both as canonical JSON.
 //
-// The controller also resolves repositories spelled with a legacy type (OCIRegistry),
-// the service only those with a current one. A specification of a type this controller
-// knows is therefore written with the canonical type of what it is; one of another type
-// (a plugin) is passed on as it is, for the service to accept or refuse.
-func repositorySpecification(raw []byte) (jsontext.Value, error) {
-	var typed struct {
-		Type runtime.Type `json:"type"`
-	}
-	if err := json.Unmarshal(raw, &typed); err != nil {
-		return nil, fmt.Errorf("invalid repository specification: %w", err)
-	}
-	if typed.Type.IsEmpty() {
-		return nil, errors.New("invalid repository specification: it has no type")
-	}
+// With it a policy the poller lists is recognised as what the object wants although
+// the service spells the repository otherwise than the Repository object does, and is
+// not put again. Nothing is remembered across a start of the controller: the first
+// reconciliation of such a policy then puts it once, which changes nothing in the
+// service and tells the controller the form again.
+type repositoryForms struct {
+	mu   sync.Mutex
+	byID map[string]repositoryForm
+}
 
-	if !repositoryScheme.IsRegistered(typed.Type) {
-		value := jsontext.Value(bytes.Clone(raw))
-		if err := value.Compact(); err != nil {
-			return nil, fmt.Errorf("invalid repository specification: %w", err)
-		}
-		return value, nil
-	}
+type repositoryForm struct {
+	sent, stored jsontext.Value
+}
 
-	repository, err := repositoryScheme.NewObject(typed.Type)
-	if err != nil {
-		return nil, fmt.Errorf("invalid repository specification: %w", err)
+// remember records what the service stored for what was sent.
+func (f *repositoryForms) remember(id string, sent, stored jsontext.Value) {
+	sent, ok := canonicalJSON(sent)
+	if !ok {
+		return
 	}
-	if err := repositoryScheme.Decode(bytes.NewReader(raw), repository); err != nil {
-		return nil, fmt.Errorf("invalid repository specification of type %s: %w", typed.Type, err)
+	stored, ok = canonicalJSON(stored)
+	if !ok {
+		return
 	}
-	switch repository.(type) {
-	case *oci.Repository:
-		repository.SetType(runtime.NewVersionedType(oci.Type, oci.Version))
-	case *ctf.Repository:
-		repository.SetType(runtime.NewVersionedType(ctf.Type, ctf.Version))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.byID == nil {
+		f.byID = make(map[string]repositoryForm)
 	}
-	value, err := json.Marshal(repository, runtime.JSONOptions)
-	if err != nil {
-		return nil, fmt.Errorf("invalid repository specification of type %s: %w", typed.Type, err)
+	f.byID[id] = repositoryForm{sent: sent, stored: stored}
+}
+
+// asStored returns the specification the service is known to store for the one the
+// controller would send, and the specification itself when that is not known.
+func (f *repositoryForms) asStored(id string, send jsontext.Value) jsontext.Value {
+	canonical, ok := canonicalJSON(send)
+	if !ok {
+		return send
 	}
-	return value, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if form, known := f.byID[id]; known && bytes.Equal(form.sent, canonical) {
+		return form.stored
+	}
+	return send
+}
+
+// forget drops what is remembered of a policy.
+func (f *repositoryForms) forget(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.byID, id)
 }
 
 // timeOf returns a time of the service as a status holds it. A status keeps whole

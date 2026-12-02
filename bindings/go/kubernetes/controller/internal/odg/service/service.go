@@ -28,10 +28,16 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrConflict: the request contradicts the state of what it names.
 	ErrConflict = errors.New("conflict")
+	// ErrRepositoryNotAllowed: the tenant the request is for may not read the repository
+	// it names (the registry allow-list of the service configuration). It is not
+	// ErrPermissionDenied: who asks plays no part in it, and asking again is no use
+	// until the configuration changes.
+	ErrRepositoryNotAllowed = errors.New("repository not allowed")
 )
 
 // Error is an error of a request with a text for the caller. It matches the one of
-// ErrInvalidArgument, ErrPermissionDenied, ErrNotFound and ErrConflict it was made for.
+// ErrInvalidArgument, ErrPermissionDenied, ErrNotFound, ErrConflict and
+// ErrRepositoryNotAllowed it was made for.
 type Error struct {
 	// Kind is the sentinel the error matches.
 	Kind error
@@ -61,6 +67,10 @@ func notFoundf(format string, args ...any) error {
 
 func conflictf(format string, args ...any) error {
 	return &Error{Kind: ErrConflict, Message: fmt.Sprintf(format, args...)}
+}
+
+func notAllowedf(format string, args ...any) error {
+	return &Error{Kind: ErrRepositoryNotAllowed, Message: fmt.Sprintf(format, args...)}
 }
 
 // The roles that permit the operations, as the contract of /api/v2 lists them.

@@ -21,6 +21,7 @@
       "digest": "sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
       "kind": "resource"
     },
+    "link_error": "location not allowed for the tenant: resource \"image\" of example.org/app:1.1.0 is read from ghcr.io/other/image",
     "policies": ["prod-eu-1.team-a.app"],
     "last_scans": [
       {

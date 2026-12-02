@@ -110,7 +110,7 @@ var minimalDocuments = map[string]string{
 	"Operation": `{"id":1,"kind":"rematch_wave","subject":"trivy","state":"pending","processed":0,"total":null,
 		"actor":"system","created_at":"2026-12-01T10:00:00Z","started_at":null,"finished_at":null}`,
 	"ScanPolicy": `{"id":"app","tenant":"","origin":{},"spec":{"repository":{"type":"OCIRepository/v1","baseUrl":"ghcr.io"},"component":"example.org/app"},
-		"generation":1,"expanded_generation":0,"last_expanded_at":null,"summary_revision":0,
+		"generation":1,"expanded_generation":0,"summary_generation":0,"last_expanded_at":null,"summary_revision":0,
 		"created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-01T10:00:00Z","deleted_at":null}`,
 	"Rescoring": `{"id":"00000000-0000-4000-8000-000000000001","tenant":"","finding_type":"finding/vulnerability",
 		"subject":{"package_name":"openssl","cve":"CVE-2024-0001"},"scope":"global","resource":{},"severity":"NONE",

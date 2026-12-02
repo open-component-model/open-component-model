@@ -41,6 +41,11 @@ type Resource struct {
 
 	// ArtifactID is the artifact the usage is linked to, nil while the digest is unknown.
 	ArtifactID *int64
+	// LinkError says why the usage is not linked to the artifact its descriptor names:
+	// the expansion that saw it last found that its tenant may not read where the
+	// content is (UpsertRefusedResource). It is empty when nothing forbids the link; a
+	// usage whose digest is merely not known yet has none.
+	LinkError string
 	// Labels are the resource labels of the descriptor, a JSON array.
 	Labels jsontext.Value
 	// Repository is the OCM repository specification the usage was resolved from, nil for
@@ -52,7 +57,7 @@ type Resource struct {
 	LastSeenAt  time.Time
 }
 
-// ResourceRef is the result of UpsertResource.
+// ResourceRef is the result of UpsertResource and UpsertRefusedResource.
 type ResourceRef struct {
 	ID int64
 	// ArtifactID is the artifact the resource is linked to after the call, nil when none.
@@ -60,6 +65,9 @@ type ResourceRef struct {
 	// ArtifactChanged reports that the call linked the resource to an artifact it was not
 	// linked to before: the findings of that artifact now concern the resource.
 	ArtifactChanged bool
+	// Unlinked reports that the call took the link of the resource to an artifact away:
+	// the assessments the resource has from that artifact are to be brought to an end.
+	Unlinked bool
 }
 
 // TrackedResource is a resource with what is known about its scans.
@@ -138,7 +146,7 @@ type ComponentVersion struct {
 }
 
 const resourceColumns = `r.id, r.tenant, r.component_name, r.component_version, r.kind, r.name, r.type, r.version,
-	r.extra_identity, r.labels, r.repository, r.artifact_id, COALESCE(a.digest, ''), r.origin, r.first_seen_at, r.last_seen_at`
+	r.extra_identity, r.labels, r.repository, r.artifact_id, COALESCE(a.digest, ''), r.link_error, r.origin, r.first_seen_at, r.last_seen_at`
 
 const resourceFrom = ` FROM resources r LEFT JOIN artifacts a ON a.id = r.artifact_id`
 
@@ -146,7 +154,7 @@ func scanResource(row pgx.Row) (Resource, error) {
 	var r Resource
 	var extraIdentity []byte
 	err := row.Scan(&r.ID, &r.Tenant, &r.ComponentName, &r.ComponentVersion, &r.Kind, &r.Name, &r.Type, &r.Version,
-		&extraIdentity, (*[]byte)(&r.Labels), (*[]byte)(&r.Repository), &r.ArtifactID, &r.Digest, &r.Origin,
+		&extraIdentity, (*[]byte)(&r.Labels), (*[]byte)(&r.Repository), &r.ArtifactID, &r.Digest, &r.LinkError, &r.Origin,
 		&r.FirstSeenAt, &r.LastSeenAt)
 	if err != nil {
 		return Resource{}, err
@@ -179,9 +187,48 @@ const upsertRetries = 3
 // OriginPolicy. When the resource is linked to another artifact than before, the
 // summaries of the policies selecting it become stale.
 //
+// An upsert with OriginPolicy is the word of an expansion on whether the usage may be
+// linked: it clears the reason an earlier expansion gave for refusing the link
+// (Resource.LinkError, see UpsertRefusedResource). An upload or import leaves it.
+//
 // A caller that upserts several resources in one transaction does so in a stable order,
-// and before it assesses (see the package documentation on locks).
+// and before it assesses (see the package documentation on locks). A caller whose upsert
+// changed the link (ResourceRef.ArtifactChanged) assesses the resource in the same
+// transaction (Reassess with its id).
 func (q Queries) UpsertResource(ctx context.Context, tenant string, r scan.Resource, origin string, repository, labels jsontext.Value) (ResourceRef, error) {
+	return q.upsertResource(ctx, tenant, r, origin, repository, labels, "")
+}
+
+// UpsertRefusedResource is UpsertResource for a resource a scan policy selects and whose
+// tenant may not be given what the artifact of the resource has: the usage is recorded,
+// because the policy selects it, with reason as its LinkError and without a link. The
+// digest of r is not used. A usage that is linked to an artifact is unlinked
+// (ResourceRef.Unlinked): that is how a tenant whose allow-list was tightened loses the
+// findings and SBOMs of what it may no longer read. Only the link to an artifact that
+// merely stands for uploads of the tenant itself (UploadDigest) is kept: nothing of it
+// is anybody else's.
+//
+// Nothing is deleted. The caller brings the assessments of an unlinked usage to an end
+// in the same transaction, with the one Reassess of that transaction that names the
+// resource: they become "resolved", each with its assessment.changed event, and the
+// summaries of the usage and of the policies selecting it follow. That Reassess locks
+// the artifact the usage was unlinked from as well as the ones usages are linked to, in
+// the order of their ids, so that a scan report that is committed for the artifact at
+// the same time cannot assess the usage after its assessments were ended (see the
+// package documentation on locks).
+func (q Queries) UpsertRefusedResource(ctx context.Context, tenant string, r scan.Resource, repository, labels jsontext.Value, reason string) (ResourceRef, error) {
+	if reason == "" {
+		return ResourceRef{}, fmt.Errorf("upserting resource %q: a refused resource needs the reason", r.Name)
+	}
+	r.Digest = ""
+	return q.upsertResource(ctx, tenant, r, OriginPolicy, repository, labels, reason)
+}
+
+// uploadDigests matches the digests of the artifacts that stand for uploads without
+// digest (UploadDigest).
+const uploadDigests = `upload:%`
+
+func (q Queries) upsertResource(ctx context.Context, tenant string, r scan.Resource, origin string, repository, labels jsontext.Value, refusal string) (ResourceRef, error) {
 	if !scan.ValidKind(r.Kind) {
 		return ResourceRef{}, fmt.Errorf("upserting resource %q: unknown kind %q", r.Name, r.Kind)
 	}
@@ -210,13 +257,18 @@ WITH ins AS (
 	  AND version = $6 AND extra_identity_key = $8 AND tenant = $14
 ), up AS (
 	INSERT INTO resources (component_name, component_version, kind, name, type, version, extra_identity,
-		extra_identity_key, lineage_key, labels, repository, artifact_id, origin, tenant)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10, COALESCE($11::jsonb, '[]'), $12, (SELECT id FROM art), $13, $14)
+		extra_identity_key, lineage_key, labels, repository, artifact_id, origin, tenant, link_error)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10, COALESCE($11::jsonb, '[]'), $12, (SELECT id FROM art), $13, $14, $15)
 	ON CONFLICT (component_name, component_version, kind, name, type, version, extra_identity_key, tenant) DO UPDATE SET
 		last_seen_at = now(),
 		labels = COALESCE($11::jsonb, resources.labels),
 		repository = COALESCE(EXCLUDED.repository, resources.repository),
-		artifact_id = COALESCE(EXCLUDED.artifact_id, resources.artifact_id),
+		artifact_id = CASE
+			WHEN $15 <> '' AND NOT EXISTS (
+				SELECT 1 FROM artifacts own WHERE own.id = resources.artifact_id AND own.digest LIKE '` + uploadDigests + `'
+			) THEN NULL
+			ELSE COALESCE(EXCLUDED.artifact_id, resources.artifact_id) END,
+		link_error = CASE WHEN EXCLUDED.origin = 'policy' THEN EXCLUDED.link_error ELSE resources.link_error END,
 		origin = CASE WHEN EXCLUDED.origin = 'policy' THEN 'policy' ELSE resources.origin END
 	RETURNING id, artifact_id
 )
@@ -230,7 +282,7 @@ SELECT up.id, up.artifact_id, (SELECT artifact_id FROM old), (SELECT id FROM art
 			err := q.db.QueryRow(ctx, statement,
 				r.ComponentName, r.ComponentVersion, r.EffectiveKind(), r.Name, r.Type, r.Version, extraIdentityJSON,
 				scan.NormaliseExtraIdentity(r.ExtraIdentity, false), r.Digest, r.LineageKey(),
-				[]byte(labels), []byte(repository), origin, tenant,
+				[]byte(labels), []byte(repository), origin, tenant, refusal,
 			).Scan(&ref.ID, &ref.ArtifactID, &before, &artifact)
 			if err != nil {
 				return err
@@ -241,8 +293,10 @@ SELECT up.id, up.artifact_id, (SELECT artifact_id FROM old), (SELECT id FROM art
 				continue
 			}
 			ref.ArtifactChanged = ref.ArtifactID != nil && (before == nil || *before != *ref.ArtifactID)
-			if ref.ArtifactChanged {
+			ref.Unlinked = ref.ArtifactID == nil && before != nil
+			if ref.ArtifactChanged || ref.Unlinked {
 				q.stale.resource(ref.ID)
+				q.former.add(before)
 			}
 			return nil
 		}
@@ -281,13 +335,13 @@ WITH ins AS (
 	WHERE id = $1 AND EXISTS (SELECT 1 FROM art) AND artifact_id IS DISTINCT FROM (SELECT id FROM art)
 	RETURNING id
 )
-SELECT (SELECT id FROM art), EXISTS (SELECT 1 FROM old), EXISTS (SELECT 1 FROM up)`
+SELECT (SELECT id FROM art), EXISTS (SELECT 1 FROM old), EXISTS (SELECT 1 FROM up), (SELECT artifact_id FROM old)`
 
 	err = q.atomic(ctx, func(q Queries) error {
 		for range upsertRetries {
-			var artifact *int64
+			var artifact, before *int64
 			var exists bool
-			if err := q.db.QueryRow(ctx, statement, resourceID, digest, mediaType).Scan(&artifact, &exists, &changed); err != nil {
+			if err := q.db.QueryRow(ctx, statement, resourceID, digest, mediaType).Scan(&artifact, &exists, &changed, &before); err != nil {
 				return err
 			}
 			if !exists {
@@ -299,6 +353,7 @@ SELECT (SELECT id FROM art), EXISTS (SELECT 1 FROM old), EXISTS (SELECT 1 FROM u
 			artifactID = *artifact
 			if changed {
 				q.stale.resource(resourceID)
+				q.former.add(before)
 			}
 			if mediaType != "" {
 				// Never waited for: the lock on an artifact is the first lock of whoever

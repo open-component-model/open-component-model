@@ -113,6 +113,8 @@ func statusOf(code odgv2.ErrorCode) int {
 		return http.StatusNotFound
 	case odgv2.ErrorCodeConflict:
 		return http.StatusConflict
+	case odgv2.ErrorCodeRepositoryNotAllowed:
+		return http.StatusUnprocessableEntity
 	default:
 		return http.StatusInternalServerError
 	}
@@ -298,7 +300,21 @@ func expanded(summary odgv2.PolicySummary) func(policy *odgv2.ScanPolicy) {
 		}
 		policy.LastError = ""
 		policy.ExpandedGeneration = policy.Generation
+		policy.SummaryGeneration = policy.Generation
 		policy.Summary = &summary
+	}
+}
+
+// resolved returns a change that records a successful expansion and no summary of it:
+// the state between the end of an expansion and the summariser, in which the summary
+// still counts what the spec before selected.
+func resolved() func(policy *odgv2.ScanPolicy) {
+	return func(policy *odgv2.ScanPolicy) {
+		if policy.LastExpandedAt == nil {
+			policy.LastExpandedAt = new(time.Now().UTC())
+		}
+		policy.LastError = ""
+		policy.ExpandedGeneration = policy.Generation
 	}
 }
 

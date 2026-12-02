@@ -101,9 +101,16 @@ info:
     ## Errors
 
     Every answer other than 2xx carries an `Error`: 400 `invalid_argument`, 401
-    `unauthenticated`, 403 `permission_denied`, 404 `not_found`, 409 `conflict`, 429
-    `busy` (with the header `Retry-After`, only where an operation lists it), 500
-    `internal`.
+    `unauthenticated`, 403 `permission_denied`, 404 `not_found`, 409 `conflict`, 422
+    `repository_not_allowed` (only where an operation lists it), 429 `busy` (with the
+    header `Retry-After`, only where an operation lists it), 500 `internal`.
+
+    403 is about who asks: no role of the principal permits the request, and asking again
+    with other credentials or after the roles changed can succeed. 422
+    `repository_not_allowed` is about what is asked for: the service configuration
+    restricts the tenant to an allow-list of registries, and the repository the request
+    names is not on it. The same request is refused whoever sends it, until the
+    configuration of the service changes.
 
     ## Lists
 
@@ -193,8 +200,8 @@ paths:
         `since_revision` is how a client follows changes: it remembers the highest
         `summary_revision` it has seen and asks for the policies with a greater one. A
         revision is assigned whenever what a client shows of a policy changes (its summary,
-        `last_error`, `expanded_generation`), and revisions become visible in their order,
-        so nothing is missed.
+        `summary_generation`, `last_error`, `expanded_generation`), and revisions become
+        visible in their order, so nothing is missed.
 
         Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
         request matches; `tenant` narrows the list to one tenant.
@@ -260,10 +267,13 @@ paths:
         that names no `cluster_uid` keeps the stored one.
 
         Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
-        of the body (403 otherwise). 403 also when the service configuration restricts
-        the tenant to an allow-list of registries and the repository of the spec is not at
-        a location of that list (the message names the location), or is an archive: a
-        restricted tenant reads registries only.
+        of the body (403 otherwise).
+
+        422 `repository_not_allowed` when the service configuration restricts the tenant
+        to an allow-list of registries and the repository of the spec is not at a location
+        of that list (the message names the location), or is an archive: a restricted
+        tenant reads registries only. Nothing is stored. Unlike a 403 the answer does not
+        depend on who asks.
       x-odg-roles: [writer, admin]
       requestBody:
         required: true
@@ -280,6 +290,7 @@ paths:
         "401": { $ref: '#/components/responses/Unauthenticated' }
         "403": { $ref: '#/components/responses/PermissionDenied' }
         "409": { $ref: '#/components/responses/Conflict' }
+        "422": { $ref: '#/components/responses/RepositoryNotAllowed' }
         "500": { $ref: '#/components/responses/Internal' }
     get:
       operationId: getScanPolicy
@@ -1254,6 +1265,14 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    RepositoryNotAllowed:
+      description: |
+        The tenant may not read the repository the request names: it is not on the
+        allow-list of registries the service configuration gives the tenant
+        (`repository_not_allowed`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
     Busy:
       description: The service does not take the request now; it is made again later (`busy`)
       headers:
@@ -1280,8 +1299,9 @@ components:
       type: string
       description: |
         `invalid_argument` (400), `unauthenticated` (401), `permission_denied` (403),
-        `not_found` (404), `conflict` (409), `busy` (429), `internal` (500)
-      enum: [invalid_argument, unauthenticated, permission_denied, not_found, conflict, busy, internal]
+        `not_found` (404), `conflict` (409), `repository_not_allowed` (422), `busy` (429),
+        `internal` (500)
+      enum: [invalid_argument, unauthenticated, permission_denied, not_found, conflict, repository_not_allowed, busy, internal]
     ErrorDetail:
       type: object
       required: [code, message]
@@ -1662,7 +1682,11 @@ components:
         failed:
           type: integer
           minimum: 0
-          description: The number of resources with a task in state `failed`
+          description: |
+            The number of resources with a task in state `failed`, and of resources that
+            are linked to no artifact and have no task that would find out which one they
+            are: nothing is going to scan those. A resource whose content the tenant may
+            not read is one of them (`link_error` of the resource says why).
         findings:
           type: array
           description: The open findings of all resources, one entry per finding type, ordered by type
@@ -1684,7 +1708,7 @@ components:
           description: When the oldest pending task of the resources was enqueued; absent when none is pending
     ScanPolicy:
       type: object
-      required: [id, tenant, origin, spec, generation, expanded_generation, last_expanded_at, summary_revision, created_at, updated_at, deleted_at]
+      required: [id, tenant, origin, spec, generation, expanded_generation, summary_generation, last_expanded_at, summary_revision, created_at, updated_at, deleted_at]
       properties:
         id: { type: string }
         tenant:
@@ -1705,7 +1729,19 @@ components:
             `last_error`, `last_expanded_at` and what `summary` counts still describe an
             older spec. When it reaches `generation` the policy gets a new
             `summary_revision`; the summary of the new selection follows a few seconds
-            later, with a revision of its own when it differs.
+            later (see `summary_generation`).
+        summary_generation:
+          type: integer
+          format: int64
+          description: |
+            The `expanded_generation` the stored `summary` was computed for; 0 before the
+            first summary. The summary was computed after the expansion of that generation
+            had finished, so it counts what that spec, or a later one, selects. While it is
+            lower than `generation`, `summary` still counts the selection of an older
+            spec: a client that shows counts for the spec it put waits until both
+            `expanded_generation` and `summary_generation` have reached `generation`. A
+            change of it gives the policy a new `summary_revision`, also when the summary
+            itself is the same as before.
         last_expanded_at:
           type: string
           format: date-time
@@ -1723,8 +1759,8 @@ components:
           type: integer
           format: int64
           description: |
-            Orders the policies by when their `summary`, `last_error` or
-            `expanded_generation` last changed; 0 before the first change (see
+            Orders the policies by when their `summary`, `summary_generation`, `last_error`
+            or `expanded_generation` last changed; 0 before the first change (see
             `listScanPolicies`)
         created_at: { type: string, format: date-time }
         updated_at:
@@ -1888,6 +1924,21 @@ components:
           allOf:
             - $ref: '#/components/schemas/Resource'
           description: The usage, with its tenant and identity; `digest` is absent while the digest is not known
+        link_error:
+          type: string
+          description: |
+            Why the resource is not linked to the artifact its component version names;
+            absent when nothing forbids the link. It is set when the service configuration
+            restricts the tenant to an allow-list of registries and the content of the
+            resource is at a location that is not on it. Such a resource has no `digest`,
+            no scan state and no findings, whoever else had the same artifact scanned, and
+            nothing scans it: it counts as `failed` in the summary of the policies that
+            select it. A resource that was linked before the allow-list was tightened
+            loses the link with the next expansion of a policy that selects it: its
+            findings are then resolved (`assessment.changed` events with the cause
+            `link`), and the SBOMs and scans of the artifact are no longer visible through
+            it. The expansion itself succeeds.
+          x-go-type-skip-optional-pointer: true
         policies:
           type: array
           description: |

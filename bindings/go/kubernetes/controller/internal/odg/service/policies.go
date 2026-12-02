@@ -34,8 +34,6 @@ var (
 	// policyTenant is the form of the tenant of a scan policy: empty, one label, or two
 	// labels joined by '/'.
 	policyTenant = regexp.MustCompile(`^(` + dnsLabel + `(/` + dnsLabel + `)?)?$`)
-	// durationForm is the Duration of the contract.
-	durationForm = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`)
 )
 
 // maxClusterUID is the longest cluster uid an origin carries.
@@ -179,10 +177,12 @@ func (s Policies) Get(ctx context.Context, p auth.Principal, id string) (*store.
 // specification spelled with the canonical name of its type.
 //
 // The id, the tenant and the origin must belong together (ValidatePolicyIdentity). The
-// tenant must be one a writing role of the principal covers, and one that may read the
-// repository (the registry allow-list of the service configuration). A policy that is
-// stored with a cluster uid is not taken over by a put that names another one; a put
-// that names none keeps the stored one.
+// tenant must be one a writing role of the principal covers (ErrPermissionDenied), and
+// one that may read the repository: a repository outside the registry allow-list the
+// service configuration gives the tenant is ErrRepositoryNotAllowed, whoever asks. A
+// policy that is stored with a cluster uid is not taken over by a put that names another
+// one (ErrConflict, decided by the store on the row as it is when it writes, so that
+// two first puts cannot both pass); a put that names none keeps the stored one.
 func (s Policies) Put(ctx context.Context, p auth.Principal, in PolicyInput) (*store.Policy, error) {
 	scope, err := scopeOf(p, writers)
 	if err != nil {
@@ -205,27 +205,17 @@ func (s Policies) Put(ctx context.Context, p auth.Principal, in PolicyInput) (*s
 
 	var stored *store.Policy
 	err = s.store.InTx(ctx, func(tx *store.Tx) error {
-		origin := in.Origin
-		existing, err := tx.GetPolicy(ctx, in.ID)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-		case err != nil:
-			return err
-		case existing.Tenant != in.Tenant:
-			return conflictf("scan policy %q exists and cannot be put with this tenant; the tenant of a policy never changes", in.ID)
-		case origin.Cluster == "":
-		case origin.ClusterUID == "":
-			// A client that names no uid keeps the one the policy is stored with.
-			origin.ClusterUID = existing.Origin.ClusterUID
-		case existing.Origin.ClusterUID != "" && existing.Origin.ClusterUID != origin.ClusterUID:
-			return conflictf("scan policy %q is mirrored from a cluster with another uid: two clusters are configured "+
-				"with the cluster id %q", in.ID, origin.Cluster)
-		}
+		// The store decides both conflicts on the row as it is when it writes, so that
+		// two puts that arrive together cannot both pass.
 		policy, changed, err := tx.PutPolicy(ctx, store.PolicyInput{
-			ID: in.ID, Tenant: in.Tenant, Origin: origin, Spec: spec, Traceparent: traceparent,
+			ID: in.ID, Tenant: in.Tenant, Origin: in.Origin, Spec: spec, Traceparent: traceparent,
 		})
-		if errors.Is(err, store.ErrTenantConflict) {
+		switch {
+		case errors.Is(err, store.ErrTenantConflict):
 			return conflictf("scan policy %q exists and cannot be put with this tenant; the tenant of a policy never changes", in.ID)
+		case errors.Is(err, store.ErrClusterConflict):
+			return conflictf("scan policy %q is mirrored from a cluster with another uid: two clusters are configured "+
+				"with the cluster id %q", in.ID, in.Origin.Cluster)
 		}
 		if err != nil {
 			return err
@@ -398,13 +388,5 @@ func ValidateSpec(spec *odgv2.ScanPolicySpec) error {
 // narrower than what time.ParseDuration reads: a sign, a zero without unit and a number
 // without a digit on either side of its point are refused.
 func ParseDuration(value string) (time.Duration, error) {
-	if !durationForm.MatchString(value) {
-		return 0, fmt.Errorf("%q is not a duration: decimal numbers, each followed by a unit (ns, us, ms, s, m, h), "+
-			"such as 90m, 24h or 1h30m", value)
-	}
-	duration, err := time.ParseDuration(value)
-	if err != nil {
-		return 0, fmt.Errorf("%q is not a duration the service can hold", value)
-	}
-	return duration, nil
+	return plan.ParseDuration(value)
 }

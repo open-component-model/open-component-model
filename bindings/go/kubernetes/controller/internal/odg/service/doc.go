@@ -34,12 +34,15 @@
 //     applies to every tenant and is read by everybody who holds a reading role.
 //   - The id, the tenant and the origin of a scan policy are tied
 //     ([ValidatePolicyIdentity]), and a tenant puts policies only for repositories its
-//     registry allow-list permits.
+//     registry allow-list permits. A refusal for the allow-list is
+//     [ErrRepositoryNotAllowed] and not [ErrPermissionDenied]: it is about the
+//     repository, whoever asks, and it comes after the check of who asks.
 //
 // # Errors
 //
 // A request that cannot be served fails with an error matching one of
-// [ErrInvalidArgument], [ErrPermissionDenied], [ErrNotFound] and [ErrConflict]; its text
+// [ErrInvalidArgument], [ErrPermissionDenied], [ErrNotFound], [ErrConflict] and
+// [ErrRepositoryNotAllowed]; its text
 // is for the caller. Every other error is a failure of the service and not for the
 // caller to read.
 //

@@ -859,7 +859,7 @@ func (s *seed) loadPolicySummaries(ctx context.Context, pool *pgxpool.Pool) (int
 		if err != nil {
 			return saved, err
 		}
-		tag, err := pool.Exec(ctx, `UPDATE scan_policies SET summary = $2, summary_revision = $3 WHERE id = $1`,
+		tag, err := pool.Exec(ctx, `UPDATE scan_policies SET summary = $2, summary_revision = $3, summary_generation = expanded_generation WHERE id = $1`,
 			policyID(p), summary, int64(p+1))
 		if err != nil {
 			return saved, err

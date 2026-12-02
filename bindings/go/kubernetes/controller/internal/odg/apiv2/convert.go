@@ -124,6 +124,7 @@ func toPolicy(p *store.Policy) (odgv2.ScanPolicy, error) {
 		Origin:             toOrigin(p.Origin),
 		Generation:         p.Generation,
 		ExpandedGeneration: p.ExpandedGeneration,
+		SummaryGeneration:  p.SummaryGeneration,
 		LastExpandedAt:     p.LastExpandedAt,
 		LastError:          p.LastError,
 		SummaryRevision:    p.SummaryRevision,
@@ -163,6 +164,7 @@ func toTracked(r *store.TrackedResource) odgv2.TrackedResource {
 	tracked := odgv2.TrackedResource{
 		ID:          r.ID,
 		Resource:    toResource(r.Tenant, r.Resource.Resource),
+		LinkError:   r.LinkError,
 		Policies:    list(r.Policies),
 		LastScans:   make([]odgv2.ArtifactScanState, len(r.LastScans)),
 		Summary:     make([]odgv2.ResourceFindingSummary, len(r.Summary)),

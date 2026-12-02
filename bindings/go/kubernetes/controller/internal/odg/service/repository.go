@@ -113,20 +113,21 @@ func registryLocation(registry *oci.Repository) (odgv1alpha1.Location, error) {
 
 // permitted checks the repository of a scan policy against the registry allow-list of
 // the tenant of the policy. A tenant no entry restricts may use every repository; a
-// restricted one only registries at a location its entries allow, and no archive.
+// restricted one only registries at a location its entries allow, and no archive. A
+// refusal is ErrRepositoryNotAllowed, whoever asks.
 func (c *core) permitted(tenant string, read repository) error {
 	switch {
 	case !read.registry:
 		if c.access.Restricted(tenant) {
-			return deniedf("tenant %q may read registries of its allow-list only: an archive repository cannot be used", tenant)
+			return notAllowedf("tenant %q may read registries of its allow-list only: an archive repository cannot be used", tenant)
 		}
 	case read.locationErr != nil:
 		if c.access.Restricted(tenant) {
-			return deniedf("tenant %q may not read the repository: its address is no location the allow-list of the tenant "+
+			return notAllowedf("tenant %q may not read the repository: its address is no location the allow-list of the tenant "+
 				"can be compared with (%v)", tenant, read.locationErr)
 		}
 	case !c.access.Allows(tenant, read.location):
-		return deniedf("tenant %q may not read repository %s: the location is not in the allow-list of the tenant", tenant, read.location)
+		return notAllowedf("tenant %q may not read repository %s: the location is not in the allow-list of the tenant", tenant, read.location)
 	}
 	return nil
 }

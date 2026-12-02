@@ -103,6 +103,8 @@ func errorAnswer(r *http.Request, err error) answer {
 		return textAnswer(http.StatusNotFound, err.Error())
 	case errors.Is(err, service.ErrConflict):
 		return textAnswer(http.StatusConflict, err.Error())
+	case errors.Is(err, service.ErrRepositoryNotAllowed):
+		return textAnswer(http.StatusUnprocessableEntity, err.Error())
 	}
 	if r.Context().Err() != nil {
 		// The caller is gone or the process shuts down: nobody reads the answer.

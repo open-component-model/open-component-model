@@ -109,7 +109,7 @@ func (t tallies) summaries() []odgv2.FindingSummary {
 // resource that is the artifact. A resource that is no artifact and has no task that
 // would find out which one it is counts as failed as well: nothing is going to scan it.
 // That is what an expansion leaves of a resource whose content the tenant of the policy
-// may not read (the error of the expansion says so). The finding entries are never nil,
+// may not read (the link error of the usage says so). The finding entries are never nil,
 // so that they are written as arrays.
 func Summarise(data *store.PolicySummaryData) odgv2.PolicySummary {
 	summary := odgv2.PolicySummary{Resources: len(data.Usages)}

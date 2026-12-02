@@ -42,8 +42,8 @@ const principalHeader = "X-Bench-Principal"
 //
 //   - queryFindings: a page of 500 findings of the scan policy that selects half of the
 //     artifacts in both versions, as the aggregated API server reads them;
-//   - listResourceReports: a page of 500 reports of the namespace that policy is in, as
-//     `kubectl get resourcereports -n` reads them;
+//   - listResourceReports: a page of 500 reports of the tenant that policy belongs to,
+//     as `kubectl get resourcereports -n` reads them through the aggregated API server;
 //   - listScanPolicies: the policies of the cluster that changed since the last
 //     revision the poller of the controller has seen: none;
 //   - listScanPoliciesChanged: the same poll after a restart of the controller: every
@@ -114,7 +114,7 @@ func BenchmarkAPI(b *testing.B) {
 		},
 		{
 			name: "listResourceReports", principal: admin, method: http.MethodGet,
-			path: "/api/v2/resource-reports?origin_cluster=bench&origin_namespace=t0&page_size=500", entries: `"policy_id":`, want: 500,
+			path: "/api/v2/resource-reports?tenant=bench/t0&page_size=500", entries: `"policy_id":`, want: 500,
 		},
 		{
 			name: "listScanPolicies", principal: admin, method: http.MethodGet,

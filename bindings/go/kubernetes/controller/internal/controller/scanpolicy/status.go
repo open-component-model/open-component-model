@@ -30,10 +30,13 @@ const (
 // The policy is the one the service stores for the spec of the object as it is now. The
 // service expands a changed spec some time after it was put; until then the error, the
 // time of the last expansion and the counts it returns are those of the spec before,
-// and the object is pending whatever they say. The observed generation follows only
-// when the service has expanded the spec of this generation: it says which generation
-// the status describes. It stays behind while the object is suspended, because nothing
-// is resolved for a suspended policy.
+// and the object is pending whatever they say. After the expansion the counts are still
+// those of the selection before until the service has summarised the new one
+// (summary_generation), and the object stays pending for that time too: it is never
+// Ready with the counts of an older spec. The observed generation follows only when the
+// service has expanded the spec of this generation: it says which generation the
+// status describes. It stays behind while the object is suspended, because nothing is
+// resolved for a suspended policy.
 func applyPolicy(policy *v1alpha1.ScanPolicy, remote *odgv2.ScanPolicy) {
 	var summary odgv2.PolicySummary
 	if remote.Summary != nil {
@@ -79,6 +82,8 @@ func applyPolicy(policy *v1alpha1.ScanPolicy, remote *odgv2.ScanPolicy) {
 		setNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to resolve the resources")
 	case remote.Summary == nil:
 		setNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to summarise the resources")
+	case remote.SummaryGeneration < remote.Generation:
+		setNotReady(policy, v1alpha1.ScanPendingReason, "waiting for the service to summarise the resources of the changed scan policy")
 	case summary.Pending > 0:
 		setNotReady(policy, v1alpha1.ScanPendingReason,
 			fmt.Sprintf("%d of %d resource(s) are waiting for a scan", summary.Pending, summary.Resources))

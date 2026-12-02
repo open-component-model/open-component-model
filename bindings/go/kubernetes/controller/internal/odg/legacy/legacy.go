@@ -183,6 +183,10 @@ func (a *API) route(serve handler, public bool) http.Handler {
 		in.caller, in.principal = principal, principal
 		if known && in.query.Has(tenantParam) {
 			tenant := in.query.Get(tenantParam)
+			if err := validTenant(tenant); err != nil {
+				errorAnswer(r, err).write(w)
+				return
+			}
 			in.tenant = &tenant
 			if in.principal, err = restricted(principal, tenant); err != nil {
 				errorAnswer(r, err).write(w)

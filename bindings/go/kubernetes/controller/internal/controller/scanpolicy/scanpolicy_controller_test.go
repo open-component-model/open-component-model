@@ -25,10 +25,9 @@ import (
 )
 
 const (
-	// The repository as a Repository object usually spells it, with the legacy type the
-	// service does not accept, and as the controller is to send it.
-	legacyRepository  = `{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/ocm"}`
-	currentRepository = `{"type":"OCIRepository/v1","baseUrl":"ghcr.io","subPath":"acme/ocm"}`
+	// The repository as a Repository object usually spells it, with a legacy name of
+	// its type. The controller sends it as it is: the service knows the names.
+	legacyRepository = `{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/ocm"}`
 
 	componentName = "example.org/app"
 )
@@ -143,7 +142,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 		Expect(id).To(Equal("envtest." + namespace.Name + ".app-scan"))
 		Expect(call.Request.Tenant).To(Equal("envtest/" + namespace.Name))
 		Expect(call.Request.Origin).To(Equal(origin("app-scan")), "the origin carries the UID of the cluster")
-		Expect(string(call.Request.Spec.Repository)).To(MatchJSON(currentRepository))
+		Expect(string(call.Request.Spec.Repository)).To(MatchJSON(legacyRepository), "the specification is passed on as the Repository spells it")
 		call.Request.Spec.Repository = nil
 		Expect(call.Request.Spec).To(Equal(odgv2.ScanPolicySpec{
 			Component: componentName,
@@ -349,7 +348,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 		call := put(ctx, id, 1)
 		Expect(call.Request.Tenant).To(Equal(Tenant(testCluster, namespace.Name)))
 		Expect(call.Request.Origin).To(Equal(origin("web-scan")))
-		Expect(string(call.Request.Spec.Repository)).To(MatchJSON(currentRepository))
+		Expect(string(call.Request.Spec.Repository)).To(MatchJSON(legacyRepository))
 		call.Request.Spec.Repository = nil
 		Expect(call.Request.Spec).To(Equal(odgv2.ScanPolicySpec{
 			Component: "example.org/app/frontend",
@@ -452,7 +451,34 @@ var _ = Describe("ScanPolicy Controller", func() {
 			"the service answered 409 conflict: the scan policy belongs to another tenant"),
 		Entry("a spec the service cannot process", http.StatusUnprocessableEntity, odgv2.ErrorCodeInvalidArgument, "the repository cannot be read",
 			"the service answered 422 invalid_argument: the repository cannot be read"),
+		Entry("a repository the tenant may not read", http.StatusUnprocessableEntity, odgv2.ErrorCodeRepositoryNotAllowed,
+			`tenant "envtest/team" may not read repository ghcr.io/acme/ocm: the location is not in the allow-list of the tenant`,
+			"the service answered 422 repository_not_allowed: tenant"),
+		Entry("a repository of a type the service does not read", http.StatusBadRequest, odgv2.ErrorCodeInvalidArgument,
+			`spec.repository: unknown repository type "S3Repository/v1"`,
+			`the service answered 400 invalid_argument: spec.repository: unknown repository type "S3Repository/v1"`),
 	)
+
+	It("waits for the summary of an expanded spec before it is ready", func(ctx SpecContext) {
+		component(ctx, "app", "1.2.3")
+		policy := policyFor(ctx, "app-scan", "app", nil)
+		id := PolicyID(testCluster, namespace.Name, "app-scan")
+		put(ctx, id, 1)
+		service.change(id, expanded(clean))
+		test.WaitForReadyObject(ctx, k8sClient, policy, nil)
+
+		By("expanding a changed spec: the summary is still that of the selection before")
+		edit(ctx, policy, func(spec *v1alpha1.ScanPolicySpec) { spec.Scanners = []string{"trivy"} })
+		put(ctx, id, 2)
+		service.change(id, resolved())
+		notReady(ctx, policy, v1alpha1.ScanPendingReason, "waiting for the service to summarise the resources of the changed scan policy")
+		settle(ctx)
+		notReady(ctx, policy, v1alpha1.ScanPendingReason, "waiting for the service to summarise the resources of the changed scan policy")
+
+		By("summarising it: the same counts, for the new generation, under a new revision")
+		service.change(id, expanded(clean))
+		test.WaitForReadyObject(ctx, k8sClient, policy, nil)
+	})
 
 	It("writes the status only when the summary changed and emits one event per transition", func(ctx SpecContext) {
 		component(ctx, "app", "1.2.3")

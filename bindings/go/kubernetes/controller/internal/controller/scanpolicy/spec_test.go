@@ -206,8 +206,6 @@ func TestSpecFailures(t *testing.T) {
 		{name: "no version", component: &v1alpha1.ComponentInfo{Component: "example.org/app"}, resource: resource, wantErr: "the status names no component version"},
 		{name: "no repository", component: &v1alpha1.ComponentInfo{Component: "example.org/app", Version: "1.0.0"}, resource: resource, wantErr: "the status names no repository"},
 		{name: "repository is no JSON", component: componentInfo(`{"type":`), resource: resource, wantErr: "invalid repository specification"},
-		{name: "repository without type", component: componentInfo(`{"baseUrl":"ghcr.io"}`), resource: resource, wantErr: "it has no type"},
-		{name: "repository with a field of the wrong kind", component: componentInfo(`{"type":"OCIRegistry","baseUrl":{"host":"ghcr.io"}}`), resource: resource, wantErr: "invalid repository specification of type OCIRegistry"},
 		{name: "unknown mode", component: componentInfo(repositoryJSON), resource: resource, spec: &v1alpha1.ScanPolicySpec{Mode: "Fast"}, wantErr: `unknown mode "Fast"`},
 		{name: "no resource status", component: componentInfo(repositoryJSON), wantErr: "the status of the resource names no resource"},
 		{name: "no resource name", component: componentInfo(repositoryJSON), resource: &v1alpha1.ResourceInfo{Type: "ociImage"}, wantErr: "the status of the resource names no resource"},
@@ -228,68 +226,54 @@ func TestSpecFailures(t *testing.T) {
 	}
 }
 
-func TestRepositorySpecification(t *testing.T) {
-	tests := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{
-			name: "the legacy type the service does not know becomes the current one",
-			raw:  `{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/ocm"}`,
-			want: `{"type":"OCIRepository/v1","baseUrl":"ghcr.io","subPath":"acme/ocm"}`,
-		},
-		{
-			name: "the versioned legacy type",
-			raw:  `{"type":"OCIRegistry/v1","baseUrl":"http://registry:5000"}`,
-			want: `{"type":"OCIRepository/v1","baseUrl":"http://registry:5000"}`,
-		},
-		{
-			name: "the second legacy spelling",
-			raw:  `{"type":"ociRegistry","baseUrl":"ghcr.io"}`,
-			want: `{"type":"OCIRepository/v1","baseUrl":"ghcr.io"}`,
-		},
-		{
-			name: "a short type is written in full, so that one repository has one form",
-			raw:  `{"type":"oci","baseUrl":"ghcr.io"}`,
-			want: `{"type":"OCIRepository/v1","baseUrl":"ghcr.io"}`,
-		},
-		{
-			name: "the current type stays",
-			raw:  `{"baseUrl":"ghcr.io","type":"OCIRepository/v1"}`,
-			want: `{"type":"OCIRepository/v1","baseUrl":"ghcr.io"}`,
-		},
-		{
-			name: "an archive",
-			raw:  `{"type":"ctf","filePath":"/data/archive"}`,
-			want: `{"type":"CommonTransportFormat/v1","filePath":"/data/archive"}`,
-		},
-		{
-			name: "a type this controller does not know is passed on as it is",
-			raw:  `{ "type": "S3Repository/v1", "bucket": "components", "nested": {"keep": [1, 2]} }`,
-			want: `{"type":"S3Repository/v1","bucket":"components","nested":{"keep":[1,2]}}`,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+// TestRepositoryIsPassedOnAsItIs pins that the controller does not interpret a
+// repository specification: which types there are and what they are called is for the
+// service to say, which stores the specification in its own form or refuses it.
+func TestRepositoryIsPassedOnAsItIs(t *testing.T) {
+	for name, raw := range map[string]string{
+		"a legacy type":                `{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/ocm"}`,
+		"a short type":                 `{"type":"oci","baseUrl":"ghcr.io"}`,
+		"an archive":                   `{"type":"ctf","filePath":"/data/archive"}`,
+		"a type of a plugin":           `{ "type": "S3Repository/v1", "bucket": "components", "nested": {"keep": [1, 2]} }`,
+		"a specification without type": `{"baseUrl":"ghcr.io"}`,
+		"a member of the wrong kind":   `{"type":"OCIRegistry","baseUrl":{"host":"ghcr.io"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
 			r := require.New(t)
-			got, err := repositorySpecification([]byte(tc.raw))
-			r.NoError(err)
-			r.JSONEq(tc.want, string(got))
-
-			// The service accepts these types and no legacy one (ocirepository.Scheme without
-			// the legacy types is what it resolves a repository with).
-			var typed struct {
-				Type runtime.Type `json:"type"`
-			}
-			r.NoError(json.Unmarshal(got, &typed))
-			r.NotContains(typed.Type.String(), "egistry")
-
-			again, err := repositorySpecification(got)
-			r.NoError(err)
-			r.Equal(string(got), string(again), "the form is stable")
+			got, err := specForComponent(&v1alpha1.ScanPolicySpec{}, componentInfo(raw))
+			r.NoError(err, "what the service refuses is refused by the service")
+			r.JSONEq(raw, string(got.Repository))
+			r.NotContains(string(got.Repository), " ", "without the white space of the object")
 		})
 	}
+}
+
+func TestRepositoryForms(t *testing.T) {
+	const (
+		id      = "prod.team-a.web"
+		legacy  = `{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/ocm"}`
+		spaced  = `{ "subPath": "acme/ocm", "baseUrl": "ghcr.io", "type": "OCIRegistry" }`
+		another = `{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/other"}`
+	)
+	r := require.New(t)
+	var forms repositoryForms
+
+	r.JSONEq(legacy, string(forms.asStored(id, jsontext.Value(legacy))), "nothing is known before the first put")
+	r.False(sameRepository(jsontext.Value(legacy), jsontext.Value(repositoryJSON)), "the controller does not know that the two are one repository")
+
+	forms.remember(id, jsontext.Value(legacy), jsontext.Value(repositoryJSON))
+	r.True(sameRepository(forms.asStored(id, jsontext.Value(legacy)), jsontext.Value(repositoryJSON)), "the answer to the put said so")
+	r.True(sameRepository(forms.asStored(id, jsontext.Value(spaced)), jsontext.Value(repositoryJSON)), "however the same specification is written")
+	r.JSONEq(another, string(forms.asStored(id, jsontext.Value(another))), "another specification is not what was sent")
+	r.JSONEq(legacy, string(forms.asStored("prod.team-a.other", jsontext.Value(legacy))), "what one policy taught says nothing about another")
+
+	forms.remember(id, jsontext.Value(`{"type":`), jsontext.Value(repositoryJSON))
+	r.True(sameRepository(forms.asStored(id, jsontext.Value(legacy)), jsontext.Value(repositoryJSON)), "what cannot be compared is not remembered")
+	r.Equal(`{"type":`, string(forms.asStored(id, jsontext.Value(`{"type":`))))
+
+	forms.forget(id)
+	r.JSONEq(legacy, string(forms.asStored(id, jsontext.Value(legacy))))
+	forms.forget(id)
 }
 
 func TestTimeOf(t *testing.T) {
@@ -333,9 +317,6 @@ func TestSameSpec(t *testing.T) {
 			{name: "the repository with its members in another order", change: func(spec *odgv2.ScanPolicySpec) {
 				spec.Repository = jsontext.Value(`{ "subPath": "acme/ocm", "baseUrl": "ghcr.io", "type": "OCIRepository/v1" }`)
 			}},
-			{name: "the repository with a legacy type", change: func(spec *odgv2.ScanPolicySpec) {
-				spec.Repository = jsontext.Value(`{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/ocm"}`)
-			}},
 			{name: "the same instant in another zone", change: func(spec *odgv2.ScanPolicySpec) {
 				spec.Versions.ReleasedAfter = new(releasedAfter.In(time.FixedZone("CET", 3600)))
 			}},
@@ -374,6 +355,9 @@ func TestSameSpec(t *testing.T) {
 				spec.Repository = jsontext.Value(`{"type":"OCIRepository/v1","baseUrl":"ghcr.io","subPath":"acme/other"}`)
 			}},
 			{name: "a repository that is no specification", change: func(spec *odgv2.ScanPolicySpec) { spec.Repository = jsontext.Value(`"ghcr.io"`) }},
+			{name: "the repository under another name of its type", change: func(spec *odgv2.ScanPolicySpec) {
+				spec.Repository = jsontext.Value(`{"type":"OCIRegistry","baseUrl":"ghcr.io","subPath":"acme/ocm"}`)
+			}},
 			{name: "the constraint", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.Constraint = ">=2.0.0" }},
 			{name: "the versions", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.Exact = []string{"1.2.4"} }},
 			{name: "latest", change: func(spec *odgv2.ScanPolicySpec) { spec.Versions.Latest = new(4) }},

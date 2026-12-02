@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -248,6 +249,40 @@ func run(ctx context.Context, o Options, args []string, listening func(net.Addr)
 	return errors.Join(serveErr, backgroundErr)
 }
 
+// readyCheck is the name of the one check of a scanner process: that its scanner can
+// say what it is. It is what the readiness endpoint answers with when the check fails.
+const readyCheck = "scanner"
+
+// readyLogInterval is how often the log repeats that the check keeps failing for the
+// same reason.
+const readyLogInterval = time.Minute
+
+// readiness logs why a scanner is not ready. The readiness endpoint answers with the
+// name of the check and never with the error: the error of a driver may name hosts,
+// paths and accounts, and whoever can reach the endpoint may ask it. The error goes to
+// the log: when it is another one than the one logged last, and once per
+// readyLogInterval while it stays the same, so that a probe every few seconds does not
+// write a line every few seconds.
+type readiness struct {
+	mu         sync.Mutex
+	reported   string
+	reportedAt time.Time
+}
+
+func (h *readiness) report(ctx context.Context, err error) {
+	failure := err.Error()
+	now := time.Now()
+	h.mu.Lock()
+	repeated := failure == h.reported && now.Sub(h.reportedAt) < readyLogInterval
+	if !repeated {
+		h.reported, h.reportedAt = failure, now
+	}
+	h.mu.Unlock()
+	if !repeated {
+		slog.WarnContext(ctx, "the scanner service is not ready: a check failed", "check", readyCheck, "error", err)
+	}
+}
+
 // handler returns everything the process serves: the scanner contract, traced route by
 // route, and the endpoints of the process itself, which are not traced.
 func handler(built Built, registry *prometheus.Registry, tempDir string) http.Handler {
@@ -257,9 +292,11 @@ func handler(built Built, registry *prometheus.Registry, tempDir string) http.Ha
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
+	var ready readiness
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := built.Scanner.Capabilities(r.Context()); err != nil {
-			http.Error(w, "not ready: "+err.Error(), http.StatusServiceUnavailable)
+			ready.report(r.Context(), err)
+			http.Error(w, "not ready: "+readyCheck, http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = io.WriteString(w, "ok\n")
