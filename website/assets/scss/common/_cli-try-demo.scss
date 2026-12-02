@@ -3,9 +3,7 @@
    The terminal follows the site light/dark theme. Markup: layouts/home.html.
    ============================================================ */
 
-/* Section heading: the flashy title + inline subtext, sitting tight above the
-   terminal. This is the first heading on the page, so it is styled a little
-   larger and less formal than the other landing section titles. */
+/* Section heading: matches the other landing-page section titles (.section-title--left). */
 .lp-home .lp-section--try {
     gap: 16px;
 }
@@ -21,10 +19,16 @@
     margin: 0;
     color: var(--lp-c-text-1);
     font-family: "Inter Variable", "Inter", system-ui, sans-serif;
-    font-size: 28px;
+    font-size: 20px;
     font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1.2;
+    line-height: 30px;
+}
+
+@media (min-width: 768px) {
+    .lp-home .cli-demo-title {
+        font-size: 24px;
+        line-height: 36px;
+    }
 }
 
 .lp-home .cli-demo-subtitle {
@@ -429,10 +433,6 @@
 @media (max-width: 600px) {
     .lp-home .lp-section--try {
         gap: 12px;
-    }
-
-    .lp-home .cli-demo-title {
-        font-size: 23px;
     }
 
     .lp-home .cli-demo-subtitle {
