@@ -39,21 +39,43 @@ func ComponentVersionDescriptor(
 	component,
 	ref string,
 ) (string, error) {
+	if err := checkMediaType(desc, ref); err != nil {
+		return "", err
+	}
+	data, err := fetcher.Fetch(ctx, desc)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch descriptor for reference %q: %w", ref, err)
+	}
+	return ComponentVersionContent(desc, data, component, ref)
+}
+
+// ComponentVersionContent works like [ComponentVersionDescriptor], but for a
+// manifest or index whose content the caller already fetched, for example with
+// a single GET by tag. It always closes data.
+func ComponentVersionContent(
+	desc ociImageSpecV1.Descriptor,
+	data io.ReadCloser,
+	component,
+	ref string,
+) (_ string, err error) {
+	defer func() {
+		if cerr := data.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("failed to close descriptor reader for reference %q: %w", ref, cerr)
+		}
+	}()
+	if err := checkMediaType(desc, ref); err != nil {
+		return "", err
+	}
+
 	var (
 		manifestAnnotations    map[string]string
-		data                   io.ReadCloser
 		oldOCMComponentVersion bool
-		err                    error
 	)
 	switch desc.MediaType {
 	case ociImageSpecV1.MediaTypeImageManifest:
-		data, err = fetcher.Fetch(ctx, desc)
-		if err != nil {
-			return "", fmt.Errorf("failed to fetch descriptor for reference %q: %w", ref, err)
-		}
 		var manifest ociImageSpecV1.Manifest
 		if err := json.UnmarshalRead(data, &manifest); err != nil {
-			return "", errors.Join(fmt.Errorf("failed to decode manifest for reference %q: %w", ref, err), data.Close())
+			return "", fmt.Errorf("failed to decode manifest for reference %q: %w", ref, err)
 		}
 		manifestAnnotations = manifest.Annotations
 		// Checks for old component versions pre-2024 which didn't have an annotation.
@@ -65,22 +87,13 @@ func ComponentVersionDescriptor(
 			manifest.Config.MediaType == componentConfig.LegacyMediaType ||
 			manifest.Config.MediaType == componentConfig.Legacy2MediaType
 	case ociImageSpecV1.MediaTypeImageIndex:
-		data, err = fetcher.Fetch(ctx, desc)
-		if err != nil {
-			return "", fmt.Errorf("failed to fetch descriptor for reference %q: %w", ref, err)
-		}
 		var index ociImageSpecV1.Index
 		if err := json.UnmarshalRead(data, &index); err != nil {
-			return "", errors.Join(fmt.Errorf("failed to decode index for reference %q: %w", ref, err), data.Close())
+			return "", fmt.Errorf("failed to decode index for reference %q: %w", ref, err)
 		}
 		manifestAnnotations = index.Annotations
+	}
 
-	default:
-		return "", fmt.Errorf("unsupported media type %q for reference %q: %w", desc.MediaType, ref, ErrInvalidComponentVersion)
-	}
-	if err = data.Close(); err != nil {
-		return "", fmt.Errorf("failed to close descriptor reader for reference %q: %w", ref, err)
-	}
 	annotation, ok := manifestAnnotations[annotations.OCMComponentVersion]
 	if !ok {
 		if oldOCMComponentVersion {
@@ -104,4 +117,15 @@ func ComponentVersionDescriptor(
 	}
 
 	return version, nil
+}
+
+// checkMediaType rejects a descriptor that is neither an OCI manifest nor an
+// OCI index, so callers do not fetch content they cannot validate.
+func checkMediaType(desc ociImageSpecV1.Descriptor, ref string) error {
+	switch desc.MediaType {
+	case ociImageSpecV1.MediaTypeImageManifest, ociImageSpecV1.MediaTypeImageIndex:
+		return nil
+	default:
+		return fmt.Errorf("unsupported media type %q for reference %q: %w", desc.MediaType, ref, ErrInvalidComponentVersion)
+	}
 }

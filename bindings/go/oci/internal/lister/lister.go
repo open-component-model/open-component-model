@@ -88,6 +88,12 @@ type TagListerOptions struct {
 	VersionResolver TagVersionResolver
 }
 
+// maxConcurrentTagResolutions bounds the tags resolved at the same time. Each
+// resolution is a registry request, so without a bound a component with many
+// tags sends all requests at once, which registries answer with rate limits.
+// The work is network-bound, so the bound does not depend on the CPU count.
+const maxConcurrentTagResolutions = 16
+
 // TagVersionResolver converts a tag to a version string.
 // Returns ErrSkip to exclude a tag from the results.
 type TagVersionResolver func(ctx context.Context, tag string) (string, error)
@@ -266,10 +272,12 @@ func listViaTags(ctx context.Context, lister registry.TagLister, opts TagListerO
 	}
 
 	wg, ctx := errgroup.WithContext(ctx)
+	wg.SetLimit(maxConcurrentTagResolutions)
 	var mu sync.Mutex
 
 	// every time we get a callback for tags (i.e.g from a paginated list),
-	// we will spawn a goroutine for each tag to resolve it to a version
+	// we will spawn a goroutine for each tag to resolve it to a version, with
+	// at most maxConcurrentTagResolutions in flight
 	list := func(tags []string) error {
 		slogcontext.FromCtx(ctx).With(slog.String("realm", "oci")).Log(ctx, slog.LevelDebug, "listing tags", slog.Int("count", len(tags)), slog.String("tags", strings.Join(tags, ",")))
 		for _, tag := range tags {

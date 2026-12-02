@@ -53,7 +53,7 @@ on:
         required: false
     outputs:
       cli_artifact_name:
-        description: "CLI artifact name (binaries + OCI layout) from the build job."
+        description: "CLI artifact name (binaries, their SPDX SBOMs under sbom/, OCI layout) from the build job."
         value: ${{ jobs.build_cli.outputs.artifact_name }}
       cli_version:
         description: "Version computed/embedded for the CLI build."
@@ -76,6 +76,15 @@ on:
       controller_chart_digest:
         description: "Digest of the pushed Helm chart."
         value: ${{ jobs.publish_controller.outputs.chart_digest }}
+      vex_artifact_prefix:
+        description: "Prefix of the per-architecture OpenVEX artifacts <prefix>-<arch> (arm64, amd64), each with the ocm.openvex.json its images were scanned with."
+        value: ${{ jobs.image_scan.outputs.vex_artifact_prefix }}
+      cli_image_sbom_artifact:
+        description: "Artifact with the per-platform SPDX SBOMs of the pushed CLI image (when published)."
+        value: ${{ jobs.publish_cli.outputs.image_sbom_artifact }}
+      controller_image_sbom_artifact:
+        description: "Artifact with the per-platform SPDX SBOMs of the pushed controller image (when published)."
+        value: ${{ jobs.publish_controller.outputs.image_sbom_artifact }}
 
 permissions:
   contents: read
@@ -195,6 +204,7 @@ jobs:
     outputs:
       image_digest: ${{ steps.digest.outputs.digest }}
       slim_image_digest: ${{ steps.digest.outputs.slim_digest }}
+      image_sbom_artifact: image-sbom-cli
     permissions:
       contents: read
       actions: read
@@ -266,6 +276,29 @@ jobs:
             fi
           done
 
+      # Per-architecture documents are attested to two subjects: the index, because
+      # `trivy image --vex oci` resolves a tag to the index digest and queries the
+      # referrers API there (aquasecurity/trivy#11142, still open), and the platform
+      # manifest, which is the artifact the document actually describes and the
+      # subject a consumer pinning that manifest by digest sees.
+      - name: Resolve platform manifest digests
+        id: platform
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+          SLIM_DIGEST: ${{ steps.digest.outputs.slim_digest }}
+        run: |
+          set -euo pipefail
+          resolve() {
+            oras manifest fetch "${TARGET_REPO}@${1}" \
+              | jq -er --arg arch "$2" 'first(.manifests[]
+                  | select(.platform.os == "linux" and .platform.architecture == $arch)
+                  | .digest)'
+          }
+          for arch in amd64 arm64; do
+            echo "${arch}=$(resolve "$DIGEST" "$arch")" >> "$GITHUB_OUTPUT"
+            echo "slim_${arch}=$(resolve "$SLIM_DIGEST" "$arch")" >> "$GITHUB_OUTPUT"
+          done
+
       - name: Attest OCI image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -274,12 +307,163 @@ jobs:
           subject-name: ${{ env.TARGET_REPO }}
           push-to-registry: true
 
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+
+      - name: Generate image SBOM (linux/amd64)
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: syft scan "registry:${TARGET_REPO}@${DIGEST}" --platform linux/amd64 -o spdx-json=ocm-cli-image-linux-amd64.spdx.json
+
+      - name: Generate image SBOM (linux/arm64)
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: syft scan "registry:${TARGET_REPO}@${DIGEST}" --platform linux/arm64 -o spdx-json=ocm-cli-image-linux-arm64.spdx.json
+
+      - name: Attest image SBOM (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          subject-name: ${{ env.TARGET_REPO }}
+          sbom-path: ocm-cli-image-linux-amd64.spdx.json
+          push-to-registry: true
+
+      - name: Attest image SBOM (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          subject-name: ${{ env.TARGET_REPO }}
+          sbom-path: ocm-cli-image-linux-arm64.spdx.json
+          push-to-registry: true
+
+      - name: Attest image SBOM to platform manifest (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.amd64 }}
+          subject-name: ${{ env.TARGET_REPO }}
+          sbom-path: ocm-cli-image-linux-amd64.spdx.json
+          push-to-registry: true
+
+      - name: Attest image SBOM to platform manifest (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.arm64 }}
+          subject-name: ${{ env.TARGET_REPO }}
+          sbom-path: ocm-cli-image-linux-arm64.spdx.json
+          push-to-registry: true
+
+      # Release assets and component-version resources (release.yml).
+      - name: Upload image SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-sbom-cli
+          retention-days: 1
+          path: ocm-cli-image-linux-*.spdx.json
+          if-no-files-found: error
+
+      # One document per scanned build configuration: govulncheck's verdicts
+      # depend on the build, so the linux/amd64 document may not hold for arm64.
+      - name: Download OpenVEX (linux/amd64)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.image_scan.outputs.vex_artifact_prefix }}-amd64
+          path: tmp/vex/amd64
+
+      - name: Download OpenVEX (linux/arm64)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.image_scan.outputs.vex_artifact_prefix }}-arm64
+          path: tmp/vex/arm64
+
+      - name: Download merged OpenVEX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.image_scan.outputs.vex_merged_artifact }}
+          path: tmp/vex/merged
+
+      # The OpenVEX documents the images were scanned with, as OCI referrers, so
+      # consumers' scanners apply the same reachability verdicts (trivy image
+      # --vex oci, Trivy >= 0.73). A scanner takes the first OpenVEX referrer it
+      # finds on a digest, so the index carries exactly one document, the
+      # conservative merge, while each platform manifest carries the document of
+      # the build configuration it was scanned with.
+      - name: Attest OpenVEX (index)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          subject-name: ${{ env.TARGET_REPO }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/merged/ocm.openvex.json
+          push-to-registry: true
+
+      - name: Attest OpenVEX to platform manifest (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.amd64 }}
+          subject-name: ${{ env.TARGET_REPO }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/amd64/ocm.openvex.json
+          push-to-registry: true
+
+      - name: Attest OpenVEX to platform manifest (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.arm64 }}
+          subject-name: ${{ env.TARGET_REPO }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/arm64/ocm.openvex.json
+          push-to-registry: true
+
+      # Only the binaries of the configurations that were scanned: govulncheck
+      # follows build-constrained call paths, so the linux verdicts say nothing
+      # about the darwin and windows builds.
+      - name: Attest OpenVEX (linux/amd64 binary)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: bin/ocm-linux-amd64
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/amd64/ocm.openvex.json
+
+      - name: Attest OpenVEX (linux/arm64 binary)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: bin/ocm-linux-arm64
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/arm64/ocm.openvex.json
+
       - name: Attest slim OCI image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           subject-digest: ${{ steps.digest.outputs.slim_digest }}
           subject-name: ${{ env.TARGET_REPO }}
+          push-to-registry: true
+
+      - name: Attest OpenVEX (slim OCI image, index)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.digest.outputs.slim_digest }}
+          subject-name: ${{ env.TARGET_REPO }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/merged/ocm.openvex.json
+          push-to-registry: true
+
+      - name: Attest OpenVEX to slim platform manifest (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.slim_amd64 }}
+          subject-name: ${{ env.TARGET_REPO }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/amd64/ocm.openvex.json
+          push-to-registry: true
+
+      - name: Attest OpenVEX to slim platform manifest (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.slim_arm64 }}
+          subject-name: ${{ env.TARGET_REPO }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/arm64/ocm.openvex.json
           push-to-registry: true
   # === cli.yml::publish ===
 
@@ -293,6 +477,7 @@ jobs:
       image_digest: ${{ steps.image-digest.outputs.digest }}
       chart_digest: ${{ steps.chart-digest.outputs.digest }}
       chart_artifact_name: controller-chart-${{ needs.build_controller.outputs.version }}
+      image_sbom_artifact: image-sbom-controller
     permissions:
       contents: read
       actions: read
@@ -379,12 +564,127 @@ jobs:
           [[ "$digest" == sha256:* ]] || { echo "::error::oras resolve returned unexpected digest for ${IMAGE_NAME}:${VERSION}: '$digest'"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # Index and platform manifest as subjects; see publish_cli.
+      - name: Resolve platform manifest digests
+        id: platform
+        env:
+          DIGEST: ${{ steps.image-digest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            digest="$(oras manifest fetch "${IMAGE_NAME}@${DIGEST}" \
+              | jq -er --arg arch "$arch" 'first(.manifests[]
+                  | select(.platform.os == "linux" and .platform.architecture == $arch)
+                  | .digest)')"
+            echo "${arch}=${digest}" >> "$GITHUB_OUTPUT"
+          done
+
       - name: Attest image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           subject-digest: ${{ steps.image-digest.outputs.digest }}
           subject-name: ${{ env.IMAGE_NAME }}
+          push-to-registry: true
+
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+
+      - name: Generate image SBOM (linux/amd64)
+        env:
+          DIGEST: ${{ steps.image-digest.outputs.digest }}
+        run: syft scan "registry:${IMAGE_NAME}@${DIGEST}" --platform linux/amd64 -o spdx-json=ocm-controller-image-linux-amd64.spdx.json
+
+      - name: Generate image SBOM (linux/arm64)
+        env:
+          DIGEST: ${{ steps.image-digest.outputs.digest }}
+        run: syft scan "registry:${IMAGE_NAME}@${DIGEST}" --platform linux/arm64 -o spdx-json=ocm-controller-image-linux-arm64.spdx.json
+
+      - name: Attest image SBOM (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.image-digest.outputs.digest }}
+          subject-name: ${{ env.IMAGE_NAME }}
+          sbom-path: ocm-controller-image-linux-amd64.spdx.json
+          push-to-registry: true
+
+      - name: Attest image SBOM (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.image-digest.outputs.digest }}
+          subject-name: ${{ env.IMAGE_NAME }}
+          sbom-path: ocm-controller-image-linux-arm64.spdx.json
+          push-to-registry: true
+
+      - name: Attest image SBOM to platform manifest (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.amd64 }}
+          subject-name: ${{ env.IMAGE_NAME }}
+          sbom-path: ocm-controller-image-linux-amd64.spdx.json
+          push-to-registry: true
+
+      - name: Attest image SBOM to platform manifest (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.arm64 }}
+          subject-name: ${{ env.IMAGE_NAME }}
+          sbom-path: ocm-controller-image-linux-arm64.spdx.json
+          push-to-registry: true
+
+      - name: Upload image SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-sbom-controller
+          retention-days: 1
+          path: ocm-controller-image-linux-*.spdx.json
+          if-no-files-found: error
+
+      - name: Download OpenVEX (linux/amd64)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.image_scan.outputs.vex_artifact_prefix }}-amd64
+          path: tmp/vex/amd64
+
+      - name: Download OpenVEX (linux/arm64)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.image_scan.outputs.vex_artifact_prefix }}-arm64
+          path: tmp/vex/arm64
+
+      - name: Download merged OpenVEX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.image_scan.outputs.vex_merged_artifact }}
+          path: tmp/vex/merged
+
+      # The merged document on the index, each architecture's own on its platform
+      # manifest; see publish_cli.
+      - name: Attest OpenVEX (index)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.image-digest.outputs.digest }}
+          subject-name: ${{ env.IMAGE_NAME }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/merged/ocm.openvex.json
+          push-to-registry: true
+
+      - name: Attest OpenVEX to platform manifest (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.amd64 }}
+          subject-name: ${{ env.IMAGE_NAME }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/amd64/ocm.openvex.json
+          push-to-registry: true
+
+      - name: Attest OpenVEX to platform manifest (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-digest: ${{ steps.platform.outputs.arm64 }}
+          subject-name: ${{ env.IMAGE_NAME }}
+          predicate-type: https://openvex.dev/ns/v0.2.0
+          predicate-path: tmp/vex/arm64/ocm.openvex.json
           push-to-registry: true
 
       - name: Package and push chart with digest
