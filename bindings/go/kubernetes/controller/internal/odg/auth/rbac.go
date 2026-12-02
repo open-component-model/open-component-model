@@ -1,0 +1,294 @@
+package auth
+
+import (
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	odgv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/config/v1alpha1"
+)
+
+// Permission lets its holder call the routes whose path matches one of Routes with a
+// method that matches one of Methods. Both are regular expressions that match as a
+// whole; they are written with their anchors, so that a client that only searches with
+// them (the dashboard does) decides the same as the service.
+type Permission struct {
+	Name    string   `json:"name"`
+	Routes  []string `json:"routes"`
+	Methods []string `json:"methods"`
+}
+
+// Role is a named set of permissions. The roles are the ones a role binding of
+// odg.config.ocm.software can grant.
+type Role struct {
+	Name        string   `json:"name"`
+	Permissions []string `json:"permissions"`
+}
+
+// The names of the built-in permissions.
+const (
+	// PermissionReadAll reads everything: GET on every route.
+	PermissionReadAll = "read-all"
+	// PermissionReadWithPost calls the routes that only read but take their question
+	// in a request body.
+	PermissionReadWithPost = "read-routes-with-post"
+	// PermissionWriteAll reads and changes everything but what lies below
+	// /api/v2/triage-policies/: which triage policy is in force is not for a writer to
+	// decide.
+	PermissionWriteAll = "write-all"
+	// PermissionAdmin does everything.
+	PermissionAdmin = "admin"
+	// PermissionPushScanReports hands in scan reports.
+	PermissionPushScanReports = "push-scan-reports"
+	// PermissionListScanners lists the scanners.
+	PermissionListScanners = "list-scanners"
+)
+
+// triagePolicies is the prefix of the routes a writer may not call.
+const triagePolicies = "/api/v2/triage-policies/"
+
+// uiPattern is the pattern the dashboard is mounted with: the catch-all for GET
+// requests nothing else serves. What it serves are static files.
+const uiPattern = "GET /"
+
+// anything matches every path and every method.
+const anything = ".*"
+
+// permission is a permission with its expressions compiled.
+type permission struct {
+	Permission
+
+	routes  []*regexp.Regexp
+	methods []*regexp.Regexp
+}
+
+// rbac is the built-in table: who may call what. It is not configurable.
+type rbac struct {
+	permissions []permission
+	roles       []Role
+	public      []*regexp.Regexp
+}
+
+// builtin is the table of this binary.
+var builtin = newRBAC()
+
+// whole anchors a regular expression so that it matches only as a whole, also for a
+// client that searches with it.
+func whole(expression string) string {
+	return "^(?:" + expression + ")$"
+}
+
+// outside returns a regular expression for every path that does not begin with prefix.
+// The regular expressions of Go have no negative lookahead, and what is published has to
+// mean the same to Go, JavaScript and Python: the expression spells the complement out,
+// "does not start with the first character, or goes on with something that does not
+// start with the rest".
+func outside(prefix string) string {
+	expression := ""
+	for i := len(prefix) - 1; i >= 0; i-- {
+		char := prefix[i : i+1]
+		other := "[^" + char + "]" + anything
+		if expression == "" {
+			expression = "(?:" + other + ")?"
+			continue
+		}
+		expression = "(?:" + other + "|" + regexp.QuoteMeta(char) + expression + ")?"
+	}
+	return expression
+}
+
+// newRBAC builds the built-in table.
+func newRBAC() *rbac {
+	define := func(name string, routes, methods []string) permission {
+		p := permission{Permission: Permission{Name: name}}
+		for _, route := range routes {
+			p.Routes = append(p.Routes, whole(route))
+			p.routes = append(p.routes, regexp.MustCompile(whole(route)))
+		}
+		for _, method := range methods {
+			p.Methods = append(p.Methods, whole(method))
+			p.methods = append(p.methods, regexp.MustCompile(whole(method)))
+		}
+		return p
+	}
+	table := &rbac{
+		permissions: []permission{
+			define(PermissionReadAll, []string{anything}, []string{http.MethodGet}),
+			define(PermissionReadWithPost,
+				[]string{"/artefacts/metadata/query", "/api/v2/findings/query", "/api/v2/rescorings/proposals"},
+				[]string{http.MethodPost}),
+			define(PermissionWriteAll, []string{outside(triagePolicies)},
+				[]string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodPatch, http.MethodDelete}),
+			define(PermissionAdmin, []string{anything}, []string{anything}),
+			define(PermissionPushScanReports, []string{"/api/v2/scan-reports"}, []string{http.MethodPost}),
+			define(PermissionListScanners, []string{"/api/v2/scanners"}, []string{http.MethodGet}),
+		},
+		roles: []Role{
+			{Name: odgv1alpha1.AccessReader, Permissions: []string{PermissionReadAll, PermissionReadWithPost}},
+			{Name: odgv1alpha1.AccessWriter, Permissions: []string{PermissionWriteAll}},
+			{Name: odgv1alpha1.AccessAdmin, Permissions: []string{PermissionAdmin}},
+			{Name: odgv1alpha1.AccessScanner, Permissions: []string{PermissionPushScanReports, PermissionListScanners}},
+		},
+	}
+	for _, path := range PublicRoutes() {
+		table.public = append(table.public, regexp.MustCompile(whole(path)))
+	}
+	return table
+}
+
+// PublicRoutes returns the paths, as regular expressions that match as a whole, of the
+// routes that need no authentication. Besides them only the dashboard is public: the
+// static files served for GET requests no other route takes.
+//
+// /ready, /healthz and /metrics are served by the process itself and never reach the
+// authentication; they are listed because they are public all the same.
+func PublicRoutes() []string {
+	return []string{
+		"/ready",
+		"/healthz",
+		"/metrics",
+		PathAuth,
+		PathConfigs,
+		PathRefresh,
+		PathLogout,
+		"/auth/oidc/.*",
+		"/profiles",
+		regexp.QuoteMeta(PathOpenIDConfiguration),
+		PathJWKS,
+		regexp.QuoteMeta("/api/v2/openapi.yaml"),
+		regexp.QuoteMeta("/dynamic/config.js"),
+	}
+}
+
+// IsPublic reports whether a request needs no authentication: its path is one of
+// [PublicRoutes], or it was routed to the dashboard (pattern is the pattern of the route
+// that serves it, [http.Request.Pattern]).
+func IsPublic(pattern, path string) bool {
+	if pattern == uiPattern {
+		return true
+	}
+	for _, public := range builtin.public {
+		if public.MatchString(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// RoutePath returns the path of the route a request was matched to: the path of its
+// pattern ("/api/v2/scan-tasks/{id}" for the pattern "PATCH /api/v2/scan-tasks/{id}"),
+// or the path of the request when no pattern routed it.
+//
+// A request is judged by this path as well as by its own. The two are not the same
+// text: the path of a request is what its address decodes to, and an address can be
+// written so that it decodes to a path the router did not see (an escaped slash is no
+// separator for the router). What a request may do is what both paths permit; a request
+// is public only when both are.
+func RoutePath(r *http.Request) string {
+	if r.Pattern == "" {
+		return r.URL.Path
+	}
+	route := r.Pattern
+	if _, rest, found := strings.Cut(route, " "); found {
+		route = strings.TrimLeft(rest, " ")
+	}
+	// A pattern may name a host in front of its path.
+	if i := strings.Index(route, "/"); i > 0 {
+		route = route[i:]
+	}
+	return route
+}
+
+// Permissions returns the built-in permissions.
+func Permissions() []Permission {
+	permissions := make([]Permission, 0, len(builtin.permissions))
+	for _, p := range builtin.permissions {
+		permissions = append(permissions, Permission{
+			Name: p.Name, Routes: slices.Clone(p.Routes), Methods: slices.Clone(p.Methods),
+		})
+	}
+	return permissions
+}
+
+// Roles returns the built-in roles.
+func Roles() []Role {
+	roles := make([]Role, 0, len(builtin.roles))
+	for _, role := range builtin.roles {
+		roles = append(roles, Role{Name: role.Name, Permissions: slices.Clone(role.Permissions)})
+	}
+	return roles
+}
+
+// rbacMethod returns the method a request is checked as. HEAD is GET without the body
+// of the answer, and is served by the same routes.
+func rbacMethod(method string) string {
+	method = strings.ToUpper(method)
+	if method == http.MethodHead {
+		return http.MethodGet
+	}
+	return method
+}
+
+func (p *permission) permits(method, path string) bool {
+	matches := func(expressions []*regexp.Regexp, value string) bool {
+		return slices.ContainsFunc(expressions, func(e *regexp.Regexp) bool { return e.MatchString(value) })
+	}
+	return matches(p.routes, path) && matches(p.methods, method)
+}
+
+// permissionsOf returns the permissions of the given roles, each once, in the order of
+// the table.
+func (t *rbac) permissionsOf(roles []string) []*permission {
+	var names []string
+	for _, role := range t.roles {
+		if slices.Contains(roles, role.Name) {
+			names = append(names, role.Permissions...)
+		}
+	}
+	var permissions []*permission
+	for i := range t.permissions {
+		if slices.Contains(names, t.permissions[i].Name) {
+			permissions = append(permissions, &t.permissions[i])
+		}
+	}
+	return permissions
+}
+
+// Permitted reports whether one of the roles may call the route with the given path
+// with the method. Which tenants the role is held for plays no part here: what a
+// principal sees and may change of a route it may call is decided per object, by the
+// services.
+func Permitted(roles []string, method, path string) bool {
+	method = rbacMethod(method)
+	for _, p := range builtin.permissionsOf(roles) {
+		if p.permits(method, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// PermittingRoles returns the roles that may call the route with the given path with
+// the method, in the order of [odgv1alpha1.AccessRoles].
+func PermittingRoles(method, path string) []string {
+	var roles []string
+	for _, role := range odgv1alpha1.AccessRoles() {
+		if Permitted([]string{role}, method, path) {
+			roles = append(roles, role)
+		}
+	}
+	return roles
+}
+
+// roleNames returns the roles of bindings, each once, in the order of
+// [odgv1alpha1.AccessRoles].
+func roleNames(bindings []Binding) []string {
+	var names []string
+	for _, role := range odgv1alpha1.AccessRoles() {
+		if slices.ContainsFunc(bindings, func(b Binding) bool { return b.Role() == role }) {
+			names = append(names, role)
+		}
+	}
+	return names
+}
