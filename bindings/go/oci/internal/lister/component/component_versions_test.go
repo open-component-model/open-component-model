@@ -324,3 +324,96 @@ func TestReferenceTagVersionResolver(t *testing.T) {
 		})
 	}
 }
+
+// referenceFetchingStore can fetch a manifest by tag in one call, as a remote
+// repository can. Resolve and Fetch count their calls so the test can prove
+// the resolver does not use the two-step path.
+type referenceFetchingStore struct {
+	fetchReferenceFunc func(ctx context.Context, ref string) (ociImageSpecV1.Descriptor, io.ReadCloser, error)
+	twoStepCalls       int
+}
+
+func (s *referenceFetchingStore) Resolve(context.Context, string) (ociImageSpecV1.Descriptor, error) {
+	s.twoStepCalls++
+	return ociImageSpecV1.Descriptor{}, fmt.Errorf("unexpected Resolve")
+}
+
+func (s *referenceFetchingStore) Fetch(context.Context, ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
+	s.twoStepCalls++
+	return nil, fmt.Errorf("unexpected Fetch")
+}
+
+func (s *referenceFetchingStore) FetchReference(ctx context.Context, ref string) (ociImageSpecV1.Descriptor, io.ReadCloser, error) {
+	return s.fetchReferenceFunc(ctx, ref)
+}
+
+// closeTracker records whether the resolver closed the fetched content.
+type closeTracker struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeTracker) Close() error {
+	c.closed = true
+	return nil
+}
+
+func TestReferenceTagVersionResolver_SingleFetchByReference(t *testing.T) {
+	manifest := func(t *testing.T, ann map[string]string) []byte {
+		t.Helper()
+		data, err := json.Marshal(&ociImageSpecV1.Manifest{
+			MediaType:   ociImageSpecV1.MediaTypeImageManifest,
+			Annotations: ann,
+		}, runtime.JSONOptions)
+		require.NoError(t, err)
+		return data
+	}
+	valid := map[string]string{
+		annotations.OCMComponentVersion: annotations.NewComponentVersionAnnotation("example.com/repo", "v1.0.0"),
+	}
+
+	tests := []struct {
+		name          string
+		mediaType     string
+		content       []byte
+		fetchErr      error
+		expected      string
+		expectedError error
+		wantErrText   string
+	}{
+		{name: "valid manifest", mediaType: ociImageSpecV1.MediaTypeImageManifest, content: manifest(t, valid), expected: "v1.0.0"},
+		{name: "missing annotation is skipped", mediaType: ociImageSpecV1.MediaTypeImageManifest, content: manifest(t, nil), expectedError: lister.ErrSkip},
+		{name: "unsupported media type is skipped", mediaType: "application/vnd.example+json", content: []byte("{}"), expectedError: lister.ErrSkip},
+		{name: "fetch error is returned", fetchErr: fmt.Errorf("401 unauthorized"), wantErrText: `failed to fetch tag "v1.0.0": 401 unauthorized`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := &closeTracker{Reader: bytes.NewReader(tt.content)}
+			store := &referenceFetchingStore{
+				fetchReferenceFunc: func(_ context.Context, ref string) (ociImageSpecV1.Descriptor, io.ReadCloser, error) {
+					assert.Equal(t, "v1.0.0", ref)
+					if tt.fetchErr != nil {
+						return ociImageSpecV1.Descriptor{}, nil, tt.fetchErr
+					}
+					return ociImageSpecV1.Descriptor{MediaType: tt.mediaType}, body, nil
+				},
+			}
+
+			version, err := component.ReferenceTagVersionResolver("example.com/repo", store)(t.Context(), "v1.0.0")
+
+			assert.Zero(t, store.twoStepCalls, "a store that fetches by reference must not be resolved and fetched separately")
+			switch {
+			case tt.wantErrText != "":
+				require.EqualError(t, err, tt.wantErrText)
+			case tt.expectedError != nil:
+				require.ErrorIs(t, err, tt.expectedError)
+			default:
+				require.NoError(t, err)
+				assert.Equal(t, tt.expected, version)
+			}
+			if tt.fetchErr == nil {
+				assert.True(t, body.closed, "the fetched content must be closed")
+			}
+		})
+	}
+}
