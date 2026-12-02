@@ -60,11 +60,11 @@ async function typeCommand(term, text, cancelled) {
         ckpt(cancelled);
         cursor.insertAdjacentText("beforebegin", char);
         scrollToBottom(term);
-        await sleep(char === " " ? 12 : 18 + Math.random() * 26);
+        await sleep(char === " " ? 4 : 5 + Math.random() * 8);
     }
-    await sleep(240);
+    await sleep(85);
     cursor.remove();
-    await pause(160, cancelled);
+    await pause(55, cancelled);
 }
 
 // Print one output line. The html is composed from fixed templates, never from
@@ -73,7 +73,7 @@ async function printLine(term, html, delay, cancelled) {
     const line = appendLine(term, "cli-demo__line--in");
     line.innerHTML = html;
     scrollToBottom(term);
-    await pause(delay === undefined ? 90 : delay, cancelled);
+    await pause(delay === undefined ? 65 : delay, cancelled);
 }
 
 async function printLines(term, rows, delay, cancelled) {
@@ -84,7 +84,7 @@ async function printLines(term, rows, delay, cancelled) {
 
 async function printBlank(term, cancelled) {
     appendLine(term);
-    await pause(40, cancelled);
+    await pause(28, cancelled);
 }
 
 // Animate a download-style progress bar that fills in place.

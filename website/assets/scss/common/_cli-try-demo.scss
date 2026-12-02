@@ -120,6 +120,9 @@
 
 .lp-home .cli-demo__tab {
     flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     padding: 5px 12px;
     color: var(--cli-muted);
     font-family: var(--bs-font-sans-serif);
@@ -140,6 +143,18 @@
     &:focus-visible {
         outline: 2px solid var(--brand-cyan);
         outline-offset: 1px;
+    }
+}
+
+.lp-home .cli-demo__tab-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--ocm-card-icon-color);
+
+    svg {
+        width: 14px;
+        height: 14px;
+        stroke-width: 1.5;
     }
 }
 

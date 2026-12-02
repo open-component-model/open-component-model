@@ -98,7 +98,7 @@
     <section class="lp-section lp-section--try" aria-labelledby="quickstart-title">
       <div class="cli-demo-head">
         <h2 id="quickstart-title" class="cli-demo-title">Try it out</h2>
-        <p class="cli-demo-subtitle">Use tabs to see what each command does, then copy it and run it yourself.</p>
+        <p class="cli-demo-subtitle">Use the tabs to see what each command does, then copy it and run it yourself.</p>
       </div>
       <div class="cli-demo" data-cli-demo data-cli-default="install">
         <div class="cli-demo__bar">
@@ -106,11 +106,16 @@
           <span class="cli-demo__dot cli-demo__dot--y"></span>
           <span class="cli-demo__dot cli-demo__dot--g"></span>
           <div class="cli-demo__tabs" role="tablist" aria-label="OCM workflow">
-            <button type="button" role="tab" id="cli-tab-install" class="cli-demo__tab" data-cli-tab="install" aria-controls="cli-panel-install" aria-selected="true" tabindex="0">Install CLI</button>
-            <button type="button" role="tab" id="cli-tab-pack" class="cli-demo__tab" data-cli-tab="pack" aria-controls="cli-panel-pack" aria-selected="false" tabindex="-1">Pack</button>
-            <button type="button" role="tab" id="cli-tab-sign" class="cli-demo__tab" data-cli-tab="sign" aria-controls="cli-panel-sign" aria-selected="false" tabindex="-1">Sign</button>
-            <button type="button" role="tab" id="cli-tab-transport" class="cli-demo__tab" data-cli-tab="transport" aria-controls="cli-panel-transport" aria-selected="false" tabindex="-1">Transport</button>
-            <button type="button" role="tab" id="cli-tab-deploy" class="cli-demo__tab" data-cli-tab="deploy" aria-controls="cli-panel-deploy" aria-selected="false" tabindex="-1">Deploy</button>
+            {{- $iInstall := resources.Get "svg/device-desktop-code.svg" -}}
+            {{- $iPack    := resources.Get "svg/package.svg" -}}
+            {{- $iSign    := resources.Get "svg/lock-plus.svg" -}}
+            {{- $iTruck   := resources.Get "svg/truck.svg" -}}
+            {{- $iDeploy  := resources.Get "svg/rocket.svg" -}}
+            <button type="button" role="tab" id="cli-tab-install" class="cli-demo__tab" data-cli-tab="install" aria-controls="cli-panel-install" aria-selected="true" tabindex="0">{{- if $iInstall -}}<span class="cli-demo__tab-icon" aria-hidden="true">{{ $iInstall.Content | safeHTML }}</span>{{- end -}}Install CLI</button>
+            <button type="button" role="tab" id="cli-tab-pack" class="cli-demo__tab" data-cli-tab="pack" aria-controls="cli-panel-pack" aria-selected="false" tabindex="-1">{{- if $iPack -}}<span class="cli-demo__tab-icon" aria-hidden="true">{{ $iPack.Content | safeHTML }}</span>{{- end -}}Pack</button>
+            <button type="button" role="tab" id="cli-tab-sign" class="cli-demo__tab" data-cli-tab="sign" aria-controls="cli-panel-sign" aria-selected="false" tabindex="-1">{{- if $iSign -}}<span class="cli-demo__tab-icon" aria-hidden="true">{{ $iSign.Content | safeHTML }}</span>{{- end -}}Sign</button>
+            <button type="button" role="tab" id="cli-tab-transport" class="cli-demo__tab" data-cli-tab="transport" aria-controls="cli-panel-transport" aria-selected="false" tabindex="-1">{{- if $iTruck -}}<span class="cli-demo__tab-icon" aria-hidden="true">{{ $iTruck.Content | safeHTML }}</span>{{- end -}}Transport</button>
+            <button type="button" role="tab" id="cli-tab-deploy" class="cli-demo__tab" data-cli-tab="deploy" aria-controls="cli-panel-deploy" aria-selected="false" tabindex="-1">{{- if $iDeploy -}}<span class="cli-demo__tab-icon" aria-hidden="true">{{ $iDeploy.Content | safeHTML }}</span>{{- end -}}Deploy</button>
           </div>
           <button type="button" class="cli-demo__replay" data-cli-replay aria-label="Replay the demo">
             <svg class="cli-demo__replay-icon cli-demo__replay-icon--replay" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
