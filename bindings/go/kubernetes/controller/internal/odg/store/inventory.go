@@ -587,12 +587,17 @@ func (p prefixedRow) Scan(dest ...any) error {
 
 // ListPolicyResources returns one page of the active references of scan policies that
 // are not deleted to resources, ordered by policy id and resource id.
+//
+// The page is found from the references alone: of every policy the filter selects, at
+// most one page of its references from the position of the page on, in the order of the
+// resource ids, and of those the first page in the order of the list. Only the
+// resources of that page are read then, not those of everything the policies select.
 func (q Queries) ListPolicyResources(ctx context.Context, f PolicyResourceFilter, page Page) ([]PolicyResource, string, error) {
 	var c conditions
-	c.sql = append(c.sql, "pr.ended_at IS NULL", "p.deleted_at IS NULL")
+	c.sql = append(c.sql, "p.deleted_at IS NULL")
 	c.add("(?::text[] IS NULL OR p.tenant = ANY(?::text[]))", f.Visible.arg())
 	if f.PolicyID != "" {
-		c.add("pr.policy_id = ?", f.PolicyID)
+		c.add("p.id = ?", f.PolicyID)
 	}
 	if f.OriginCluster != "" {
 		c.add("p.origin->>'cluster' = ?", f.OriginCluster)
@@ -603,6 +608,9 @@ func (q Queries) ListPolicyResources(ctx context.Context, f PolicyResourceFilter
 	if f.OriginName != "" {
 		c.add("p.origin->>'name' = ?", f.OriginName)
 	}
+	// after is where the references of a policy begin: behind the last resource of the
+	// page before for the policy that page ended in, at the start for the ones after it.
+	after := ""
 	if token, err := parsePageToken(pagePolicyResources, page.Token, 2); err != nil {
 		return nil, "", err
 	} else if token != nil {
@@ -611,12 +619,29 @@ func (q Queries) ListPolicyResources(ctx context.Context, f PolicyResourceFilter
 			return nil, "", err
 		}
 		policy := c.arg(token[0])
-		c.sql = append(c.sql, "(pr.policy_id, pr.resource_id) > ("+policy+", "+c.arg(afterResource)+")")
+		c.sql = append(c.sql, "p.id >= "+policy)
+		after = " AND pr.resource_id > CASE WHEN p.id = " + policy + " THEN " + c.arg(afterResource) + "::bigint ELSE 0 END"
 	}
 
 	limit := page.limit()
-	rows, err := q.db.Query(ctx, policyResourceSelect+c.where()+
-		` ORDER BY pr.policy_id, pr.resource_id LIMIT `+strconv.Itoa(limit+1), c.args...)
+	size := strconv.Itoa(limit + 1)
+	rows, err := q.db.Query(ctx, `
+WITH page AS (
+	SELECT p.id AS policy_id, p.tenant, p.origin, pr.resource_id
+	FROM scan_policies p
+	CROSS JOIN LATERAL (
+		SELECT pr.resource_id FROM policy_resources pr
+		WHERE pr.policy_id = p.id AND pr.ended_at IS NULL`+after+`
+		ORDER BY pr.resource_id LIMIT `+size+`
+	) pr`+c.where()+`
+	ORDER BY p.id, pr.resource_id
+	LIMIT `+size+`
+)
+SELECT page.policy_id, page.tenant, page.origin, `+resourceColumns+`
+FROM page
+JOIN resources r ON r.id = page.resource_id
+LEFT JOIN artifacts a ON a.id = r.artifact_id
+ORDER BY page.policy_id, page.resource_id`, c.args...)
 	refs, err := collect(rows, err, scanPolicyResource)
 	if err != nil {
 		return nil, "", fmt.Errorf("listing the resources of policies: %w", err)
@@ -734,10 +759,17 @@ func (q Queries) ResourceTenants(ctx context.Context, resourceID int64) ([]strin
 	return tenants, nil
 }
 
-// ListTenants returns every tenant a scan policy belongs to, sorted. A caller that
-// knows tenants by pattern resolves the patterns against this list.
+// ListTenants returns every tenant something belongs to, sorted: the tenants of the scan
+// policies, deleted ones included, and the tenants rescorings are bound to, revoked ones
+// included (a rescoring can be of a tenant no policy has; one that applies to every
+// tenant names none). A caller that knows tenants by pattern resolves the patterns
+// against this list.
 func (q Queries) ListTenants(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, `SELECT DISTINCT tenant FROM scan_policies ORDER BY 1`)
+	rows, err := q.db.Query(ctx, `
+		SELECT tenant FROM scan_policies
+		UNION
+		SELECT tenant FROM rescorings WHERE tenant <> ''
+		ORDER BY 1`)
 	if err != nil {
 		return nil, fmt.Errorf("listing tenants: %w", err)
 	}

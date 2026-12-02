@@ -479,6 +479,34 @@ func Test_Integration_PolicyResources(t *testing.T) {
 		assert.Equal(t, key{"prod.b.app", image.ID}, got[3])
 	})
 
+	t.Run("pages of every size are the list, within a policy and from one policy to the next", func(t *testing.T) {
+		for _, f := range []store.PolicyResourceFilter{
+			{Visible: all},
+			{Visible: all, OriginCluster: "prod"},
+			{Visible: all, PolicyID: "prod.a.app"},
+			{Visible: store.OnlyTenants("prod/b", "")},
+		} {
+			want := keys(list(t, f))
+			require.NotEmpty(t, want)
+			for size := 1; size <= len(want); size++ {
+				var got []key
+				page := store.Page{Size: size}
+				for {
+					refs, next, err := db.Store.ListPolicyResources(ctx, f, page)
+					require.NoError(t, err)
+					require.LessOrEqual(t, len(refs), size)
+					got = append(got, keys(refs)...)
+					if next == "" {
+						break
+					}
+					require.Len(t, refs, size, "a page before the last is full")
+					page.Token = next
+				}
+				assert.Equal(t, want, got, "pages of %d", size)
+			}
+		}
+	})
+
 	t.Run("one reference", func(t *testing.T) {
 		got, err := db.Store.GetPolicyResource(ctx, "prod.a.app", chart.ID, all)
 		require.NoError(t, err)

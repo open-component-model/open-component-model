@@ -237,7 +237,7 @@ func Test_Integration_Seed(t *testing.T) {
 		"artifacts": data.Artifacts, "resources": data.Resources, "scan_policies": data.Policies,
 		"policy_resources": data.PolicyResources, "findings": data.Findings, "finding_lineage": data.Findings,
 		"assessments": data.Assessments, "rescorings": data.Rescorings, "artifact_scans": data.Artifacts,
-		"scans": data.Artifacts, "triage_policies": 1,
+		"scans": data.Artifacts, "triage_policies": 1, "resource_summaries": data.Resources,
 	} {
 		got := count("SELECT count(*) FROM " + table)
 		assert.Equal(t, want, got, table)
@@ -285,6 +285,22 @@ func Test_Integration_Seed(t *testing.T) {
 	assert.GreaterOrEqual(t, rescored, data.Rescorings)
 	t.Logf("%d of %d assessments are rescored, %d have a due date", rescored, data.Assessments,
 		count(`SELECT count(*) FROM assessments WHERE due_date IS NOT NULL`))
+
+	// The summaries of the resources are what the store makes of the assessments: it adds
+	// them up again for the usages whose assessments it writes, and has nothing to write.
+	summaries := func() string {
+		return storetest.Value[string](t, db, `SELECT string_agg(ctid::text || xmin::text, ',' ORDER BY ctid) FROM resource_summaries`)
+	}
+	seededSummaries := summaries()
+	db.Exec(t, `UPDATE assessments SET due_date = due_date + 1 WHERE resource_id % 10 = 1 AND finding_id % 7 = 0 AND due_date IS NOT NULL`)
+	sample := make([]int64, 0, data.Resources/10)
+	for id := int64(1); id <= int64(data.Resources); id += 10 {
+		sample = append(sample, id)
+	}
+	reassessed, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: sample, Cause: store.AssessLink})
+	require.NoError(t, err)
+	assert.Greater(t, reassessed.Changed, int64(len(sample)), "assessments of the sample were put right")
+	assert.Equal(t, seededSummaries, summaries(), "the store writes no summary of a resource again")
 
 	// The stored report hash is that of the report the dataset hands out.
 	report := data.Report(4)

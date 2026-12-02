@@ -71,13 +71,17 @@
 //     rescorings and the setting that names the policy in force.
 //  5. First discoveries (finding_lineage), in the order of their keys.
 //  6. Assessments, in the order of resource and finding.
-//  7. Tasks of the work queue ([Queries.Enqueue], [Queries.Fail], [Queries.Release],
+//  7. Summaries of resources (resource_summaries): the rows of the usages whose
+//     assessments the transaction wrote, in the order of resource, finding type and
+//     datasource. Whatever assesses takes them itself, with one statement, after its
+//     last assessment is written and before anything below.
+//  8. Tasks of the work queue ([Queries.Enqueue], [Queries.Fail], [Queries.Release],
 //     [Queries.FinishTask] and the others that change a task). A statement that touches
 //     several tasks does so in the order of scanner and artifact.
-//  8. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
-//  9. The lock that orders summary revisions ([Queries.SaveSummary],
+//  9. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
+//  10. The lock that orders summary revisions ([Queries.SaveSummary],
 //     [Queries.FinishExpansion]).
-//  10. The marks of stale summaries, in the order of the policy ids.
+//  11. The marks of stale summaries, in the order of the policy ids.
 //
 // The store sees to the last step itself. Whatever a transaction does that makes policy
 // summaries stale (see Summaries below) is collected, and the marks are written by one
@@ -104,10 +108,12 @@
 // statement writes. A transaction that assesses more pairs than one batch
 // ([ReassessBatchSize]) writes discoveries and assessments batch by batch, each batch in
 // order; two such transactions for different artifacts of one lineage can still meet in
-// opposite order. And a caller can break the order. For both cases, and for nothing
-// else, [Store.InTx] and every method that begins a transaction of its own run a
-// transaction again that PostgreSQL ended as the victim of a deadlock, a bounded number
-// of times: a deadlock costs time and is logged, but it does not lose a scan report.
+// opposite order. A transaction that assesses more than once takes the summaries of
+// resources each time: in order each time, but not over all of them. And a caller can
+// break the order. For these cases, and for nothing else, [Store.InTx] and every method
+// that begins a transaction of its own run a transaction again that PostgreSQL ended as
+// the victim of a deadlock, a bounded number of times: a deadlock costs time and is
+// logged, but it does not lose a scan report.
 //
 // # Findings and assessments
 //
@@ -126,6 +132,17 @@
 // resolved, no longer reported under the policy, or of an artifact the usage no longer
 // is) keeps the values it had when it was last open, the hash included; it is not
 // assessed again.
+//
+// What the open assessments of a usage add up to, per finding type and datasource, is
+// kept beside them ([SummaryRow], table resource_summaries): how many there are, how many
+// of them need something done, the worst effective categorisation and the earliest due
+// date. Lists of resources, resource reports and policy summaries read those rows and
+// aggregate nothing. The rows are not counted up and down: a transaction that wrote
+// assessments locks the rows of the usages concerned and adds them up again from the
+// assessments, before it commits. A row therefore always says what the committed
+// assessments say, whatever was assessed at the same time. A row is written only when
+// it has to say something else, and a row whose last open assessment ended is kept with
+// zero counts, which readers leave out: no summary row is deleted.
 //
 // # Summaries
 //

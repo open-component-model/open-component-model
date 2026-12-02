@@ -126,6 +126,11 @@ func (q Queries) lockTriage(ctx context.Context, exclusive bool) error {
 // selected. A caller therefore reassesses the usages whose reference by a policy started
 // (SetPolicyResources), not only those that were linked to an artifact.
 //
+// What the open assessments of a usage add up to per finding type and datasource
+// (SummaryRows) is brought up to date in the same transaction, once, after the last
+// assessment was written: the rows of the usages concerned are locked and added up
+// again from the assessments.
+//
 // The summaries of the policies that select a usage whose assessment changed are marked
 // dirty (see MarkDirty).
 //
@@ -187,6 +192,9 @@ func (q Queries) ReassessAll(ctx context.Context, after Pair, limit int, cause A
 			return err
 		}
 		if err := run.assessPairs(ctx, pairs); err != nil {
+			return err
+		}
+		if err := q.summarise(ctx, run.groups); err != nil {
 			return err
 		}
 		result = run.finish(ctx)
@@ -265,6 +273,9 @@ func (q Queries) reassess(ctx context.Context, scope AssessScope, evidenceFor *R
 			break
 		}
 		after = pairs[len(pairs)-1]
+	}
+	if err := q.summarise(ctx, run.groups); err != nil {
+		return AssessResult{}, 0, err
 	}
 	result := run.finish(ctx)
 	q.stale.resource(result.Resources...)
@@ -481,6 +492,9 @@ type assessment struct {
 
 	result  AssessResult
 	changed map[int64]struct{}
+	// groups are the summaries the assessments written so far belong to: they are
+	// brought up to date when the run ends (summarise).
+	groups map[summaryGroup]struct{}
 	// findings holds the findings of the batches so far: the usages of an artifact
 	// follow each other, and their findings are read once.
 	findings map[int64]*assessedFinding
@@ -506,7 +520,10 @@ func (q Queries) newAssessment(ctx context.Context, exclusive bool, cause Assess
 	}
 	// Read after the lock is held: a policy that was put in force while this
 	// transaction waited is the one to assess under.
-	run := &assessment{q: q, cause: cause, actor: actor, changed: map[int64]struct{}{}, findings: map[int64]*assessedFinding{}}
+	run := &assessment{
+		q: q, cause: cause, actor: actor,
+		changed: map[int64]struct{}{}, groups: map[summaryGroup]struct{}{}, findings: map[int64]*assessedFinding{},
+	}
 	var hash string
 	err := q.db.QueryRow(ctx, `
 		SELECT (now() AT TIME ZONE 'utc')::date, COALESCE((SELECT value->>'hash' FROM settings WHERE key = $1), '')`,
@@ -949,6 +966,7 @@ func (a *assessment) assess(p *pairRow, r *assessedResource, candidates *candida
 		if p.stored && p.existing.state != AssessmentResolved {
 			values := p.existing
 			values.state = AssessmentResolved
+			a.groups[summaryGroup{p.ResourceID, values.findingType, values.datasource}] = struct{}{}
 			writes.add(p.Pair, &values, a.cause)
 		}
 	}
@@ -1025,6 +1043,10 @@ func (a *assessment) assess(p *pairRow, r *assessedResource, candidates *candida
 	cause := a.cause
 	if values.externalApplied != (p.stored && p.existing.externalApplied) {
 		cause = AssessExternal
+	}
+	a.groups[summaryGroup{p.ResourceID, values.findingType, values.datasource}] = struct{}{}
+	if p.stored && (p.existing.findingType != values.findingType || p.existing.datasource != values.datasource) {
+		a.groups[summaryGroup{p.ResourceID, p.existing.findingType, p.existing.datasource}] = struct{}{}
 	}
 	writes.add(p.Pair, &values, cause)
 }

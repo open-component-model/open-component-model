@@ -181,6 +181,7 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, scale Scale) (Dataset, error)
 		{"finding_lineage", s.loadLineage, d.Findings},
 		{"rescorings", s.loadRescorings, d.Rescorings},
 		{"assessments", s.loadAssessments, d.Assessments},
+		{"resource_summaries", s.loadSummaries, d.Resources},
 		{"scans", s.loadScans, d.Artifacts},
 		{"artifact_scans", s.loadArtifactScans, d.Artifacts},
 	} {
@@ -600,6 +601,21 @@ func (s *seed) loadAssessments(ctx context.Context, pool *pgxpool.Pool) (int64, 
 			f.discovered, due, s.policy.Hash, false, s.now,
 		}, nil
 	})
+}
+
+// loadSummaries adds up the open assessments of every usage, as the store keeps them
+// wherever it writes assessments: every usage has assessments of one finding type and
+// datasource, so one row each.
+func (s *seed) loadSummaries(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	tag, err := pool.Exec(ctx, `
+		INSERT INTO resource_summaries (resource_id, type, datasource, findings, open, worst_severity, worst_value, earliest_due)
+		SELECT a.resource_id, a.type, a.datasource, count(*), count(*) FILTER (WHERE a.effective_value > 0),
+		       (array_agg(a.effective_severity ORDER BY a.effective_value DESC, a.effective_severity))[1],
+		       max(a.effective_value), min(a.due_date)
+		FROM assessments a
+		WHERE a.state = 'open'
+		GROUP BY a.resource_id, a.type, a.datasource`)
+	return tag.RowsAffected(), err
 }
 
 func (s *seed) platforms(i int) []string {

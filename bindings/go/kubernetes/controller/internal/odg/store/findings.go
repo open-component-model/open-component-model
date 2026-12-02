@@ -874,7 +874,9 @@ ORDER BY pg.resource_id, pg.finding_id`, args...)
 }
 
 // SummaryRow counts the open assessments of one usage for one finding type and
-// datasource.
+// datasource. The store keeps these counts with the assessments (resource_summaries):
+// whatever writes assessments brings them up to date in the same transaction, and
+// reading them adds nothing up.
 type SummaryRow struct {
 	ResourceID int64
 	Type       scan.FindingType
@@ -925,56 +927,11 @@ func (q Queries) SummaryRows(ctx context.Context, resourceIDs []int64) ([]Summar
 	if len(resourceIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := q.summaryRows(ctx, `a.resource_id = ANY($1::bigint[])`, resourceIDs)
+	rows, err := q.summaryRows(ctx, `s.resource_id = ANY($1::bigint[])`, resourceIDs)
 	if err != nil {
-		return nil, fmt.Errorf("summarising assessments: %w", err)
+		return nil, fmt.Errorf("reading the summaries of resources: %w", err)
 	}
 	return rows, nil
-}
-
-// summaryRows aggregates in the database down to one row per usage, type, datasource
-// and effective categorisation, and folds those into SummaryRows.
-func (q Queries) summaryRows(ctx context.Context, condition string, arg any) ([]SummaryRow, error) {
-	rows, err := q.db.Query(ctx, `
-		SELECT a.resource_id, a.type, a.datasource, a.effective_severity, a.effective_value, count(*), min(a.due_date)
-		FROM assessments a
-		WHERE `+condition+` AND a.state = 'open'
-		GROUP BY a.resource_id, a.type, a.datasource, a.effective_severity, a.effective_value
-		ORDER BY a.resource_id, a.type, a.datasource, a.effective_value DESC, a.effective_severity`, arg)
-	if err != nil {
-		return nil, err
-	}
-	var (
-		out      []SummaryRow
-		group    SummaryRow
-		severity string
-		value    int
-		count    int
-		due      *time.Time
-	)
-	_, err = pgx.ForEachRow(rows, []any{&group.ResourceID, &group.Type, &group.Datasource, &severity, &value, &count, &due}, func() error {
-		var row *SummaryRow
-		if n := len(out); n > 0 && out[n-1].ResourceID == group.ResourceID && out[n-1].Type == group.Type && out[n-1].Datasource == group.Datasource {
-			row = &out[n-1]
-		} else {
-			// The first row of a group is its worst categorisation.
-			out = append(out, SummaryRow{
-				ResourceID: group.ResourceID, Type: group.Type, Datasource: group.Datasource,
-				WorstSeverity: severity, WorstValue: value,
-			})
-			row = &out[len(out)-1]
-		}
-		row.Findings += count
-		if value > 0 {
-			row.Open += count
-		}
-		if due != nil && (row.EarliestDue == nil || due.Before(*row.EarliestDue)) {
-			day := *due
-			row.EarliestDue = &day
-		}
-		return nil
-	})
-	return out, err
 }
 
 // PolicyUsage is one usage a scan policy selects, with what a summary counts about it.
@@ -1083,7 +1040,7 @@ ORDER BY r.id`, policyID)
 			return err
 		}
 		data.Findings, err = q.summaryRows(ctx,
-			`a.resource_id IN (SELECT pr.resource_id FROM policy_resources pr WHERE pr.policy_id = $1 AND pr.ended_at IS NULL)`, policyID)
+			`s.resource_id IN (SELECT pr.resource_id FROM policy_resources pr WHERE pr.policy_id = $1 AND pr.ended_at IS NULL)`, policyID)
 		return err
 	})
 	if err != nil {

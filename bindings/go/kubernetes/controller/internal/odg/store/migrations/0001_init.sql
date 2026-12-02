@@ -255,6 +255,7 @@ CREATE TABLE rescorings (                                -- triage decisions; re
   CHECK ((scope = 'single') = (resource_version IS NOT NULL))
 );
 CREATE INDEX rescorings_subject_ids_idx ON rescorings USING GIN (subject_ids) WHERE revoked_at IS NULL;   -- candidate rescorings of few findings (Reassess of a small scope, ApplicableRescorings)
+CREATE INDEX rescorings_tenant_idx ON rescorings (tenant) WHERE tenant <> '';                             -- ListTenants: the tenants rescorings are bound to (most apply to every tenant and name none)
 CREATE TABLE assessments (                               -- materialised effective state per usage and finding
   resource_id BIGINT NOT NULL REFERENCES resources(id),
   finding_id BIGINT NOT NULL REFERENCES findings(id),
@@ -277,6 +278,21 @@ CREATE TABLE assessments (                               -- materialised effecti
 -- ascending key, so that the position after a page is one row comparison and every page costs the same.
 CREATE INDEX assessments_page_idx ON assessments ((COALESCE(due_date, 'infinity'::date)), (-effective_value), resource_id, finding_id) WHERE state = 'open';
 CREATE INDEX assessments_finding_idx ON assessments (finding_id, resource_id);                                                    -- assessments of a finding, in order (ReassessAll)
+-- What the open assessments of a usage add up to. Lists of resources, resource reports and policy summaries
+-- read these rows and aggregate nothing. Whatever writes assessments rewrites the rows of the usages concerned
+-- from the assessments, in the same transaction and after it locked them, so a row always says what the
+-- committed assessments say. A row whose last open assessment ended is kept with zero counts.
+CREATE TABLE resource_summaries (                        -- open assessments per usage, finding type and datasource
+  resource_id BIGINT NOT NULL REFERENCES resources(id),
+  type TEXT NOT NULL,                                    -- assessments.type
+  datasource TEXT NOT NULL,                              -- assessments.datasource
+  findings INT NOT NULL DEFAULT 0,                       -- open assessments, effective value 0 included; 0 = nothing is open, and readers leave the row out
+  open INT NOT NULL DEFAULT 0,                           -- of them those something is to be done about: effective value above 0
+  worst_severity TEXT NOT NULL DEFAULT '',               -- effective categorisation with the highest value among them; of several with that value the id that sorts first
+  worst_value INT NOT NULL DEFAULT 0,
+  earliest_due DATE,                                     -- earliest due date among them; NULL when none has one
+  PRIMARY KEY (resource_id, type, datasource)            -- SummaryRows (ListResources, ListPolicyResources, GetPolicyResource), PolicySummary; the rows an assessment run locks and rewrites
+);
 
 CREATE TABLE events (                                    -- append-only history and audit; monthly partitions
   id BIGINT GENERATED ALWAYS AS IDENTITY,
