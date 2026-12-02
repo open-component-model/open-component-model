@@ -250,13 +250,13 @@ jobs:
       # One OpenVEX document per scanned build configuration (linux/amd64 and
       # linux/arm64); govulncheck's verdicts depend on the build configuration.
       - name: Download OpenVEX (linux/amd64)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build_and_test.outputs.vex_artifact_prefix }}-amd64
           path: ${{ runner.temp }}/vex-assets/amd64
 
       - name: Download OpenVEX (linux/arm64)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build_and_test.outputs.vex_artifact_prefix }}-arm64
           path: ${{ runner.temp }}/vex-assets/arm64
@@ -269,7 +269,7 @@ jobs:
           done
 
       - name: Download image SBOMs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: image-sbom-*
           merge-multiple: true
@@ -387,7 +387,7 @@ jobs:
       # Vulnerability findings do not block the release; listing them here puts
       # them in front of the release manager before the release environment gate.
       - name: Download image scan reports
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: image-scan-*
           path: ${{ runner.temp }}/image-scan
@@ -736,7 +736,7 @@ jobs:
             ${{ needs.prepare.outputs.previous_tag && format('-- "{0}..{1}"', needs.prepare.outputs.previous_tag, needs.prepare.outputs.new_tag) || '--latest' }}
 
       - name: Download final chart artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.final_chart.outputs.chart_artifact_name }}
           path: ${{ runner.temp }}/chart-assets
