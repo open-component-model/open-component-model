@@ -1,13 +1,13 @@
 name: Release
 
-# Unified release flow. Creates a single v0.X.Y version covering both CLI and controller.
+# Unified release flow. Creates a single vX.Y.Z version covering both CLI and controller.
 #
 # Tag scheme on each release:
-#   v0.X.Y                              This is the main release version that will get released.
-#   bindings/go/v0.X.Y                  Go-module tag for the merged bindings/go module. This
+#   vX.Y.Z                              This is the main release version that will get released.
+#   bindings/go/vX.Y.Z                  Go-module tag for the merged bindings/go module. This
 #                                       single tag resolves the CLI, the controller API and every
 #                                       binding for Go and Hugo module consumers.
-#   website/v0.X.Y                      Website tag, used by Hugo module imports for versioned docs.
+#   website/vX.Y.Z                      Website tag, used by Hugo module imports for versioned docs.
 #                                       Final-only — no RC counterpart, since the docs site has no RC artifacts to validate.
 #
 # Flow: Release manager selects a release branch, hits release, then gates will take
