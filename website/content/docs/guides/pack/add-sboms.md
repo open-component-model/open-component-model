@@ -198,7 +198,7 @@ from. `File/v1` only reads files inside the working directory, that defaults to 
 Let's verify that the label is now part of the component descriptor:
 
 ```bash
-ocm get cv ./transport-archive//ocm.software/examples/sbom-demo:1.0.0 -o yaml | grep -A6 artifact-references
+ocm get cv ./transport-archive/ -o yaml | grep -A6 artifact-references
 ```
 
 ```yaml

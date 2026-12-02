@@ -13,93 +13,48 @@ import (
 	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 )
 
-func TestEffectiveDetailLevel(t *testing.T) {
+func TestDefaultOutputFormat(t *testing.T) {
 	tests := []struct {
-		name  string
-		sel   detailSelection
-		want  string
-		error bool
+		name      string
+		output    string
+		outputSet bool
+		pinned    bool
+		recursive int
+		want      string
 	}{
-		{name: "no flags defaults to names", sel: detailSelection{}, want: detailNames},
-		{name: "latest implies versions", sel: detailSelection{latestSet: true}, want: detailVersions},
-		{name: "constraint implies versions", sel: detailSelection{constraintSet: true}, want: detailVersions},
-		{name: "recursive implies full", sel: detailSelection{recursive: -1}, want: detailFull},
-		{name: "tree output implies full", sel: detailSelection{output: "tree", outputSet: true}, want: detailFull},
-		{name: "widetree output implies full", sel: detailSelection{output: "widetree", outputSet: true}, want: detailFull},
-		{name: "explicit table output stays names", sel: detailSelection{output: "table", outputSet: true}, want: detailNames},
-		{name: "unset tree default stays names", sel: detailSelection{output: "tree", outputSet: false}, want: detailNames},
-		{name: "recursive wins over latest", sel: detailSelection{latestSet: true, recursive: -1}, want: detailFull},
-
-		{name: "explicit names", sel: detailSelection{detailSet: true, detail: detailNames}, want: detailNames},
-		{name: "explicit versions", sel: detailSelection{detailSet: true, detail: detailVersions}, want: detailVersions},
-		{name: "explicit full", sel: detailSelection{detailSet: true, detail: detailFull}, want: detailFull},
-		{name: "explicit full with latest", sel: detailSelection{detailSet: true, detail: detailFull, latestSet: true}, want: detailFull},
-
-		{name: "names with latest errors", sel: detailSelection{detailSet: true, detail: detailNames, latestSet: true}, error: true},
-		{name: "names with constraint errors", sel: detailSelection{detailSet: true, detail: detailNames, constraintSet: true}, error: true},
-		{name: "names with recursive errors", sel: detailSelection{detailSet: true, detail: detailNames, recursive: -1}, error: true},
-		{name: "names with tree errors", sel: detailSelection{detailSet: true, detail: detailNames, output: "tree", outputSet: true}, error: true},
-		{name: "versions with recursive errors", sel: detailSelection{detailSet: true, detail: detailVersions, recursive: -1}, error: true},
-		{name: "versions with tree errors", sel: detailSelection{detailSet: true, detail: detailVersions, output: "tree", outputSet: true}, error: true},
-		{name: "versions with latest is fine", sel: detailSelection{detailSet: true, detail: detailVersions, latestSet: true}, want: detailVersions},
+		{name: "pinned unset uses tree", output: "table", pinned: true, want: "tree"},
+		{name: "recursive unset uses tree", output: "table", recursive: -1, want: "tree"},
+		{name: "repository unset uses table", output: "table", want: "table"},
+		{name: "repo//comp unset uses table", output: "table", want: "table"},
+		{name: "explicit output wins for a pinned reference", output: "yaml", outputSet: true, pinned: true, want: "yaml"},
+		{name: "explicit table wins over recursive", output: "table", outputSet: true, recursive: -1, want: "table"},
+		{name: "explicit json wins for a listing", output: "json", outputSet: true, want: "json"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := effectiveDetailLevel(tt.sel)
-			if tt.error {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.want, defaultOutputFormat(tt.output, tt.outputSet, tt.pinned, tt.recursive))
 		})
 	}
 }
 
-func TestEffectiveComponentDetailLevel(t *testing.T) {
+func TestNeedsDescriptors(t *testing.T) {
 	tests := []struct {
-		name   string
-		sel    detailSelection
-		pinned bool
-		want   string
-		error  bool
+		name      string
+		output    string
+		recursive bool
+		want      bool
 	}{
-		{name: "unset defaults to full", want: detailFull},
-		{name: "explicit versions", sel: detailSelection{detailSet: true, detail: detailVersions}, want: detailVersions},
-		{name: "explicit full", sel: detailSelection{detailSet: true, detail: detailFull}, want: detailFull},
-		{name: "names needs a repository", sel: detailSelection{detailSet: true, detail: detailNames}, error: true},
-		{name: "versions with recursive errors", sel: detailSelection{detailSet: true, detail: detailVersions, recursive: -1}, error: true},
-		{name: "versions with tree errors", sel: detailSelection{detailSet: true, detail: detailVersions, output: "tree", outputSet: true}, error: true},
-		{name: "pinned unset is full", pinned: true, want: detailFull},
-		{name: "pinned full is fine", sel: detailSelection{detailSet: true, detail: detailFull}, pinned: true, want: detailFull},
-		{name: "pinned versions errors", sel: detailSelection{detailSet: true, detail: detailVersions}, pinned: true, error: true},
-		{name: "pinned names errors", sel: detailSelection{detailSet: true, detail: detailNames}, pinned: true, error: true},
+		{name: "table does not fetch", output: "table", want: false},
+		{name: "yaml fetches", output: "yaml", want: true},
+		{name: "json fetches", output: "json", want: true},
+		{name: "ndjson fetches", output: "ndjson", want: true},
+		{name: "tree fetches", output: "tree", want: true},
+		{name: "widetree fetches", output: "widetree", want: true},
+		{name: "recursive forces fetch even for table", output: "table", recursive: true, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := effectiveComponentDetailLevel(tt.sel, tt.pinned)
-			if tt.error {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestRenderNames(t *testing.T) {
-	names := []string{"ocm.software/a", "ocm.software/b"}
-	for _, format := range []string{"table", "json", "yaml", "ndjson"} {
-		t.Run(format, func(t *testing.T) {
-			var buf strings.Builder
-			require.NoError(t, renderNames(&buf, format, names))
-			out := buf.String()
-			assert.Contains(t, out, "ocm.software/a")
-			assert.Contains(t, out, "ocm.software/b")
-			if format != "table" {
-				assert.Contains(t, out, "component")
-			}
+			assert.Equal(t, tt.want, needsDescriptors(tt.output, tt.recursive))
 		})
 	}
 }
@@ -109,28 +64,14 @@ func TestRenderVersions(t *testing.T) {
 		{Component: "ocm.software/a", Version: "1.0.0"},
 		{Component: "ocm.software/a", Version: "0.9.0"},
 	}
-	for _, format := range []string{"table", "json", "yaml", "ndjson"} {
-		t.Run(format, func(t *testing.T) {
-			var buf strings.Builder
-			require.NoError(t, renderVersions(&buf, format, entries))
-			out := buf.String()
-			assert.Contains(t, out, "ocm.software/a")
-			assert.Contains(t, out, "1.0.0")
-			assert.Contains(t, out, "0.9.0")
-		})
-	}
-}
-
-// Zero matches (for example a constraint that excludes every version) must
-// encode as an empty list, not as null, so `-o json | jq '.[]'` works.
-func TestRenderVersions_NoEntriesIsEmptyList(t *testing.T) {
-	for format, want := range map[string]string{"json": "[]", "yaml": "[]"} {
-		t.Run(format, func(t *testing.T) {
-			var buf strings.Builder
-			require.NoError(t, renderVersions(&buf, format, nil))
-			assert.Equal(t, want, strings.TrimSpace(buf.String()))
-		})
-	}
+	var buf strings.Builder
+	require.NoError(t, renderVersions(&buf, entries))
+	out := buf.String()
+	assert.Contains(t, out, "ocm.software/a")
+	assert.Contains(t, out, "1.0.0")
+	assert.Contains(t, out, "0.9.0")
+	// The table has no PROVIDER column.
+	assert.NotContains(t, strings.ToUpper(out), "PROVIDER")
 }
 
 // A cancelled context must fail the listing instead of returning the
@@ -212,4 +153,50 @@ func TestCollectComponentVersions_AllFailDifferentErrors(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "a:")
 	assert.Contains(t, err.Error(), "b:")
+}
+
+// TestCollectComponentVersions_ZeroMatchAndUnreadableIsNotAllFailed is the B2
+// regression: a readable component whose versions a constraint excludes (a valid
+// zero match) together with an unreadable component must not be reported as "all
+// components failed". The listing returns the empty result and logs the skipped
+// component at WARN.
+func TestCollectComponentVersions_ZeroMatchAndUnreadableIsNotAllFailed(t *testing.T) {
+	logs := captureLogs(t)
+	resolver := &fakeResolver{
+		repos: map[string]repository.ComponentVersionRepository{
+			// 0.1.0 exists but the constraint excludes it: a valid zero match.
+			"ok/component": &fakeCVRepo{versions: []string{"0.1.0"}},
+		},
+		errs: map[string]error{"no/access": &unauthorizedError{}},
+	}
+	entries, err := collectComponentVersions(t.Context(), nil, resolver,
+		[]string{"ok/component", "no/access"},
+		Params{constraint: ">=1.0.0"}, versioning.Default())
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+
+	out := logs.String()
+	assert.Contains(t, out, "no/access")
+	assert.Contains(t, out, "skipped 1 of 2 components")
+}
+
+// TestGetIDsForComponentsFromRepository_ZeroMatchAndUnreadableIsNotAllFailed is
+// the B2 regression for the descriptor listing.
+func TestGetIDsForComponentsFromRepository_ZeroMatchAndUnreadableIsNotAllFailed(t *testing.T) {
+	logs := captureLogs(t)
+	resolver := &fakeResolver{
+		repos: map[string]repository.ComponentVersionRepository{
+			"ok/component": &fakeCVRepo{versions: []string{"0.1.0"}},
+		},
+		errs: map[string]error{"no/access": &unauthorizedError{}},
+	}
+	roots, err := getIDsForComponentsFromRepository(t.Context(), nil, resolver,
+		[]string{"ok/component", "no/access"},
+		Params{constraint: ">=1.0.0"}, versioning.Default())
+	require.NoError(t, err)
+	assert.Empty(t, roots)
+
+	out := logs.String()
+	assert.Contains(t, out, "no/access")
+	assert.Contains(t, out, "skipped 1 of 2 components")
 }

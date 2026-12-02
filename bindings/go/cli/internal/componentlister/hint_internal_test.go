@@ -26,7 +26,7 @@ func TestWithComponentHint(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := withComponentHint(tt.err, tt.ref)
+			got := withComponentHint(tt.err, tt.ref, "")
 			require.ErrorIs(t, got, tt.err)
 			if tt.wantHint {
 				assert.Contains(t, got.Error(), `did you mean "ghcr.io/org//ocm.software/cli"?`)
@@ -35,4 +35,14 @@ func TestWithComponentHint(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A command that does not accept a component reference names the command that
+// does, so the suggestion works when the user runs it.
+func TestWithComponentHint_Command(t *testing.T) {
+	const ref = "ghcr.io/org/ocm.software/cli"
+	err := fmt.Errorf("%w in repository %q", ErrNoComponentsFound, ref)
+	got := withComponentHint(err, ref, "ocm get cv")
+	require.ErrorIs(t, got, ErrNoComponentsFound)
+	assert.Contains(t, got.Error(), `did you mean "ocm get cv ghcr.io/org//ocm.software/cli"?`)
 }

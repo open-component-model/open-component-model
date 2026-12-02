@@ -1,6 +1,6 @@
 ---
 title: "What's in This Registry? Listing Components with OCM"
-description: "ocm get cv and ocm transfer cv now list the components of an OCI registry through the catalog API, with a choice of how much detail to fetch."
+description: "ocm get cv and ocm transfer cv now list the components of an OCI registry through the catalog API, and ocm get components is new."
 date: 2026-12-01T10:00:00+01:00
 contributors: []
 tags: ["ocm", "cli", "oci", "registry", "neonephos"]
@@ -27,20 +27,20 @@ A large registry such as ghcr.io has a very large catalog, so OCM does not read 
 
 ## Choose how much you want to know
 
-A list of names is fast. A list of versions needs one request per component. A list of descriptors needs one request per version. The new `--detail` flag lets you select the level:
+A list of names is the fastest answer. A list of versions reads the tags. A list of descriptors reads each descriptor. Two commands and the `ocm get cv` output format decide how much the CLI fetches:
 
-| Level      | What you get                       | Cost                          |
-|------------|------------------------------------|-------------------------------|
-| `names`    | Component names                    | The catalog scan only         |
-| `versions` | Component names and their versions | One request per component     |
-| `full`     | Component descriptors              | One request per version       |
+| Command and format                                         | What you get                       | Cost                                                 |
+|------------------------------------------------------------|------------------------------------|------------------------------------------------------|
+| `ocm get components`                                       | Component names                    | The catalog scan (usually one or two requests)       |
+| `ocm get cv` table (default)                               | Component names and their versions | The catalog scan, then the tags of each component    |
+| `ocm get cv -o yaml`, `json`, `ndjson`, `tree`, `widetree` | Component descriptors              | In addition, the descriptor of each selected version |
 
-If you do not set `--detail`, the CLI uses the lowest level that your other flags need. `--latest` and `--constraint` select `versions`. `--recursive`, `-o tree` and `-o widetree` select `full`.
+`ocm get components` is the fastest listing. The `ocm get cv` table reads the tags of each component and checks each tag for the OCM annotation, so it does more than `ocm get components` but still fetches no descriptor. The descriptor formats and `--recursive` fetch the descriptor of each selected version. `--latest` and `--constraint` select which versions the table and the descriptor formats show.
 
 List the component names (about 1 second for `ghcr.io/open-component-model`):
 
 ```console
-$ ocm get cv ghcr.io/open-component-model
+$ ocm get components ghcr.io/open-component-model
  COMPONENT
 ───────────────────────────────────────────────
  ocm.software/cli
@@ -66,12 +66,12 @@ $ ocm get cv ghcr.io/open-component-model --latest
 List all versions of one component, without the descriptors:
 
 ```console
-$ ocm get cv ghcr.io/open-component-model//ocm.software/cli --detail versions
+$ ocm get cv ghcr.io/open-component-model//ocm.software/cli
  COMPONENT        │ VERSION
 ──────────────────┼─────────────
- ocm.software/cli │ 0.26.0-rc.1
-                  │ 0.25.0
-                  │ 0.25.0-rc.3
+ ocm.software/cli │ 0.27.0-rc.1
+                  │ 0.26.0
+                  │ 0.26.0-rc.1
  ...
 ```
 
@@ -113,15 +113,17 @@ $ ocm get cv ghcr.io/open-component-model/ocm.software/cli
 Error: could not list components in repository "ghcr.io/open-component-model/ocm.software/cli": catalog scan limit reached: ...; did you mean "ghcr.io/open-component-model//ocm.software/cli"?
 ```
 
-## Breaking change: names is the new default
+## Breaking change: the default lists names and versions
 
-The default is now `--detail names` for all repository references, also for CTF archives. Before this change, `ocm get cv ./transport-archive` showed the descriptors of all component versions. To get this output again, add `--detail full`:
+The default output is now a `COMPONENT` and `VERSION` table for every repository reference, also for CTF archives. Before this change, `ocm get cv ./transport-archive` printed the descriptors of all component versions. The table no longer has a `PROVIDER` column, and it no longer fetches descriptors: it reads the tags only. To get the descriptors again, choose a descriptor format:
 
 ```shell
-ocm get cv ./transport-archive --detail full -o yaml
+ocm get cv ./transport-archive -o yaml
 ```
 
-A reference to one component (`repo//component`) still shows the descriptors by default.
+The new `ocm get components` prints the component names only, from a single catalog request. `ocm get cv -o yaml`, `-o json`, `-o ndjson`, `-o tree` and `-o widetree` fetch the descriptors as before. An unpinned component reference (`repo//component`) lists its versions as a table too; a pinned reference (`repo//component:version`) still shows the tree, as before.
+
+The aliases `component`, `components`, `comp`, `comps` and `c` now mean `ocm get components`, not `ocm get cv`. A script that ran `ocm get component <repo>//<name>:<version>` for one component version must use `ocm get cv` instead.
 
 ## Registry support
 

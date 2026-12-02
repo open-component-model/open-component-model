@@ -110,21 +110,21 @@ components:
 	const brokenComponent = "broken/unreadable"
 	pushUnreadableComponent(t, ctx, registry, "component-descriptors/"+brokenComponent, "v1.0.0")
 
-	t.Run("names lists every component including the unreadable one", func(t *testing.T) {
+	t.Run("get components lists every component including the unreadable one", func(t *testing.T) {
 		r := require.New(t)
 		out := new(bytes.Buffer)
 		getCMD := cmd.New()
 		getCMD.SetOut(out)
 		getCMD.SetArgs([]string{
-			"get", "component-version", repoRef,
-			"--detail", "names", "--output", "json",
+			"get", "components", repoRef,
+			"--output", "json",
 			"--config", cfgPath,
 		})
-		r.NoError(getCMD.ExecuteContext(ctx), "names should succeed; it does not read components")
+		r.NoError(getCMD.ExecuteContext(ctx), "get components should succeed; it does not read components")
 		printed := out.String()
 		r.Contains(printed, "ocm.software/app-a")
 		r.Contains(printed, "ocm.software/app-b")
-		// names does not validate, so the catalog-listed broken component appears.
+		// get components does not validate, so the catalog-listed broken component appears.
 		r.Contains(printed, brokenComponent)
 	})
 
@@ -135,10 +135,10 @@ components:
 		getCMD.SetOut(out)
 		getCMD.SetArgs([]string{
 			"get", "component-version", repoRef,
-			"--detail", "versions", "--output", "json",
+			"--output", "table",
 			"--config", cfgPath,
 		})
-		r.NoError(getCMD.ExecuteContext(ctx), "versions should succeed despite an unreadable component")
+		r.NoError(getCMD.ExecuteContext(ctx), "the table listing should succeed despite an unreadable component")
 		printed := out.String()
 		r.Contains(printed, "ocm.software/app-a")
 		r.Contains(printed, "ocm.software/app-b")
@@ -153,10 +153,10 @@ components:
 		getCMD.SetOut(out)
 		getCMD.SetArgs([]string{
 			"get", "component-version", repoRef,
-			"--detail", "full", "--latest", "--output", "json",
+			"--latest", "--output", "json",
 			"--config", cfgPath,
 		})
-		r.NoError(getCMD.ExecuteContext(ctx), "full should succeed despite an unreadable component")
+		r.NoError(getCMD.ExecuteContext(ctx), "a descriptor listing should succeed despite an unreadable component")
 		printed := out.String()
 		r.Contains(printed, "ocm.software/app-a")
 		r.Contains(printed, "ocm.software/app-b")
@@ -170,7 +170,7 @@ components:
 		getCMD.SetOut(out)
 		getCMD.SetArgs([]string{
 			"get", "component-version", repoRef,
-			"--detail", "full", "--latest", "--output", "tree",
+			"--latest", "--output", "tree",
 			"--config", cfgPath,
 		})
 		r.NoError(getCMD.ExecuteContext(ctx))

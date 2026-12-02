@@ -19,10 +19,6 @@ import (
 // 404 or the Distribution error code UNSUPPORTED.
 var ErrCatalogUnsupported = errors.New("registry does not support the distribution catalog endpoint")
 
-// defaultRepositoryListPageSize is the catalog page size the distribution
-// catalog requests. A registry may return fewer entries per page.
-const defaultRepositoryListPageSize = 100
-
 // DistributionCatalog lists repository names through the standard
 // Distribution catalog endpoint (GET /v2/_catalog) with n and last pagination
 // and Link header following. It is the only catalog this package provides.
@@ -46,7 +42,10 @@ func NewDistributionCatalog(opts CatalogOptions) (RepositoryCatalog, error) {
 		return nil, fmt.Errorf("failed to create registry client for host %q: %w", opts.Host, err)
 	}
 	reg.PlainHTTP = opts.PlainHTTP
-	reg.RepositoryListPageSize = defaultRepositoryListPageSize
+	// Leave RepositoryListPageSize at 0 so ORAS does not send an "n" query
+	// parameter. A registry with catalog.maxentries below any fixed page size
+	// answers 400 PAGINATION_NUMBER_INVALID when "n" exceeds it; without "n" the
+	// registry picks its own page size (the Distribution default is 100).
 	// Pick the client in this order: an explicit auth client (so the token flow
 	// and credentials apply), then the shared OCM HTTP client (so its TLS, proxy
 	// and timeout settings apply). A provided auth client is used as is and is
@@ -99,26 +98,36 @@ func (c *DistributionCatalog) Repositories(ctx context.Context, last string, fn 
 	if isCatalogUnsupported(err) {
 		return fmt.Errorf("%w: %w", ErrCatalogUnsupported, err)
 	}
-	if cursor, rejected := rejectedCatalogCursor(err); rejected {
-		return fmt.Errorf("the registry rejected the catalog cursor %q: %w", cursor, err)
+	if cursor, hasLast, badRequest := badRequestCursor(err); badRequest {
+		if hasLast {
+			return fmt.Errorf("the registry rejected the catalog cursor %q: %w", cursor, err)
+		}
+		return fmt.Errorf("the registry rejected the catalog request (HTTP 400): %w", err)
 	}
 	return fmt.Errorf("failed to list repositories: %w", err)
 }
 
-// rejectedCatalogCursor reports whether err is a registry rejection (HTTP 400)
-// of a catalog cursor, and returns the last value of the page that failed. The
+// badRequestCursor reports whether err is an HTTP 400 rejection from the catalog
+// endpoint. When the failing request carried a "last" cursor, it returns that
+// cursor with hasLast true, so the caller can name the cursor the registry
+// rejected (some registries, such as ghcr.io, reject certain last values). The
 // ORAS client paginates internally, so the failing page is identified by the
-// last query parameter on the error response URL, not by the cursor this call
-// started with. Some registries (such as ghcr.io) reject certain last values.
-func rejectedCatalogCursor(err error) (string, bool) {
+// "last" query parameter on the error response URL, not by the cursor this call
+// started with. A 400 without a "last" cursor is a different rejection and must
+// not be reported as a cursor problem.
+func badRequestCursor(err error) (cursor string, hasLast bool, badRequest bool) {
 	var errResp *errcode.ErrorResponse
 	if !errors.As(err, &errResp) || errResp.StatusCode != http.StatusBadRequest {
-		return "", false
+		return "", false, false
 	}
 	if errResp.URL == nil {
-		return "", true
+		return "", false, true
 	}
-	return errResp.URL.Query().Get("last"), true
+	q := errResp.URL.Query()
+	if !q.Has("last") {
+		return "", false, true
+	}
+	return q.Get("last"), true, true
 }
 
 // isCatalogUnsupported reports whether err indicates that the registry does

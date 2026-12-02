@@ -202,3 +202,109 @@ func TestDistributionCatalog_DoesNotMutateCallerAuthClient(t *testing.T) {
 
 	assert.Nil(t, authClient.Client, "the caller's auth client must not be modified")
 }
+
+// TestDistributionCatalog_DoesNotSendPageSize verifies that the catalog request
+// carries no "n" query parameter. A registry with a catalog.maxentries below a
+// fixed page size answers 400 PAGINATION_NUMBER_INVALID when "n" exceeds it, so
+// the client must let the registry pick the page size.
+func TestDistributionCatalog_DoesNotSendPageSize(t *testing.T) {
+	var sawN bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("n") {
+			sawN = true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		writeCatalogPage(w, []string{"component-descriptors/componentA"})
+	}))
+	defer srv.Close()
+
+	catalog, err := NewDistributionCatalog(CatalogOptions{
+		Host:      strings.TrimPrefix(srv.URL, "http://"),
+		PlainHTTP: true,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, catalog.Repositories(t.Context(), "", func(repos []string) error { return nil }))
+	assert.False(t, sawN, "the catalog request must not send an n query parameter")
+}
+
+// paginationRejectingServer answers 400 PAGINATION_NUMBER_INVALID whenever the
+// request carries an "n" query parameter, like a registry whose
+// catalog.maxentries is below the requested page size. Without "n" it serves a
+// normal, cursor-paginated catalog.
+func paginationRejectingServer(t *testing.T, repos []string, pageSize int) *httptest.Server {
+	t.Helper()
+	sorted := append([]string(nil), repos...)
+	sort.Strings(sorted)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v2/_catalog", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("n") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errors":[{"code":"PAGINATION_NUMBER_INVALID","message":"invalid page size"}]}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		last := r.URL.Query().Get("last")
+		start := sort.Search(len(sorted), func(i int) bool { return sorted[i] > last })
+		end := min(start+pageSize, len(sorted))
+		page := sorted[start:end]
+		if end < len(sorted) && len(page) > 0 {
+			next := fmt.Sprintf("/v2/_catalog?last=%s", url.QueryEscape(page[len(page)-1]))
+			w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", next))
+		}
+		writeCatalogPage(w, page)
+	})
+	return httptest.NewServer(mux)
+}
+
+// TestDistributionCatalog_WorksWhenRegistryRejectsPageSize proves that a
+// registry which rejects a page size still lists successfully, because the
+// client never sends one.
+func TestDistributionCatalog_WorksWhenRegistryRejectsPageSize(t *testing.T) {
+	repos := []string{
+		"component-descriptors/componentA",
+		"component-descriptors/componentB",
+		"component-descriptors/componentC",
+		"zzz/after-the-block",
+	}
+	srv := paginationRejectingServer(t, repos, 2)
+	defer srv.Close()
+
+	catalog, err := NewDistributionCatalog(CatalogOptions{
+		Host:      strings.TrimPrefix(srv.URL, "http://"),
+		PlainHTTP: true,
+	})
+	require.NoError(t, err)
+
+	lister := NewComponentLister(catalog, "")
+	var result []string
+	require.NoError(t, lister.ListComponents(t.Context(), "", func(names []string) error {
+		result = append(result, names...)
+		return nil
+	}))
+	assert.Equal(t, []string{"componentA", "componentB", "componentC"}, result)
+}
+
+// TestDistributionCatalog_BadRequestWithoutCursorIsNotReportedAsCursor checks
+// that a plain HTTP 400 (no "last" cursor on the failing request) is reported
+// as a bad request, not as a rejected cursor.
+func TestDistributionCatalog_BadRequestWithoutCursorIsNotReportedAsCursor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errors":[{"code":"PAGINATION_NUMBER_INVALID","message":"invalid page cursor"}]}`))
+	}))
+	defer srv.Close()
+
+	catalog, err := NewDistributionCatalog(CatalogOptions{
+		Host:      strings.TrimPrefix(srv.URL, "http://"),
+		PlainHTTP: true,
+	})
+	require.NoError(t, err)
+
+	err = catalog.Repositories(t.Context(), "", func(repos []string) error { return nil })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the registry rejected the catalog request (HTTP 400)")
+	assert.NotContains(t, err.Error(), "rejected the catalog cursor")
+}

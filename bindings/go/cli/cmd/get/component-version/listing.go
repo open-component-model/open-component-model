@@ -2,8 +2,6 @@ package componentversion
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,19 +10,21 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"golang.org/x/sync/errgroup"
-	"sigs.k8s.io/yaml"
 
 	"ocm.software/open-component-model/bindings/go/cli/internal/render"
 	"ocm.software/open-component-model/bindings/go/cli/internal/render/progress"
 	ocm "ocm.software/open-component-model/bindings/go/cli/internal/repository/ocm"
 	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
-	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 )
 
 // listEventBufferSize buffers progress events so component workers do not block
 // on the tracker.
 const listEventBufferSize = 16
+
+// listConcurrency bounds the parallel per-component requests of the table and
+// descriptor listings.
+const listConcurrency = 4
 
 // phase reports progress for one concurrent listing phase. A nil phase (no
 // tracker) is a no-op, so the collectors work with or without a UI.
@@ -62,226 +62,72 @@ func (p *phase) finish() {
 	}
 }
 
-// Detail levels for a repository reference. They trade completeness for cost:
-// names needs only the catalog, versions adds one tag listing per component,
-// and full fetches descriptors (and supports recursion and the tree outputs).
-const (
-	detailNames    = "names"
-	detailVersions = "versions"
-	detailFull     = "full"
-)
-
-// listConcurrency bounds the parallel per-component requests in the versions
-// and full levels.
-const listConcurrency = 4
-
-// detailSelection carries the flag state that decides the detail level,
-// so the decision is testable without a cobra command.
-type detailSelection struct {
-	detailSet     bool
-	detail        string
-	latestSet     bool
-	constraintSet bool
-	recursive     int
-	output        string
-	outputSet     bool
-}
-
-// effectiveDetailLevel returns the detail level to use for a repository
-// reference. When --detail is not set, it picks the cheapest level that
-// satisfies the other flags. When --detail is set but contradicts them, it
-// returns an error before any network call.
-func effectiveDetailLevel(sel detailSelection) (string, error) {
-	// The default output format is the component graph (tree); it only forces
-	// full when the user set it explicitly.
-	outputNeedsFull := sel.outputSet && (sel.output == render.OutputFormatTree.String() || sel.output == render.OutputFormatWideTree.String())
-	recursiveSet := sel.recursive != 0
-
-	fullImplied := outputNeedsFull || recursiveSet
-	versionsImplied := sel.latestSet || sel.constraintSet
-
-	if sel.detailSet {
-		switch sel.detail {
-		case detailNames:
-			if outputNeedsFull {
-				return "", fmt.Errorf("--output %s needs --detail full", sel.output)
-			}
-			if recursiveSet {
-				return "", fmt.Errorf("--recursive needs --detail full")
-			}
-			if sel.latestSet {
-				return "", fmt.Errorf("--latest needs --detail versions or full")
-			}
-			if sel.constraintSet {
-				return "", fmt.Errorf("--constraint needs --detail versions or full")
-			}
-		case detailVersions:
-			if outputNeedsFull {
-				return "", fmt.Errorf("--output %s needs --detail full", sel.output)
-			}
-			if recursiveSet {
-				return "", fmt.Errorf("--recursive needs --detail full")
-			}
-		}
-		return sel.detail, nil
+// needsDescriptors reports whether the requested output needs the component
+// descriptors. The table listing reads only the catalog and the tags, so it
+// never fetches a descriptor. Every other format (yaml, json, ndjson, tree,
+// widetree) and --recursive render the descriptors, as on main.
+//
+// A pinned reference is handled separately by the caller: it always fetches the
+// descriptor because that is how it checks the version exists and verifies the
+// digest.
+func needsDescriptors(output string, recursive bool) bool {
+	if recursive {
+		return true
 	}
-
-	switch {
-	case fullImplied:
-		return detailFull, nil
-	case versionsImplied:
-		return detailVersions, nil
+	switch output {
+	case render.OutputFormatTable.String():
+		return false
 	default:
-		return detailNames, nil
+		return true
 	}
 }
 
-// effectiveComponentDetailLevel returns the detail level for a component
-// reference (repo//comp). Unlike a repository reference, its default is full
-// (today's behaviour), names is never valid, and a pinned reference (a version
-// or a digest) can only be shown in full.
-func effectiveComponentDetailLevel(sel detailSelection, pinned bool) (string, error) {
-	if pinned {
-		if sel.detailSet && sel.detail != detailFull {
-			return "", fmt.Errorf("--detail %s cannot be used with a pinned component version: a pinned version has nothing to list; drop --detail or use --detail full", sel.detail)
-		}
-		return detailFull, nil
+// defaultOutputFormat resolves the -o value when it was not set explicitly. An
+// explicit -o always wins. Without -o, a plain listing (an unpinned reference
+// without recursion) uses the table, while a reference whose descriptors are
+// fetched anyway uses the tree, as on main: a pinned reference
+// (repo//component:version or @digest) and --recursive.
+func defaultOutputFormat(output string, outputSet, pinned bool, recursive int) string {
+	if outputSet {
+		return output
 	}
-	if !sel.detailSet {
-		return detailFull, nil
+	if pinned || recursive != 0 {
+		return render.OutputFormatTree.String()
 	}
-	switch sel.detail {
-	case detailNames:
-		return "", fmt.Errorf("--detail names needs a repository reference")
-	case detailVersions:
-		if sel.recursive != 0 {
-			return "", fmt.Errorf("--recursive needs --detail full")
-		}
-		if sel.outputSet && (sel.output == render.OutputFormatTree.String() || sel.output == render.OutputFormatWideTree.String()) {
-			return "", fmt.Errorf("--output %s needs --detail full", sel.output)
-		}
-		return detailVersions, nil
-	default:
-		return detailFull, nil
-	}
+	return render.OutputFormatTable.String()
 }
 
-// componentNameEntry is one row of the names output. It is an object, not a
-// bare string, so fields can be added later without breaking consumers.
-type componentNameEntry struct {
-	Component string `json:"component"`
-}
-
-// componentVersionEntry is one row of the versions output.
+// componentVersionEntry is one row of the table listing.
 type componentVersionEntry struct {
 	Component string `json:"component"`
 	Version   string `json:"version"`
 }
 
-// renderNames writes the component names in the requested output format.
-func renderNames(w io.Writer, format string, names []string) error {
-	switch format {
-	case render.OutputFormatTable.String():
-		t := table.NewWriter()
-		t.SetOutputMirror(w)
-		t.AppendHeader(table.Row{"Component"})
-		for _, name := range names {
-			t.AppendRow(table.Row{name})
-		}
-		setListTableStyle(t)
-		t.Render()
-		return nil
-	default:
-		entries := make([]componentNameEntry, 0, len(names))
-		for _, name := range names {
-			entries = append(entries, componentNameEntry{Component: name})
-		}
-		return writeStructured(w, format, entries)
+// renderVersions writes the COMPONENT | VERSION table of the default listing.
+func renderVersions(w io.Writer, entries []componentVersionEntry) error {
+	t := table.NewWriter()
+	t.SetOutputMirror(w)
+	t.AppendHeader(table.Row{"Component", "Version"})
+	for _, e := range entries {
+		t.AppendRow(table.Row{e.Component, e.Version})
 	}
-}
-
-// renderVersions writes the component versions in the requested output format.
-func renderVersions(w io.Writer, format string, entries []componentVersionEntry) error {
-	switch format {
-	case render.OutputFormatTable.String():
-		t := table.NewWriter()
-		t.SetOutputMirror(w)
-		t.AppendHeader(table.Row{"Component", "Version"})
-		for _, e := range entries {
-			t.AppendRow(table.Row{e.Component, e.Version})
-		}
-		t.SetColumnConfigs([]table.ColumnConfig{{Number: 1, AutoMerge: true}})
-		setListTableStyle(t)
-		t.Render()
-		return nil
-	default:
-		// A nil slice encodes as null; zero matches must be an empty list.
-		if entries == nil {
-			entries = []componentVersionEntry{}
-		}
-		return writeStructured(w, format, entries)
-	}
-}
-
-func setListTableStyle(t table.Writer) {
+	t.SetColumnConfigs([]table.ColumnConfig{{Number: 1, AutoMerge: true}})
 	style := table.StyleLight
 	style.Options.DrawBorder = false
 	t.SetStyle(style)
-}
-
-// writeStructured writes entries as JSON, NDJSON or YAML. It mirrors the
-// encoders the graph renderer uses.
-func writeStructured(w io.Writer, format string, entries any) error {
-	switch format {
-	case render.OutputFormatJSON.String():
-		enc := jsontext.NewEncoder(w, jsontext.WithIndent("  "))
-		return json.MarshalEncode(enc, entries, runtime.JSONOptions)
-	case render.OutputFormatNDJSON.String():
-		return writeNDJSON(w, entries)
-	case render.OutputFormatYAML.String():
-		data, err := yaml.Marshal(entries)
-		if err != nil {
-			return err
-		}
-		_, err = w.Write(data)
-		return err
-	default:
-		return fmt.Errorf("invalid output format %q", format)
-	}
-}
-
-// writeNDJSON writes one JSON object per line.
-func writeNDJSON(w io.Writer, entries any) error {
-	switch rows := entries.(type) {
-	case []componentNameEntry:
-		for _, e := range rows {
-			if err := writeNDJSONLine(w, e); err != nil {
-				return err
-			}
-		}
-	case []componentVersionEntry:
-		for _, e := range rows {
-			if err := writeNDJSONLine(w, e); err != nil {
-				return err
-			}
-		}
-	default:
-		return fmt.Errorf("unsupported ndjson entry type %T", entries)
-	}
+	t.Render()
 	return nil
-}
-
-func writeNDJSONLine(w io.Writer, entry any) error {
-	enc := jsontext.NewEncoder(w)
-	return json.MarshalEncode(enc, entry, runtime.JSONOptions)
 }
 
 // collectComponentVersions lists the versions of each component with bounded
 // concurrency (at most listConcurrency in flight). It skips a component that
 // cannot be read, logging it once, and returns an error only when every
-// component fails. Entries are sorted by component name, then version newest
-// first using the registry. When tracker is non-nil, it reports one progress
-// event per component.
+// component fails. A component that is readable but whose versions a constraint
+// excludes is a valid zero match, not a failure, so a mix of such components and
+// skipped ones returns the (possibly empty) result instead of "all failed".
+// Entries are sorted by component name, then version newest first using the
+// registry. When tracker is non-nil, it reports one progress event per
+// component.
 func collectComponentVersions(ctx context.Context,
 	tracker *progress.Tracker[string],
 	repoProvider resolvers.ComponentVersionRepositoryResolver,
@@ -351,19 +197,18 @@ func collectComponentVersions(ctx context.Context,
 		return nil, err
 	}
 
-	if len(entries) == 0 {
-		if len(failures) > 0 {
-			return nil, aggregateComponentFailures(failures, underlying)
-		}
-		return nil, nil
+	// Only when every component failed is nothing readable; report that as one
+	// error. If at least one component was readable (even with zero matching
+	// versions), return the result and log the skipped ones at WARN.
+	if len(skipped) > 0 && len(skipped) == len(componentNames) {
+		return nil, aggregateComponentFailures(failures, underlying)
 	}
-
 	if len(skipped) > 0 {
 		slog.WarnContext(ctx, fmt.Sprintf("skipped %d of %d components that could not be read", len(skipped), len(componentNames)), "skipped", skipped)
 	}
 
 	// Order by component name, then version newest first with the configured
-	// registry, so the output is deterministic and matches the full tree order.
+	// registry, so the output is deterministic and matches the descriptor order.
 	if err := ocm.SortByComponentThenVersion(reg, entries, func(e componentVersionEntry) (string, string) {
 		return e.Component, e.Version
 	}); err != nil {

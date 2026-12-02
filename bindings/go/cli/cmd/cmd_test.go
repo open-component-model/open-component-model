@@ -184,14 +184,10 @@ func Test_Get_Component_Version_Formats(t *testing.T) {
 			expectedError:  false,
 		},
 		{
-			name: "table output",
-			args: []string{"get", "cv", path, "--output=table"},
-			expectedOutput: `
-COMPONENT                   │ VERSION │ PROVIDER     
-─────────────────────────────┼─────────┼──────────────
- ocm.software/test-component │ 0.0.1   │ ocm.software
-`,
-			expectedError: false,
+			name:           "table output",
+			args:           []string{"get", "cv", path, "--output=table"},
+			expectedOutput: "COMPONENT                   │ VERSION \n─────────────────────────────┼─────────\n ocm.software/test-component │ 0.0.1",
+			expectedError:  false,
 		},
 		{
 			name:           "Invalid output format",
@@ -507,16 +503,10 @@ func Test_Get_Component_Version_Formats_Recursive(t *testing.T) {
 			expectedError:  false,
 		},
 		{
-			name: "table output",
-			args: []string{"get", "cv", path, "--output=table", "--recursive=-1"},
-			expectedOutput: `
-COMPONENT           │ VERSION │ PROVIDER     
-─────────────────────┼─────────┼──────────────
- ocm.software/root   │ 0.0.1   │ ocm.software 
- ocm.software/leaf-a │ 0.0.1   │              
- ocm.software/leaf-b │ 0.0.1   │
-`,
-			expectedError: false,
+			name:           "table output",
+			args:           []string{"get", "cv", path, "--output=table", "--recursive=-1"},
+			expectedOutput: "COMPONENT           │ VERSION \n─────────────────────┼─────────\n ocm.software/root   │ 0.0.1   \n ocm.software/leaf-a │ 0.0.1   \n ocm.software/leaf-b │ 0.0.1",
+			expectedError:  false,
 		},
 	}
 
@@ -638,30 +628,22 @@ func Test_List_Component_Version_Variations(t *testing.T) {
 		expectedError  bool
 	}{
 		{
-			name: "Default Options (Tree) - all versions",
-			args: []string{"get", "cv", path},
-			expectedOutput: `NESTING  COMPONENT                    VERSION  PROVIDER      IDENTITY                                       
- ├─       ocm.software/test-component  0.0.2    ocm.software  name=ocm.software/test-component,version=0.0.2 
- └─       ocm.software/test-component  0.0.1    ocm.software  name=ocm.software/test-component,version=0.0.1`,
-			expectedError: false,
+			name:           "Default Options (Table) - all versions",
+			args:           []string{"get", "cv", path},
+			expectedOutput: "COMPONENT                   │ VERSION \n─────────────────────────────┼─────────\n ocm.software/test-component │ 0.0.2   \n                             │ 0.0.1",
+			expectedError:  false,
 		},
 		{
-			name: "table output - all versions",
-			args: []string{"get", "cv", path, "--output=table"},
-			expectedOutput: `
-COMPONENT                   │ VERSION │ PROVIDER     
-─────────────────────────────┼─────────┼──────────────
- ocm.software/test-component │ 0.0.2   │ ocm.software 
-                             │ 0.0.1   │     
-`,
-			expectedError: false,
+			name:           "table output - all versions",
+			args:           []string{"get", "cv", path, "--output=table"},
+			expectedOutput: "COMPONENT                   │ VERSION \n─────────────────────────────┼─────────\n ocm.software/test-component │ 0.0.2   \n                             │ 0.0.1",
+			expectedError:  false,
 		},
 		{
-			name: "Latest version only",
-			args: []string{"get", "cv", path, "--latest"},
-			expectedOutput: `NESTING  COMPONENT                    VERSION  PROVIDER      IDENTITY                                       
- └─       ocm.software/test-component  0.0.2    ocm.software  name=ocm.software/test-component,version=0.0.2`,
-			expectedError: false,
+			name:           "Latest version only",
+			args:           []string{"get", "cv", path, "--latest"},
+			expectedOutput: "COMPONENT                   │ VERSION \n─────────────────────────────┼─────────\n ocm.software/test-component │ 0.0.2",
+			expectedError:  false,
 		},
 		{
 			name:          "No versions",
@@ -669,11 +651,10 @@ COMPONENT                   │ VERSION │ PROVIDER
 			expectedError: true,
 		},
 		{
-			name: "Semver constraint",
-			args: []string{"get", "cv", path, "--constraint", "< 0.0.2"},
-			expectedOutput: `NESTING  COMPONENT                    VERSION  PROVIDER      IDENTITY                                       
- └─       ocm.software/test-component  0.0.1    ocm.software  name=ocm.software/test-component,version=0.0.1`,
-			expectedError: false,
+			name:           "Semver constraint",
+			args:           []string{"get", "cv", path, "--constraint", "< 0.0.2"},
+			expectedOutput: "COMPONENT                   │ VERSION \n─────────────────────────────┼─────────\n ocm.software/test-component │ 0.0.1",
+			expectedError:  false,
 		},
 		{
 			name:           "Invalid semver constraint",
@@ -770,18 +751,10 @@ func Test_List_Component_Version_Variations_Recursive(t *testing.T) {
 		expectedError  bool
 	}{
 		{
-			name: "table output - all versions",
-			args: []string{"get", "cv", path, "--output=table", "--recursive=-1"},
-			expectedOutput: `
-COMPONENT           │ VERSION │ PROVIDER     
-─────────────────────┼─────────┼──────────────
- ocm.software/root   │ 0.0.2   │ ocm.software 
- ocm.software/leaf-a │ 0.0.1   │              
- ocm.software/root   │ 0.0.1   │              
- ocm.software/leaf-a │ 0.0.1   │              
- ocm.software/leaf-b │ 0.0.1   │
-`,
-			expectedError: false,
+			name:           "table output - all versions",
+			args:           []string{"get", "cv", path, "--output=table", "--recursive=-1"},
+			expectedOutput: "COMPONENT           │ VERSION \n─────────────────────┼─────────\n ocm.software/root   │ 0.0.2   \n ocm.software/leaf-a │ 0.0.1   \n ocm.software/root   │ 0.0.1   \n ocm.software/leaf-a │ 0.0.1   \n ocm.software/leaf-b │ 0.0.1",
+			expectedError:  false,
 		},
 		{
 			name: "Default Options (Tree) - all versions",
@@ -789,23 +762,6 @@ COMPONENT           │ VERSION │ PROVIDER
 			expectedOutput: `NESTING  COMPONENT            VERSION  PROVIDER      IDENTITY                               
  ├─ ●     ocm.software/root    0.0.2    ocm.software  name=ocm.software/root,version=0.0.2   
  │  └─    ocm.software/leaf-a  0.0.1    ocm.software  name=ocm.software/leaf-a,version=0.0.1 
- └─ ●     ocm.software/root    0.0.1    ocm.software  name=ocm.software/root,version=0.0.1   
-    ├─    ocm.software/leaf-a  0.0.1    ocm.software  name=ocm.software/leaf-a,version=0.0.1 
-    └─    ocm.software/leaf-b  0.0.1    ocm.software  name=ocm.software/leaf-b,version=0.0.1`,
-			expectedError: false,
-		},
-		{
-			name: "Latest version only",
-			args: []string{"get", "cv", path, "--latest", "--recursive=-1"},
-			expectedOutput: `NESTING  COMPONENT            VERSION  PROVIDER      IDENTITY                               
- └─ ●     ocm.software/root    0.0.2    ocm.software  name=ocm.software/root,version=0.0.2   
-    └─    ocm.software/leaf-a  0.0.1    ocm.software  name=ocm.software/leaf-a,version=0.0.1`,
-			expectedError: false,
-		},
-		{
-			name: "Semver constraint",
-			args: []string{"get", "cv", path, "--constraint", "< 0.0.2", "--recursive=-1"},
-			expectedOutput: `NESTING  COMPONENT            VERSION  PROVIDER      IDENTITY                               
  └─ ●     ocm.software/root    0.0.1    ocm.software  name=ocm.software/root,version=0.0.1   
     ├─    ocm.software/leaf-a  0.0.1    ocm.software  name=ocm.software/leaf-a,version=0.0.1 
     └─    ocm.software/leaf-b  0.0.1    ocm.software  name=ocm.software/leaf-b,version=0.0.1`,
@@ -853,7 +809,7 @@ func Test_Get_Component_Version_CTF_Dir(t *testing.T) {
 	}{
 		{
 			name:          "get cv from CTF dir - default",
-			args:          []string{"get", "cv", archivePath, "--detail", "full"},
+			args:          []string{"get", "cv", archivePath, "-o", "tree"},
 			expectedError: false,
 		},
 		{
@@ -861,7 +817,7 @@ func Test_Get_Component_Version_CTF_Dir(t *testing.T) {
 			// Therefore, the command would fail to find the components when doing rendering,
 			// if there were no dynamically added resolvers, that take precedence over the config file.
 			name: "get cv from CTF dir - override resolvers from config",
-			args: []string{"get", "cv", archivePath, "--detail", "full"},
+			args: []string{"get", "cv", archivePath, "-o", "tree"},
 			configYAML: `
 type: generic.config.ocm.software/v1
 configurations:
@@ -3060,5 +3016,88 @@ func TestGetOCMConfigForCommand(t *testing.T) {
 		// .ocmconfig-nested has 1 direct and 3 nested entries; the nested entries are ignored
 		r.Len(cfg.Configurations, 1)
 		r.Equal("credentials.config.ocm.software", cfg.Configurations[0].GetType().String())
+	})
+}
+
+// Test_Get_Components covers the new `ocm get components` command: it lists the
+// component names of a repository, with no versions and no descriptors.
+func Test_Get_Components(t *testing.T) {
+	a1 := createTestDescriptor("ocm.software/app-a", "1.0.0")
+	a2 := createTestDescriptor("ocm.software/app-a", "2.0.0")
+	b1 := createTestDescriptor("ocm.software/app-b", "1.0.0")
+	archivePath, err := setupTestRepositoryWithDescriptorLibrary(t, a1, a2, b1)
+	require.NoError(t, err)
+
+	t.Run("table lists each component name once, no versions", func(t *testing.T) {
+		r := require.New(t)
+		out := new(bytes.Buffer)
+		_, err := test.OCM(t, test.WithArgs("get", "components", archivePath),
+			test.WithOutput(out), test.WithErrorOutput(new(bytes.Buffer)))
+		r.NoError(err)
+		s := out.String()
+		r.Contains(s, "ocm.software/app-a")
+		r.Contains(s, "ocm.software/app-b")
+		// app-a has two versions, but get components lists it once (no versions).
+		r.Equal(1, strings.Count(s, "ocm.software/app-a"))
+		r.NotContains(s, "1.0.0")
+		r.NotContains(s, "2.0.0")
+		r.NotContains(strings.ToUpper(s), "VERSION")
+	})
+
+	t.Run("json is a list of component objects", func(t *testing.T) {
+		r := require.New(t)
+		out := new(bytes.Buffer)
+		_, err := test.OCM(t, test.WithArgs("get", "components", archivePath, "-o", "json"),
+			test.WithOutput(out), test.WithErrorOutput(new(bytes.Buffer)))
+		r.NoError(err)
+		var got []map[string]any
+		decoder := jsontext.NewDecoder(out)
+		r.NoError(json.UnmarshalDecode(decoder, &got))
+		r.ElementsMatch([]map[string]any{
+			{"component": "ocm.software/app-a"},
+			{"component": "ocm.software/app-b"},
+		}, got)
+	})
+
+	for _, alias := range []string{"component", "comp", "comps", "c"} {
+		t.Run("alias "+alias+" routes to get components (names, not versions)", func(t *testing.T) {
+			r := require.New(t)
+			out := new(bytes.Buffer)
+			_, err := test.OCM(t, test.WithArgs("get", alias, archivePath),
+				test.WithOutput(out), test.WithErrorOutput(new(bytes.Buffer)))
+			r.NoError(err)
+			s := out.String()
+			r.Contains(s, "ocm.software/app-a")
+			// The names table has no VERSION column; get cv's would.
+			r.NotContains(strings.ToUpper(s), "VERSION")
+		})
+	}
+
+	t.Run("a component reference points the user to get cv", func(t *testing.T) {
+		r := require.New(t)
+		_, err := test.OCM(t, test.WithArgs("get", "components", archivePath+"//ocm.software/app-a:1.0.0"),
+			test.WithOutput(new(bytes.Buffer)), test.WithErrorOutput(new(bytes.Buffer)))
+		r.Error(err)
+		r.Contains(err.Error(), "get cv")
+	})
+
+	t.Run("get cv -o name is an invalid value", func(t *testing.T) {
+		r := require.New(t)
+		_, err := test.OCM(t, test.WithArgs("get", "cv", archivePath, "-o", "name"),
+			test.WithOutput(new(bytes.Buffer)), test.WithErrorOutput(new(bytes.Buffer)))
+		r.Error(err)
+	})
+
+	t.Run("get cv still lists versions for the same reference", func(t *testing.T) {
+		r := require.New(t)
+		out := new(bytes.Buffer)
+		_, err := test.OCM(t, test.WithArgs("get", "cv", archivePath),
+			test.WithOutput(out), test.WithErrorOutput(new(bytes.Buffer)))
+		r.NoError(err)
+		s := out.String()
+		// get cv's default listing has the VERSION column and both app-a versions.
+		r.Contains(strings.ToUpper(s), "VERSION")
+		r.Contains(s, "1.0.0")
+		r.Contains(s, "2.0.0")
 	})
 }

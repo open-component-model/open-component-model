@@ -21,8 +21,9 @@ var ErrFnNil = errors.New("expected a valid callback function, but got nil")
 var ErrCatalogScanLimit = errors.New("catalog scan limit reached")
 
 // defaultScanPageLimit is the number of leading catalog pages scanned before
-// the first match before giving up. At the default page size (100) this is
-// about 2000 repositories.
+// the first match before giving up. The registry chooses the page size (the
+// Distribution default is 100), so this is about 2000 repositories at that
+// default.
 const defaultScanPageLimit = 20
 
 // ComponentLister implements repository.ComponentLister for remote OCI

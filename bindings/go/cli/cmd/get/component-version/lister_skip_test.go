@@ -297,8 +297,8 @@ func TestListingRepository_ComponentWithoutVersions(t *testing.T) {
 	}{
 		{name: "without constraint skips as unreadable", params: Params{latestOnly: true}, wantSkipped: true},
 		{name: "with CLI default constraint skips as unreadable", params: Params{constraint: "> 0.0.0-0"}, wantSkipped: true},
-		{name: "with explicit constraint skips as unreadable", params: Params{constraint: ">=1.0.0", constraintSet: true}, wantSkipped: true},
-		{name: "constraint excluding existing versions omits without skip", params: Params{constraint: ">=1.0.0", constraintSet: true}, otherVersions: []string{"v0.1.0"}, wantSkipped: false},
+		{name: "with explicit constraint skips as unreadable", params: Params{constraint: ">=1.0.0"}, wantSkipped: true},
+		{name: "constraint excluding existing versions omits without skip", params: Params{constraint: ">=1.0.0"}, otherVersions: []string{"v0.1.0"}, wantSkipped: false},
 	}
 
 	for level, list := range levels {

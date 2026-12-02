@@ -46,14 +46,13 @@ const (
 	FlagConcurrencyLimit = "concurrency-limit"
 	FlagLatest           = "latest"
 	FlagRecursive        = "recursive"
-	FlagDetail           = "detail"
 )
 
 func New() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:        "component-version {reference}",
-		Aliases:    []string{"cv", "component-versions", "cvs", "componentversion", "componentversions", "component", "components", "comp", "comps", "c"},
-		SuggestFor: []string{"version", "versions"},
+		Aliases:    []string{"cv", "cvs", "component-versions", "componentversion", "componentversions"},
+		SuggestFor: []string{"version", "versions", "component", "components", "comp", "comps"},
 		Short:      "Get component version(s) from an OCM repository",
 		Args:       cobra.MatchAll(cobra.ExactArgs(1), componentOrRepositoryReferenceAsFirstPositional),
 		Long: fmt.Sprintf(`Get component version(s) from an OCM repository.
@@ -87,17 +86,21 @@ When the reference is a repository (no component), every component in the reposi
 that cannot be read (for example missing pull permission or an unsupported descriptor schema) are reported
 and skipped; the command still succeeds unless no component can be read.
 
-The --detail level controls how much is fetched for a repository reference:
-  names (default): component names only, from the catalog (one request, fast);
-  versions: also list the versions of each component (one request per component);
-  full: fetch descriptors, needed for --recursive and the tree outputs.
-When --detail is not set, the cheapest level that satisfies the other flags is used: --latest or
---constraint select versions; --recursive or -o tree|widetree select full. Listing a CTF archive now
-defaults to names too; pass --detail full for the previous descriptor output.
+The output format decides how much is fetched:
+  table: the COMPONENT and VERSION columns, read from the tags only. For each component it lists
+    the tags and checks each tag for the OCM annotation with one manifest request; --latest checks every
+    tag. No descriptor is fetched. The table has no PROVIDER column.
+  yaml, json, ndjson, tree, widetree: in addition fetch the descriptor of every selected version, as before.
+--recursive also fetches descriptors and walks the component references.
 
-For a component reference without a version (repo//component), --detail versions lists its versions
-without fetching descriptors, and full (the default) fetches them. A pinned reference
-(repo//component:version or @digest) is always full.
+To list only the component names of a repository (no versions), use "ocm get components <repository>".
+
+Without -o, the default depends on the reference: a listing (a repository reference, or repo//component
+without a version) uses the table, while a pinned reference (repo//component:version or @digest) and
+--recursive show the tree, because the descriptors are fetched anyway. An explicit -o always wins.
+
+A pinned reference always fetches the descriptor, because that is how it checks the version exists and
+verifies the digest.
 `,
 			compref.DefaultPrefix,
 			strings.Join([]string{ociv1.Type, ctfv1.Type}, "|"),
@@ -114,11 +117,11 @@ get cv ghcr.io/open-component-model//ocm.software/cli:0.12.0@jsonNormalisation.v
 
 Listing components of a repository (no component in the reference):
 
-get cvs ghcr.io/open-component-model                         # component names (fast, default)
-get cvs ghcr.io/open-component-model --detail versions       # every version of every component
-get cvs ghcr.io/open-component-model --detail versions --latest
-get cvs ghcr.io/open-component-model --detail full -o yaml   # descriptors
-get cv ghcr.io/open-component-model//ocm.software/cli --detail versions   # versions of one component
+get components ghcr.io/open-component-model                  # component names only (fastest, one catalog request)
+get cvs ghcr.io/open-component-model                         # COMPONENT and VERSION table (from the tags)
+get cvs ghcr.io/open-component-model --latest
+get cvs ghcr.io/open-component-model -o yaml                 # descriptors
+get cv ghcr.io/open-component-model//ocm.software/cli        # versions of one component
 
 Listing many component versions:
 
@@ -143,7 +146,12 @@ repository is deprecated and fails without it (see https://ocm.software/docs/cha
 		DisableAutoGenTag: true,
 	}
 
-	enum.VarP(cmd.Flags(), FlagOutput, "o", []string{render.OutputFormatTree.String(), render.OutputFormatTable.String(), render.OutputFormatYAML.String(), render.OutputFormatJSON.String(), render.OutputFormatNDJSON.String(), render.OutputFormatWideTree.String()}, "output format of the component descriptors")
+	enum.VarP(cmd.Flags(), FlagOutput, "o", []string{render.OutputFormatTable.String(), render.OutputFormatYAML.String(), render.OutputFormatJSON.String(), render.OutputFormatNDJSON.String(), render.OutputFormatTree.String(), render.OutputFormatWideTree.String()}, `output format:
+  table: COMPONENT and VERSION, read from the tags; no descriptor fetch
+  yaml, json, ndjson, tree, widetree: fetch the descriptor of every selected version
+Without -o, a listing (a repository reference, or repo//component without a version) uses table, while a
+pinned reference (repo//component:version or @digest) and --recursive use tree. An explicit -o always wins.
+To list only the component names, use "ocm get components <repository>".`)
 	enum.VarP(cmd.Flags(), FlagDisplayMode, "", []string{render.StaticRenderMode, render.LiveRenderMode}, `display mode can be used in combination with --recursive
   static: print the output once the complete component graph is discovered
   live (experimental): continuously updates the output to represent the current discovery state of the component graph`)
@@ -154,12 +162,6 @@ repository is deprecated and fails without it (see https://ocm.software/docs/cha
 	cmd.Flags().Int(FlagRecursive, 0, "depth of recursion for resolving referenced component versions (0=none, -1=unlimited, >0=levels (not implemented yet))")
 	cmd.Flags().Lookup(FlagRecursive).NoOptDefVal = "-1"
 
-	enum.VarP(cmd.Flags(), FlagDetail, "", []string{detailNames, detailVersions, detailFull}, `detail level when listing (a repository reference, or a component reference without a version):
-  names (default for a repository): component names only, from the catalog (cheapest)
-  versions: also list the versions of each component (one request per component)
-  full: fetch descriptors; required for --recursive and the tree outputs; the default for a component reference
-When unset, the cheapest level that satisfies the other flags is used.`)
-
 	return cmd
 }
 
@@ -167,14 +169,10 @@ func componentOrRepositoryReferenceAsFirstPositional(_ *cobra.Command, args []st
 	if len(args) == 0 {
 		return fmt.Errorf("missing component reference as first positional argument")
 	}
-	var compErr, repoErr error
-	if _, compErr = compref.Parse(args[0]); compErr == nil {
-		return nil
+	if _, err := ocm.ParseComponentOrRepository(args[0]); err != nil {
+		return err
 	}
-	if _, repoErr = compref.ParseRepository(args[0]); repoErr == nil {
-		return nil
-	}
-	return fmt.Errorf("first position argument %q must be either a component reference or repository reference: %w", args[0], errors.Join(compErr, repoErr))
+	return nil
 }
 
 func GetComponentVersion(cmd *cobra.Command, args []string) error {
@@ -213,46 +211,31 @@ func GetComponentVersion(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("getting recursive flag failed: %w", err)
 	}
-	detail, err := enum.Get(cmd.Flags(), FlagDetail)
-	if err != nil {
-		return fmt.Errorf("getting detail flag failed: %w", err)
-	}
 
 	config := ocmctx.FromContext(cmd.Context()).Configuration()
 
 	params := Params{
-		output:        output,
-		displayMode:   displayMode,
-		constraint:    constraint,
-		latestOnly:    latestOnly,
-		recursive:     recursive,
-		detail:        detail,
-		detailSet:     cmd.Flags().Changed(FlagDetail),
-		latestSet:     cmd.Flags().Changed(FlagLatest),
-		constraintSet: cmd.Flags().Changed(FlagConstraint),
-		outputSet:     cmd.Flags().Changed(FlagOutput),
+		output:      output,
+		displayMode: displayMode,
+		constraint:  constraint,
+		latestOnly:  latestOnly,
+		recursive:   recursive,
+		outputSet:   cmd.Flags().Changed(FlagOutput),
 	}
 
 	reference := args[0]
 
-	// We want to allow non-semver compatible versions to be used in component references.
-	// Therefore, we ignore semver compatibility errors during parsing here.
-	ref, compErr := compref.Parse(reference, []compref.Option{
-		compref.IgnoreSemverCompatibility(),
-	}...)
-	if compErr != nil {
-		// If not a component reference, check if it is a repository reference.
-		repository, repoErr := compref.ParseRepository(args[0])
-		if repoErr != nil {
-			return fmt.Errorf("first position argument %q must be either a component reference or repository reference: %w", reference, errors.Join(compErr, repoErr))
-		}
-		slog.DebugContext(cmd.Context(), "parsed repository reference", "reference", reference, "parsed", repository)
-
-		return processRepositoryReference(cmd, pluginManager, credentialGraph, config, params, repository, reference)
+	parsed, err := ocm.ParseComponentOrRepository(reference)
+	if err != nil {
+		return err
 	}
-	slog.DebugContext(cmd.Context(), "parsed component reference", "reference", reference, "parsed", ref)
+	if parsed.IsRepository() {
+		slog.DebugContext(cmd.Context(), "parsed repository reference", "reference", reference, "parsed", parsed.Repository)
+		return processRepositoryReference(cmd, pluginManager, credentialGraph, config, params, parsed.Repository, reference)
+	}
+	slog.DebugContext(cmd.Context(), "parsed component reference", "reference", reference, "parsed", parsed.Component)
 
-	return processComponentReference(cmd, pluginManager, credentialGraph, config, params, ref)
+	return processComponentReference(cmd, pluginManager, credentialGraph, config, params, parsed.Component)
 }
 
 func processComponentReference(cmd *cobra.Command,
@@ -265,7 +248,6 @@ func processComponentReference(cmd *cobra.Command,
 	constraint := params.constraint
 	latestOnly := params.latestOnly
 	recursive := params.recursive
-	output := params.output
 	displayMode := params.displayMode
 	ctx := cmd.Context()
 
@@ -273,29 +255,24 @@ func processComponentReference(cmd *cobra.Command,
 	if err != nil {
 		return err
 	}
-
 	// A pinned reference (an explicit version or a digest) names exactly one
-	// component version, so only the full level applies. Otherwise honour
-	// --detail: versions lists the tags without fetching descriptors.
-	level, err := effectiveComponentDetailLevel(detailSelection{
-		detailSet: params.detailSet,
-		detail:    params.detail,
-		recursive: params.recursive,
-		output:    params.output,
-		outputSet: params.outputSet,
-	}, pin != nil || ref.Version != "")
-	if err != nil {
-		return err
-	}
+	// component version and always fetches the descriptor, because that is how it
+	// checks the version exists and verifies the digest.
+	pinned := pin != nil || ref.Version != ""
+
+	// Without an explicit -o, a pinned reference shows the tree (as on main) and an
+	// unpinned reference lists as a table.
+	output := defaultOutputFormat(params.output, params.outputSet, pinned, recursive)
 
 	repoProvider, err := ocm.NewComponentVersionRepositoryForComponentProvider(ctx, pluginManager.ComponentVersionRepositoryRegistry, credentialGraph, config, ref)
 	if err != nil {
 		return fmt.Errorf("could not initialize ocm repositoryProvider: %w", err)
 	}
 
-	// The versions level lists the component's versions without fetching
-	// descriptors, in the same flat output as the repository versions level.
-	if level == detailVersions {
+	// Without a pinned version, the table output lists the component's versions
+	// from the tags, the same flat table as a repository listing. Every other
+	// output format fetches the descriptors.
+	if !pinned && !needsDescriptors(output, recursive != 0) {
 		registry, err := versioningspec.RegistryFromConfig(config)
 		if err != nil {
 			return fmt.Errorf("could not build versioning registry: %w", err)
@@ -304,11 +281,7 @@ func processComponentReference(cmd *cobra.Command,
 		if err != nil {
 			return err
 		}
-		listOutput := output
-		if !params.outputSet {
-			listOutput = render.OutputFormatTable.String()
-		}
-		return renderVersions(cmd.OutOrStdout(), listOutput, entries)
+		return renderVersions(cmd.OutOrStdout(), entries)
 	}
 
 	repo, err := repoProvider.GetComponentVersionRepositoryForComponent(ctx, ref.Component, ref.Version)
@@ -519,7 +492,7 @@ func serializeVertexToWideTreeRow(vertex *dag.Vertex[string]) (tree.Row, error) 
 func serializeVerticesToTable(writer io.Writer, vertices []*dag.Vertex[string]) error {
 	t := table.NewWriter()
 	t.SetOutputMirror(writer)
-	t.AppendHeader(table.Row{"Component", "Version", "Provider"})
+	t.AppendHeader(table.Row{"Component", "Version"})
 	for _, vertex := range vertices {
 		untypedDescriptor, ok := vertex.Attributes[syncdag.AttributeValue]
 		if !ok {
@@ -530,11 +503,10 @@ func serializeVerticesToTable(writer io.Writer, vertices []*dag.Vertex[string]) 
 			return fmt.Errorf("expected vertex %s attribute %s to be of type %T, got type %T", vertex.ID, syncdag.AttributeValue, &descruntime.Descriptor{}, descriptor)
 		}
 
-		t.AppendRow(table.Row{descriptor.Component.Name, descriptor.Component.Version, descriptor.Component.Provider.Name})
+		t.AppendRow(table.Row{descriptor.Component.Name, descriptor.Component.Version})
 	}
 	t.SetColumnConfigs([]table.ColumnConfig{
 		{Number: 1, AutoMerge: true},
-		{Number: 3, AutoMerge: true},
 	})
 	style := table.StyleLight
 	style.Options.DrawBorder = false
@@ -603,12 +575,10 @@ type Params struct {
 	constraint  string
 	latestOnly  bool
 	recursive   int
-	// detail is the raw --detail value; detailSet reports whether it was given.
-	detail        string
-	detailSet     bool
-	latestSet     bool
-	constraintSet bool
-	outputSet     bool
+	// outputSet reports whether -o was given. Without it, the default output
+	// depends on the reference: a listing uses the table, a pinned reference and
+	// --recursive use the tree.
+	outputSet bool
 }
 
 // processRepositoryReference implements the logic for the `get cv <ref>` command, where <ref> is a repository reference.
@@ -621,46 +591,23 @@ func processRepositoryReference(cmd *cobra.Command,
 	reference string,
 ) error {
 	ctx := cmd.Context()
-
-	level, err := effectiveDetailLevel(detailSelection{
-		detailSet:     params.detailSet,
-		detail:        params.detail,
-		latestSet:     params.latestSet,
-		constraintSet: params.constraintSet,
-		recursive:     params.recursive,
-		output:        params.output,
-		outputSet:     params.outputSet,
-	})
-	if err != nil {
-		return err
-	}
-
-	// The names and versions levels are flat lists. The default output format
-	// (tree) is for the component graph, so fall back to a table for them when
-	// the user did not pick a format.
-	listOutput := params.output
-	if !params.outputSet {
-		listOutput = render.OutputFormatTable.String()
-	}
+	// A repository reference is never pinned; without an explicit -o it lists as a
+	// table, unless --recursive fetches the descriptors, which shows the tree.
+	output := defaultOutputFormat(params.output, params.outputSet, false, params.recursive)
 
 	componentNames, err := componentlister.List(ctx, pluginManager, credentialGraph, repository, reference)
 	if err != nil {
 		return err
 	}
-	slog.DebugContext(ctx, "listed components from repository", "repository", repository, "components", componentNames, "detail", level)
-
-	// The names level is a single catalog request; print the names and stop.
-	if level == detailNames {
-		return renderNames(cmd.OutOrStdout(), listOutput, componentNames)
-	}
+	slog.DebugContext(ctx, "listed components from repository", "repository", repository, "components", componentNames, "output", output)
 
 	registry, err := versioningspec.RegistryFromConfig(config)
 	if err != nil {
 		return fmt.Errorf("could not build versioning registry: %w", err)
 	}
 
-	// Both the versions and the full level resolve each component through the
-	// same credential-bound resolver.
+	// Both the table and the descriptor listing resolve each component through
+	// the same credential-bound resolver.
 	repoProvider, err := ocm.NewComponentRepositoryResolver(ctx,
 		pluginManager.ComponentVersionRepositoryRegistry,
 		credentialGraph,
@@ -671,25 +618,25 @@ func processRepositoryReference(cmd *cobra.Command,
 		return fmt.Errorf("could not initialize ocm repositoryProvider: %w", err)
 	}
 
-	// The versions and full levels do per-component work; show progress on
-	// stderr so stdout stays clean for -o json | jq. The tracker falls back to
-	// slog lines for non-terminal output.
+	// Both listings do per-component work; show progress on stderr so stdout
+	// stays clean for -o json | jq. The tracker falls back to slog lines for
+	// non-terminal output.
 	tracker := progress.NewTracker(ctx, cmd.ErrOrStderr(), bar.NewVisualizer[string])
 	defer tracker.Stop()
 
-	// The versions level lists the versions of each component without fetching
+	// The table listing reads the tags of each component without fetching
 	// descriptors.
-	if level == detailVersions {
+	if !needsDescriptors(output, params.recursive != 0) {
 		entries, err := collectComponentVersions(ctx, tracker, repoProvider, componentNames, params, registry)
 		if err != nil {
 			return err
 		}
 		tracker.Stop() // restore slog and clear the bar before writing the result
-		return renderVersions(cmd.OutOrStdout(), listOutput, entries)
+		return renderVersions(cmd.OutOrStdout(), entries)
 	}
 
-	// The full level fetches descriptors, supports recursion and the tree
-	// outputs, and renders the component graph.
+	// The descriptor listing fetches descriptors, supports recursion and the
+	// tree outputs, and renders the component graph.
 	roots, err := getIDsForComponentsFromRepository(ctx, tracker, repoProvider, componentNames, params, registry)
 	if err != nil {
 		return fmt.Errorf("failed to get identities for components in repository %q: %w", reference, err)
@@ -705,7 +652,7 @@ func processRepositoryReference(cmd *cobra.Command,
 		location = reference
 	}
 	rootLabel := []string{fmt.Sprintf("%s (%s)", location, repository.GetType().Name)}
-	if err := renderComponents(cmd, repoProvider, roots, nil, params.output, params.displayMode, params.recursive, rootLabel); err != nil {
+	if err := renderComponents(cmd, repoProvider, roots, nil, output, params.displayMode, params.recursive, rootLabel); err != nil {
 		return fmt.Errorf("failed to render components recursively: %w", err)
 	}
 
@@ -877,11 +824,8 @@ func getIDsForComponentsFromRepository(ctx context.Context,
 		}
 	}
 
-	if len(descriptors) == 0 {
-		if len(failures) > 0 {
-			return nil, aggregateComponentFailures(failures, underlying)
-		}
-		return nil, nil
+	if len(skipped) > 0 && len(skipped) == len(componentNames) {
+		return nil, aggregateComponentFailures(failures, underlying)
 	}
 
 	if len(skipped) > 0 {

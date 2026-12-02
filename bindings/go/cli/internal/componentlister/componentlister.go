@@ -19,7 +19,12 @@ import (
 // credentials through the credential graph so registries that need login are
 // reachable. The names are lexically sorted, so the output is deterministic
 // and matches the CTF lister regardless of the registry's own catalog order.
-func List(ctx context.Context, pm *manager.PluginManager, credGraph credentials.Resolver, repository runtime.Typed, reference string) ([]string, error) {
+func List(ctx context.Context, pm *manager.PluginManager, credGraph credentials.Resolver, repository runtime.Typed, reference string, opts ...Option) ([]string, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	creds, err := ResolveCredentials(ctx, pm, credGraph, repository)
 	if err != nil {
 		return nil, err
@@ -35,14 +40,28 @@ func List(ctx context.Context, pm *manager.PluginManager, credGraph credentials.
 		names = append(names, page...)
 		return nil
 	}); err != nil {
-		return nil, withComponentHint(fmt.Errorf("could not list components in repository %q: %w", reference, err), reference)
+		return nil, withComponentHint(fmt.Errorf("could not list components in repository %q: %w", reference, err), reference, o.hintCommand)
 	}
 	if len(names) == 0 {
-		return nil, withComponentHint(fmt.Errorf("%w in repository %q", ErrNoComponentsFound, reference), reference)
+		return nil, withComponentHint(fmt.Errorf("%w in repository %q", ErrNoComponentsFound, reference), reference, o.hintCommand)
 	}
 
 	slices.Sort(names)
 	return names, nil
+}
+
+// Option configures List.
+type Option func(*options)
+
+type options struct {
+	hintCommand string
+}
+
+// WithHintCommand makes the "did you mean" suggestion a complete command
+// (for example `ocm get cv <component reference>`). Use it when the calling
+// command does not accept the component reference itself.
+func WithHintCommand(command string) Option {
+	return func(o *options) { o.hintCommand = command }
 }
 
 // ErrNoComponentsFound reports that a repository reference holds no components.
@@ -51,12 +70,16 @@ var ErrNoComponentsFound = errors.New("no components found")
 // withComponentHint adds a "did you mean" suggestion to an error that a
 // repository reference very likely caused by missing the "//" before the
 // component: the repository has no components, or the catalog scan found no
-// match.
-func withComponentHint(err error, reference string) error {
+// match. When command is not empty, the suggestion is that command followed by
+// the component reference.
+func withComponentHint(err error, reference, command string) error {
 	if !errors.Is(err, ErrNoComponentsFound) && !errors.Is(err, docker.ErrCatalogScanLimit) {
 		return err
 	}
 	if hint := compref.ComponentHint(reference); hint != "" {
+		if command != "" {
+			hint = command + " " + hint
+		}
 		return fmt.Errorf("%w; did you mean %q?", err, hint)
 	}
 	return err
