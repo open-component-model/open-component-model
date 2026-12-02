@@ -10,10 +10,11 @@ This page describes how the OCM release artifacts align with the
 track, as defined in [SLSA v1.2](https://slsa.dev/spec/v1.2/), the current
 version. Every released CLI binary, OCI image, and Helm chart carries a GitHub
 build provenance attestation. All of them are attested from a
-reusable workflow, which is GitHub's recipe for Build Level 3, and the release
-workflow verifies the signing workflow of every RC attestation before promoting
-a release; the final Helm chart is re-packaged and attested after that gate, so
-its attestation is not re-verified by the workflow. OCM component versions are
+reusable workflow, which is GitHub's recipe for Build Level 3, and before
+promoting a release the workflow verifies the provenance of every RC artifact
+against the exact signing workflow identity and the release commit; the final
+Helm chart is re-packaged and attested after that gate, so its attestation is
+not re-verified by the workflow. OCM component versions are
 signed, not provenance-attested; this and
 other gaps are documented below. The examples below use a `VERSION` shell
 variable; set it to a release whose assets include the artifacts described here.
@@ -71,9 +72,11 @@ signer, separate from the workflow that called it:
   reusable workflow.
 - **CLI image, controller image, and Helm chart (RC)** are attested in
   `pipeline.yml`. On a release, `release.yml` calls `pipeline.yml` as a
-  reusable workflow, so the attestation is generated with Build L3 isolation.
-  On a direct push to `main`, `pipeline.yml` runs as the top-level workflow,
-  so the same artifacts receive Build L2 attestations.
+  reusable workflow, so GitHub rates the attestation Build L3. On a direct push
+  to `main`, `pipeline.yml` runs as the top-level workflow, so the same
+  artifacts receive Build L2 attestations. The rating is GitHub's; the
+  isolation requirements of SLSA Build L3 are not fully met, see
+  [Known Gaps](#known-gaps).
 - **Final Helm chart** (the version-promoted chart published during a final
   release) is re-packaged and attested in `controller-chart-final.yml`, which
   `release.yml` calls as a reusable workflow. This attestation is Build L3.
@@ -89,13 +92,17 @@ signer, separate from the workflow that called it:
 | Helm chart (final) | `ghcr.io/open-component-model/kubernetes/controller/chart` | ✅ `subject-digest`, pushed to registry | Build L3 | — |
 | OCM component versions | `ghcr.io/open-component-model//ocm.software/*` | ❌ No GitHub attestation — keyless Sigstore signature in the descriptor instead, see [Component Version Signatures](#component-version-signatures) | — | — |
 
-The release workflow verifies every RC attestation before promoting the release
-to final (job `verify_attestations` in `release.yml`), pinning the expected
-signer workflow (`cli.yml` for binaries, `pipeline.yml` for images and the RC
-chart). If an attestation is missing, invalid, or signed by another workflow,
-the final release is not created. The final chart is re-packaged and attested
-after that gate, in `controller-chart-final.yml`, so the workflow does not
-verify its attestation; verify it yourself as shown below.
+Before promoting the release to final, the `verify_attestations` job in
+`release.yml` verifies the build provenance of every RC artifact: each release
+binary, both CLI images, the controller image and the RC chart. It pins the
+certificate identity to the exact signing workflow of this run
+(`cli.yml@<release branch>` for binaries, `pipeline.yml@<release branch>` for
+images and the RC chart) and the source commit to the dispatched SHA, so an
+attestation signed from another branch or another commit is rejected. For the
+Linux binaries and both images it also verifies the OpenVEX attestation. SBOM
+attestations are not verified by that job, and neither is the final chart: it is
+re-packaged and attested after the gate, in `controller-chart-final.yml`. Verify
+those yourself as shown below.
 
 ## Component Version Signatures
 
@@ -116,9 +123,14 @@ What that signature covers:
   covered: the images, the chart, the CLI binaries, and the local blobs — the
   SBOMs and the OpenVEX documents, see
   [EU Cyber Resilience Act: SBOMs and VEX Documents]({{< relref "docs/reference/standards-and-regulations/cra.md#sboms-and-vex-documents" >}}).
-- It travels with the component version: `ocm transfer` into another registry or
-  an air-gapped environment carries the signature and the local blobs, so it is
-  verifiable where a GitHub attestation is not reachable.
+- It travels with the component version: `ocm transfer` into another registry
+  carries the signature and the local blobs, so it is verifiable where the
+  GitHub attestation ledger is not reachable. Offline verification additionally
+  needs the Sigstore trust material locally: without a `TrustedRoot/v1alpha1`
+  credential (`trustedRootJSON` or `trustedRootJSONFile`) the verification
+  refreshes the public-good TUF root over the network. `ocm transfer` moves
+  artifacts, not the `.ocmconfig` and credentials — configure those on the
+  target side.
 
 To verify, declare the identity you trust in `.ocmconfig` — the signer is the
 `publish-components.yml` reusable workflow of this repository, authenticated by
@@ -158,7 +170,7 @@ Download a release binary and verify it against the repository's attestation
 ledger:
 
 ```shell
-: "${VERSION:?set VERSION to such a release, for example 0.26.0}"
+: "${VERSION:?set VERSION to such a release, for example 0.27.0-rc.1}"
 
 gh release download "v${VERSION}" \
   --repo open-component-model/open-component-model \
@@ -197,23 +209,35 @@ gh attestation verify \
 provenance was produced by that reusable workflow, which is what GitHub's
 mapping bases its Build L3 rating on; it does not by itself establish the
 isolation requirements of SLSA Build L3 (see [Known Gaps](#known-gaps), which
-records a shared Go build cache). For the CLI image and RC chart, the signer is
-`pipeline.yml`:
+records a shared Go build cache). It also does not say that the build was a
+release build: `pipeline.yml` signs the push-to-`main` attestations too, and
+those pass the same `--signer-workflow` check. Add `--source-ref` to require
+that the provenance came from a release branch — that is what separates a
+Build L3 release build from a Build L2 build of `main`:
+
+```shell
+SOURCE_REF="refs/heads/releases/v$(echo "${VERSION}" | cut -d. -f1-2)"
+```
+
+For the CLI image and RC chart, the signer is `pipeline.yml`:
 
 ```shell
 gh attestation verify \
   "oci://ghcr.io/open-component-model/cli:${VERSION}" \
   --owner open-component-model \
-  --signer-workflow open-component-model/open-component-model/.github/workflows/pipeline.yml
+  --signer-workflow open-component-model/open-component-model/.github/workflows/pipeline.yml \
+  --source-ref "${SOURCE_REF}"
 ```
 
-For the final Helm chart, the signer is `controller-chart-final.yml`:
+For the final Helm chart of a release built with `controller-chart-final.yml`,
+that workflow is the signer:
 
 ```shell
 gh attestation verify \
   "oci://ghcr.io/open-component-model/kubernetes/controller/chart:${VERSION}" \
   --owner open-component-model \
-  --signer-workflow open-component-model/open-component-model/.github/workflows/controller-chart-final.yml
+  --signer-workflow open-component-model/open-component-model/.github/workflows/controller-chart-final.yml \
+  --source-ref "${SOURCE_REF}"
 ```
 
 For CLI binaries the signer workflow is `cli.yml`:
@@ -221,8 +245,12 @@ For CLI binaries the signer workflow is `cli.yml`:
 ```shell
 gh attestation verify /tmp/ocm/ocm-linux-amd64 \
   --owner open-component-model \
-  --signer-workflow open-component-model/open-component-model/.github/workflows/cli.yml
+  --signer-workflow open-component-model/open-component-model/.github/workflows/cli.yml \
+  --source-ref "${SOURCE_REF}"
 ```
+
+To pin a single build instead of a branch, use `--source-digest <commit sha>`,
+which is what the release workflow does.
 
 ### SBOM and OpenVEX Attestations
 
@@ -246,13 +274,15 @@ gh attestation verify /tmp/ocm/ocm-linux-amd64 \
   --owner open-component-model \
   --predicate-type https://openvex.dev/ns/v0.2.0 \
   --signer-workflow open-component-model/open-component-model/.github/workflows/pipeline.yml \
+  --source-ref "${SOURCE_REF}" \
   --format json --jq '.[].verificationResult.statement.predicate.statements'
 ```
 
 SBOMs and VEX documents are not SLSA provenance; they are signed by the same
-workflows and verified the same way. The release verifies the OpenVEX
-attestation of every scanned Linux binary and of every image before promoting a
-release. The same documents are
+workflows and verified the same way. Before promoting a release the workflow
+verifies the OpenVEX attestation of both scanned Linux binaries and of all
+three images; the SBOM attestations are not part of that gate. The same
+documents are
 also release assets and resources of the OCM component versions; see
 [EU Cyber Resilience Act: SBOMs and VEX Documents]({{< relref "docs/reference/standards-and-regulations/cra.md#sboms-and-vex-documents" >}}).
 

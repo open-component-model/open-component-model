@@ -8,10 +8,13 @@ toc: true
 This page maps the hardening measures of the OCM CLI image, the OCM controller
 image, and the controller Helm chart to the BSI
 [IT-Grundschutz Compendium](https://www.bsi.bund.de/DE/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/IT-Grundschutz/IT-Grundschutz-Kompendium/it-grundschutz-kompendium_node.html)
-(German: `IT-Grundschutz-Kompendium`, Edition 2023, February 2023). The English
-requirement titles below are taken from the
+(German: `IT-Grundschutz-Kompendium`, Edition 2023, February 2023). BSI
+publishes the compendium in German; the requirement IDs below are BSI's, the
+English requirement titles are this page's own renderings of the German titles
+and not BSI's official English wording — the
 [IT-Grundschutz Compendium Edition 2022](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Grundschutz/International/bsi_it_gs_comp_2022.html),
-the latest English edition published by BSI. Two modules are relevant:
+the latest English edition, translates SYS.1.6.A24 as "Host-Based Attack
+Detection", for example. Two modules are relevant:
 
 - **SYS.1.6** `Containerisierung` (Containerization, Edition 2022) —
   requirements for container images, runtimes, and host systems.
@@ -69,8 +72,8 @@ Grundschutz++, so OCM checks against the Compendium requirements.
 ## SYS.1.6 Containerization
 
 SYS.1.6 covers container images, the container runtime, and the host system. It
-applies whenever containerized services are operated. The requirement IDs and
-English titles below are taken from the
+applies whenever containerized services are operated. The requirement IDs below
+are those of the
 [SYS.1.6 PDF](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Grundschutz/IT-GS-Kompendium_Einzel_PDFs_2022/07_SYS_IT_Systeme/SYS_1_6_Containerisierung_Edition_2022.pdf)
 (Edition 2022, February 2022). **(B)** = basic, **(S)** = standard,
 **(H)** = increased protection needs.
@@ -81,7 +84,7 @@ English titles below are taken from the
 
 APP.4.4 covers Kubernetes cluster operation, pod orchestration, and supporting
 infrastructure. It must always be applied together with SYS.1.6. The
-requirement IDs and English titles below are taken from the
+requirement IDs below are those of the
 [APP.4.4 PDF](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Grundschutz/IT-GS-Kompendium_Einzel_PDFs_2023/06_APP_Anwendungen/APP_4_4_Kubernetes_Edition_2023.pdf)
 (Edition 2023, February 2023).
 
@@ -90,17 +93,24 @@ requirement IDs and English titles below are taken from the
 ## RBAC Scope
 
 The controller's `ClusterRole` grants cluster-wide `get`, `list`, and `watch`
-on `secrets`, `configmaps`, and `serviceaccounts` in the core API group. It
-also grants `create` on `serviceaccounts/token` and `events`. These permissions
-are necessary because the controller resolves OCI registry credentials and
-signing keys referenced by custom resources in any namespace.
+on `secrets`, `configmaps`, and `serviceaccounts` in the core API group, and
+`create` on `events`. The read access is needed because the controller resolves
+OCI registry credentials and signing keys referenced by custom resources in any
+namespace.
+
+The same `ClusterRole` also grants `create` on `serviceaccounts/token`, from a
+`kubebuilder:rbac` marker on the Component controller. No controller code
+requests service account tokens today, and the grant is equivalent to
+impersonation — it mints tokens for any service account in the cluster — so
+treat it as such when you review the chart. Unlike the NamespacedDeployer role
+below, it is not switchable; it is a candidate for removal.
 
 The controller's `ServiceAccount` is bound to a second `ClusterRole` when the
 NamespacedDeployer is enabled, which it is by default
 (`manager.namespacedDeployer.enabled`). That role grants `impersonate` on
 `serviceaccounts` cluster-wide, so that the NamespacedDeployer applies and
 prunes resources as the service account named in its spec. It is the chart's
-widest grant; disable the NamespacedDeployer if you do not need it.
+widest explicit grant; disable the NamespacedDeployer if you do not need it.
 
 Cluster-wide secret read access is a broad permission. SYS.1.6.A8 and
 APP.4.4.A3 require that only authorized entities access credentials. Operators

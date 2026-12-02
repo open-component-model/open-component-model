@@ -161,7 +161,7 @@ defines no media type of its own.
 
 ```shell
 # Set VERSION to a release whose asset list shows the SBOM and OpenVEX files.
-: "${VERSION:?set VERSION to such a release, for example 0.26.0}"
+: "${VERSION:?set VERSION to such a release, for example 0.27.0-rc.1}"
 CV="ghcr.io/open-component-model//ocm.software/cli:${VERSION}"
 
 # SBOM of one CLI binary, found through its artifact-references label

@@ -91,15 +91,19 @@ image allow `/usr/local/bin/cosign` next to their entrypoint; the slim CLI image
 allows only `/ocm`. Any other executable fails the scan, as does any shared
 library, which `ocm_rule_no_shared_libraries` rejects for every image.
 
-The scan runs offline on the exported root filesystem. To scan an image
-locally, export its root filesystem and run the same two evaluations the
-pipeline runs, for example for the default CLI image:
+The scan runs offline on the image's root filesystem. To scan an image locally,
+stack its layers and run the same two evaluations the pipeline runs, for example
+for the default CLI image:
 
 ```shell
-mkdir -p tmp/rootfs stig
-container="$(docker create <image>)"
-docker export "$container" | tar -x -C tmp/rootfs
-docker rm "$container"
+mkdir -p tmp/layout tmp/rootfs stig
+docker save <image> -o tmp/image.tar
+tar -xf tmp/image.tar -C tmp/layout
+# The images are scratch plus COPY, so their layers stack without whiteouts.
+# Extract as root to keep ownership and setuid/setgid bits, as the pipeline does.
+for layer in $(jq -r '.[0].Layers[]' tmp/layout/manifest.json); do
+  sudo tar -xpf "tmp/layout/$layer" -C tmp/rootfs
+done
 
 oscap() {
   docker run --rm -u 0:0 -e OSCAP_PROBE_ROOT=/rootfs \
@@ -113,6 +117,12 @@ oscap --profile xccdf_software.ocm_profile_cli \
   --results /out/ocm-results.xml --report /out/ocm-report.html \
   /stig/ocm-supplement-xccdf.xml
 ```
+
+Extract the layers, not `docker export`: an exported container also carries
+Docker's own init layer — `/.dockerenv`, `/etc/hosts`, `/etc/resolv.conf`,
+`/etc/mtab`, `/dev`, `/proc`, `/sys` — and `/.dockerenv` is a regular file with
+mode 0755, which `ocm_rule_minimal_rootfs` reports as an undeclared executable.
+The pipeline stacks the layers of the OCI layout it scans for the same reason.
 
 `stig/` then contains the XCCDF results and HTML reports of both evaluations,
 the same paths the `STIG scan (DISA GPOS SRG)` step writes. The step's job, the
