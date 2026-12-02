@@ -69,16 +69,12 @@ var ErrUnsupportedSchemaV3Alpha1 = errors.New("component descriptor uses the dep
 
 const schemaV3Alpha1 = "ocm.software/v3alpha1"
 
-// rejectV3Alpha1 detects descriptors in the v3alpha1 serialization (apiVersion or
-// schemaVersion set to ocm.software/v3alpha1). They decode into a v2 descriptor without
+// rejectV3Alpha1 detects descriptors OCM v1 wrote in the v3alpha1 schema, which sets a
+// top-level apiVersion and no meta block. They decode into a v2 descriptor without
 // error but empty, and fail later with a misleading identity error. Every v2 descriptor
 // sets meta.schemaVersion, so raw is only parsed again when that field is missing.
 func rejectV3Alpha1(decoded *v2.Descriptor, raw []byte) error {
-	switch decoded.Meta.Version {
-	case schemaV3Alpha1:
-		return ErrUnsupportedSchemaV3Alpha1
-	case "":
-	default:
+	if decoded.Meta.Version != "" {
 		return nil
 	}
 	var probe struct {

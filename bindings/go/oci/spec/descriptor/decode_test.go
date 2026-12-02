@@ -230,7 +230,6 @@ func TestV3Alpha1DecodesWithoutErrorAsEmptyV2(t *testing.T) {
 
 func TestSingleFileDecodeDescriptor_RejectsV3Alpha1(t *testing.T) {
 	ocmv1 := ocmv1V3Alpha1Descriptor(t)
-	schemaVersionOnly := []byte("meta:\n  schemaVersion: ocm.software/v3alpha1\n")
 	tests := []struct {
 		name      string
 		reader    io.Reader
@@ -239,8 +238,6 @@ func TestSingleFileDecodeDescriptor_RejectsV3Alpha1(t *testing.T) {
 		{"OCM v1 descriptor in legacy tar", createTarWithFile(LegacyComponentDescriptorTarFileName, ocmv1), MediaTypeLegacyComponentDescriptorTar},
 		{"OCM v1 descriptor as yaml", bytes.NewReader(ocmv1), MediaTypeComponentDescriptorYAML},
 		{"OCM v1 descriptor as json media type", bytes.NewReader(ocmv1), MediaTypeComponentDescriptorJSON},
-		{"meta.schemaVersion in legacy tar", createTarWithFile(LegacyComponentDescriptorTarFileName, schemaVersionOnly), MediaTypeLegacyComponentDescriptorTar},
-		{"meta.schemaVersion as yaml", bytes.NewReader(schemaVersionOnly), MediaTypeComponentDescriptorYAML},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
