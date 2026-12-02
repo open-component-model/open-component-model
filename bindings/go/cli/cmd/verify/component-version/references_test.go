@@ -98,6 +98,26 @@ func TestVerifyReferences(t *testing.T) {
 		require.Equal(t, 2, calls["acme.org/base"], "shared reference is checked against each parent")
 		require.Equal(t, 1, calls["acme.org/leaf"], "subtree of the shared reference is walked once")
 	})
+	t.Run("tag moving between resolves walks both revisions", func(t *testing.T) {
+		gone := newDesc("acme.org/gone", "1.0.0")
+		first := newDesc("acme.org/base", "1.0.0", refTo(t, leaf))
+		second := newDesc("acme.org/base", "1.0.0", refTo(t, gone))
+		left := newDesc("acme.org/left", "1.0.0", refTo(t, first))
+		right := newDesc("acme.org/right", "1.0.0", refTo(t, second))
+		top := newDesc("acme.org/top", "1.0.0", refTo(t, left), refTo(t, right))
+		revisions := []*descruntime.Descriptor{first, second}
+		inner := mapResolver(left, right, leaf)
+		resolve := func(ctx context.Context, c, v string) (*descruntime.Descriptor, error) {
+			if c == "acme.org/base" {
+				next := revisions[0]
+				revisions = revisions[1:]
+				return next, nil
+			}
+			return inner(ctx, c, v)
+		}
+		err := verifyReferences(t.Context(), logger, top, resolve)
+		require.ErrorContains(t, err, "acme.org/gone", "children of the second revision are walked")
+	})
 	t.Run("cycle terminates", func(t *testing.T) {
 		a := newDesc("acme.org/a", "1.0.0")
 		b := newDesc("acme.org/b", "1.0.0", refTo(t, a))

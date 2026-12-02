@@ -20,8 +20,7 @@ type descriptorResolver func(ctx context.Context, component, version string) (*d
 // a signature only covers a reference through that digest, so without resolving the
 // referenced version nothing proves it still exists unchanged.
 func verifyReferences(ctx context.Context, logger *slog.Logger, root *descruntime.Descriptor, resolve descriptorResolver) error {
-	rootKey := root.Component.Name + ":" + root.Component.Version
-	return verifyReferencesOf(ctx, logger, root, resolve, map[string]struct{}{rootKey: {}}, rootKey)
+	return verifyReferencesOf(ctx, logger, root, resolve, map[string]struct{}{}, root.Component.Name+":"+root.Component.Version)
 }
 
 func verifyReferencesOf(ctx context.Context, logger *slog.Logger, parent *descruntime.Descriptor, resolve descriptorResolver, visited map[string]struct{}, parentKey string) error {
@@ -43,10 +42,13 @@ func verifyReferencesOf(ctx context.Context, logger *slog.Logger, parent *descru
 		}
 		algorithms.LogNonDefaultReferenceDigest(ctx, logger, slog.LevelWarn, ref.Digest,
 			"reference", ref.Name, "component", ref.Component, "version", ref.Version)
-		if _, seen := visited[key]; seen {
+		// Keyed by digest too: a tag can move between two resolves, and the children of
+		// each revision that passed its check must be walked.
+		visitKey := key + "@" + ref.Digest.Value
+		if _, seen := visited[visitKey]; seen {
 			continue
 		}
-		visited[key] = struct{}{}
+		visited[visitKey] = struct{}{}
 		logger.DebugContext(ctx, "verified component reference", "reference", ref.Name, "component", ref.Component, "version", ref.Version)
 		if err := verifyReferencesOf(ctx, logger, child, resolve, visited, key); err != nil {
 			return err
