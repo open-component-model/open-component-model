@@ -66,10 +66,10 @@ func WithWriteback(sources ...WritebackSource) PolicyOption {
 	}
 }
 
-// normalisedWriteback returns the entries as a policy holds them: ordered by source,
+// normaliseWriteback returns the entries as a policy holds them: ordered by source,
 // each with a map of its own that is never nil. Nil for no entries, so that a policy
 // that writes nothing back has no "writeback" member.
-func normalisedWriteback(sources []WritebackSource) []WritebackSource {
+func normaliseWriteback(sources []WritebackSource) []WritebackSource {
 	if len(sources) == 0 {
 		return nil
 	}

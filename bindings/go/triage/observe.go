@@ -106,7 +106,7 @@ func Observations(r *scan.Report) (obs []Observation, skipped int, err error) {
 			if seen(id, result.Platform) {
 				continue
 			}
-			o, ok, err := observation(Finding{Type: scan.FindingTypeVulnerability, Data: vulnerabilityData(v)}, id.key)
+			o, ok, err := observeWithKey(Finding{Type: scan.FindingTypeVulnerability, Data: toLegacyVulnerabilityData(v)}, id.key)
 			if err != nil {
 				return nil, 0, fmt.Errorf("result %d: vulnerability %d: %w", ri, vi, err)
 			}
@@ -159,19 +159,19 @@ func Observations(r *scan.Report) (obs []Observation, skipped int, err error) {
 //
 // It is an error when the finding has no type, no data or no key (ObservationKey).
 func Observe(f Finding) (Observation, bool, error) {
-	return observation(f, "")
+	return observeWithKey(f, "")
 }
 
-// observation is Observe for a caller that may know the key of the finding already; an
+// observeWithKey is Observe for a caller that may know the key of the finding already; an
 // empty key is worked out from the data.
-func observation(f Finding, key string) (Observation, bool, error) {
+func observeWithKey(f Finding, key string) (Observation, bool, error) {
 	switch {
 	case f.Type == "":
 		return Observation{}, false, errors.New("finding has no type")
 	case f.Data == nil:
 		return Observation{}, false, fmt.Errorf("finding of type %s has no data", f.Type)
 	}
-	if !categorisable(f.Type, f.Data) {
+	if !isCategorisable(f.Type, f.Data) {
 		return Observation{}, false, nil
 	}
 	if key == "" {
@@ -196,14 +196,14 @@ func compareObservations(a, b Observation) int {
 // noStrings is the empty list every vulnerability without aliases or URLs shares.
 var noStrings = []any{}
 
-// vulnerabilityData returns the data of a vulnerability in the shape odg-core stores.
-func vulnerabilityData(v *scan.VulnerabilityFinding) map[string]any {
+// toLegacyVulnerabilityData returns the data of a vulnerability in the shape odg-core stores.
+func toLegacyVulnerabilityData(v *scan.VulnerabilityFinding) map[string]any {
 	data := make(map[string]any, 12)
 	data[memberPackageName] = v.PackageName
 	data[memberPackageVersion] = v.PackageVersion
 	data[memberCVE] = v.CVE
-	data[memberAliases] = anyList(v.Aliases)
-	data[memberPURL] = optional(v.PURL)
+	data[memberAliases] = toAnyList(v.Aliases)
+	data[memberPURL] = nilIfEmpty(v.PURL)
 	if v.CVSSScore != nil {
 		data[memberCVSSScore] = *v.CVSSScore
 	} else {
@@ -213,26 +213,26 @@ func vulnerabilityData(v *scan.VulnerabilityFinding) map[string]any {
 	data[memberCVSS] = nil
 	if v.CVSSVector != "" {
 		if cvss, err := ParseCVSSv3(v.CVSSVector); err == nil {
-			data[memberCVSS] = cvss.data()
+			data[memberCVSS] = cvss.toCVSSData()
 		}
 	}
-	data["rating_source"] = optional(v.RatingSource)
-	data["summary"] = optional(v.Summary)
-	data["recommendation"] = optional(v.Recommendation)
-	data["urls"] = anyList(v.URLs)
+	data["rating_source"] = nilIfEmpty(v.RatingSource)
+	data["summary"] = nilIfEmpty(v.Summary)
+	data["recommendation"] = nilIfEmpty(v.Recommendation)
+	data["urls"] = toAnyList(v.URLs)
 	return data
 }
 
-// optional returns s, or nil for a string that says nothing.
-func optional(s string) any {
+// nilIfEmpty returns s, or nil for a string that says nothing.
+func nilIfEmpty(s string) any {
 	if s == "" {
 		return nil
 	}
 	return s
 }
 
-// anyList returns a list of strings as the list a JSON array decodes to.
-func anyList(list []string) []any {
+// toAnyList returns a list of strings as the list a JSON array decodes to.
+func toAnyList(list []string) []any {
 	if len(list) == 0 {
 		return noStrings
 	}
@@ -260,27 +260,27 @@ func ReportHash(obs []Observation) [32]byte {
 	for i := range obs {
 		o := &obs[i]
 		w.buf = w.buf[:0]
-		w.string(string(o.Type))
-		w.string(o.Key)
-		w.count(len(o.Platforms))
+		w.writeString(string(o.Type))
+		w.writeString(o.Key)
+		w.writeCount(len(o.Platforms))
 		for _, platform := range o.Platforms {
-			w.string(platform)
+			w.writeString(platform)
 		}
-		w.value(o.Data)
+		w.writeValue(o.Data)
 		if a := o.Assessment; a != nil {
 			w.buf = append(w.buf, 'A')
-			w.string(a.Status)
-			w.string(a.Comment)
-			w.value(a.Automated)
+			w.writeString(a.Status)
+			w.writeString(a.Comment)
+			w.writeValue(a.Automated)
 			if a.UpdatedAt.IsZero() {
-				w.value(nil)
+				w.writeValue(nil)
 			} else {
 				w.buf = append(w.buf, 'T')
-				w.value(float64(a.UpdatedAt.Unix()))
-				w.value(float64(a.UpdatedAt.Nanosecond()))
+				w.writeValue(float64(a.UpdatedAt.Unix()))
+				w.writeValue(float64(a.UpdatedAt.Nanosecond()))
 			}
 		} else {
-			w.value(nil)
+			w.writeValue(nil)
 		}
 		hash.Write(w.buf)
 	}
@@ -298,17 +298,17 @@ type canonicalWriter struct {
 	names []string
 }
 
-func (w *canonicalWriter) count(n int) {
+func (w *canonicalWriter) writeCount(n int) {
 	w.buf = binary.AppendVarint(w.buf, int64(n))
 }
 
-func (w *canonicalWriter) string(s string) {
+func (w *canonicalWriter) writeString(s string) {
 	w.buf = append(w.buf, 's')
-	w.count(len(s))
+	w.writeCount(len(s))
 	w.buf = append(w.buf, s...)
 }
 
-func (w *canonicalWriter) value(value any) {
+func (w *canonicalWriter) writeValue(value any) {
 	switch v := value.(type) {
 	case nil:
 		w.buf = append(w.buf, 'n')
@@ -319,37 +319,37 @@ func (w *canonicalWriter) value(value any) {
 			w.buf = append(w.buf, 'f')
 		}
 	case string:
-		w.string(v)
+		w.writeString(v)
 	case float64:
 		w.buf = binary.BigEndian.AppendUint64(append(w.buf, 'd'), math.Float64bits(v))
 	case []any:
 		w.buf = append(w.buf, 'a')
-		w.count(len(v))
+		w.writeCount(len(v))
 		for _, item := range v {
-			w.value(item)
+			w.writeValue(item)
 		}
 	case []string:
 		w.buf = append(w.buf, 'a')
-		w.count(len(v))
+		w.writeCount(len(v))
 		for _, item := range v {
-			w.string(item)
+			w.writeString(item)
 		}
 	case map[string]any:
 		w.buf = append(w.buf, 'o')
-		w.count(len(v))
+		w.writeCount(len(v))
 		base := len(w.names)
 		for name := range v {
 			w.names = append(w.names, name)
 		}
 		slices.Sort(w.names[base:])
 		for i := base; i < base+len(v); i++ {
-			w.string(w.names[i])
-			w.value(v[w.names[i]])
+			w.writeString(w.names[i])
+			w.writeValue(v[w.names[i]])
 		}
 		w.names = w.names[:base]
 	default:
-		if n, ok := number(value); ok {
-			w.value(n)
+		if n, ok := toNumber(value); ok {
+			w.writeValue(n)
 			return
 		}
 		// Not something a JSON value decodes to. What it is written as in JSON, or why
@@ -359,7 +359,7 @@ func (w *canonicalWriter) value(value any) {
 			data = []byte(err.Error())
 		}
 		w.buf = append(w.buf, 'j')
-		w.count(len(data))
+		w.writeCount(len(data))
 		w.buf = append(w.buf, data...)
 	}
 }

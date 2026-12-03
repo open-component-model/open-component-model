@@ -106,7 +106,7 @@ type lazyVersionlessExtraID struct {
 	built bool
 }
 
-func (l *lazyVersionlessExtraID) of(r *scan.Resource) string {
+func (l *lazyVersionlessExtraID) normalisedFor(r *scan.Resource) string {
 	if !l.built {
 		l.value = scan.NormaliseExtraIdentity(r.ExtraIdentity, true)
 		l.built = true
@@ -131,7 +131,7 @@ func scopeApplies(s *RescoringScope, r *scan.Resource, extraID *lazyVersionlessE
 		if s.Kind != "" && s.Kind != r.EffectiveKind() {
 			return false
 		}
-		if s.ExtraIdentityKey != "" && s.ExtraIdentityKey != extraID.of(r) {
+		if s.ExtraIdentityKey != "" && s.ExtraIdentityKey != extraID.normalisedFor(r) {
 			return false
 		}
 	}

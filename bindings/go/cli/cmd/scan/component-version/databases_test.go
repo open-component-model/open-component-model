@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// oldDatabase puts a vulnerability database into the cache directory of the fake trivy
+// writeOldTrivyDatabase puts a vulnerability database into the cache directory of the fake trivy
 // that was built and downloaded the given time ago.
-func oldDatabase(t *testing.T, cacheDir string, age time.Duration) {
+func writeOldTrivyDatabase(t *testing.T, cacheDir string, age time.Duration) {
 	t.Helper()
 	at := time.Now().Add(-age).UTC().Format(time.RFC3339)
 	require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "db"), 0o750))
@@ -25,14 +25,14 @@ func oldDatabase(t *testing.T, cacheDir string, age time.Duration) {
 // age.
 func TestScanWithAnOldDatabase(t *testing.T) {
 	const downloading = "downloading scanner databases, this can take a few minutes databases=vulnerability database scanner=trivy"
-	ref := app(t)
+	ref := appReferenceInNewRepository(t)
 
 	t.Run("it is downloaded again", func(t *testing.T) {
 		r := require.New(t)
-		cfg, cacheDir := localTrivy(t)
-		oldDatabase(t, cacheDir, 30*24*time.Hour)
+		cfg, cacheDir := writeLocalTrivyConfig(t)
+		writeOldTrivyDatabase(t, cacheDir, 30*24*time.Hour)
 
-		document, logged, err := scanJSONWithLogs(t, ref, "--config", cfg)
+		document, logged, err := runOCMScanJSONWithLogs(t, ref, "--config", cfg)
 		r.NoError(err)
 		r.Contains(logged, downloading)
 		r.Equal("succeeded", document.Results[0].Status)
@@ -41,10 +41,10 @@ func TestScanWithAnOldDatabase(t *testing.T) {
 
 	t.Run("with --skip-db-update it is used all the same", func(t *testing.T) {
 		r := require.New(t)
-		cfg, cacheDir := localTrivy(t)
-		oldDatabase(t, cacheDir, 30*24*time.Hour)
+		cfg, cacheDir := writeLocalTrivyConfig(t)
+		writeOldTrivyDatabase(t, cacheDir, 30*24*time.Hour)
 
-		document, logged, err := scanJSONWithLogs(t, ref, "--config", cfg, "--skip-db-update")
+		document, logged, err := runOCMScanJSONWithLogs(t, ref, "--config", cfg, "--skip-db-update")
 		r.NoError(err)
 		r.NotContains(logged, downloading)
 		r.Equal("succeeded", document.Results[0].Status)
@@ -54,10 +54,10 @@ func TestScanWithAnOldDatabase(t *testing.T) {
 
 	t.Run("the maximum age is the one of the trivy scanner configuration", func(t *testing.T) {
 		r := require.New(t)
-		cfg, cacheDir := localTrivy(t)
+		cfg, cacheDir := writeLocalTrivyConfig(t)
 		// Younger than the default of 120h, and fresh enough not to be refreshed.
-		oldDatabase(t, cacheDir, time.Hour)
-		_, logged, err := scanJSONWithLogs(t, ref, "--config", cfg)
+		writeOldTrivyDatabase(t, cacheDir, time.Hour)
+		_, logged, err := runOCMScanJSONWithLogs(t, ref, "--config", cfg)
 		r.NoError(err)
 		r.NotContains(logged, downloading)
 	})
@@ -67,14 +67,14 @@ func TestScanWithAnOldDatabase(t *testing.T) {
 // are its own; the flags about them say so instead of being silently ignored.
 func TestDatabaseFlagsHaveNoEffectOnAScannerService(t *testing.T) {
 	r := require.New(t)
-	_, cfg := trivyService(t)
+	_, cfg := serveTrivyStub(t)
 
-	_, logged, err := scanJSONWithLogs(t, app(t), "--config", cfg, "--skip-db-update", "--java-db")
+	_, logged, err := runOCMScanJSONWithLogs(t, appReferenceInNewRepository(t), "--config", cfg, "--skip-db-update", "--java-db")
 	r.NoError(err)
 	r.Contains(logged, "flag has no effect on a scanner service of the scan configuration flag=--skip-db-update scanner=trivy")
 	r.Contains(logged, "flag has no effect on a scanner service of the scan configuration flag=--java-db scanner=trivy")
 
-	_, logged, err = scanJSONWithLogs(t, app(t), "--config", cfg)
+	_, logged, err = runOCMScanJSONWithLogs(t, appReferenceInNewRepository(t), "--config", cfg)
 	r.NoError(err)
 	for _, line := range logged {
 		r.NotContains(line, "flag has no effect")
@@ -86,9 +86,9 @@ func TestDatabaseFlagsHaveNoEffectOnAScannerService(t *testing.T) {
 // kind.
 func TestResourceInTheOutput(t *testing.T) {
 	r := require.New(t)
-	_, cfg := trivyService(t)
+	_, cfg := serveTrivyStub(t)
 
-	output, err := ocmScan(t, app(t), "--config", cfg, "-o", "json")
+	output, err := runOCMScan(t, appReferenceInNewRepository(t), "--config", cfg, "-o", "json")
 	r.NoError(err)
 	r.Contains(output, `"component_name": "example.org/app"`)
 	r.Contains(output, `"component_version": "1.0.0"`)

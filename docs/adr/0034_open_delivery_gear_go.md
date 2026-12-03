@@ -67,6 +67,33 @@ Justification:
 
 Dropped legacy features: search DSL and Query tab, diff, DORA, sprints, special components, tests, upgrade PRs, legacy SBOM download and blob store, runtime-artefact routes, issue-replicator trigger, GitHub OAuth and App login, custom RBAC secrets, profiles.
 
+#### Scope: a headless compliance core and a reference implementation
+
+What this ADR adds to OCM is an unopinionated ("headless") compliance core. It has no opinion on how findings are shown, replicated into issue trackers or reported; it offers the building blocks:
+
+| Building block | Where |
+|---|---|
+| Scanners and the scanner contract; `ocm scan` | `bindings/go/scan`, `bindings/go/cli/cmd/scan` |
+| Triage (categorisation, rescoring, due dates, VEX justification) | `bindings/go/triage` |
+| Scan orchestration (policies, queue, scheduling, re-match waves) | the `odg` service: scheduler and dispatcher |
+| Evidence store (what scanners delivered) and derived findings | the `odg` service: PostgreSQL |
+| API for inventory, findings, assessments and component access | `/api/v2` |
+| Kubernetes integration (`ScanPolicy`, read-only aggregated API) | controller manager, `odg-apiserver` |
+
+The **reference implementation** that SAP runs ("ODG") sits on top of the core: the dashboard, the `odg-core` HTTP surface for existing clients, the legacy importer, and integrations that are specific to one organisation (for example issue replication). These parts are separate packages behind existing boundaries today (the dashboard behind a build tag; the legacy routes and the importer each registered by one file) and are meant to move into the Open Delivery Gear repository in a follow-up. No code is moved by this change. A feature a stakeholder needs back goes into the reference implementation and keeps the core clean.
+
+Two terms are kept apart from here on. A **scanner** is invoked by the service or the CLI: Trivy, Grype, the licence scanner, Black Duck, BDBA, ClamAV. An **integration** is a system the service synchronises with: write-back of triage to Black Duck and BDBA today, GitHub Advanced Security and CodeQL later.
+
+#### Explicit decisions from the review of 2026-12-03
+
+* **Backwards compatibility with Gardener conventions is not a goal.** Soft references, image-vector overwrites and Gardener-specific SBOM attachment are not read. Two resource labels are read because they carry scan intent, not Gardener structure: `odg.ocm.software/binary-scan-policy` (skip a resource) and the risk profile `security.ocm.software/risk-profile` with its alias `gardener.cloud/cve-categorisation`.
+* **SBOMs are the pipeline's job; the service does not depend on them.** A team that produces SBOMs for its component versions gets them used through the modes `sbom` and `sbom_with_binary_fallback`, when they provably cover every platform. The default mode stays `binary` (scan the content): measured on the same image, an attached producer SBOM lost 54 to 82 % of the findings a content scan gives. The SBOM a scanner derives from a content scan is stored and is what every later re-check matches.
+* **How a scanner gets its data.** Two ways, chosen per scanner: the content is streamed to it (the default: the scanner sees no repository and no credential; deduplicated by digest), or it is handed a reference by digest with a short-lived, pull-scoped credential and fetches itself (so Trivy can reuse layers it already scanned, and BDBA can fetch instead of receiving an upload). A long-lived secret never reaches a scanner; a registry that only knows static credentials falls back to streaming.
+* **Access control stays the tenant model.** A usage and a rescoring belong to a tenant; roles are bound to subjects with tenant patterns; a rescoring without tenant is service-wide and needs a binding for every tenant. "A team's triage must not affect other teams" holds when each team's components are scanned under the team's own tenant (with the controller: `<cluster>/<namespace>`); a compliance team is bound to all tenants. Rules finer than tenants (by component, label or action) are an extension point: a pluggable authoriser evaluated after the role and tenant checks. No policy engine is added now.
+* **Standard formats are the exchange formats.** Findings and assessments are exported as CycloneDX (with VEX `analysis`), OpenVEX and SARIF; VEX documents are imported as rescorings and SARIF as findings; sources that offer CycloneDX are read through it (BDBA's export is the source of its findings; Black Duck's report enriches them, because it leaves out states the proprietary list has). A rescoring carries the VEX justification code. The internal model is not replaced by a standard format: none of them carries scopes, tenants, due dates and history.
+* **Data model terms.** *Evidence* is what a scanner delivered: its report as received, addressed by content, and the SBOMs. *Findings* are derived from evidence. An *advisory* (the description of a vulnerability) is stored once per content and referenced by the findings it applies to. An *assessment* is the verdict on a finding for a usage. *Generic data* can still be attached to components (the legacy metadata table).
+* **Recorded as follow-ups, not built:** verdict rules as policy code (Rego or CEL over evidence, findings and assessments); an entity for agentic triage recommendations with their proof (the rescoring proposal endpoint is the starting point); a webhook-based integration with GitHub Advanced Security and CodeQL (SARIF import is the path it will use).
+
 #### Service Landscape
 
 ```mermaid

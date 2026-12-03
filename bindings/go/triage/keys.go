@@ -88,38 +88,38 @@ func ObservationKey(t scan.FindingType, data map[string]any) (string, error) {
 		}
 		return identity.Key(), nil
 	case FindingTypeLicense:
-		return asKey(data[memberPackageName], data[memberPackageVersion], member(data, memberLicense, memberName))
+		return joinKeyParts(data[memberPackageName], data[memberPackageVersion], lookupMember(data, memberLicense, memberName))
 	case FindingTypeIP:
 		labels, err := labelsKey(data)
 		if err != nil {
 			return "", err
 		}
-		return asKey(data[memberPackageName], data[memberPackageVersion], member(data, memberLicense, memberName),
-			labels, member(data, "policy_violation", memberName))
+		return joinKeyParts(data[memberPackageName], data[memberPackageVersion], lookupMember(data, memberLicense, memberName),
+			labels, lookupMember(data, "policy_violation", memberName))
 	case FindingTypeMalware:
 		return malwareKey(data[memberFinding])
 	case FindingTypeOSID:
-		return asKey(member(data, "osid", "ID"))
+		return joinKeyParts(lookupMember(data, "osid", "ID"))
 	case FindingTypeSAST:
-		return asKey(data["sast_status"], data["sub_type"])
+		return joinKeyParts(data["sast_status"], data["sub_type"])
 	case FindingTypeCodeQL:
-		return asKey(data["codeql_status"], data["repo_url"], data["language"])
+		return joinKeyParts(data["codeql_status"], data["repo_url"], data["language"])
 	case FindingTypeGHAS:
-		return asKey(data["html_url"])
+		return joinKeyParts(data["html_url"])
 	case FindingTypeDiki:
-		return asKey(data["provider_id"], data["ruleset_id"], data["rule_id"])
+		return joinKeyParts(data["provider_id"], data["ruleset_id"], data["rule_id"])
 	case FindingTypeCrypto:
 		asset, err := cryptoAssetKey(data["asset"])
 		if err != nil {
 			return "", err
 		}
-		return asKey(data["standard"], asset)
+		return joinKeyParts(data["standard"], asset)
 	case FindingTypeInventory:
-		return asKey(data["provider_name"], data["resource_kind"], data["resource_name"])
+		return joinKeyParts(data["provider_name"], data["resource_kind"], data["resource_name"])
 	case FindingTypeFalco, FindingTypeKyverno:
-		return plainKey(member(data, memberFinding, memberGroupHash))
+		return singleMemberKey(lookupMember(data, memberFinding, memberGroupHash))
 	default:
-		return plainKey(data[memberKey])
+		return singleMemberKey(data[memberKey])
 	}
 }
 
@@ -189,13 +189,13 @@ func LineageSubject(t scan.FindingType, data map[string]any) (string, error) {
 		}
 		return identity.PackageName + "|" + identity.CVE, nil
 	case FindingTypeLicense:
-		return asKey(data[memberPackageName], member(data, memberLicense, memberName))
+		return joinKeyParts(data[memberPackageName], lookupMember(data, memberLicense, memberName))
 	case FindingTypeIP:
 		labels, err := labelsKey(data)
 		if err != nil {
 			return "", err
 		}
-		return asKey(data[memberPackageName], labels)
+		return joinKeyParts(data[memberPackageName], labels)
 	default:
 		return ObservationKey(t, data)
 	}
@@ -236,7 +236,7 @@ func RescoringSubject(t scan.FindingType, selector map[string]any) (Subject, err
 		}
 	case FindingTypeFalco, FindingTypeKyverno:
 		if _, nested := selector[memberFinding]; !nested {
-			key, err := plainKey(selector[memberGroupHash])
+			key, err := singleMemberKey(selector[memberGroupHash])
 			if err != nil {
 				return Subject{}, err
 			}
@@ -271,7 +271,7 @@ func vulnerabilityIdentity(data map[string]any) (scan.VulnerabilityFinding, erro
 	}
 	identity.PackageVersion, _ = data[memberPackageVersion].(string)
 	identity.PURL, _ = data[memberPURL].(string)
-	aliases, err := stringList(data[memberAliases])
+	aliases, err := toStringList(data[memberAliases])
 	if err != nil {
 		return identity, fmt.Errorf("aliases: %w", err)
 	}
@@ -303,14 +303,14 @@ func purlWithoutVersion(purl string) string {
 
 // licenseName returns the name of the licence a licence finding is about.
 func licenseName(data map[string]any) string {
-	name, _ := member(data, memberLicense, memberName).(string)
+	name, _ := lookupMember(data, memberLicense, memberName).(string)
 	return name
 }
 
 // malwareKey returns the key of the details of a malware finding.
 func malwareKey(details any) (string, error) {
 	finding, _ := details.(map[string]any)
-	return asKey(finding["content_digest"], finding["filename"], finding["malware"])
+	return joinKeyParts(finding["content_digest"], finding["filename"], finding["malware"])
 }
 
 // cryptoAssetKey returns the key of the asset of a crypto finding: its type and the
@@ -326,7 +326,7 @@ func cryptoAssetKey(value any) (string, error) {
 		parts = []any{properties["kind"], properties["validity_years"], properties["signature_algorithm_ref"], properties["subject_public_key_ref"]}
 	case "library":
 		parts = []any{properties[memberName], properties["version"]}
-		settings, err := stringList(properties["crypto_settings"])
+		settings, err := toStringList(properties["crypto_settings"])
 		if err != nil {
 			return "", fmt.Errorf("crypto_settings: %w", err)
 		}
@@ -341,24 +341,24 @@ func cryptoAssetKey(value any) (string, error) {
 	default:
 		parts = []any{properties[memberKey]}
 	}
-	key, err := asKey(parts...)
+	key, err := joinKeyParts(parts...)
 	if err != nil {
 		return "", err
 	}
-	return asKey(asset["asset_type"], key)
+	return joinKeyParts(asset["asset_type"], key)
 }
 
 // labelsKey returns the labels of a finding, sorted and joined with ",".
 func labelsKey(data map[string]any) (string, error) {
-	labels, err := stringList(data[memberLabels])
+	labels, err := toStringList(data[memberLabels])
 	if err != nil {
 		return "", fmt.Errorf("labels: %w", err)
 	}
 	return strings.Join(slices.Sorted(slices.Values(labels)), ","), nil
 }
 
-// member returns the member at the given path of nested objects, nil when there is none.
-func member(data map[string]any, path ...string) any {
+// lookupMember returns the member at the given path of nested objects, nil when there is none.
+func lookupMember(data map[string]any, path ...string) any {
 	var value any = data
 	for _, name := range path {
 		object, ok := value.(map[string]any)
@@ -370,9 +370,9 @@ func member(data map[string]any, path ...string) any {
 	return value
 }
 
-// stringList reads a list of strings, which is a []string when it was built in this
+// toStringList reads a list of strings, which is a []string when it was built in this
 // process and a []any when it was decoded from JSON.
-func stringList(value any) ([]string, error) {
+func toStringList(value any) ([]string, error) {
 	switch list := value.(type) {
 	case nil:
 		return nil, nil
@@ -393,8 +393,8 @@ func stringList(value any) ([]string, error) {
 	}
 }
 
-// number reads a JSON number.
-func number(value any) (float64, bool) {
+// toNumber reads a JSON number.
+func toNumber(value any) (float64, bool) {
 	switch n := value.(type) {
 	case float64:
 		return n, true
@@ -407,14 +407,14 @@ func number(value any) (float64, bool) {
 	}
 }
 
-// asKey joins the parts of a key with "|". A part that is missing is written as "None".
-func asKey(parts ...any) (string, error) {
+// joinKeyParts joins the parts of a key with "|". A part that is missing is written as "None".
+func joinKeyParts(parts ...any) (string, error) {
 	var b strings.Builder
 	for i, part := range parts {
 		if i > 0 {
 			b.WriteByte('|')
 		}
-		s, err := keyPart(part)
+		s, err := formatKeyPart(part)
 		if err != nil {
 			return "", err
 		}
@@ -423,15 +423,15 @@ func asKey(parts ...any) (string, error) {
 	return b.String(), nil
 }
 
-// plainKey returns a key that is a single member, "" when it is missing.
-func plainKey(part any) (string, error) {
+// singleMemberKey returns a key that is a single member, "" when it is missing.
+func singleMemberKey(part any) (string, error) {
 	if part == nil {
 		return "", nil
 	}
-	return keyPart(part)
+	return formatKeyPart(part)
 }
 
-func keyPart(part any) (string, error) {
+func formatKeyPart(part any) (string, error) {
 	switch value := part.(type) {
 	case nil:
 		return absent, nil
@@ -440,7 +440,7 @@ func keyPart(part any) (string, error) {
 	case bool:
 		return strconv.FormatBool(value), nil
 	default:
-		if n, ok := number(part); ok {
+		if n, ok := toNumber(part); ok {
 			return strconv.FormatFloat(n, 'f', -1, 64), nil
 		}
 		return "", fmt.Errorf("a key cannot be made of a %T", part)

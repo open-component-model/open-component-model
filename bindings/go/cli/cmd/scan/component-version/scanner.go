@@ -25,8 +25,8 @@ import (
 // userAgent is what the command calls itself towards a scanner service.
 const userAgent = "ocm-scan"
 
-// localScanners returns the names of the scanners that run in this process.
-func localScanners() []string {
+// localScannerNames returns the names of the scanners that run in this process.
+func localScannerNames() []string {
 	return []string{trivy.Name, grype.Name, license.Name}
 }
 
@@ -39,14 +39,14 @@ type scannerSetup struct {
 	javaDB       bool
 }
 
-// scanner returns the scanner of the given name, ready to scan, and what it declares
+// setUpScanner returns the scanner of the given name, ready to scan, and what it declares
 // about itself.
 //
 // A scanner service configured under the name in the scan configuration is used when
 // there is one. Otherwise the name is one of the local scanners; the tools they run
 // have their databases loaded here, and downloaded when that is due.
-func (s *scannerSetup) scanner(ctx context.Context, name string) (scan.Scanner, scan.Capabilities, error) {
-	scanner, err := s.build(ctx, name)
+func (s *scannerSetup) setUpScanner(ctx context.Context, name string) (scan.Scanner, scan.Capabilities, error) {
+	scanner, err := s.buildScanner(ctx, name)
 	if err != nil {
 		return nil, scan.Capabilities{}, err
 	}
@@ -57,9 +57,9 @@ func (s *scannerSetup) scanner(ctx context.Context, name string) (scan.Scanner, 
 	return scanner, capabilities, nil
 }
 
-// sbomFrom returns the scanner the scan configuration names as the one whose SBOMs the
+// configuredSBOMFrom returns the scanner the scan configuration names as the one whose SBOMs the
 // scanner of the given name is given, "" when it names none.
-func (s *scannerSetup) sbomFrom(name string) string {
+func (s *scannerSetup) configuredSBOMFrom(name string) string {
 	scanConfig, err := scanv1alpha1.LookupConfig(s.config)
 	if err != nil {
 		// An invalid configuration was reported when the scanner was made.
@@ -69,7 +69,7 @@ func (s *scannerSetup) sbomFrom(name string) string {
 	return entry.SBOMFrom
 }
 
-func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, error) {
+func (s *scannerSetup) buildScanner(ctx context.Context, name string) (scan.Scanner, error) {
 	scanConfig, err := scanv1alpha1.LookupConfig(s.config)
 	if err != nil {
 		return nil, fmt.Errorf("could not get scan configuration: %w", err)
@@ -82,7 +82,7 @@ func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, er
 					slog.String("flag", "--"+flag), slog.String("scanner", name))
 			}
 		}
-		return s.remote(entry)
+		return s.newRemoteScanner(entry)
 	}
 
 	switch name {
@@ -91,7 +91,7 @@ func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, er
 		if err != nil {
 			return nil, fmt.Errorf("could not get trivy scanner configuration: %w", err)
 		}
-		if err := lookUp(name, cfg.Binary); err != nil {
+		if err := checkToolExecutable(name, cfg.Binary); err != nil {
 			return nil, err
 		}
 		opts := []trivy.Option{trivy.WithConfig(cfg), trivy.WithTempDir(s.tempDir)}
@@ -107,7 +107,7 @@ func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, er
 			opts = append(opts, trivy.WithoutDBMaxAge())
 		}
 		scanner := trivy.New(opts...)
-		return scanner, s.prepare(ctx, toolDatabases{
+		return scanner, s.loadOrRefreshToolDatabases(ctx, toolDatabases{
 			tool: name, what: databases,
 			load: scanner.LoadDB, refresh: scanner.RefreshDB, due: scanner.RefreshDue,
 			notReady: trivy.ErrNotReady, noExecutable: trivy.ErrNoExecutable,
@@ -117,11 +117,11 @@ func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, er
 		if err != nil {
 			return nil, fmt.Errorf("could not get grype scanner configuration: %w", err)
 		}
-		if err := lookUp(name, cfg.Binary); err != nil {
+		if err := checkToolExecutable(name, cfg.Binary); err != nil {
 			return nil, err
 		}
 		scanner := grype.New(grype.WithConfig(cfg), grype.WithTempDir(s.tempDir))
-		return scanner, s.prepare(ctx, toolDatabases{
+		return scanner, s.loadOrRefreshToolDatabases(ctx, toolDatabases{
 			tool: name, what: "vulnerability database",
 			load: scanner.LoadDB, refresh: scanner.RefreshDB, due: scanner.RefreshDue,
 			notReady: grype.ErrNotReady, noExecutable: grype.ErrNoExecutable,
@@ -129,12 +129,12 @@ func (s *scannerSetup) build(ctx context.Context, name string) (scan.Scanner, er
 	case license.Name:
 		return license.New(), nil
 	default:
-		return nil, fmt.Errorf("unknown scanner %q: it is neither a scanner of the scan configuration nor one of the local scanners %v", name, localScanners())
+		return nil, fmt.Errorf("unknown scanner %q: it is neither a scanner of the scan configuration nor one of the local scanners %v", name, localScannerNames())
 	}
 }
 
-// remote returns the scanner service of a scan configuration entry.
-func (s *scannerSetup) remote(entry scanv1alpha1.Scanner) (scan.Scanner, error) {
+// newRemoteScanner returns the scanner service of a scan configuration entry.
+func (s *scannerSetup) newRemoteScanner(entry scanv1alpha1.Scanner) (scan.Scanner, error) {
 	httpConfig, err := httpv1alpha1.ResolveHTTPConfig(s.config)
 	if err != nil {
 		return nil, fmt.Errorf("could not get http configuration: %w", err)
@@ -159,9 +159,9 @@ func (b *bounded) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	return b.Scanner.Scan(ctx, req)
 }
 
-// lookUp checks that the tool of a local scanner can be found, before anything is done
+// checkToolExecutable checks that the tool of a local scanner can be found, before anything is done
 // with it.
-func lookUp(name, binary string) error {
+func checkToolExecutable(name, binary string) error {
 	if _, err := exec.LookPath(binary); err != nil {
 		where := "on PATH"
 		if filepath.Base(binary) != binary {
@@ -185,9 +185,9 @@ type toolDatabases struct {
 	notReady, noExecutable error
 }
 
-// prepare makes a tool ready to scan: with the databases that are there when they are
+// loadOrRefreshToolDatabases makes a tool ready to scan: with the databases that are there when they are
 // fresh or must not be updated, else after downloading them.
-func (s *scannerSetup) prepare(ctx context.Context, db toolDatabases) error {
+func (s *scannerSetup) loadOrRefreshToolDatabases(ctx context.Context, db toolDatabases) error {
 	err := db.load(ctx)
 	switch {
 	case errors.Is(err, db.noExecutable):

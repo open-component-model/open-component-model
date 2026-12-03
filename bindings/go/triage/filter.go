@@ -103,7 +103,7 @@ type compiledFilter struct {
 
 // compile validates the filter and prepares it for matching.
 func (f *ResourceFilter) compile() error {
-	compiled, err := f.prepare()
+	compiled, err := f.buildCompiledFilter()
 	if err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func (f *ResourceFilter) compile() error {
 	return nil
 }
 
-func (f *ResourceFilter) prepare() (*compiledFilter, error) {
+func (f *ResourceFilter) buildCompiledFilter() (*compiledFilter, error) {
 	if f.Semantics != FilterInclude && f.Semantics != FilterExclude {
 		return nil, fmt.Errorf("unknown semantics %q, must be %q or %q", f.Semantics, FilterInclude, FilterExclude)
 	}
@@ -152,7 +152,7 @@ type lazyExtraID struct {
 	built bool
 }
 
-func (l *lazyExtraID) of(res *scan.Resource) string {
+func (l *lazyExtraID) normalisedFor(res *scan.Resource) string {
 	if !l.built {
 		l.value = scan.NormaliseExtraIdentity(res.ExtraIdentity, false)
 		l.built = true
@@ -166,7 +166,7 @@ func (f *ResourceFilter) matches(res *scan.Resource, extraID *lazyExtraID) bool 
 	if compiled == nil {
 		// Not validated: a filter that is invalid matches nothing.
 		var err error
-		if compiled, err = f.prepare(); err != nil {
+		if compiled, err = f.buildCompiledFilter(); err != nil {
 			return false
 		}
 	}
@@ -185,7 +185,7 @@ func (f *ResourceFilter) matches(res *scan.Resource, extraID *lazyExtraID) bool 
 		!matchesAny(compiled.artefactType, res.Type, emptyMatches) {
 		return false
 	}
-	if len(compiled.extraIDs) > 0 && !slices.Contains(compiled.extraIDs, extraID.of(res)) {
+	if len(compiled.extraIDs) > 0 && !slices.Contains(compiled.extraIDs, extraID.normalisedFor(res)) {
 		return false
 	}
 	return true

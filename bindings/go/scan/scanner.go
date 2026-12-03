@@ -179,9 +179,9 @@ func NewSBOMPart(platform string, sbom SBOM) (Part, error) {
 	mediaType := sbom.MediaType()
 	switch {
 	case mediaType == "":
-		return Part{}, fmt.Errorf("unknown sbom format %q%s", sbom.Format, forPlatform(platform))
+		return Part{}, fmt.Errorf("unknown sbom format %q%s", sbom.Format, platformSuffix(platform))
 	case len(sbom.Document) == 0:
-		return Part{}, fmt.Errorf("sbom%s has no document", forPlatform(platform))
+		return Part{}, fmt.Errorf("sbom%s has no document", platformSuffix(platform))
 	}
 	return Part{
 		Platform:  platform,
@@ -205,7 +205,7 @@ func SBOMTarget(results []PlatformResult) (Target, error) {
 	for i := range results {
 		result := &results[i]
 		if result.SBOM == nil {
-			return Target{}, fmt.Errorf("%w: the scan returned none%s", ErrSBOMNotAvailable, forPlatform(result.Platform))
+			return Target{}, fmt.Errorf("%w: the scan returned none%s", ErrSBOMNotAvailable, platformSuffix(result.Platform))
 		}
 		part, err := NewSBOMPart(result.Platform, *result.SBOM)
 		if err != nil {
@@ -217,7 +217,7 @@ func SBOMTarget(results []PlatformResult) (Target, error) {
 	return Target{Kind: TargetKindSBOM, Parts: parts}, nil
 }
 
-func forPlatform(platform string) string {
+func platformSuffix(platform string) string {
 	if platform == "" {
 		return ""
 	}

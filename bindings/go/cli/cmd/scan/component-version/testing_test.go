@@ -139,11 +139,11 @@ func (s *stub) Scan(_ context.Context, req scan.Request) (*scan.Report, error) {
 	if s.report != nil {
 		return s.report(req)
 	}
-	return reportOf(req, scan.PlatformResult{Vulnerabilities: []scan.VulnerabilityFinding{critical()}}), nil
+	return newReport(req, scan.PlatformResult{Vulnerabilities: []scan.VulnerabilityFinding{criticalVulnerability()}}), nil
 }
 
-// scanned returns the names of the resources the stub was asked to scan, sorted.
-func (s *stub) scanned() []string {
+// scannedResourceNames returns the names of the resources the stub was asked to scan, sorted.
+func (s *stub) scannedResourceNames() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	names := make([]string, len(s.requests))
@@ -154,9 +154,9 @@ func (s *stub) scanned() []string {
 	return names
 }
 
-// vulnerabilityScanner returns a stub that calls itself name and reports
+// newVulnerabilityScannerStub returns a stub that calls itself name and reports
 // vulnerabilities for anything.
-func vulnerabilityScanner(name string) *stub {
+func newVulnerabilityScannerStub(name string) *stub {
 	return &stub{capabilities: scan.Capabilities{
 		Name:         name,
 		Version:      "1.2.3",
@@ -165,13 +165,13 @@ func vulnerabilityScanner(name string) *stub {
 	}}
 }
 
-func reportOf(req scan.Request, results ...scan.PlatformResult) *scan.Report {
+func newReport(req scan.Request, results ...scan.PlatformResult) *scan.Report {
 	now := time.Now().UTC()
 	return &scan.Report{Target: req.Target.Kind, Results: results, StartedAt: now, FinishedAt: now}
 }
 
-// critical is the vulnerability the tests are about.
-func critical() scan.VulnerabilityFinding {
+// criticalVulnerability is the vulnerability the tests are about.
+func criticalVulnerability() scan.VulnerabilityFinding {
 	return scan.VulnerabilityFinding{
 		PackageName:    "openssl",
 		PackageVersion: "1.1.1",
@@ -184,9 +184,9 @@ func critical() scan.VulnerabilityFinding {
 	}
 }
 
-// serve serves the scanners as scanner services and returns the scan configuration
+// serveScanners serves the scanners as scanner services and returns the scan configuration
 // that names them: an entry of the OCM configuration.
-func serve(t *testing.T, scanners map[string]scan.Scanner) map[string]any {
+func serveScanners(t *testing.T, scanners map[string]scan.Scanner) map[string]any {
 	t.Helper()
 	entries := make([]any, 0, len(scanners))
 	for _, name := range slices.Sorted(maps.Keys(scanners)) {
@@ -197,8 +197,8 @@ func serve(t *testing.T, scanners map[string]scan.Scanner) map[string]any {
 	return map[string]any{"type": "scan.config.ocm.software/v1alpha1", "scanners": entries}
 }
 
-// config writes an OCM configuration file with the given entries and returns its path.
-func config(t *testing.T, entries ...map[string]any) string {
+// writeConfigFile writes an OCM configuration file with the given entries and returns its path.
+func writeConfigFile(t *testing.T, entries ...map[string]any) string {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
 		"type":           "generic.config.ocm.software/v1",
@@ -210,8 +210,8 @@ func config(t *testing.T, entries ...map[string]any) string {
 	return path
 }
 
-// file writes a file with the given content and returns its path.
-func file(t *testing.T, name, content string) string {
+// writeFile writes a file with the given content and returns its path.
+func writeFile(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
@@ -234,10 +234,10 @@ components:
           text: "some content"
 `
 
-// repository builds a CTF repository of the component versions a constructor describes
+// buildCTFRepository builds a CTF repository of the component versions a constructor describes
 // and returns its path. files are written beside the constructor, name to content, for
 // its file inputs to refer to.
-func repository(t *testing.T, constructor string, files ...string) string {
+func buildCTFRepository(t *testing.T, constructor string, files ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for i := 0; i+1 < len(files); i += 2 {
@@ -251,15 +251,15 @@ func repository(t *testing.T, constructor string, files ...string) string {
 	return archive
 }
 
-// app returns the reference of example.org/app:1.0.0 in a fresh repository.
-func app(t *testing.T) string {
+// appReferenceInNewRepository returns the reference of example.org/app:1.0.0 in a fresh repository.
+func appReferenceInNewRepository(t *testing.T) string {
 	t.Helper()
-	return repository(t, appConstructor) + "//example.org/app:1.0.0"
+	return buildCTFRepository(t, appConstructor) + "//example.org/app:1.0.0"
 }
 
-// ociLayout returns an OCI image layout as tar: one image without layers. It is what
+// writeOCILayoutTar returns an OCI image layout as tar: one image without layers. It is what
 // the content of an image looks like to the command.
-func ociLayout(t *testing.T) string {
+func writeOCILayoutTar(t *testing.T) string {
 	t.Helper()
 	const config = `{}`
 	digest := func(content string) string {
@@ -288,15 +288,15 @@ func ociLayout(t *testing.T) string {
 	return archive.String()
 }
 
-// ocmScan runs "ocm scan component-version" and returns what it wrote to its output.
-func ocmScan(t *testing.T, args ...string) (string, error) {
+// runOCMScan runs "ocm scan component-version" and returns what it wrote to its output.
+func runOCMScan(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	output, _, err := ocmScanWithLogs(t, args...)
+	output, _, err := runOCMScanWithLogs(t, args...)
 	return output, err
 }
 
-// ocmScanWithLogs is ocmScan that also returns the messages of what the command logged.
-func ocmScanWithLogs(t *testing.T, args ...string) (output string, logged []string, err error) {
+// runOCMScanWithLogs is runOCMScan that also returns the messages of what the command logged.
+func runOCMScanWithLogs(t *testing.T, args ...string) (output string, logged []string, err error) {
 	t.Helper()
 	var out bytes.Buffer
 	logs := test.NewJSONLogReader()
@@ -358,15 +358,15 @@ type scanDocument struct {
 	} `json:"results"`
 }
 
-// scanJSON runs the command with JSON output and decodes it.
-func scanJSON(t *testing.T, args ...string) (scanDocument, error) {
+// runOCMScanJSON runs the command with JSON output and decodes it.
+func runOCMScanJSON(t *testing.T, args ...string) (scanDocument, error) {
 	t.Helper()
-	output, err := ocmScan(t, append(args, "-o", "json")...)
-	return decode(t, output), err
+	output, err := runOCMScan(t, append(args, "-o", "json")...)
+	return decodeScanDocument(t, output), err
 }
 
-// decode reads the JSON output of the command; no output is an empty document.
-func decode(t *testing.T, output string) scanDocument {
+// decodeScanDocument reads the JSON output of the command; no output is an empty document.
+func decodeScanDocument(t *testing.T, output string) scanDocument {
 	t.Helper()
 	var document scanDocument
 	if output != "" {
@@ -375,8 +375,8 @@ func decode(t *testing.T, output string) scanDocument {
 	return document
 }
 
-// row returns the cells of the first row of a table that contains text.
-func row(t *testing.T, table, text string) []string {
+// findTableRow returns the cells of the first row of a table that contains text.
+func findTableRow(t *testing.T, table, text string) []string {
 	t.Helper()
 	for line := range strings.Lines(table) {
 		if !strings.Contains(line, text) {

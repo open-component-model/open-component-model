@@ -27,23 +27,23 @@ type componentVersion struct {
 	repository repository.ComponentVersionRepository
 }
 
-func (c *componentVersion) key() string {
-	return componentKey(c.descriptor.Component.Name, c.descriptor.Component.Version)
+func (c *componentVersion) referenceGraphKey() string {
+	return componentVersionGraphKey(c.descriptor.Component.Name, c.descriptor.Component.Version)
 }
 
-// componentKey is the key of a component version in the graph of references.
-func componentKey(name, version string) string {
+// componentVersionGraphKey is the key of a component version in the graph of references.
+func componentVersionGraphKey(name, version string) string {
 	return runtime.Identity{
 		descriptor.IdentityAttributeName:    name,
 		descriptor.IdentityAttributeVersion: version,
 	}.String()
 }
 
-// resolveComponents returns the component version the reference names, as "ocm get
+// resolveComponentVersions returns the component version the reference names, as "ocm get
 // component-version" resolves it: the latest version when the reference names none, the
 // pinned one when it carries a digest. With recursive it is followed by every component
 // version it references, directly or indirectly, ordered by name and version.
-func resolveComponents(
+func resolveComponentVersions(
 	ctx context.Context,
 	pluginManager *manager.PluginManager,
 	credentialGraph credentials.Resolver,
@@ -99,12 +99,12 @@ func resolveComponents(
 
 	var (
 		mu       sync.Mutex
-		resolved = map[string]*componentVersion{root.key(): root}
+		resolved = map[string]*componentVersion{root.referenceGraphKey(): root}
 	)
 	discoverer := syncdag.NewGraphDiscoverer(&syncdag.GraphDiscovererOptions[string, *descriptor.Descriptor]{
-		Roots: []string{root.key()},
+		Roots: []string{root.referenceGraphKey()},
 		Resolver: syncdag.ResolverFunc[string, *descriptor.Descriptor](func(ctx context.Context, key string) (*descriptor.Descriptor, error) {
-			if key == root.key() {
+			if key == root.referenceGraphKey() {
 				return root.descriptor, nil
 			}
 			id, err := runtime.ParseIdentity(key)
@@ -142,7 +142,7 @@ func resolveComponents(
 	components := []*componentVersion{root}
 	err = discoverer.Graph().WithReadLock(func(graph *dag.DirectedAcyclicGraph[string]) error {
 		for key := range graph.Vertices {
-			if key == root.key() {
+			if key == root.referenceGraphKey() {
 				continue
 			}
 			component, ok := resolved[key]
@@ -175,10 +175,10 @@ type selection struct {
 	skip string
 }
 
-// selectResources returns the resources of the component versions that match one of
+// selectResourcesByIdentity returns the resources of the component versions that match one of
 // the identities, or all of them without identities. It is an error when an identity
 // matches no resource of any component version.
-func selectResources(components []*componentVersion, identities []runtime.Identity) ([]selection, error) {
+func selectResourcesByIdentity(components []*componentVersion, identities []runtime.Identity) ([]selection, error) {
 	var selected []selection
 	matched := make([]bool, len(identities))
 	for _, component := range components {

@@ -82,9 +82,9 @@ func metricOf(v *CVSSv3, m cvssMetric) *string {
 	}
 }
 
-// letter returns the one-letter string of a metric value without referring to the vector
+// metricLetter returns the one-letter string of a metric value without referring to the vector
 // it was read from.
-func letter(b byte) string {
+func metricLetter(b byte) string {
 	const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	return letters[b-'A' : b-'A'+1]
 }
@@ -117,7 +117,7 @@ func ParseCVSSv3(vector string) (CVSSv3, error) {
 			if len(value) != 1 || strings.IndexByte(cvssMetrics[m].values, value[0]) < 0 {
 				return CVSSv3{}, fmt.Errorf("invalid CVSS v3 vector %q: %q is not a value of %s", vector, value, name)
 			}
-			*metricOf(&parsed, m) = letter(value[0])
+			*metricOf(&parsed, m) = metricLetter(value[0])
 			break
 		}
 	}
@@ -156,8 +156,8 @@ func (v CVSSv3) String() string {
 	return b.String()
 }
 
-// data returns v as the "cvss" member of the data of a vulnerability.
-func (v CVSSv3) data() map[string]any {
+// toCVSSData returns v as the "cvss" member of the data of a vulnerability.
+func (v CVSSv3) toCVSSData() map[string]any {
 	data := make(map[string]any, metricCount)
 	for m := range metricCount {
 		data[cvssMetrics[m].member] = *metricOf(&v, m)

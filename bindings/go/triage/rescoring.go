@@ -107,7 +107,7 @@ func LoadRescorings(r io.Reader) ([]Rescoring, error) {
 		if entries[i].RevokedAt != nil {
 			continue
 		}
-		rescoring, err := entries[i].rescoring()
+		rescoring, err := entries[i].toRescoring()
 		if err != nil {
 			errs = append(errs, fmt.Errorf("rescorings[%d]: %w", i, err))
 			continue
@@ -120,7 +120,7 @@ func LoadRescorings(r io.Reader) ([]Rescoring, error) {
 	return rescorings, nil
 }
 
-func (e *rescoringEntry) rescoring() (Rescoring, error) {
+func (e *rescoringEntry) toRescoring() (Rescoring, error) {
 	if e.FindingType == "" {
 		return Rescoring{}, errors.New("finding_type is required")
 	}

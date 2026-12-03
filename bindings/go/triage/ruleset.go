@@ -127,7 +127,7 @@ type compiledRule struct {
 // compile validates the rule set against the categorisation ids of its finding
 // configuration and prepares it for Rescore.
 func (rs *RuleSet) compile(categorisations map[string]struct{}) error {
-	compiled, err := rs.prepare(categorisations)
+	compiled, err := rs.compileRules(categorisations)
 	if err != nil {
 		return err
 	}
@@ -135,8 +135,8 @@ func (rs *RuleSet) compile(categorisations map[string]struct{}) error {
 	return nil
 }
 
-// prepare resolves and checks every rule. Without categorisations, ids are not checked.
-func (rs *RuleSet) prepare(categorisations map[string]struct{}) ([]compiledRule, error) {
+// compileRules resolves and checks every rule. Without categorisations, ids are not checked.
+func (rs *RuleSet) compileRules(categorisations map[string]struct{}) ([]compiledRule, error) {
 	var errs []error
 	known := func(id string) bool {
 		if categorisations == nil {
@@ -239,7 +239,7 @@ func parseCategoryValue(categoryValue string) (profileAttribute, string, error) 
 				return 0, "", fmt.Errorf("invalid category_value %q: %q is not a boolean", categoryValue, value)
 			}
 		}
-		value, err := profileValue(a, value)
+		value, err := normaliseProfileValue(a, value)
 		if err != nil {
 			return 0, "", fmt.Errorf("invalid category_value %q: %w", categoryValue, err)
 		}
@@ -318,7 +318,7 @@ func (rs *RuleSet) Rescore(p RiskProfile, v CVSSv3, current string) (severity st
 	rules := rs.compiled
 	if !rs.ready {
 		// Not validated as part of a finding configuration.
-		if rules, err = rs.prepare(nil); err != nil {
+		if rules, err = rs.compileRules(nil); err != nil {
 			return "", nil, fmt.Errorf("rescoring ruleset %q: %w", rs.Name, err)
 		}
 	}

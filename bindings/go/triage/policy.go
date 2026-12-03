@@ -49,10 +49,10 @@ type policyDocument struct {
 	Writeback []WritebackSource `json:"writeback,omitempty"`
 }
 
-// policy returns the policy a decoded document is, with its canonical spelling.
-func (doc policyDocument) policy(document []byte) Policy {
+// toPolicy returns the policy a decoded document is, with its canonical spelling.
+func (doc policyDocument) toPolicy(document []byte) Policy {
 	return Policy{
-		Hash: hashOf(document), Findings: doc.Findings, External: doc.External, Writeback: doc.Writeback, document: document,
+		Hash: sha256Hex(document), Findings: doc.Findings, External: doc.External, Writeback: doc.Writeback, document: document,
 	}
 }
 
@@ -68,7 +68,7 @@ func canonicalJSON(data []byte) ([]byte, error) {
 	return json.Marshal(document, runtime.JSONOptions)
 }
 
-func hashOf(document []byte) string {
+func sha256Hex(document []byte) string {
 	sum := sha256.Sum256(document)
 	return hex.EncodeToString(sum[:])
 }
@@ -97,7 +97,7 @@ func NewPolicy(cfgs []FindingConfig, external []ExternalSource, opts ...PolicyOp
 	for _, opt := range opts {
 		opt(&proposed)
 	}
-	proposed.Writeback = normalisedWriteback(proposed.Writeback)
+	proposed.Writeback = normaliseWriteback(proposed.Writeback)
 	if proposed.Findings == nil {
 		proposed.Findings = []FindingConfig{}
 	}
@@ -123,7 +123,7 @@ func NewPolicy(cfgs []FindingConfig, external []ExternalSource, opts ...PolicyOp
 	if err != nil {
 		return Policy{}, fmt.Errorf("failed to encode triage policy: %w", err)
 	}
-	return doc.policy(document), nil
+	return doc.toPolicy(document), nil
 }
 
 // ParsePolicy reads a policy from its JSON form, as Policy.JSON returns it.
@@ -145,7 +145,7 @@ func ParsePolicy(data []byte) (Policy, error) {
 	if err != nil {
 		return Policy{}, fmt.Errorf("failed to decode triage policy: %w", err)
 	}
-	return doc.policy(document), nil
+	return doc.toPolicy(document), nil
 }
 
 // decodePolicy reads and validates the JSON form of a policy.

@@ -84,7 +84,7 @@ func Prepare(ctx context.Context, src Source, res *descriptor.Resource, mode Mod
 		attribute.String("scan.mode", string(mode)),
 	)
 
-	target, err := prepare(ctx, src, res, mode)
+	target, err := prepareTarget(ctx, src, res, mode)
 	switch {
 	case err == nil:
 		span.SetAttributes(attribute.String("scan.target", string(target.Kind)))
@@ -95,8 +95,8 @@ func Prepare(ctx context.Context, src Source, res *descriptor.Resource, mode Mod
 	return target, err
 }
 
-func prepare(ctx context.Context, src Source, res *descriptor.Resource, mode Mode) (Target, error) {
-	skip, err := skipped(res)
+func prepareTarget(ctx context.Context, src Source, res *descriptor.Resource, mode Mode) (Target, error) {
+	skip, err := isLabelledToSkip(res)
 	if err != nil {
 		return Target{}, err
 	}
@@ -106,7 +106,7 @@ func prepare(ctx context.Context, src Source, res *descriptor.Resource, mode Mod
 	}
 
 	if res.Type == resourceTypeSBOM {
-		part, err := download(ctx, src, res)
+		part, err := downloadContentPart(ctx, src, res)
 		if err != nil {
 			return Target{}, err
 		}
@@ -119,7 +119,7 @@ func prepare(ctx context.Context, src Source, res *descriptor.Resource, mode Mod
 	}
 
 	if mode != ModeBinary {
-		parts, err := sbomParts(ctx, src, res)
+		parts, err := discoverSBOMParts(ctx, src, res)
 		if err == nil {
 			return Target{Kind: TargetKindSBOM, Parts: parts}, nil
 		}
@@ -129,7 +129,7 @@ func prepare(ctx context.Context, src Source, res *descriptor.Resource, mode Mod
 		// ModeSBOMWithBinaryFallback: the content of every platform is scanned instead.
 	}
 
-	part, err := download(ctx, src, res)
+	part, err := downloadContentPart(ctx, src, res)
 	if err != nil {
 		return Target{}, err
 	}
@@ -143,8 +143,8 @@ func prepare(ctx context.Context, src Source, res *descriptor.Resource, mode Mod
 	return Target{Kind: kind, Parts: []Part{part}}, nil
 }
 
-// skipped reports whether the resource is labelled not to be scanned.
-func skipped(res *descriptor.Resource) (bool, error) {
+// isLabelledToSkip reports whether the resource is labelled not to be scanned.
+func isLabelledToSkip(res *descriptor.Resource) (bool, error) {
 	for i := range res.Labels {
 		label := &res.Labels[i]
 		if label.Name != LabelBinaryScanPolicy {
@@ -169,9 +169,9 @@ func skipped(res *descriptor.Resource) (bool, error) {
 	return false, nil
 }
 
-// download returns the content of the resource as a part that is not specific to a
+// downloadContentPart returns the content of the resource as a part that is not specific to a
 // platform. Its media type is "" when the content does not know it.
-func download(ctx context.Context, src Source, res *descriptor.Resource) (Part, error) {
+func downloadContentPart(ctx context.Context, src Source, res *descriptor.Resource) (Part, error) {
 	content, err := src.Download(ctx, res)
 	if err != nil {
 		return Part{}, fmt.Errorf("failed to download resource %q: %w", res.Name, err)
@@ -188,10 +188,10 @@ func download(ctx context.Context, src Source, res *descriptor.Resource) (Part, 
 	return part, nil
 }
 
-// sbomParts returns one part per platform from the SBOMs of the source, ordered by
+// discoverSBOMParts returns one part per platform from the SBOMs of the source, ordered by
 // platform. Every error that means "there is no SBOM for every platform" matches
 // ErrSBOMNotAvailable.
-func sbomParts(ctx context.Context, src Source, res *descriptor.Resource) ([]Part, error) {
+func discoverSBOMParts(ctx context.Context, src Source, res *descriptor.Resource) ([]Part, error) {
 	sboms, err := src.SBOMs(ctx, res)
 	switch {
 	case errors.Is(err, repository.ErrIncompleteSBOMCoverage):

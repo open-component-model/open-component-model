@@ -110,7 +110,7 @@ func (p RiskProfile) Validate() error {
 			continue
 		}
 		if value := attributeOf(&p, a); value != "" {
-			if _, err := profileValue(a, value); err != nil {
+			if _, err := normaliseProfileValue(a, value); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -118,8 +118,8 @@ func (p RiskProfile) Validate() error {
 	return errors.Join(errs...)
 }
 
-// profileValue returns a value of a profile member in its current spelling.
-func profileValue(a profileAttribute, value string) (string, error) {
+// normaliseProfileValue returns a value of a profile member in its current spelling.
+func normaliseProfileValue(a profileAttribute, value string) (string, error) {
 	if a == attributeUserInteraction && value == userInteractionLegacyOperator {
 		return UserInteractionOperator, nil
 	}

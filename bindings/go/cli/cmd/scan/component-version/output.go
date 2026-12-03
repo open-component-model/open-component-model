@@ -24,20 +24,20 @@ import (
 // none is what a table cell without a value shows.
 const none = "-"
 
-// write writes the results in the given format.
-func write(w io.Writer, format string, scanner scan.Capabilities, policy triage.Policy, results []result) error {
+// writeResults writes the results in the given format.
+func writeResults(w io.Writer, format string, scanner scan.Capabilities, policy triage.Policy, results []result) error {
 	switch format {
 	case render.OutputFormatTable.String():
-		return writeTable(w, results)
+		return writeResultsTable(w, results)
 	case render.OutputFormatJSON.String():
-		data, err := json.Marshal(newDocument(scanner, policy, results), runtime.JSONOptions, jsontext.WithIndent("  "))
+		data, err := json.Marshal(newResultsDocument(scanner, policy, results), runtime.JSONOptions, jsontext.WithIndent("  "))
 		if err != nil {
 			return fmt.Errorf("encoding the scan results failed: %w", err)
 		}
 		_, err = w.Write(append(data, '\n'))
 		return err
 	case render.OutputFormatYAML.String():
-		data, err := json.Marshal(newDocument(scanner, policy, results), runtime.JSONOptions)
+		data, err := json.Marshal(newResultsDocument(scanner, policy, results), runtime.JSONOptions)
 		if err != nil {
 			return fmt.Errorf("encoding the scan results failed: %w", err)
 		}
@@ -118,7 +118,7 @@ type externalDocument struct {
 	Applied   bool                   `json:"applied"`
 }
 
-func newDocument(scanner scan.Capabilities, policy triage.Policy, results []result) document {
+func newResultsDocument(scanner scan.Capabilities, policy triage.Policy, results []result) document {
 	doc := document{
 		Scanner:      scannerDocument{Name: scanner.Name, Version: scanner.Version},
 		TriagePolicy: policy.Hash,
@@ -132,7 +132,7 @@ func newDocument(scanner scan.Capabilities, policy triage.Policy, results []resu
 		entry := resultDocument{
 			Resource:  newResourceDocument(res.resource),
 			Target:    string(res.target),
-			Platforms: nonNil(res.platforms),
+			Platforms: emptyIfNil(res.platforms),
 			Status:    res.status,
 			Reason:    res.reason,
 			Findings:  make([]findingDocument, len(res.findings)),
@@ -148,7 +148,7 @@ func newDocument(scanner scan.Capabilities, policy triage.Policy, results []resu
 func newFindingDocument(f *finding) findingDocument {
 	doc := findingDocument{
 		Type:                   f.observation.Type,
-		Platforms:              nonNil(f.observation.Platforms),
+		Platforms:              emptyIfNil(f.observation.Platforms),
 		Data:                   f.observation.Data,
 		Severity:               f.assessment.Severity,
 		SeverityValue:          f.assessment.SeverityValue,
@@ -173,7 +173,7 @@ func newFindingDocument(f *finding) findingDocument {
 	return doc
 }
 
-func nonNil(values []string) []string {
+func emptyIfNil(values []string) []string {
 	if values == nil {
 		return []string{}
 	}
@@ -192,10 +192,10 @@ type tableRow struct {
 	resource, id string
 }
 
-// writeTable writes one row per finding, the ones that matter most first: by effective
+// writeResultsTable writes one row per finding, the ones that matter most first: by effective
 // severity, then by CVSS score, then by resource and id. Resources that were skipped or
 // failed follow with one row each that has the reason where findings have their id.
-func writeTable(w io.Writer, results []result) error {
+func writeResultsTable(w io.Writer, results []result) error {
 	var findings, others []tableRow
 	for i := range results {
 		res := &results[i]
@@ -229,8 +229,8 @@ func writeTable(w io.Writer, results []result) error {
 			row.cells = table.Row{
 				component, resource, version,
 				cmp.Or(strings.Join(f.observation.Platforms, ","), none),
-				text(f.observation.Data["package_name"]),
-				text(f.observation.Data["package_version"]),
+				tableCellText(f.observation.Data["package_name"]),
+				tableCellText(f.observation.Data["package_version"]),
 				row.id, score,
 				f.assessment.Severity, f.assessment.EffectiveSeverity, due,
 			}
@@ -273,8 +273,8 @@ func findingID(f *finding) string {
 	return subject.IDs[0]
 }
 
-// text returns a member of the data of a finding as a table cell.
-func text(value any) string {
+// tableCellText returns a member of the data of a finding as a table cell.
+func tableCellText(value any) string {
 	if s, ok := value.(string); ok && s != "" {
 		return s
 	}

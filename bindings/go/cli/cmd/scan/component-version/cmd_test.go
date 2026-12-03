@@ -19,10 +19,10 @@ import (
 
 // A scanner service configured under the name of a local scanner takes its place: the
 // tests below scan with the default --scanner and never start a tool.
-func trivyService(t *testing.T) (*stub, string) {
+func serveTrivyStub(t *testing.T) (*stub, string) {
 	t.Helper()
-	scanner := vulnerabilityScanner("trivy")
-	return scanner, config(t, serve(t, map[string]scan.Scanner{"trivy": scanner}))
+	scanner := newVulnerabilityScannerStub("trivy")
+	return scanner, writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"trivy": scanner}))
 }
 
 const noneRescoring = `
@@ -37,19 +37,19 @@ const noneRescoring = `
 
 func TestScanTable(t *testing.T) {
 	r := require.New(t)
-	scanner, cfg := trivyService(t)
+	scanner, cfg := serveTrivyStub(t)
 
-	output, logged, err := ocmScanWithLogs(t, app(t), "--config", cfg)
+	output, logged, err := runOCMScanWithLogs(t, appReferenceInNewRepository(t), "--config", cfg)
 	r.NoError(err)
 
-	header := row(t, output, "COMPONENT")
+	header := findTableRow(t, output, "COMPONENT")
 	r.Equal([]string{"COMPONENT", "RESOURCE", "VERSION", "PLATFORMS", "PACKAGE", "INSTALLED", "ID", "CVSS", "SEVERITY", "EFFECTIVE", "DUE"}, header)
 	// The built-in triage policy gives a critical vulnerability 30 days.
 	due := time.Now().UTC().AddDate(0, 0, 30).Format(time.DateOnly)
 	r.Equal([]string{"example.org/app:1.0.0", "data", "1.0.0", "-", "openssl", "1.1.1", "CVE-2024-0001", "9.8", "CRITICAL", "CRITICAL", due},
-		row(t, output, "CVE-2024-0001"))
+		findTableRow(t, output, "CVE-2024-0001"))
 
-	r.Equal([]string{"example.org/app/data"}, scanner.scanned())
+	r.Equal([]string{"example.org/app/data"}, scanner.scannedResourceNames())
 	request := scanner.requests[0]
 	r.Equal(scan.TargetKindFile, request.Target.Kind, "the default mode scans the content")
 	r.Equal(scan.Resource{
@@ -63,10 +63,10 @@ func TestScanTable(t *testing.T) {
 
 func TestScanJSONAndYAML(t *testing.T) {
 	r := require.New(t)
-	_, cfg := trivyService(t)
-	ref := app(t)
+	_, cfg := serveTrivyStub(t)
+	ref := appReferenceInNewRepository(t)
 
-	document, err := scanJSON(t, ref, "--config", cfg)
+	document, err := runOCMScanJSON(t, ref, "--config", cfg)
 	r.NoError(err)
 	r.Equal("trivy", document.Scanner.Name)
 	r.Equal("1.2.3", document.Scanner.Version)
@@ -104,7 +104,7 @@ func TestScanJSONAndYAML(t *testing.T) {
 	r.Nil(finding.ExternalAssessment)
 
 	// The YAML output is the same document.
-	output, err := ocmScan(t, ref, "--config", cfg, "-o", "yaml")
+	output, err := runOCMScan(t, ref, "--config", cfg, "-o", "yaml")
 	r.NoError(err)
 	var fromYAML scanDocument
 	r.NoError(yaml.Unmarshal([]byte(output), &fromYAML))
@@ -113,9 +113,9 @@ func TestScanJSONAndYAML(t *testing.T) {
 
 func TestScanAppliesRescorings(t *testing.T) {
 	r := require.New(t)
-	_, cfg := trivyService(t)
+	_, cfg := serveTrivyStub(t)
 
-	document, err := scanJSON(t, app(t), "--config", cfg, "--rescorings", file(t, "rescorings.yaml", noneRescoring))
+	document, err := runOCMScanJSON(t, appReferenceInNewRepository(t), "--config", cfg, "--rescorings", writeFile(t, "rescorings.yaml", noneRescoring))
 	r.NoError(err)
 	r.Len(document.Results[0].Findings, 1)
 	finding := document.Results[0].Findings[0]
@@ -128,59 +128,59 @@ func TestScanAppliesRescorings(t *testing.T) {
 	r.Equal("the vulnerable function is not linked", finding.Rescoring.Comment)
 	r.Equal("global", finding.Rescoring.Scope)
 
-	_, err = ocmScan(t, app(t), "--config", cfg, "--rescorings", filepath.Join(t.TempDir(), "missing.yaml"))
+	_, err = runOCMScan(t, appReferenceInNewRepository(t), "--config", cfg, "--rescorings", filepath.Join(t.TempDir(), "missing.yaml"))
 	r.ErrorContains(err, "opening the rescorings file failed")
 
 	// A rescoring to a severity the policy does not know is an error of the file, found
 	// when it is read: before anything is scanned, and once instead of per resource. A
 	// rescoring of a finding type the policy does not configure never applies and is
 	// left alone.
-	untouched, untouchedCfg := trivyService(t)
-	path := file(t, "rescorings.yaml", noneRescoring+
+	untouched, untouchedCfg := serveTrivyStub(t)
+	path := writeFile(t, "rescorings.yaml", noneRescoring+
 		"- {finding_type: finding/sast, subject: {key: a}, scope: global, severity: WHATEVER}\n"+
 		"- {id: r-3, finding_type: finding/vulnerability, subject: {package_name: openssl, cve: CVE-2024-0001}, scope: global, severity: NEGLIGIBLE}\n")
-	_, err = ocmScan(t, app(t), "--config", untouchedCfg, "--rescorings", path)
+	_, err = runOCMScan(t, appReferenceInNewRepository(t), "--config", untouchedCfg, "--rescorings", path)
 	r.EqualError(err, `invalid rescorings file "`+path+`": entry 3 (id "r-3") has the severity "NEGLIGIBLE", `+
 		`which is not a categorisation of finding/vulnerability in the triage policy; valid are NONE, postpone, LOW, MEDIUM, HIGH, CRITICAL`)
-	r.Empty(untouched.scanned(), "nothing is scanned")
+	r.Empty(untouched.scannedResourceNames(), "nothing is scanned")
 }
 
 func TestScanFailOn(t *testing.T) {
-	_, cfg := trivyService(t)
-	ref := app(t)
+	_, cfg := serveTrivyStub(t)
+	ref := appReferenceInNewRepository(t)
 
 	t.Run("fails on a finding at the severity", func(t *testing.T) {
-		output, err := ocmScan(t, ref, "--config", cfg, "--fail-on", "HIGH")
+		output, err := runOCMScan(t, ref, "--config", cfg, "--fail-on", "HIGH")
 		require.EqualError(t, err, "findings at or above HIGH found")
 		require.Contains(t, output, "CVE-2024-0001", "the findings are written all the same")
 
-		_, err = ocmScan(t, ref, "--config", cfg, "--fail-on", "CRITICAL")
+		_, err = runOCMScan(t, ref, "--config", cfg, "--fail-on", "CRITICAL")
 		require.EqualError(t, err, "findings at or above CRITICAL found")
 	})
 
 	t.Run("does not fail on a finding that is rescored below it", func(t *testing.T) {
-		output, err := ocmScan(t, ref, "--config", cfg, "--fail-on", "HIGH", "--rescorings", file(t, "rescorings.yaml", noneRescoring))
+		output, err := runOCMScan(t, ref, "--config", cfg, "--fail-on", "HIGH", "--rescorings", writeFile(t, "rescorings.yaml", noneRescoring))
 		require.NoError(t, err)
-		require.Equal(t, "NONE", row(t, output, "CVE-2024-0001")[9])
+		require.Equal(t, "NONE", findTableRow(t, output, "CVE-2024-0001")[9])
 	})
 
 	t.Run("a severity the policy does not know is a usage error", func(t *testing.T) {
-		scanner, cfg := trivyService(t)
-		_, err := ocmScan(t, ref, "--config", cfg, "--fail-on", "SEVERE")
+		scanner, cfg := serveTrivyStub(t)
+		_, err := runOCMScan(t, ref, "--config", cfg, "--fail-on", "SEVERE")
 		require.EqualError(t, err, `invalid --fail-on "SEVERE": not a categorisation of the triage policy; `+
 			`valid are finding/vulnerability: NONE, postpone, LOW, MEDIUM, HIGH, CRITICAL`)
-		require.Empty(t, scanner.scanned(), "nothing is scanned")
+		require.Empty(t, scanner.scannedResourceNames(), "nothing is scanned")
 	})
 
 	// twoTypes is a policy in which both finding types have a categorisation "BAD", of
 	// different values, and only licences have a "BLOCKER". Licences come first.
 	twoTypes := func(t *testing.T, scanner scan.Scanner) string {
 		t.Helper()
-		licenses := licenseFindings()
+		licenses := licenseFindingConfig()
 		licenses["categorisations"] = append(licenses["categorisations"].([]any),
 			map[string]any{"id": "BAD", "display_name": "Bad", "value": 32, "rescoring": "manual"})
-		return config(t,
-			serve(t, map[string]scan.Scanner{"trivy": scanner}),
+		return writeConfigFile(t,
+			serveScanners(t, map[string]scan.Scanner{"trivy": scanner}),
 			map[string]any{"type": "triage.config.ocm.software/v1alpha1", "findings": []any{
 				licenses,
 				map[string]any{
@@ -197,17 +197,17 @@ func TestScanFailOn(t *testing.T) {
 	t.Run("a finding is compared with the value the severity has for its own type", func(t *testing.T) {
 		// The vulnerability is BAD (4). For licences, the first type of the policy, BAD
 		// is 32: compared with that, nothing would be found.
-		_, err := ocmScan(t, ref, "--config", twoTypes(t, vulnerabilityScanner("trivy")), "--fail-on", "BAD")
+		_, err := runOCMScan(t, ref, "--config", twoTypes(t, newVulnerabilityScannerStub("trivy")), "--fail-on", "BAD")
 		require.EqualError(t, err, "findings at or above BAD found")
 	})
 
 	t.Run("a severity its type does not have is compared by the value of the first type that has it", func(t *testing.T) {
 		// Vulnerabilities have no BLOCKER; for licences it is 16, and BAD (4) is below.
-		scanner := vulnerabilityScanner("trivy")
-		output, err := ocmScan(t, ref, "--config", twoTypes(t, scanner), "--fail-on", "BLOCKER")
+		scanner := newVulnerabilityScannerStub("trivy")
+		output, err := runOCMScan(t, ref, "--config", twoTypes(t, scanner), "--fail-on", "BLOCKER")
 		require.NoError(t, err)
 		require.Contains(t, output, "CVE-2024-0001")
-		require.NotEmpty(t, scanner.scanned())
+		require.NotEmpty(t, scanner.scannedResourceNames())
 	})
 }
 
@@ -238,43 +238,43 @@ components:
         type: releaseNotes
         input: {type: utf8/v1, text: "nothing to see"}
 `
-	ref := repository(t, constructor) + "//example.org/app:1.0.0"
+	ref := buildCTFRepository(t, constructor) + "//example.org/app:1.0.0"
 	scanners := func(t *testing.T) (*stub, string) {
 		t.Helper()
-		scanner := vulnerabilityScanner("trivy")
+		scanner := newVulnerabilityScannerStub("trivy")
 		scanner.capabilities.ResourceTypes = []string{"blob", "executable"}
-		return scanner, config(t, serve(t, map[string]scan.Scanner{"trivy": scanner}))
+		return scanner, writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"trivy": scanner}))
 	}
 
 	t.Run("every resource of a type the scanner scans", func(t *testing.T) {
 		scanner, cfg := scanners(t)
-		document, err := scanJSON(t, ref, "--config", cfg)
+		document, err := runOCMScanJSON(t, ref, "--config", cfg)
 		require.NoError(t, err)
-		require.Equal(t, []string{"example.org/app/data", "example.org/app/tool", "example.org/app/tool"}, scanner.scanned())
+		require.Equal(t, []string{"example.org/app/data", "example.org/app/tool", "example.org/app/tool"}, scanner.scannedResourceNames())
 		require.Len(t, document.Results, 3)
 	})
 
 	t.Run("an identity that matches nothing is an error", func(t *testing.T) {
 		scanner, cfg := scanners(t)
-		_, err := ocmScan(t, ref, "--config", cfg, "--identity", "name=data", "--identity", "name=missing")
+		_, err := runOCMScan(t, ref, "--config", cfg, "--identity", "name=data", "--identity", "name=missing")
 		require.EqualError(t, err, `no resource matches --identity "name=missing"`)
-		require.Empty(t, scanner.scanned())
+		require.Empty(t, scanner.scannedResourceNames())
 	})
 
 	t.Run("identities select resources", func(t *testing.T) {
 		scanner, cfg := scanners(t)
-		output, err := ocmScan(t, ref, "--config", cfg, "--identity", "name=tool,architecture=arm64", "--identity", "name=data")
+		output, err := runOCMScan(t, ref, "--config", cfg, "--identity", "name=tool,architecture=arm64", "--identity", "name=data")
 		require.NoError(t, err)
-		require.Equal(t, []string{"example.org/app/data", "example.org/app/tool"}, scanner.scanned())
-		require.Equal(t, "tool (architecture:arm64)", row(t, output, "architecture")[1])
+		require.Equal(t, []string{"example.org/app/data", "example.org/app/tool"}, scanner.scannedResourceNames())
+		require.Equal(t, "tool (architecture:arm64)", findTableRow(t, output, "architecture")[1])
 		require.NotContains(t, output, "amd64")
 	})
 
 	t.Run("a resource that was asked for and is of no type the scanner scans is reported as skipped", func(t *testing.T) {
 		scanner, cfg := scanners(t)
-		document, err := scanJSON(t, ref, "--config", cfg, "--identity", "name=notes")
+		document, err := runOCMScanJSON(t, ref, "--config", cfg, "--identity", "name=notes")
 		require.NoError(t, err)
-		require.Empty(t, scanner.scanned())
+		require.Empty(t, scanner.scannedResourceNames())
 		require.Len(t, document.Results, 1)
 		require.Equal(t, "skipped", document.Results[0].Status)
 		require.Equal(t, `scanner "trivy" does not scan resources of type "releaseNotes"`, document.Results[0].Reason)
@@ -282,7 +282,7 @@ components:
 
 	t.Run("types select resources, whatever the scanner declares", func(t *testing.T) {
 		scanner, cfg := scanners(t)
-		document, err := scanJSON(t, ref, "--config", cfg, "--type", "releaseNotes", "--type", "blob")
+		document, err := runOCMScanJSON(t, ref, "--config", cfg, "--type", "releaseNotes", "--type", "blob")
 		require.NoError(t, err)
 		require.Len(t, document.Results, 2)
 		require.Equal(t, "data", document.Results[0].Resource.Name)
@@ -291,46 +291,46 @@ components:
 		require.Equal(t, "notes", document.Results[1].Resource.Name)
 		require.Equal(t, "skipped", document.Results[1].Status)
 		require.Contains(t, document.Results[1].Reason, "unsupported by the scanner")
-		require.Equal(t, []string{"example.org/app/data"}, scanner.scanned())
+		require.Equal(t, []string{"example.org/app/data"}, scanner.scannedResourceNames())
 	})
 }
 
 func TestScanWithoutTheTool(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-trivy-here")
-	_, err := ocmScan(t, app(t), "--scanner", "trivy", "--config", config(t, map[string]any{
+	_, err := runOCMScan(t, appReferenceInNewRepository(t), "--scanner", "trivy", "--config", writeConfigFile(t, map[string]any{
 		"type":   "trivy.scanner.config.ocm.software/v1alpha1",
 		"binary": missing,
 	}))
 	require.ErrorContains(t, err, "trivy not found at "+missing+": install it or configure a scanner endpoint in scan.config")
 
-	_, err = ocmScan(t, app(t), "--scanner", "grype", "--config", config(t, map[string]any{
+	_, err = runOCMScan(t, appReferenceInNewRepository(t), "--scanner", "grype", "--config", writeConfigFile(t, map[string]any{
 		"type":   "grype.scanner.config.ocm.software/v1alpha1",
 		"binary": "no-grype-with-this-name-is-installed",
 	}))
 	require.ErrorContains(t, err, "grype not found on PATH: install it or configure a scanner endpoint in scan.config")
 
-	_, err = ocmScan(t, app(t), "--scanner", "nessus", "--config", config(t))
+	_, err = runOCMScan(t, appReferenceInNewRepository(t), "--scanner", "nessus", "--config", writeConfigFile(t))
 	require.ErrorContains(t, err, `unknown scanner "nessus"`)
 }
 
 func TestScanSkipsWhatTheScannerDoesNotSupport(t *testing.T) {
 	r := require.New(t)
-	scanner := vulnerabilityScanner("trivy")
+	scanner := newVulnerabilityScannerStub("trivy")
 	scanner.report = func(scan.Request) (*scan.Report, error) { return nil, scan.ErrUnsupported }
-	cfg := config(t, serve(t, map[string]scan.Scanner{"trivy": scanner}))
-	ref := app(t)
+	cfg := writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"trivy": scanner}))
+	ref := appReferenceInNewRepository(t)
 
 	// The scanner service answers 422.
-	document, err := scanJSON(t, ref, "--config", cfg)
+	document, err := runOCMScanJSON(t, ref, "--config", cfg)
 	r.NoError(err, "a skipped resource is no failure")
 	r.Len(document.Results, 1)
 	r.Equal("skipped", document.Results[0].Status)
 	r.Contains(document.Results[0].Reason, "unsupported by the scanner")
 	r.Empty(document.Results[0].Findings)
 
-	output, err := ocmScan(t, ref, "--config", cfg)
+	output, err := runOCMScan(t, ref, "--config", cfg)
 	r.NoError(err)
-	cells := row(t, output, "skipped")
+	cells := findTableRow(t, output, "skipped")
 	r.Equal([]string{"example.org/app:1.0.0", "data", "1.0.0", "-", "-", "-"}, cells[:6])
 	r.Contains(cells[6], "skipped: unsupported by the scanner")
 	r.Equal([]string{"-", "-", "-", "-"}, cells[7:])
@@ -354,17 +354,17 @@ components:
         type: blob
         input: {type: utf8/v1, text: "some content"}
 `
-	scanner := vulnerabilityScanner("trivy")
+	scanner := newVulnerabilityScannerStub("trivy")
 	scanner.report = func(req scan.Request) (*scan.Report, error) {
 		if req.Resource.Name == "broken" {
 			return nil, scan.NewToolError(nil, []byte("FATAL\tthe archive is damaged\n"))
 		}
-		return reportOf(req, scan.PlatformResult{Vulnerabilities: []scan.VulnerabilityFinding{critical()}}), nil
+		return newReport(req, scan.PlatformResult{Vulnerabilities: []scan.VulnerabilityFinding{criticalVulnerability()}}), nil
 	}
-	cfg := config(t, serve(t, map[string]scan.Scanner{"trivy": scanner}))
-	ref := repository(t, constructor) + "//example.org/app:1.0.0"
+	cfg := writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"trivy": scanner}))
+	ref := buildCTFRepository(t, constructor) + "//example.org/app:1.0.0"
 
-	document, err := scanJSON(t, ref, "--config", cfg, "--fail-on", "CRITICAL")
+	document, err := runOCMScanJSON(t, ref, "--config", cfg, "--fail-on", "CRITICAL")
 	r.EqualError(err, "1 resource(s) failed to scan", "a failed scan comes before the findings")
 	r.Len(document.Results, 2)
 	r.Equal("failed", document.Results[0].Status)
@@ -372,11 +372,11 @@ components:
 	r.Equal("succeeded", document.Results[1].Status)
 	r.Len(document.Results[1].Findings, 1)
 
-	output, err := ocmScan(t, ref, "--config", cfg)
+	output, err := runOCMScan(t, ref, "--config", cfg)
 	r.Error(err)
-	r.Contains(row(t, output, "broken")[6], "failed: ")
-	r.Contains(row(t, output, "broken")[6], "FATAL the archive is damaged", "the reason is one line")
-	r.Equal("CVE-2024-0001", row(t, output, "openssl")[6])
+	r.Contains(findTableRow(t, output, "broken")[6], "failed: ")
+	r.Contains(findTableRow(t, output, "broken")[6], "FATAL the archive is damaged", "the reason is one line")
+	r.Equal("CVE-2024-0001", findTableRow(t, output, "openssl")[6])
 }
 
 func TestScanPlatforms(t *testing.T) {
@@ -396,30 +396,30 @@ components:
           path: layout.tar
           mediaType: ` + ocilayoutspec.MediaTypeOCIImageLayoutTarV1 + `
 `
-	ref := repository(t, constructor, "layout.tar", ociLayout(t)) + "//example.org/app:1.0.0"
-	onArm := critical()
+	ref := buildCTFRepository(t, constructor, "layout.tar", writeOCILayoutTar(t)) + "//example.org/app:1.0.0"
+	onArm := criticalVulnerability()
 	onArm.CVE = "CVE-2024-0002"
 	onArm.CVSSScore = new(5.5)
 
 	t.Run("a finding lists the platforms it was found on", func(t *testing.T) {
 		r := require.New(t)
-		scanner := vulnerabilityScanner("trivy")
+		scanner := newVulnerabilityScannerStub("trivy")
 		scanner.report = func(req scan.Request) (*scan.Report, error) {
-			return reportOf(req,
-				scan.PlatformResult{Platform: "linux/arm64", Vulnerabilities: []scan.VulnerabilityFinding{critical(), onArm}},
-				scan.PlatformResult{Platform: "linux/amd64", Vulnerabilities: []scan.VulnerabilityFinding{critical()}},
+			return newReport(req,
+				scan.PlatformResult{Platform: "linux/arm64", Vulnerabilities: []scan.VulnerabilityFinding{criticalVulnerability(), onArm}},
+				scan.PlatformResult{Platform: "linux/amd64", Vulnerabilities: []scan.VulnerabilityFinding{criticalVulnerability()}},
 			), nil
 		}
-		cfg := config(t, serve(t, map[string]scan.Scanner{"trivy": scanner}))
+		cfg := writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"trivy": scanner}))
 
-		output, err := ocmScan(t, ref, "--config", cfg)
+		output, err := runOCMScan(t, ref, "--config", cfg)
 		r.NoError(err)
-		r.Equal("linux/amd64,linux/arm64", row(t, output, "CVE-2024-0001")[3])
-		r.Equal("linux/arm64", row(t, output, "CVE-2024-0002")[3])
-		r.Equal("MEDIUM", row(t, output, "CVE-2024-0002")[8])
+		r.Equal("linux/amd64,linux/arm64", findTableRow(t, output, "CVE-2024-0001")[3])
+		r.Equal("linux/arm64", findTableRow(t, output, "CVE-2024-0002")[3])
+		r.Equal("MEDIUM", findTableRow(t, output, "CVE-2024-0002")[8])
 		r.Less(strings.Index(output, "CVE-2024-0001"), strings.Index(output, "CVE-2024-0002"), "the more severe finding comes first")
 
-		document, err := scanJSON(t, ref, "--config", cfg)
+		document, err := runOCMScanJSON(t, ref, "--config", cfg)
 		r.NoError(err)
 		r.Equal("oci_layout", document.Results[0].Target)
 		r.Equal([]string{"linux/amd64", "linux/arm64"}, document.Results[0].Platforms)
@@ -433,39 +433,39 @@ components:
 
 	t.Run("a scanner that attributes its findings to no platform", func(t *testing.T) {
 		r := require.New(t)
-		_, cfg := trivyService(t)
+		_, cfg := serveTrivyStub(t)
 
-		output, err := ocmScan(t, ref, "--config", cfg)
+		output, err := runOCMScan(t, ref, "--config", cfg)
 		r.NoError(err)
-		r.Equal("-", row(t, output, "CVE-2024-0001")[3])
+		r.Equal("-", findTableRow(t, output, "CVE-2024-0001")[3])
 	})
 }
 
 func TestScanShowsFindingsWithoutScore(t *testing.T) {
 	r := require.New(t)
-	scanner := vulnerabilityScanner("trivy")
+	scanner := newVulnerabilityScannerStub("trivy")
 	scanner.report = func(req scan.Request) (*scan.Report, error) {
-		unscored := critical()
+		unscored := criticalVulnerability()
 		unscored.CVE = "CVE-2026-0002"
 		unscored.CVSSScore, unscored.CVSSVector, unscored.Severity = nil, "", "HIGH"
-		unknown := critical()
+		unknown := criticalVulnerability()
 		unknown.CVE = "CVE-2026-0003"
 		unknown.CVSSScore, unknown.CVSSVector, unknown.Severity = nil, "", "UNKNOWN"
-		return reportOf(req, scan.PlatformResult{Vulnerabilities: []scan.VulnerabilityFinding{unscored, unknown, critical()}}), nil
+		return newReport(req, scan.PlatformResult{Vulnerabilities: []scan.VulnerabilityFinding{unscored, unknown, criticalVulnerability()}}), nil
 	}
-	cfg := config(t, serve(t, map[string]scan.Scanner{"trivy": scanner}))
-	ref := app(t)
+	cfg := writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"trivy": scanner}))
+	ref := appReferenceInNewRepository(t)
 
-	output, logged, err := ocmScanWithLogs(t, ref, "--config", cfg)
+	output, logged, err := runOCMScanWithLogs(t, ref, "--config", cfg)
 	r.NoError(err)
 	// Categorised by the severity the scanner gives it.
-	r.Equal([]string{"openssl", "1.1.1", "CVE-2026-0002", "-", "HIGH", "HIGH"}, row(t, output, "CVE-2026-0002")[4:10])
+	r.Equal([]string{"openssl", "1.1.1", "CVE-2026-0002", "-", "HIGH", "HIGH"}, findTableRow(t, output, "CVE-2026-0002")[4:10])
 	r.Less(strings.Index(output, "CVE-2024-0001"), strings.Index(output, "CVE-2026-0002"))
 	// A severity the triage policy has no categorisation for cannot be assessed.
 	r.NotContains(output, "CVE-2026-0003")
 	r.Contains(logged, "resource was scanned component=example.org/app:1.0.0 findings=2 not_reported=1 resource=name=data,version=1.0.0 target=file unrated=0")
 
-	document, err := scanJSON(t, ref, "--config", cfg)
+	document, err := runOCMScanJSON(t, ref, "--config", cfg)
 	r.NoError(err)
 	r.Len(document.Results[0].Findings, 2)
 	for _, finding := range document.Results[0].Findings {
@@ -477,9 +477,9 @@ func TestScanShowsFindingsWithoutScore(t *testing.T) {
 	}
 }
 
-// licenseFindings is a finding configuration that reports GPL licences and nothing
+// licenseFindingConfig is a finding configuration that reports GPL licences and nothing
 // else.
-func licenseFindings() map[string]any {
+func licenseFindingConfig() map[string]any {
 	return map[string]any{
 		"type": "finding/license",
 		"categorisations": []any{
@@ -492,9 +492,9 @@ func licenseFindings() map[string]any {
 	}
 }
 
-// licensePolicy is a triage configuration with licenseFindings alone.
-func licensePolicy() map[string]any {
-	return map[string]any{"type": "triage.config.ocm.software/v1alpha1", "findings": []any{licenseFindings()}}
+// licenseTriageConfig is a triage configuration with licenseFindingConfig alone.
+func licenseTriageConfig() map[string]any {
+	return map[string]any{"type": "triage.config.ocm.software/v1alpha1", "findings": []any{licenseFindingConfig()}}
 }
 
 func TestScanLicensesOfTheInventoryAnotherScannerTakes(t *testing.T) {
@@ -505,30 +505,30 @@ func TestScanLicensesOfTheInventoryAnotherScannerTakes(t *testing.T) {
     {"bom-ref": "b", "type": "library", "name": "zlib", "version": "1.3", "licenses": [{"license": {"id": "Zlib"}}]}
   ]
 }`
-	inventory := vulnerabilityScanner("inventory")
+	inventory := newVulnerabilityScannerStub("inventory")
 	inventory.report = func(req scan.Request) (*scan.Report, error) {
-		return reportOf(req, scan.PlatformResult{
-			Vulnerabilities: []scan.VulnerabilityFinding{critical()},
+		return newReport(req, scan.PlatformResult{
+			Vulnerabilities: []scan.VulnerabilityFinding{criticalVulnerability()},
 			SBOM:            &scan.SBOM{Format: scan.SBOMFormatCycloneDX, Document: []byte(inventoryDocument)},
 		}), nil
 	}
-	ref := app(t)
+	ref := appReferenceInNewRepository(t)
 
 	t.Run("the licences are reported, the findings of the other scanner are not", func(t *testing.T) {
 		r := require.New(t)
-		cfg := config(t, serve(t, map[string]scan.Scanner{"inventory": inventory}), licensePolicy())
+		cfg := writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"inventory": inventory}), licenseTriageConfig())
 
-		output, err := ocmScan(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "inventory")
+		output, err := runOCMScan(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "inventory")
 		r.NoError(err)
-		r.Equal([]string{"example.org/app/data"}, inventory.scanned())
+		r.Equal([]string{"example.org/app/data"}, inventory.scannedResourceNames())
 		// The licence is where a vulnerability has its id, and there is no score.
 		due := time.Now().UTC().AddDate(0, 0, 7).Format(time.DateOnly)
 		r.Equal([]string{"example.org/app:1.0.0", "data", "1.0.0", "-", "readline", "8.2", "GPL-3.0-or-later", "-", "BLOCKER", "BLOCKER", due},
-			row(t, output, "readline"))
+			findTableRow(t, output, "readline"))
 		r.NotContains(output, "CVE-2024-0001")
 		r.NotContains(output, "zlib", "a licence the policy has no categorisation for is not reported")
 
-		document, err := scanJSON(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "inventory", "--fail-on", "BLOCKER")
+		document, err := runOCMScanJSON(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "inventory", "--fail-on", "BLOCKER")
 		r.EqualError(err, "findings at or above BLOCKER found")
 		r.Equal("license", document.Scanner.Name)
 		r.Nil(document.Scanner.DBUpdatedAt)
@@ -540,10 +540,10 @@ func TestScanLicensesOfTheInventoryAnotherScannerTakes(t *testing.T) {
 
 	t.Run("without an inventory there is nothing to read", func(t *testing.T) {
 		r := require.New(t)
-		blind := vulnerabilityScanner("blind")
-		cfg := config(t, serve(t, map[string]scan.Scanner{"blind": blind}), licensePolicy())
+		blind := newVulnerabilityScannerStub("blind")
+		cfg := writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"blind": blind}), licenseTriageConfig())
 
-		document, err := scanJSON(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "blind")
+		document, err := runOCMScanJSON(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "blind")
 		r.NoError(err)
 		r.Equal("skipped", document.Results[0].Status)
 		r.Equal(`no sbom available: scanner "blind": no sbom available for every platform of the resource: the scan returned none`, document.Results[0].Reason)
@@ -551,19 +551,19 @@ func TestScanLicensesOfTheInventoryAnotherScannerTakes(t *testing.T) {
 
 	t.Run("a scanner that only reads SBOMs itself takes no inventory", func(t *testing.T) {
 		r := require.New(t)
-		reader := vulnerabilityScanner("reader")
+		reader := newVulnerabilityScannerStub("reader")
 		reader.capabilities.TargetKinds = []scan.TargetKind{scan.TargetKindSBOM}
-		cfg := config(t, serve(t, map[string]scan.Scanner{"reader": reader}), licensePolicy())
+		cfg := writeConfigFile(t, serveScanners(t, map[string]scan.Scanner{"reader": reader}), licenseTriageConfig())
 
-		document, err := scanJSON(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "reader")
+		document, err := runOCMScanJSON(t, ref, "--config", cfg, "--scanner", "license", "--sbom-from", "reader")
 		r.NoError(err)
 		r.Equal("skipped", document.Results[0].Status)
 		r.Equal(`no sbom available: scanner "reader" only reads SBOMs itself`, document.Results[0].Reason)
-		r.Empty(reader.scanned())
+		r.Empty(reader.scannedResourceNames())
 	})
 
 	t.Run("the scanner that takes the inventory must exist", func(t *testing.T) {
-		_, err := ocmScan(t, ref, "--config", config(t, licensePolicy()), "--scanner", "license", "--sbom-from", "nessus")
+		_, err := runOCMScan(t, ref, "--config", writeConfigFile(t, licenseTriageConfig()), "--scanner", "license", "--sbom-from", "nessus")
 		require.ErrorContains(t, err, `--sbom-from: unknown scanner "nessus"`)
 	})
 }
@@ -587,31 +587,31 @@ components:
           path: layout.tar
           mediaType: ` + ocilayoutspec.MediaTypeOCIImageLayoutTarV1 + `
 `
-	ref := repository(t, constructor, "layout.tar", ociLayout(t)) + "//example.org/app:1.0.0"
+	ref := buildCTFRepository(t, constructor, "layout.tar", writeOCILayoutTar(t)) + "//example.org/app:1.0.0"
 
-	inventory := vulnerabilityScanner("inventory")
+	inventory := newVulnerabilityScannerStub("inventory")
 	inventory.report = func(req scan.Request) (*scan.Report, error) {
 		sbom := func(component string) *scan.SBOM {
 			return &scan.SBOM{Format: scan.SBOMFormatCycloneDX, Document: []byte(`{"bomFormat":"CycloneDX","components":[{"name":"` + component + `"}]}`)}
 		}
 		// Not in the order of the platforms.
-		return reportOf(req,
+		return newReport(req,
 			scan.PlatformResult{Platform: "linux/arm64", SBOM: sbom("for-arm64")},
 			scan.PlatformResult{Platform: "linux/amd64", SBOM: sbom("for-amd64")},
 		), nil
 	}
-	reader := vulnerabilityScanner("reader")
+	reader := newVulnerabilityScannerStub("reader")
 	reader.capabilities.TargetKinds = []scan.TargetKind{scan.TargetKindSBOM}
-	scanners := serve(t, map[string]scan.Scanner{"inventory": inventory, "reader": reader})
+	scanners := serveScanners(t, map[string]scan.Scanner{"inventory": inventory, "reader": reader})
 	for _, entry := range scanners["scanners"].([]any) {
 		if entry := entry.(map[string]any); entry["name"] == "reader" {
 			entry["sbomFrom"] = "inventory"
 		}
 	}
-	cfg := config(t, scanners)
+	cfg := writeConfigFile(t, scanners)
 
 	// The scan configuration says whose SBOMs the scanner reads: no --sbom-from is needed.
-	document, err := scanJSON(t, ref, "--config", cfg, "--scanner", "reader")
+	document, err := runOCMScanJSON(t, ref, "--config", cfg, "--scanner", "reader")
 	r.NoError(err)
 	r.Equal("reader", document.Scanner.Name)
 	r.Equal("succeeded", document.Results[0].Status)
@@ -631,29 +631,29 @@ components:
 	r.Equal("application/vnd.cyclonedx+json", target.Parts[0].MediaType)
 
 	// The flag still decides when it is given.
-	_, err = ocmScan(t, ref, "--config", cfg, "--scanner", "reader", "--sbom-from", "nessus")
+	_, err = runOCMScan(t, ref, "--config", cfg, "--scanner", "reader", "--sbom-from", "nessus")
 	r.ErrorContains(err, `--sbom-from: unknown scanner "nessus"`)
 }
 
 func TestScanModeSBOMFailsWithoutSBOMs(t *testing.T) {
 	r := require.New(t)
-	scanner, cfg := trivyService(t)
-	ref := app(t)
+	scanner, cfg := serveTrivyStub(t)
+	ref := appReferenceInNewRepository(t)
 
-	document, err := scanJSON(t, ref, "--config", cfg, "--mode", "sbom")
+	document, err := runOCMScanJSON(t, ref, "--config", cfg, "--mode", "sbom")
 	r.EqualError(err, "1 resource(s) failed to scan")
 	r.Len(document.Results, 1)
 	r.Equal("failed", document.Results[0].Status)
 	r.Contains(document.Results[0].Reason, "no sbom available for every platform of the resource")
-	r.Empty(scanner.scanned(), "the content is not scanned instead")
+	r.Empty(scanner.scannedResourceNames(), "the content is not scanned instead")
 
 	// With the fallback the content is.
-	document, err = scanJSON(t, ref, "--config", cfg, "--mode", "sbom_with_binary_fallback")
+	document, err = runOCMScanJSON(t, ref, "--config", cfg, "--mode", "sbom_with_binary_fallback")
 	r.NoError(err)
 	r.Equal("succeeded", document.Results[0].Status)
 	r.Equal("file", document.Results[0].Target)
 
-	_, err = ocmScan(t, ref, "--config", cfg, "--mode", "fastest")
+	_, err = runOCMScan(t, ref, "--config", cfg, "--mode", "fastest")
 	r.ErrorContains(err, `invalid argument "fastest" for "--mode" flag`)
 }
 
@@ -681,14 +681,14 @@ components:
           type: utf8/v1
           text: '{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}'
 `
-	ref := repository(t, constructor) + "//example.org/app:1.0.0"
+	ref := buildCTFRepository(t, constructor) + "//example.org/app:1.0.0"
 
 	for _, mode := range []string{"sbom", "sbom_with_binary_fallback"} {
 		t.Run(mode, func(t *testing.T) {
 			r := require.New(t)
-			scanner, cfg := trivyService(t)
+			scanner, cfg := serveTrivyStub(t)
 
-			document, err := scanJSON(t, ref, "--config", cfg, "--mode", mode, "--identity", "name=data")
+			document, err := runOCMScanJSON(t, ref, "--config", cfg, "--mode", mode, "--identity", "name=data")
 			r.NoError(err)
 			r.Equal("succeeded", document.Results[0].Status)
 			r.Equal("sbom", document.Results[0].Target)
@@ -702,8 +702,8 @@ components:
 	}
 
 	t.Run("in the default mode the content is scanned whatever SBOMs there are", func(t *testing.T) {
-		scanner, cfg := trivyService(t)
-		_, err := ocmScan(t, ref, "--config", cfg, "--identity", "name=data")
+		scanner, cfg := serveTrivyStub(t)
+		_, err := runOCMScan(t, ref, "--config", cfg, "--identity", "name=data")
 		require.NoError(t, err)
 		require.Equal(t, scan.TargetKindFile, scanner.requests[0].Target.Kind)
 	})
@@ -735,29 +735,29 @@ components:
         type: blob
         input: {type: utf8/v1, text: "some content"}
 `
-	ref := repository(t, constructor) + "//example.org/app:1.0.0"
+	ref := buildCTFRepository(t, constructor) + "//example.org/app:1.0.0"
 
 	t.Run("without the flag only the component version itself is scanned", func(t *testing.T) {
-		scanner, cfg := trivyService(t)
-		_, err := ocmScan(t, ref, "--config", cfg)
+		scanner, cfg := serveTrivyStub(t)
+		_, err := runOCMScan(t, ref, "--config", cfg)
 		require.NoError(t, err)
-		require.Equal(t, []string{"example.org/app/data"}, scanner.scanned())
+		require.Equal(t, []string{"example.org/app/data"}, scanner.scannedResourceNames())
 	})
 
 	t.Run("with it the referenced component versions are scanned too", func(t *testing.T) {
 		r := require.New(t)
-		scanner, cfg := trivyService(t)
-		document, err := scanJSON(t, ref, "--config", cfg, "--recursive")
+		scanner, cfg := serveTrivyStub(t)
+		document, err := runOCMScanJSON(t, ref, "--config", cfg, "--recursive")
 		r.NoError(err)
-		r.Equal([]string{"example.org/app/data", "example.org/lib/archive"}, scanner.scanned())
+		r.Equal([]string{"example.org/app/data", "example.org/lib/archive"}, scanner.scannedResourceNames())
 		r.Len(document.Results, 2)
 		r.Equal("example.org/app", document.Results[0].Resource.ComponentName, "the component version that was asked for comes first")
 		r.Equal("example.org/lib", document.Results[1].Resource.ComponentName)
 		r.Equal("2.0.0", document.Results[1].Resource.ComponentVersion)
 
-		output, err := ocmScan(t, ref, "--config", cfg, "--recursive", "--identity", "name=archive")
+		output, err := runOCMScan(t, ref, "--config", cfg, "--recursive", "--identity", "name=archive")
 		r.NoError(err)
-		r.Equal("example.org/lib:2.0.0", row(t, output, "CVE-2024-0001")[0])
+		r.Equal("example.org/lib:2.0.0", findTableRow(t, output, "CVE-2024-0001")[0])
 	})
 }
 
@@ -777,12 +777,12 @@ components:
         type: blob
         input: {type: utf8/v1, text: "content of ` + version + `"}
 `
-		_, err := test.OCM(t, test.WithArgs("add", "cv", "--constructor", file(t, "constructor.yaml", constructor), "--repository", archive))
+		_, err := test.OCM(t, test.WithArgs("add", "cv", "--constructor", writeFile(t, "constructor.yaml", constructor), "--repository", archive))
 		r.NoError(err)
 	}
-	_, cfg := trivyService(t)
+	_, cfg := serveTrivyStub(t)
 
-	document, err := scanJSON(t, archive+"//example.org/app", "--config", cfg)
+	document, err := runOCMScanJSON(t, archive+"//example.org/app", "--config", cfg)
 	r.NoError(err)
 	r.Len(document.Results, 1)
 	r.Equal("1.2.0", document.Results[0].Resource.ComponentVersion)
@@ -797,17 +797,17 @@ func TestScanHasNoPlatformFlag(t *testing.T) {
 		require.NotContains(t, output.String(), "--platform", "every platform is scanned: there is nothing to select")
 	}
 
-	_, err := ocmScan(t, app(t), "--platform", "linux/amd64")
+	_, err := runOCMScan(t, appReferenceInNewRepository(t), "--platform", "linux/amd64")
 	require.ErrorContains(t, err, "unknown flag: --platform")
 }
 
-// localTrivy returns the configuration of a local trivy scanner that runs the fake on
+// writeLocalTrivyConfig returns the configuration of a local trivy scanner that runs the fake on
 // an empty cache directory, with further configuration entries, and that directory.
-func localTrivy(t *testing.T, more ...map[string]any) (cfg, cacheDir string) {
+func writeLocalTrivyConfig(t *testing.T, more ...map[string]any) (cfg, cacheDir string) {
 	t.Helper()
 	t.Setenv(fakeTrivy, "1")
 	cacheDir = filepath.Join(t.TempDir(), "trivy-cache")
-	return config(t, append([]map[string]any{{
+	return writeConfigFile(t, append([]map[string]any{{
 		"type":     "trivy.scanner.config.ocm.software/v1alpha1",
 		"binary":   os.Args[0],
 		"cacheDir": cacheDir,
@@ -816,13 +816,13 @@ func localTrivy(t *testing.T, more ...map[string]any) (cfg, cacheDir string) {
 
 func TestScanWithLocalTrivy(t *testing.T) {
 	const downloading = "downloading scanner databases, this can take a few minutes databases=vulnerability database scanner=trivy"
-	ref := app(t)
+	ref := appReferenceInNewRepository(t)
 
 	t.Run("the first run downloads the vulnerability database only, later runs none", func(t *testing.T) {
 		r := require.New(t)
-		cfg, cacheDir := localTrivy(t)
+		cfg, cacheDir := writeLocalTrivyConfig(t)
 
-		document, logged, err := scanJSONWithLogs(t, ref, "--config", cfg)
+		document, logged, err := runOCMScanJSONWithLogs(t, ref, "--config", cfg)
 		r.NoError(err)
 		r.Equal("trivy", document.Scanner.Name)
 		r.Equal("0.76.2", document.Scanner.Version)
@@ -833,55 +833,55 @@ func TestScanWithLocalTrivy(t *testing.T) {
 		r.DirExists(filepath.Join(cacheDir, "db"))
 		r.NoDirExists(filepath.Join(cacheDir, "java-db"))
 
-		_, logged, err = scanJSONWithLogs(t, ref, "--config", cfg)
+		_, logged, err = runOCMScanJSONWithLogs(t, ref, "--config", cfg)
 		r.NoError(err)
 		r.NotContains(logged, downloading, "a database that was just downloaded is not downloaded again")
 	})
 
 	t.Run("without a database --skip-db-update is an error that says so", func(t *testing.T) {
-		cfg, cacheDir := localTrivy(t)
+		cfg, cacheDir := writeLocalTrivyConfig(t)
 
-		_, err := ocmScan(t, ref, "--config", cfg, "--skip-db-update")
+		_, err := runOCMScan(t, ref, "--config", cfg, "--skip-db-update")
 		require.ErrorContains(t, err, "--skip-db-update keeps it from downloading them")
 		require.ErrorContains(t, err, "there is no vulnerability database in "+cacheDir)
 		require.NoDirExists(t, cacheDir)
 
 		// With one it scans without looking for a newer one.
-		_, err = ocmScan(t, ref, "--config", cfg)
+		_, err = runOCMScan(t, ref, "--config", cfg)
 		require.NoError(t, err)
-		_, logged, err := scanJSONWithLogs(t, ref, "--config", cfg, "--skip-db-update")
+		_, logged, err := runOCMScanJSONWithLogs(t, ref, "--config", cfg, "--skip-db-update")
 		require.NoError(t, err)
 		require.NotContains(t, logged, downloading)
 	})
 
 	t.Run("a resource with Java archives fails until the Java index database is asked for", func(t *testing.T) {
 		r := require.New(t)
-		cfg, cacheDir := localTrivy(t)
+		cfg, cacheDir := writeLocalTrivyConfig(t)
 		t.Setenv(fakeTrivyJavaArchive, "1")
 
-		document, err := scanJSON(t, ref, "--config", cfg)
+		document, err := runOCMScanJSON(t, ref, "--config", cfg)
 		r.EqualError(err, "1 resource(s) failed to scan")
 		r.Equal("failed", document.Results[0].Status)
 		r.Equal("trivy needs its Java index database to scan this resource: run the command with --java-db to download it (about 1 GiB)",
 			document.Results[0].Reason)
 
-		document, logged, err := scanJSONWithLogs(t, ref, "--config", cfg, "--java-db")
+		document, logged, err := runOCMScanJSONWithLogs(t, ref, "--config", cfg, "--java-db")
 		r.NoError(err)
 		r.Equal("succeeded", document.Results[0].Status)
 		r.Contains(logged, "downloading scanner databases, this can take a few minutes databases=vulnerability and Java index databases (about 1 GiB) scanner=trivy")
 		r.DirExists(filepath.Join(cacheDir, "java-db"))
 
 		// Once it is there it is used, with or without the flag.
-		document, err = scanJSON(t, ref, "--config", cfg)
+		document, err = runOCMScanJSON(t, ref, "--config", cfg)
 		r.NoError(err)
 		r.Equal("succeeded", document.Results[0].Status)
 	})
 
 	t.Run("the SBOMs of the local trivy are what the licence scanner reads", func(t *testing.T) {
 		r := require.New(t)
-		cfg, cacheDir := localTrivy(t, licensePolicy())
+		cfg, cacheDir := writeLocalTrivyConfig(t, licenseTriageConfig())
 
-		document, err := scanJSON(t, ref, "--config", cfg, "--scanner", "license")
+		document, err := runOCMScanJSON(t, ref, "--config", cfg, "--scanner", "license")
 		r.NoError(err)
 		r.Equal("license", document.Scanner.Name)
 		r.Equal("succeeded", document.Results[0].Status)
@@ -890,9 +890,9 @@ func TestScanWithLocalTrivy(t *testing.T) {
 	})
 }
 
-// scanJSONWithLogs is scanJSON that also returns what the command logged.
-func scanJSONWithLogs(t *testing.T, args ...string) (scanDocument, []string, error) {
+// runOCMScanJSONWithLogs is runOCMScanJSON that also returns what the command logged.
+func runOCMScanJSONWithLogs(t *testing.T, args ...string) (scanDocument, []string, error) {
 	t.Helper()
-	output, logged, err := ocmScanWithLogs(t, append(args, "-o", "json")...)
-	return decode(t, output), logged, err
+	output, logged, err := runOCMScanWithLogs(t, append(args, "-o", "json")...)
+	return decodeScanDocument(t, output), logged, err
 }

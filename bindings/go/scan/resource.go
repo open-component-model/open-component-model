@@ -12,6 +12,21 @@ import (
 //
 // The same content (Digest) can be used by many resources. Findings belong to the
 // content, their assessment to the usage.
+//
+// It is not the resource of an OCM descriptor (descriptor.Resource), and does not
+// replace it. A descriptor resource does not say which component version it is part
+// of, and it carries what is needed to fetch and verify it: access, labels, relation,
+// source references and a structured digest. A Resource is the opposite cut: the
+// identity of the usage (component name and version, name, version, type, extra
+// identity), the digest of its content as one string and the kind of artefact, and
+// nothing a holder could resolve or download with. That is what a scanner is told
+// about its target, what rescoring scopes and resource filters are matched on and
+// what a usage is stored under. A scanner never sees a component version, a
+// repository or a credential, and the scanner contract is JSON that a scanner in any
+// language implements, so none of them depends on the descriptor types.
+//
+// FromDescriptor is the one conversion; code that holds a descriptor (Prepare, Source)
+// works with descriptor.Resource.
 type Resource struct {
 	// ComponentName is the name of the component the resource is part of.
 	ComponentName string

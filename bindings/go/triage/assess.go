@@ -233,13 +233,13 @@ func (p Policy) Assess(
 
 	assessment.EffectiveSeverity = effective.ID
 	assessment.EffectiveValue = effective.Value
-	assessment.DueDate = dueDate(effective, assessment.Rescoring, discoveredAt)
+	assessment.DueDate = computeDueDate(effective, assessment.Rescoring, discoveredAt)
 	return assessment, true, nil
 }
 
-// dueDate returns when a finding of the effective categorisation is due, the zero time
+// computeDueDate returns when a finding of the effective categorisation is due, the zero time
 // when it has no deadline.
-func dueDate(effective *Categorisation, rescoring *Rescoring, discoveredAt time.Time) time.Time {
+func computeDueDate(effective *Categorisation, rescoring *Rescoring, discoveredAt time.Time) time.Time {
 	if effective.Value == 0 {
 		return time.Time{}
 	}

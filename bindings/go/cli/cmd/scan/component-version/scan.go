@@ -75,11 +75,11 @@ type scanRun struct {
 	source func(component *componentVersion) scan.Source
 }
 
-// selectByType keeps the resources of the given types or, without types, of the types
+// selectResourcesByType keeps the resources of the given types or, without types, of the types
 // the scanner scans. A resource that was asked for by identity and is of no type the
 // scanner scans stays, to be reported as skipped: leaving it out would look like
 // nothing was found in it.
-func (r *scanRun) selectByType(selected []selection, types []string) []selection {
+func (r *scanRun) selectResourcesByType(selected []selection, types []string) []selection {
 	kept := make([]selection, 0, len(selected))
 	for _, sel := range selected {
 		switch {
@@ -100,9 +100,9 @@ func (r *scanRun) selectByType(selected []selection, types []string) []selection
 	return kept
 }
 
-// scan scans one resource and assesses its findings. What goes wrong is part of the
+// scanAndAssessResource scans one resource and assesses its findings. What goes wrong is part of the
 // result.
-func (r *scanRun) scan(ctx context.Context, sel selection) result {
+func (r *scanRun) scanAndAssessResource(ctx context.Context, sel selection) result {
 	component := sel.component.descriptor.Component
 	res := result{resource: scan.FromDescriptor(component.Name, component.Version, sel.resource)}
 	logger := r.logger.With(
@@ -114,7 +114,7 @@ func (r *scanRun) scan(ctx context.Context, sel selection) result {
 	}
 
 	logger.Info("scanning resource", slog.String("scanner", r.capabilities.Name))
-	report, target, err := r.report(ctx, sel, res.resource)
+	report, target, err := r.scanResource(ctx, sel, res.resource)
 	res.target = target.Kind
 	switch {
 	case err == nil:
@@ -123,20 +123,20 @@ func (r *scanRun) scan(ctx context.Context, sel selection) result {
 		logger.Info("resource was skipped", slog.String("reason", res.reason))
 		return res
 	default:
-		return r.failed(logger, res, err)
+		return r.markResultFailed(logger, res, err)
 	}
 	res.platforms = scannedPlatforms(report, target)
 
 	observations, uncategorisable, err := triage.Observations(report)
 	if err != nil {
-		return r.failed(logger, res, fmt.Errorf("scanner %q returned a report that cannot be read: %w", r.capabilities.Name, err))
+		return r.markResultFailed(logger, res, fmt.Errorf("scanner %q returned a report that cannot be read: %w", r.capabilities.Name, err))
 	}
 	for i := range observations {
 		observation := &observations[i]
 		external := r.policy.ExternalFor(r.capabilities.Name, observation.Assessment)
 		assessment, reported, err := r.policy.Assess(res.resource, observation.Finding, r.rescorings, external, r.discoveredAt)
 		if err != nil {
-			return r.failed(logger, res, err)
+			return r.markResultFailed(logger, res, err)
 		}
 		if reported {
 			res.findings = append(res.findings, finding{observation: *observation, assessment: assessment})
@@ -152,7 +152,7 @@ func (r *scanRun) scan(ctx context.Context, sel selection) result {
 	return res
 }
 
-func (r *scanRun) failed(logger *slog.Logger, res result, err error) result {
+func (r *scanRun) markResultFailed(logger *slog.Logger, res result, err error) result {
 	res.status, res.reason = statusFailed, err.Error()
 	if errors.Is(err, trivy.ErrJavaDBRequired) {
 		// What trivy says about it helps nobody: say what to do.
@@ -162,15 +162,15 @@ func (r *scanRun) failed(logger *slog.Logger, res result, err error) result {
 	return res
 }
 
-// report has the resource scanned and returns the report with the target the scanner
+// scanResource has the resource scanned and returns the report with the target the scanner
 // was given.
-func (r *scanRun) report(ctx context.Context, sel selection, resource scan.Resource) (*scan.Report, scan.Target, error) {
+func (r *scanRun) scanResource(ctx context.Context, sel selection, resource scan.Resource) (*scan.Report, scan.Target, error) {
 	target, err := scan.Prepare(ctx, r.source(sel.component), sel.resource, r.mode)
 	if err != nil {
 		return nil, scan.Target{}, err
 	}
 	if r.capabilities.SBOMOnly() && target.Kind != scan.TargetKindSBOM {
-		if target, err = r.inventory(ctx, resource, target); err != nil {
+		if target, err = r.scanContentForSBOMs(ctx, resource, target); err != nil {
 			return nil, scan.Target{}, err
 		}
 	}
@@ -181,13 +181,13 @@ func (r *scanRun) report(ctx context.Context, sel selection, resource scan.Resou
 	return report, target, nil
 }
 
-// inventory turns content into the SBOMs a scanner that only reads SBOMs can scan: it
+// scanContentForSBOMs turns content into the SBOMs a scanner that only reads SBOMs can scan: it
 // has the other scanner scan the content and takes the SBOM of every platform from its
 // report. The findings of that scan are not used.
 //
 // The error matches errNoSBOM when the other scanner cannot give an SBOM for every
 // platform.
-func (r *scanRun) inventory(ctx context.Context, resource scan.Resource, content scan.Target) (scan.Target, error) {
+func (r *scanRun) scanContentForSBOMs(ctx context.Context, resource scan.Resource, content scan.Target) (scan.Target, error) {
 	from := r.sbomFromCapabilities
 	switch {
 	case r.sbomFrom == nil, from.SBOMOnly():

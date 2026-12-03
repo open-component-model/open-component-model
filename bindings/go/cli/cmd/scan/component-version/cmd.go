@@ -140,10 +140,10 @@ scan cv ghcr.io/open-component-model//ocm.software/cli:0.17.0 --scanner license
 		"Without it the resources of the types the scanner supports are scanned")
 	cmd.Flags().Bool(FlagRecursive, false, "also scan the component versions referenced, directly or indirectly")
 	cmd.Flags().String(FlagScanner, trivy.Name, "name of the scanner: a scanner service of the scan configuration, "+
-		"or one of the local scanners "+strings.Join(localScanners(), ", "))
+		"or one of the local scanners "+strings.Join(localScannerNames(), ", "))
 	cmd.Flags().String(FlagSBOMFrom, trivy.Name, "name of the scanner that takes the inventory of content for a --scanner that only reads SBOMs. "+
 		"Without the flag, the sbomFrom of the scanner in the scan configuration is used when it has one")
-	enum.Var(cmd.Flags(), FlagMode, modes(), `what is scanned
+	enum.Var(cmd.Flags(), FlagMode, scanModes(), `what is scanned
   binary: the content of the resource
   sbom: the SBOMs attached to the resource; fails without an SBOM for every platform
   sbom_with_binary_fallback: the SBOMs attached to the resource when they cover every platform, else its content`)
@@ -163,8 +163,8 @@ scan cv ghcr.io/open-component-model//ocm.software/cli:0.17.0 --scanner license
 	return cmd
 }
 
-// modes returns the scan modes, the default first.
-func modes() []string {
+// scanModes returns the scan modes, the default first.
+func scanModes() []string {
 	all := []string{string(scan.DefaultMode)}
 	for _, mode := range []scan.Mode{scan.ModeBinary, scan.ModeSBOM, scan.ModeSBOMWithBinaryFallback} {
 		if mode != scan.DefaultMode {
@@ -281,20 +281,20 @@ func ScanComponentVersion(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("could not build the triage policy: %w", err)
 	}
-	threshold, err := failOnThreshold(policy, opts.failOn)
+	threshold, err := resolveFailOnThreshold(policy, opts.failOn)
 	if err != nil {
 		return err
 	}
-	rescorings, err := loadRescorings(opts.rescorings, policy)
+	rescorings, err := loadAndValidateRescorings(opts.rescorings, policy)
 	if err != nil {
 		return err
 	}
 
-	components, err := resolveComponents(ctx, pluginManager, credentialGraph, config, args[0], opts.recursive)
+	components, err := resolveComponentVersions(ctx, pluginManager, credentialGraph, config, args[0], opts.recursive)
 	if err != nil {
 		return err
 	}
-	selected, err := selectResources(components, opts.identities)
+	selected, err := selectResourcesByIdentity(components, opts.identities)
 	if err != nil {
 		return err
 	}
@@ -308,7 +308,7 @@ func ScanComponentVersion(cmd *cobra.Command, args []string) error {
 	if filesystemConfig := ocmContext.FilesystemConfig(); filesystemConfig != nil && filesystemConfig.TempFolder != nil {
 		setup.tempDir = *filesystemConfig.TempFolder
 	}
-	scanner, capabilities, err := setup.scanner(ctx, opts.scanner)
+	scanner, capabilities, err := setup.setUpScanner(ctx, opts.scanner)
 	if err != nil {
 		return err
 	}
@@ -343,16 +343,16 @@ func ScanComponentVersion(cmd *cobra.Command, args []string) error {
 	// unless content is never scanned.
 	if capabilities.SBOMOnly() && opts.mode != scan.ModeSBOM {
 		sbomFrom := opts.sbomFrom
-		if configured := setup.sbomFrom(opts.scanner); configured != "" && !cmd.Flags().Changed(FlagSBOMFrom) {
+		if configured := setup.configuredSBOMFrom(opts.scanner); configured != "" && !cmd.Flags().Changed(FlagSBOMFrom) {
 			// What the scan configuration says about the scanner is the better default.
 			sbomFrom = configured
 		}
-		if run.sbomFrom, run.sbomFromCapabilities, err = setup.scanner(ctx, sbomFrom); err != nil {
+		if run.sbomFrom, run.sbomFromCapabilities, err = setup.setUpScanner(ctx, sbomFrom); err != nil {
 			return fmt.Errorf("--%s: %w", FlagSBOMFrom, err)
 		}
 	}
 
-	selected = run.selectByType(selected, opts.types)
+	selected = run.selectResourcesByType(selected, opts.types)
 	if len(selected) == 0 {
 		logger.Warn("no resource to scan", slog.String("scanner", capabilities.Name))
 	}
@@ -362,7 +362,7 @@ func ScanComponentVersion(cmd *cobra.Command, args []string) error {
 	group.SetLimit(opts.concurrency)
 	for i := range selected {
 		group.Go(func() error {
-			results[i] = run.scan(groupCtx, selected[i])
+			results[i] = run.scanAndAssessResource(groupCtx, selected[i])
 			return nil
 		})
 	}
@@ -372,16 +372,16 @@ func ScanComponentVersion(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if err := write(cmd.OutOrStdout(), opts.output, capabilities, policy, results); err != nil {
+	if err := writeResults(cmd.OutOrStdout(), opts.output, capabilities, policy, results); err != nil {
 		return err
 	}
-	return outcome(logger, results, threshold)
+	return logSummaryAndReturnExitError(logger, results, threshold)
 }
 
-// loadRescorings reads the rescorings file, if one is given, and checks it against the
+// loadAndValidateRescorings reads the rescorings file, if one is given, and checks it against the
 // policy: a rescoring to a severity the policy does not have for its finding type could
 // only fail every resource it applies to.
-func loadRescorings(path string, policy triage.Policy) (_ []triage.Rescoring, err error) {
+func loadAndValidateRescorings(path string, policy triage.Policy) (_ []triage.Rescoring, err error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -413,10 +413,10 @@ func loadRescorings(path string, policy triage.Policy) (_ []triage.Rescoring, er
 	return rescorings, nil
 }
 
-// failOnThreshold returns the severity from which on findings fail the command, nil
+// resolveFailOnThreshold returns the severity from which on findings fail the command, nil
 // without id. The id must be a categorisation of at least one finding type of the
 // policy.
-func failOnThreshold(policy triage.Policy, id string) (*failOn, error) {
+func resolveFailOnThreshold(policy triage.Policy, id string) (*failOn, error) {
 	if id == "" {
 		return nil, nil
 	}
@@ -459,8 +459,8 @@ type failOn struct {
 	fallback int
 }
 
-// reached reports whether a finding is at or above the severity.
-func (f *failOn) reached(finding *finding) bool {
+// isReachedBy reports whether a finding is at or above the severity.
+func (f *failOn) isReachedBy(finding *finding) bool {
 	value, ok := f.values[finding.observation.Type]
 	if !ok {
 		value = f.fallback
@@ -468,9 +468,9 @@ func (f *failOn) reached(finding *finding) bool {
 	return finding.assessment.EffectiveValue >= value
 }
 
-// outcome returns the error the command ends with, nil when every resource was scanned
+// logSummaryAndReturnExitError returns the error the command ends with, nil when every resource was scanned
 // and no finding reaches the threshold.
-func outcome(logger *slog.Logger, results []result, threshold *failOn) error {
+func logSummaryAndReturnExitError(logger *slog.Logger, results []result, threshold *failOn) error {
 	var failed, skipped, findings int
 	atOrAbove := false
 	for i := range results {
@@ -482,7 +482,7 @@ func outcome(logger *slog.Logger, results []result, threshold *failOn) error {
 		}
 		findings += len(results[i].findings)
 		for j := range results[i].findings {
-			if threshold != nil && threshold.reached(&results[i].findings[j]) {
+			if threshold != nil && threshold.isReachedBy(&results[i].findings[j]) {
 				atOrAbove = true
 			}
 		}

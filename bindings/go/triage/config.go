@@ -416,7 +416,7 @@ func (c *FindingConfig) Categorise(data map[string]any) (*Categorisation, bool) 
 	severity, _ := data[memberSeverity].(string)
 	switch c.Type {
 	case scan.FindingTypeVulnerability:
-		if score, ok := number(data[memberCVSSScore]); ok {
+		if score, ok := toNumber(data[memberCVSSScore]); ok {
 			return c.CategoriseScore(score)
 		}
 		if severity != "" {
@@ -439,15 +439,15 @@ func (c *FindingConfig) Categorise(data map[string]any) (*Categorisation, bool) 
 	}
 }
 
-// categorisable reports whether a finding of the given type carries what any
+// isCategorisable reports whether a finding of the given type carries what any
 // configuration needs to categorise it. See FindingConfig.Categorise.
-func categorisable(t scan.FindingType, data map[string]any) bool {
+func isCategorisable(t scan.FindingType, data map[string]any) bool {
 	if severity, _ := data[memberSeverity].(string); severity != "" {
 		return true
 	}
 	switch t {
 	case scan.FindingTypeVulnerability:
-		_, scored := number(data[memberCVSSScore])
+		_, scored := toNumber(data[memberCVSSScore])
 		return scored
 	case FindingTypeLicense:
 		return licenseName(data) != ""

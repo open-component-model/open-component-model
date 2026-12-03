@@ -91,7 +91,7 @@ func ParseAPT(s string) (APT, error) {
 		perUnit = 60 * 60
 	case "":
 		if count > maxBareDays {
-			return APT{}, errBareNumber(s)
+			return APT{}, newBareNumberError(s)
 		}
 		perUnit = 24 * 60 * 60
 	case "d":
@@ -171,7 +171,7 @@ func (a *APT) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 			return fmt.Errorf("invalid allowed processing time %s: must be a whole, non-negative number of days", tok.String())
 		}
 		if days > maxBareDays {
-			return errBareNumber(tok.String())
+			return newBareNumberError(tok.String())
 		}
 		*a = APT{kind: aptDuration, seconds: int64(days) * 24 * 60 * 60}
 		return nil
@@ -180,8 +180,8 @@ func (a *APT) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	}
 }
 
-// errBareNumber rejects a number without unit that is too large to be a number of days.
-func errBareNumber(number string) error {
+// newBareNumberError rejects a number without unit that is too large to be a number of days.
+func newBareNumberError(number string) error {
 	return fmt.Errorf("invalid allowed processing time %s: a number without unit counts days, and this many are more than %d years; "+
 		"for a number of seconds write %q", number, maxBareDays/365, number+"s")
 }
