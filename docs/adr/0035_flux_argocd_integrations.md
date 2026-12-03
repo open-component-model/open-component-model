@@ -172,10 +172,10 @@ can:
 * **Argo CD `Application`**: only the `Application`. Argo has no separate source object and pulls the artifact
   itself.
 
-The only supported source is an OCI artifact, for Flux through `OCIRepository`. A `HelmRelease` can also get
-its chart from a `HelmChart` (backed by a `HelmRepository`, `GitRepository`, or `Bucket`) or from a `chartRef`
-to an existing object; the controller would have to render these sources, so they are not supported for now.
-They can be added when there is a need.
+All three integrations deploy only from an OCI artifact: Flux through an `OCIRepository`, Argo CD through an
+`oci://` repository. This covers resources that are stored as OCI artifacts in a registry, whether they were
+added by reference or transferred there by OCM. Other Flux sources (`GitRepository`, `Bucket`,
+`HelmRepository`) are out of scope and can be added when there is a need.
 
 | CR | Deploy resource access | The controller renders | The engine creates | Pinned to the verified content |
 | --- | --- | --- | --- | --- |
