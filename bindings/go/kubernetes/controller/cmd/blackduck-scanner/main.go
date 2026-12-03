@@ -1,6 +1,7 @@
 // Command blackduck-scanner is the Black Duck scanner service of Open Delivery Gear: it
-// serves the scanner contract, imports the SBOMs it is sent into a Black Duck server and
-// reports what Black Duck knows about them, remediation states included.
+// serves the scanner contract, imports the SBOMs it is sent into a Black Duck server,
+// reports what Black Duck knows about them, remediation states included, and sets the
+// remediations it is asked to write back.
 //
 // It is configured by OCM configuration files only (--ocm-config, repeatable):
 // blackduck.scanner.config.ocm.software for the scanner, credentials.config.ocm.software

@@ -26,6 +26,18 @@ const (
 	// same component version and vulnerability: Black Duck lists a component version
 	// once per origin it has in the BOM.
 	DetailDuplicates = "duplicate_findings"
+	// DetailReport names the kind of SBOM report a scan read ratings, descriptions and
+	// advisories from, for example "CYCLONEDX_16". It is absent when the scan read none.
+	DetailReport = "report"
+	// DetailReportFallback says why a scan that was to read the SBOM report did without
+	// it: its findings are what the list of vulnerable components alone says.
+	DetailReportFallback = "report_fallback"
+	// DetailReportFindings counts the findings that took what the SBOM report says
+	// about them; the report says nothing about the others.
+	DetailReportFindings = "report_findings"
+	// DetailReportUnmatched counts the vulnerabilities of the SBOM report that are none
+	// of the vulnerable components Black Duck lists. They are in no result.
+	DetailReportUnmatched = "report_unmatched"
 )
 
 // UnknownVersion is the package version of a finding about a component Black Duck
@@ -115,7 +127,7 @@ func (s *Scanner) findings(components iter.Seq2[VulnerableComponent, error]) ([]
 		}
 
 		candidate := &kept{finding: finding, updatedAt: updatedAt, origin: component.ComponentVersionOriginID, unversioned: noVersion}
-		key := finding.Key()
+		key := findingKey(&component)
 		current, ok := byKey[key]
 		if !ok {
 			byKey[key] = candidate
@@ -160,9 +172,27 @@ func score(v *Vulnerability) *float64 {
 	return nil
 }
 
-// automated reports whether the remediation of a vulnerability was set by Black Duck's
-// automation and not by a person. It was when one of these holds:
+// findingKey returns the key of the finding a vulnerable component is reported as: the
+// name of the component, its version ([UnknownVersion] without one) and the id Black
+// Duck lists the vulnerability under. It is how a finding is found again among the
+// vulnerable components when its remediation is written.
+func findingKey(component *VulnerableComponent) string {
+	return scan.VulnerabilityFinding{
+		PackageName:    component.ComponentName,
+		PackageVersion: cmp.Or(component.ComponentVersionName, UnknownVersion),
+		CVE:            component.Vulnerability.Name,
+	}.Key()
+}
+
+// automated reports whether the remediation of a vulnerability was set by automation
+// and not by a person at Black Duck. It was when one of these holds:
 //
+//   - The comment begins with [scan.WrittenAssessmentPrefix]: the state was written
+//     back by [Scanner.WriteAssessments]. That holds whatever the scanner is configured
+//     with.
+//   - The status is [StatusNew] and there is no comment: that is what a remediation is
+//     reset to, and it says that nobody decided, whoever set it. That holds whatever
+//     the scanner is configured with as well.
 //   - The comment matches one of the patterns of automated comments. That is how the
 //     remediations of Black Duck's security advisories are told: they are written under
 //     the name of the user who scanned.
@@ -173,6 +203,12 @@ func score(v *Vulnerability) *float64 {
 //     a date of change counts as never changed: what cannot be told to be a decision
 //     is not taken for one.
 func (s *Scanner) automated(v *Vulnerability) bool {
+	if strings.HasPrefix(v.RemediationComment, scan.WrittenAssessmentPrefix) {
+		return true
+	}
+	if v.RemediationStatus == StatusNew && v.RemediationComment == "" {
+		return true
+	}
 	for _, pattern := range s.automatedComment {
 		if pattern.MatchString(v.RemediationComment) {
 			return true

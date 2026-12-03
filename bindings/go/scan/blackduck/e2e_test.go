@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -27,6 +29,7 @@ import (
 	credentialsruntime "ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
 	credentialsv1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
+	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/plugins"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -43,12 +46,16 @@ import (
 // BlackDuck/v1, hostname: <host of the URL>} (with port: "<port>" when the URL names a
 // port that is not the default of its scheme) and whose credentials (Credentials/v1)
 // have the property apiToken. The user of the token needs the roles Global Code
-// Scanner and Project Creator.
+// Scanner and Project Creator, and one that may remediate vulnerabilities and create
+// reports for the project.
 //
 // The test writes to the server: it imports two small documents into the project of
 // the configuration, as two versions named by digests, imports the first of them a
 // second time and tries to import it for a third version (which Black Duck is expected
-// to refuse), and asks for one report. It deletes nothing.
+// to refuse), asks for SBOM reports of the first version (and removes them), and sets
+// the remediation of one vulnerability of that version several times, at the end back
+// to "new". It leaves a remediation alone that a person decided. It deletes nothing
+// else.
 const (
 	envE2E       = "ODG_BLACKDUCK_E2E"
 	envE2EConfig = "ODG_BLACKDUCK_CONFIG"
@@ -351,6 +358,170 @@ func TestRealBlackDuck(t *testing.T) {
 			return
 		}
 		t.Logf("POST /api/vulnerability-update-reports → %d, Location %q, body %.300q", got.status, got.header.Get("Location"), got.body)
+	})
+
+	t.Run("10: the sbom report, and what it lists of the vulnerable components", func(t *testing.T) {
+		listed, statuses := map[string]string{}, map[string]int{}
+		for component, err := range client.VulnerableComponents(ctx, versionURL) {
+			require.NoError(t, err)
+			listed[findingKey(&component)] = component.Vulnerability.RemediationStatus
+		}
+		for _, status := range listed {
+			statuses[status]++
+		}
+		t.Logf("the list of vulnerable components has %d component versions with a vulnerability, by remediation status %v", len(listed), statuses)
+
+		configured := client.report
+		defer func() { client.report = configured }()
+		for _, kind := range []string{ReportCycloneDX16, ReportCycloneDX15, ReportCycloneDX14} {
+			client.report = kind
+			started := time.Now()
+			document, err := client.Report(ctx, versionURL, 2*time.Second)
+			if err != nil {
+				t.Logf("%s → %v (a scan then reports what the list says, with the reason in its details)", kind, err)
+				continue
+			}
+			var read struct {
+				SpecVersion     string                      `json:"specVersion"`
+				Components      []jsontext.Value            `json:"components"`
+				Vulnerabilities []map[string]jsontext.Value `json:"vulnerabilities"`
+			}
+			require.NoError(t, json.Unmarshal(document, &read, lenient), "the document of the report is JSON")
+			t.Logf("%s → %d bytes in %s: specVersion %s, %d components, %d vulnerabilities (none: the SBOM template leaves them out)",
+				kind, len(document), time.Since(started).Round(time.Millisecond), read.SpecVersion, len(read.Components), len(read.Vulnerabilities))
+			if len(read.Components) > 0 {
+				t.Logf("a component: %.500s", read.Components[0])
+			}
+			if len(read.Vulnerabilities) > 0 {
+				first := read.Vulnerabilities[0]
+				t.Logf("members of a vulnerability: %v; ratings %.300s; analysis %.300s (needed: a rating with score or severity, affects; hoped for: vector, analysis)",
+					slices.Sorted(maps.Keys(first)), first["ratings"], first["analysis"])
+			}
+
+			reported, skipped, err := scanner.parseReport(bytes.NewReader(document))
+			if err != nil {
+				t.Logf("the reader of the shared package cannot read it: %v", err)
+				continue
+			}
+			matched, unmatched, vectors, byStatus := 0, 0, 0, map[string]int{}
+			for _, finding := range reported {
+				if finding.PackageVersion == "" || strings.EqualFold(finding.PackageVersion, UnknownVersion) {
+					finding.PackageVersion = UnknownVersion
+				}
+				status, ok := listed[finding.Key()]
+				if !ok {
+					if unmatched++; unmatched <= 3 {
+						t.Logf("in the report and not in the list: %s", finding.Key())
+					}
+					continue
+				}
+				matched++
+				byStatus[status]++
+				if finding.CVSSVector != "" {
+					vectors++
+				}
+			}
+			t.Logf("the shared reader returns %d findings (%d skipped): %d are vulnerable components of the list (by remediation status %v, %d with a vector), %d are not "+
+				"(assumed: none; component name, version and vulnerability id are the same in both places)", len(reported), skipped, matched, byStatus, vectors, unmatched)
+		}
+		for _, e := range recorded.matching(http.MethodPost, "/sbom-reports") {
+			t.Logf("POST …/sbom-reports → %d in %s, Location %q, body %q", e.status, e.took.Round(time.Millisecond), e.header.Get("Location"), e.body)
+		}
+		states := map[string]int{}
+		for _, e := range recorded.matching(http.MethodGet, "/reports/") {
+			if strings.HasSuffix(e.path, "/download.zip") {
+				t.Logf("GET …/download.zip → %d, Content-Type %q, Content-Disposition %q", e.status, e.header.Get("Content-Type"), e.header.Get("Content-Disposition"))
+				continue
+			}
+			states[fmt.Sprintf("%d %.120s", e.status, e.body)]++
+		}
+		t.Logf("answers about a report while waiting: %v (assumed: a status other than COMPLETED and FAILED, then COMPLETED)", states)
+		for _, e := range recorded.matching(http.MethodDelete, "/reports/") {
+			t.Logf("DELETE of a report → %d %q", e.status, e.body)
+		}
+	})
+
+	t.Run("11: writing a remediation and reading it back", func(t *testing.T) {
+		if len(report.Results[0].Vulnerabilities) == 0 {
+			t.Skip("black duck lists no vulnerability for the document: there is nothing to remediate")
+		}
+		finding := report.Results[0].Vulnerabilities[0]
+		data, err := plugins.MarshalJSON(finding)
+		require.NoError(t, err)
+		held := func() VulnerableComponent {
+			for component, err := range client.VulnerableComponents(ctx, versionURL) {
+				require.NoError(t, err)
+				if findingKey(&component) == finding.Key() {
+					return component
+				}
+			}
+			require.FailNow(t, "the vulnerable component is gone", finding.Key())
+			return VulnerableComponent{}
+		}
+		say := func(what string) VulnerableComponent {
+			component := held()
+			v := component.Vulnerability
+			t.Logf("%s: status %s, comment %q (%d characters), created %s by %q, updated %s by %q → automated %t",
+				what, v.RemediationStatus, v.RemediationComment, utf8.RuneCountInString(v.RemediationComment),
+				v.RemediationCreatedAt, v.RemediationCreatedBy, v.RemediationUpdatedAt, v.RemediationUpdatedBy, scanner.automated(&v))
+			return component
+		}
+		before := say("before, " + finding.Key())
+		if state := before.Vulnerability; edited(&state) && !strings.HasPrefix(state.RemediationComment, scan.WrittenAssessmentPrefix) {
+			t.Skip("somebody decided about this vulnerability: the test does not write over it")
+		}
+		write := func(what, status, comment string) {
+			results, err := scanner.WriteAssessments(ctx, knownRequest.Resource, []scan.AssessmentDecision{
+				{Type: scan.FindingTypeVulnerability, Data: data, Status: status, Comment: comment},
+			})
+			if err != nil {
+				t.Logf("%s → error %v", what, err)
+				return
+			}
+			t.Logf("%s → %s %q", what, results[0].Outcome, results[0].Message)
+		}
+		put := func(what, contentType, body string) {
+			status, answer, err := raw(ctx, client, http.MethodPut, before.RemediationURL, nil,
+				http.Header{"Accept": {mediaTypeJSON}, "Content-Type": {contentType}}, []byte(body))
+			require.NoError(t, err)
+			t.Logf("%s → %d %q", what, status, answer)
+		}
+
+		since := time.Now()
+		comment := scan.WrittenAssessmentPrefix + " e2e " + since.UTC().Format(time.RFC3339) + ": written by the real-server test of the driver"
+		write(fmt.Sprintf("NOT_AFFECTED with the justification %q of the configuration (assumed: written, 202)", scanner.justifications["NOT_AFFECTED"]), "NOT_AFFECTED", comment)
+		say("after the write (assumed: the status, the comment, the user of the token, automated)")
+		write("the same again (assumed: unchanged)", "NOT_AFFECTED", comment)
+
+		put("NOT_AFFECTED without a justification (is one needed on this call?)", mediaTypeJSON, fmt.Sprintf(`{"remediationStatus":"NOT_AFFECTED","comment":%q}`, comment))
+		put("a status sent as "+mediaTypeBOM+" (the driver sends "+mediaTypeJSON+")", mediaTypeBOM, fmt.Sprintf(`{"remediationStatus":"NEEDS_REVIEW","comment":%q}`, comment))
+		long := comment + " " + strings.Repeat("x", 4*MaxRemediationComment)
+		put(fmt.Sprintf("a comment of %d characters (the driver cuts at %d: is that needed, or too much?)", utf8.RuneCountInString(long), MaxRemediationComment),
+			mediaTypeJSON, fmt.Sprintf(`{"remediationStatus":"NEEDS_REVIEW","comment":%q}`, long))
+		say("after the long comment (is it held as a whole, cut, or refused?)")
+
+		write("no status (assumed: written, the remediation is NEW again)", "", "")
+		say("after the reset (assumed: NEW without a comment)")
+
+		for _, e := range recorded.matching(http.MethodPut, "/remediation") {
+			t.Logf("PUT …/remediation → %d in %s, body %q", e.status, e.took.Round(time.Millisecond), e.body)
+		}
+		types := map[string]int{}
+		type item struct {
+			Type string `json:"type"`
+		}
+		query := url.Values{"startDate": {since.UTC().Format(notificationTime)}}
+		for found, err := range list[item](ctx, client, "/api/notifications", query, mediaTypeJSON, pageSizeNotifications) {
+			if err != nil {
+				t.Logf("reading the notifications: %v", err)
+				break
+			}
+			types[found.Type]++
+		}
+		digests, _, err := scanner.Changes(ctx, formatCursor(since))
+		require.NoError(t, err)
+		t.Logf("notifications since the first write, by type: %v; the change feed returns %v (does black duck announce a remediation that was written? "+
+			"If so, people's decisions arrive with the feed and not only with the resync)", types, digests)
 	})
 
 	t.Run("9: requests the server turned away", func(t *testing.T) {

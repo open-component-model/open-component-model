@@ -91,6 +91,10 @@ type Finding struct {
 	Severity string
 	// Description describes the vulnerability.
 	Description string
+	// Vector is the CVSS vector of the vulnerability with its prefix, for example
+	// "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"; "" to give none. The list of
+	// vulnerable components has no vector: only the SBOM report says it.
+	Vector string
 }
 
 // Remediation is a change of the remediation of a vulnerable component.
@@ -186,6 +190,31 @@ func WithClock(now func() time.Time) Option {
 	return func(s *Server) { s.now = now }
 }
 
+// WithoutReports makes the server one that writes no SBOM reports: it does not know
+// the call (404).
+func WithoutReports() Option {
+	return func(s *Server) { s.reports = false }
+}
+
+// WithReportProcessing sets how long the server takes to write an SBOM report, counted
+// in questions: a report is "IN_PROGRESS" the first questions times it is asked for.
+// Default: 1.
+func WithReportProcessing(questions int) Option {
+	return func(s *Server) { s.reportQuestions = max(questions, 0) }
+}
+
+// WithoutReportVulnerabilities makes the server write SBOM reports that list no
+// vulnerabilities: one whose SBOM template leaves them out.
+func WithoutReportVulnerabilities() Option {
+	return func(s *Server) { s.reportVulnerabilities = false }
+}
+
+// WithCommentLimit makes the server refuse a remediation whose comment is longer than
+// characters (400). Default: no limit.
+func WithCommentLimit(characters int) Option {
+	return func(s *Server) { s.commentLimit = max(characters, 0) }
+}
+
 // Server is a Black Duck server for tests. Its methods are safe for concurrent use
 // with each other and with requests; those that change something for a version fail
 // the test when the version does not exist.
@@ -210,6 +239,14 @@ type Server struct {
 	building      int
 	creationDelay int
 
+	// What the server does about SBOM reports and remediations that are written.
+	reports               bool
+	reportQuestions       int
+	reportVulnerabilities bool
+	reportEnd             string
+	reportDocument        func(document []byte) []byte
+	commentLimit          int
+
 	// What the imports that follow end in.
 	endState, endStatus, endMessage string
 
@@ -224,11 +261,16 @@ type Server struct {
 	notifications []*notification
 	imports       []Import
 	requests      []Request
+	written       []*report
+	updates       []Update
 
 	rejections   int
 	rejectStatus int
 	rejectRetry  string
 	rejected     int
+	// rejectMethod and rejectSuffix name the requests that are turned away: all when
+	// both are empty.
+	rejectMethod, rejectSuffix string
 }
 
 type project struct {
@@ -252,6 +294,7 @@ type entry struct {
 	status, comment      string
 	createdAt, updatedAt time.Time
 	createdBy, updatedBy string
+	justification        string
 }
 
 // location is a code location with its latest scan.
@@ -299,7 +342,12 @@ func New(tb testing.TB, opts ...Option) *Server {
 		building:  2,
 		endState:  stateSuccess,
 		endStatus: stateSuccess,
-		bearers:   map[string]struct{}{},
+
+		reports:               true,
+		reportQuestions:       1,
+		reportVulnerabilities: true,
+		reportEnd:             reportCompleted,
+		bearers:               map[string]struct{}{},
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -318,6 +366,12 @@ func New(tb testing.TB, opts ...Option) *Server {
 	mux.HandleFunc("GET /api/codelocations", s.authenticated(s.listCodeLocations))
 	mux.HandleFunc("GET /api/codelocations/{location}/latest-scan-summary", s.authenticated(s.latestScan))
 	mux.HandleFunc("GET /api/notifications", s.authenticated(s.listNotifications))
+	mux.HandleFunc("PUT /api/projects/{project}/versions/{version}/components/{component}/versions/{componentVersion}/origins/{origin}/vulnerabilities/{vulnerability}/remediation",
+		s.authenticated(s.updateRemediation))
+	mux.HandleFunc("POST /api/projects/{project}/versions/{version}/sbom-reports", s.authenticated(s.createReport))
+	mux.HandleFunc("GET /api/projects/{project}/versions/{version}/reports/{report}", s.authenticated(s.reportState))
+	mux.HandleFunc("GET /api/projects/{project}/versions/{version}/reports/{report}/download.zip", s.authenticated(s.downloadReport))
+	mux.HandleFunc("DELETE /api/projects/{project}/versions/{version}/reports/{report}", s.authenticated(s.deleteReport))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, mediaTypeJSON, "{core.rest.not_found}", "the server has no "+r.Method+" "+r.URL.Path)
 	})
@@ -327,7 +381,7 @@ func New(tb testing.TB, opts ...Option) *Server {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Accept: r.Header.Get("Accept")})
-		if s.rejections > 0 {
+		if s.rejections > 0 && (s.rejectMethod == "" || s.rejectMethod == r.Method) && strings.HasSuffix(r.URL.Path, s.rejectSuffix) {
 			s.rejections--
 			s.rejected++
 			// The body is read to its end: the client is told as a whole, not cut off.
@@ -391,6 +445,18 @@ func (s *Server) RejectNext(requests, status int, retryAfter string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.rejections, s.rejectStatus, s.rejectRetry = requests, status, retryAfter
+	s.rejectMethod, s.rejectSuffix = "", ""
+}
+
+// RejectNextTo makes the server turn away the next requests that have the given method
+// and a path ending with pathSuffix, as many of them as requests says: they are answered
+// with the given status and, unless it is empty, the given Retry-After header. Every
+// other request is served.
+func (s *Server) RejectNextTo(method, pathSuffix string, requests, status int, retryAfter string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejections, s.rejectStatus, s.rejectRetry = requests, status, retryAfter
+	s.rejectMethod, s.rejectSuffix = method, pathSuffix
 }
 
 // Rejected returns how many requests the server has turned away because of
@@ -443,13 +509,7 @@ func (s *Server) Remediate(projectName, versionName, component, id string, chang
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range s.mustEntries(projectName, versionName, component, id) {
-		e.status, e.comment = change.Status, change.Comment
-		// A change is later than what it changes, whatever the clock says.
-		at := s.instant()
-		if !at.After(e.updatedAt) {
-			at = e.updatedAt.Add(time.Millisecond)
-		}
-		e.updatedAt, e.updatedBy = at, change.By
+		s.change(e, change.Status, change.Comment, "", change.By)
 	}
 }
 

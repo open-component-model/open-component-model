@@ -1,6 +1,7 @@
 package blackduck
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -21,6 +23,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
 )
 
@@ -32,6 +35,8 @@ const (
 	mediaTypeUser   = "application/vnd.blackducksoftware.user-4+json"
 	mediaTypeStatus = "application/vnd.blackducksoftware.status-4+json"
 	mediaTypeBOM    = "application/vnd.blackducksoftware.bill-of-materials-6+json"
+	mediaTypeReport = "application/vnd.blackducksoftware.report-4+json"
+	mediaTypeZip    = "application/zip"
 
 	// MediaTypeCycloneDX is the media type under which a CycloneDX JSON document is
 	// imported.
@@ -68,6 +73,44 @@ const (
 // vulnerabilities of a component changed.
 const NotificationTypeVulnerability = "VULNERABILITY"
 
+// StatusNew is the remediation status of a vulnerability nobody decided about: the one
+// Black Duck gives a vulnerability it has just found, and the one a remediation is
+// reset to.
+const StatusNew = "NEW"
+
+// MaxRemediationComment is the number of characters of a remediation comment the client
+// writes. Black Duck does not publish its limit; the comments of the vendor's own tools
+// stay below this length.
+const MaxRemediationComment = 500
+
+// The kinds of SBOM report a project version is asked for ([WithReport]): CycloneDX in
+// the version of the specification the name ends with. Black Duck writes them as JSON
+// only.
+const (
+	ReportCycloneDX14 = "CYCLONEDX_14"
+	ReportCycloneDX15 = "CYCLONEDX_15"
+	ReportCycloneDX16 = "CYCLONEDX_16"
+
+	// DefaultReport is the kind of report a client asks for unless [WithReport] says
+	// otherwise.
+	DefaultReport = ReportCycloneDX16
+
+	// reportFormat is the file format a report is asked for in, and reportType the type
+	// of report an SBOM is.
+	reportFormat = "JSON"
+	reportType   = "SBOM"
+
+	// The states of a report.
+	reportCompleted = "COMPLETED"
+	reportFailed    = "FAILED"
+
+	// firstReportPoll is how soon a report is first asked for after it was requested;
+	// the pause doubles from there up to the poll interval of the caller.
+	firstReportPoll = time.Second
+	// reportCleanup bounds the removal of a report that was read.
+	reportCleanup = 30 * time.Second
+)
+
 const (
 	// DefaultRetryAfter is how long the client waits before it repeats a request Black
 	// Duck answered 429 or 503 without saying how long to wait.
@@ -100,6 +143,11 @@ const (
 // for: the token is wrong, expired or revoked. Nothing works until it is replaced.
 var ErrUnauthorized = errors.New("black duck refuses the api token")
 
+// ErrNoReport is matched by the error of [Client.Report] when there is no report to
+// read: the client is told to ask for none, or Black Duck failed to write it or wrote
+// something that holds no document.
+var ErrNoReport = errors.New("black duck has no sbom report")
+
 // APIError is an answer of Black Duck that is no success.
 type APIError struct {
 	// Method and Path name the request.
@@ -126,7 +174,9 @@ func IsNotFound(err error) bool {
 }
 
 // Client is a client of the REST API of one Black Duck server. It is the only place
-// that knows the paths, media types and member names of that API.
+// that knows the paths, media types and member names of that API: how a document is
+// imported and found again, how the vulnerable components of a project version and
+// its SBOM report are read, and how a remediation is written.
 //
 // All requests of a client share one rate limit and one bearer token. The token is
 // obtained with the API token when it is first needed, kept until a minute before it
@@ -144,6 +194,8 @@ type Client struct {
 	http     *http.Client
 	limiter  *rate.Limiter
 	budget   time.Duration
+	// report is the kind of SBOM report Report asks for, "" for none.
+	report string
 
 	// authenticating is held by the one call that obtains a bearer token.
 	authenticating chan struct{}
@@ -176,6 +228,14 @@ func WithRetryBudget(budget time.Duration) ClientOption {
 	return func(c *Client) { c.budget = max(budget, 0) }
 }
 
+// WithReport sets the kind of SBOM report [Client.Report] asks Black Duck for: one of
+// the Report constants. With the empty kind the client asks for none, and what it reads
+// about a project version is the answer of [Client.VulnerableComponents] alone.
+// Default: [DefaultReport].
+func WithReport(kind string) ClientOption {
+	return func(c *Client) { c.report = kind }
+}
+
 // NewClient returns a client for the Black Duck server at baseURL that authenticates
 // with apiToken and sends its requests with hc. The client of hc carries the TLS trust
 // and the timeouts for the server; it needs no credentials.
@@ -201,6 +261,7 @@ func NewClient(baseURL, apiToken string, hc *http.Client, opts ...ClientOption) 
 		http:           hc,
 		limiter:        rate.NewLimiter(rate.Inf, 1),
 		budget:         DefaultRetryBudget,
+		report:         DefaultReport,
 		authenticating: make(chan struct{}, 1),
 		projects:       map[string]string{},
 	}
@@ -485,6 +546,9 @@ type VulnerableComponent struct {
 	Vulnerability Vulnerability `json:"-"`
 	// Raw is the vulnerabilityWithRemediation member as Black Duck sent it.
 	Raw jsontext.Value `json:"vulnerabilityWithRemediation"`
+	// RemediationURL is the URL of the remediation of the vulnerability for this origin
+	// of the component version: where it is read and written ([Client.UpdateRemediation]).
+	RemediationURL string `json:"-"`
 }
 
 // Vulnerability is what the client reads of the vulnerabilityWithRemediation member of
@@ -521,14 +585,21 @@ type Vulnerability struct {
 // VulnerableComponents returns the vulnerable components of the BOM of the project
 // version with the given URL, page by page. The sequence ends with the first error.
 func (c *Client) VulnerableComponents(ctx context.Context, versionURL string) iter.Seq2[VulnerableComponent, error] {
+	// The item names its remediation as itself: that is the resource a PUT changes.
+	type item struct {
+		VulnerableComponent
+		Meta meta `json:"_meta"`
+	}
 	// Without the parameter a BDSA entry names its CVE only when the CVE has a score.
 	query := url.Values{"showUnscoredRelatedVulnerability": {"true"}}
 	return func(yield func(VulnerableComponent, error) bool) {
-		for component, err := range list[VulnerableComponent](ctx, c, versionURL+"/vulnerable-bom-components", query, mediaTypeBOM, pageSizeVulnerable) {
+		for found, err := range list[item](ctx, c, versionURL+"/vulnerable-bom-components", query, mediaTypeBOM, pageSizeVulnerable) {
 			if err != nil {
 				yield(VulnerableComponent{}, fmt.Errorf("reading the vulnerable components: %w", err))
 				return
 			}
+			component := found.VulnerableComponent
+			component.RemediationURL = found.Meta.Href
 			if len(component.Raw) > 0 {
 				if err := json.Unmarshal(component.Raw, &component.Vulnerability, lenient); err != nil {
 					yield(VulnerableComponent{}, fmt.Errorf("reading the vulnerability of component %q: %w", component.ComponentName, err))
@@ -539,6 +610,148 @@ func (c *Client) VulnerableComponents(ctx context.Context, versionURL string) it
 				return
 			}
 		}
+	}
+}
+
+// Remediation is the state a remediation is set to.
+type Remediation struct {
+	// Status is the status literal, for example NOT_AFFECTED; [StatusNew] resets the
+	// remediation.
+	Status string
+	// Comment is the comment, "" for none.
+	Comment string
+	// Justification is the justification literal Black Duck wants with some statuses
+	// (for example NOT_EXECUTED with NOT_AFFECTED); "" sends none.
+	Justification string
+}
+
+// UpdateRemediation sets the remediation at remediationURL, which is the
+// [VulnerableComponent.RemediationURL] of a vulnerable component. Status and comment
+// are replaced; Black Duck records the user of the API token as the one who changed
+// them, and now as the time.
+//
+// The error is one [IsNotFound] reports when the project version does not hold the
+// vulnerability any more.
+func (c *Client) UpdateRemediation(ctx context.Context, remediationURL string, remediation Remediation) error {
+	if remediationURL == "" {
+		return errors.New("blackduck: the vulnerable component names no remediation to update")
+	}
+	body, err := json.Marshal(struct {
+		Status        string `json:"remediationStatus"`
+		Comment       string `json:"comment"`
+		Justification string `json:"remediationJustification,omitempty"`
+	}{remediation.Status, remediation.Comment, remediation.Justification}, runtime.JSONOptions)
+	if err != nil {
+		return fmt.Errorf("writing the remediation: %w", err)
+	}
+	header := http.Header{"Accept": {mediaTypeJSON}, "Content-Type": {mediaTypeJSON}}
+	if _, err := c.call(ctx, http.MethodPut, remediationURL, nil, header, body); err != nil {
+		return fmt.Errorf("updating the remediation: %w", err)
+	}
+	return nil
+}
+
+// Report asks Black Duck for the SBOM report of the project version with the given URL,
+// in the kind the client is configured with ([WithReport]), waits until it has been
+// written and returns the document in it: a CycloneDX JSON document. While it waits it
+// asks after a second, then with doubling pauses of up to pollInterval. The report is
+// removed from Black Duck when it has been read, and when the wait is given up.
+//
+// Which vulnerabilities the document lists is decided by Black Duck, not by the caller:
+// the SBOM template of the server may leave them out altogether, and those with the
+// remediation status IGNORED or DUPLICATE (on some versions NEW as well) are never
+// listed. The answer of [Client.VulnerableComponents] stays the complete list.
+//
+// The error matches [ErrNoReport] when the client is told to ask for no report, when
+// Black Duck failed to write it and when what it wrote holds no JSON document. A server
+// that does not know the call, or refuses it, answers with an [*APIError].
+func (c *Client) Report(ctx context.Context, versionURL string, pollInterval time.Duration) ([]byte, error) {
+	if c.report == "" {
+		return nil, fmt.Errorf("%w: the client is told to ask for none", ErrNoReport)
+	}
+	body, err := json.Marshal(struct {
+		Format             string `json:"reportFormat"`
+		Type               string `json:"reportType"`
+		SBOMType           string `json:"sbomType"`
+		IncludeSubprojects bool   `json:"includeSubprojects"`
+	}{reportFormat, reportType, c.report, false}, runtime.JSONOptions)
+	if err != nil {
+		return nil, fmt.Errorf("writing the request for the %s report: %w", c.report, err)
+	}
+	header := http.Header{"Accept": {mediaTypeJSON}, "Content-Type": {mediaTypeReport}}
+	requested, err := c.call(ctx, http.MethodPost, versionURL+"/sbom-reports", nil, header, body)
+	if err != nil {
+		return nil, fmt.Errorf("asking for the %s report: %w", c.report, err)
+	}
+	location := requested.header.Get("Location")
+	if location == "" {
+		return nil, fmt.Errorf("%w: black duck took the request for the %s report and does not say where the report is", ErrNoReport, c.report)
+	}
+	// Black Duck keeps the reports of a user until there are too many of them: a report
+	// that was read, or is not waited for any longer, is removed.
+	defer c.removeReport(ctx, location)
+
+	for pause := min(firstReportPoll, pollInterval); ; pause = min(2*pause, pollInterval) {
+		if err := wait(ctx, pause); err != nil {
+			return nil, fmt.Errorf("waiting for the %s report: %w", c.report, err)
+		}
+		var state struct {
+			Status string `json:"status"`
+		}
+		if err := c.get(ctx, location, nil, mediaTypeJSON, &state); err != nil {
+			return nil, fmt.Errorf("asking how far the %s report is: %w", c.report, err)
+		}
+		switch state.Status {
+		case reportCompleted:
+			return c.reportDocument(ctx, location)
+		case reportFailed:
+			return nil, fmt.Errorf("%w: black duck failed to write the %s report", ErrNoReport, c.report)
+		}
+	}
+}
+
+// reportDocument downloads the report at location, which is a ZIP archive, and returns
+// the first JSON file in it.
+func (c *Client) reportDocument(ctx context.Context, location string) ([]byte, error) {
+	downloaded, err := c.call(ctx, http.MethodGet, strings.TrimRight(location, "/")+"/download.zip", nil, http.Header{"Accept": {mediaTypeZip}}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("downloading the %s report: %w", c.report, err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(downloaded.body), int64(len(downloaded.body)))
+	if err != nil {
+		return nil, fmt.Errorf("%w: the %s report black duck wrote is no ZIP archive: %w", ErrNoReport, c.report, err)
+	}
+	for _, file := range archive.File {
+		if file.FileInfo().IsDir() || !strings.EqualFold(path.Ext(file.Name), ".json") {
+			continue
+		}
+		if file.UncompressedSize64 > maxAnswer {
+			return nil, fmt.Errorf("%w: the document %q of the %s report is larger than %d bytes", ErrNoReport, file.Name, c.report, maxAnswer)
+		}
+		content, err := file.Open()
+		if err != nil {
+			return nil, fmt.Errorf("%w: the document %q of the %s report cannot be read: %w", ErrNoReport, file.Name, c.report, err)
+		}
+		document, err := io.ReadAll(io.LimitReader(content, maxAnswer+1))
+		if err = errors.Join(err, content.Close()); err != nil {
+			return nil, fmt.Errorf("%w: the document %q of the %s report cannot be read: %w", ErrNoReport, file.Name, c.report, err)
+		}
+		if len(document) > maxAnswer {
+			return nil, fmt.Errorf("%w: the document %q of the %s report is larger than %d bytes", ErrNoReport, file.Name, c.report, maxAnswer)
+		}
+		return document, nil
+	}
+	return nil, fmt.Errorf("%w: the archive of the %s report holds no JSON document", ErrNoReport, c.report)
+}
+
+// removeReport deletes the report at location. A report that cannot be removed stays
+// until Black Duck removes it itself: the caller has what it asked for.
+func (c *Client) removeReport(ctx context.Context, location string) {
+	// The removal must not be lost with a caller that gave up waiting.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportCleanup)
+	defer cancel()
+	if _, err := c.call(ctx, http.MethodDelete, location, nil, http.Header{"Accept": {mediaTypeJSON}}, nil); err != nil {
+		slog.DebugContext(ctx, "a report could not be removed from black duck", "report", requestPath(location), "error", err)
 	}
 }
 

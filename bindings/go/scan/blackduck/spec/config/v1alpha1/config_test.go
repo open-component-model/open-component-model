@@ -38,6 +38,9 @@ func defaults() *blackduckspec.Config {
 		RateLimit:                &blackduckspec.RateLimit{RequestsPerSecond: 5, Burst: 10},
 		AutomatedCommentPatterns: []string{"^BDSA Auto-remediated:"},
 		SystemUsers:              []string{"blackduck_system"},
+		Report:                   "CYCLONEDX_16",
+		ReportTimeout:            typesv1.NewDuration(5 * time.Minute),
+		Justifications:           map[string]string{"NOT_AFFECTED": "NOT_CONTROLLED"},
 	}
 }
 
@@ -76,6 +79,9 @@ configurations:
     rateLimit: { requestsPerSecond: 0.5, burst: 3 }
     automatedCommentPatterns: ["^\\[bot\\]", "(?i)auto-remediated"]
     systemUsers: [blackduck_system, triage-bot]
+    report: CYCLONEDX_14
+    reportTimeout: 90s
+    justifications: { NOT_AFFECTED: NO_CODE, AFFECTED: NO_FIX_PLANNED }
 `,
 			want: func(c *blackduckspec.Config) {
 				c.Server = &serverspec.Server{
@@ -92,10 +98,13 @@ configurations:
 				c.RateLimit = &blackduckspec.RateLimit{RequestsPerSecond: 0.5, Burst: 3}
 				c.AutomatedCommentPatterns = []string{`^\[bot\]`, "(?i)auto-remediated"}
 				c.SystemUsers = []string{"blackduck_system", "triage-bot"}
+				c.Report = blackduckspec.ReportCycloneDX14
+				c.ReportTimeout = typesv1.NewDuration(90 * time.Second)
+				c.Justifications = map[string]string{"NOT_AFFECTED": "NO_CODE", "AFFECTED": "NO_FIX_PLANNED"}
 			},
 		},
 		{
-			name: "lists that are configured as empty stay empty",
+			name: "lists and maps that are configured as empty stay empty, and no report is a setting",
 			yaml: `
 type: generic.config.ocm.software/v1
 configurations:
@@ -103,14 +112,18 @@ configurations:
     url: https://blackduck.example.com
     automatedCommentPatterns: []
     systemUsers: []
+    report: none
+    justifications: {}
 `,
 			want: func(c *blackduckspec.Config) {
 				c.AutomatedCommentPatterns = []string{}
 				c.SystemUsers = []string{}
+				c.Report = blackduckspec.ReportNone
+				c.Justifications = map[string]string{}
 			},
 		},
 		{
-			name: "later entries win setting by setting; a list is replaced as a whole",
+			name: "later entries win setting by setting; a list or map is replaced as a whole",
 			yaml: `
 type: generic.config.ocm.software/v1
 configurations:
@@ -120,12 +133,15 @@ configurations:
     pollInterval: 10s
     rateLimit: { requestsPerSecond: 2 }
     systemUsers: [first, second]
+    report: CYCLONEDX_15
+    justifications: { NOT_AFFECTED: NO_CODE, AFFECTED: WORKAROUND }
     server: { tls: { certFile: /etc/tls/tls.crt } }
   - type: http.config.ocm.software/v1alpha1
   - type: blackduck.scanner.config.ocm.software/v1alpha1
     url: https://blackduck.example.com
     rateLimit: { burst: 4 }
     systemUsers: [third]
+    justifications: { NOT_AFFECTED: NOT_EXECUTED }
     server: { tls: { keyFile: /etc/tls/tls.key } }
 `,
 			want: func(c *blackduckspec.Config) {
@@ -133,6 +149,8 @@ configurations:
 				c.PollInterval = typesv1.NewDuration(10 * time.Second)
 				c.RateLimit = &blackduckspec.RateLimit{RequestsPerSecond: 2, Burst: 4}
 				c.SystemUsers = []string{"third"}
+				c.Report = blackduckspec.ReportCycloneDX15
+				c.Justifications = map[string]string{"NOT_AFFECTED": "NOT_EXECUTED"}
 				c.Server.TLS = &serverspec.TLS{CertFile: "/etc/tls/tls.crt", KeyFile: "/etc/tls/tls.key"}
 			},
 		},
@@ -175,6 +193,9 @@ func TestLookupConfig_Invalid(t *testing.T) {
 		{name: "a negative burst", setting: "rateLimit: { burst: -2 }", wantErr: "rateLimit.burst: -2, must not be negative (0 means the default of 10)"},
 		{name: "a pattern that is none", setting: `automatedCommentPatterns: ["^ok", "("]`, wantErr: "automatedCommentPatterns[1]"},
 		{name: "a system user without a name", setting: `systemUsers: [""]`, wantErr: "systemUsers[0]: a user has a name"},
+		{name: "a report black duck does not write", setting: "report: SPDX_23", wantErr: `report: "SPDX_23", must be one of CYCLONEDX_14, CYCLONEDX_15, CYCLONEDX_16 or none`},
+		{name: "a report timeout of zero", setting: "reportTimeout: 0s", wantErr: "reportTimeout: 0s, must be positive"},
+		{name: "a status without a justification", setting: `justifications: { NOT_AFFECTED: "" }`, wantErr: `justifications: "NOT_AFFECTED": "", a status and its justification are both named`},
 		{name: "half a key pair", setting: "server: { tls: { keyFile: /etc/tls/tls.key } }", wantErr: "tls"},
 	}
 	for _, tc := range tests {
@@ -193,7 +214,10 @@ func TestMerge(t *testing.T) {
 	merged := blackduckspec.Merge()
 	require.Equal(t, &blackduckspec.Config{Type: configType}, merged, "no defaults are applied")
 
-	first := &blackduckspec.Config{URL: "https://a.example.com", SystemUsers: []string{"a"}, RateLimit: &blackduckspec.RateLimit{Burst: 2}}
+	first := &blackduckspec.Config{
+		URL: "https://a.example.com", SystemUsers: []string{"a"}, RateLimit: &blackduckspec.RateLimit{Burst: 2},
+		Justifications: map[string]string{"NOT_AFFECTED": "NO_CODE"},
+	}
 	merged = blackduckspec.Merge(first, nil, &blackduckspec.Config{ProjectName: "scans"})
 	require.Equal(t, "https://a.example.com", merged.URL)
 	require.Equal(t, "scans", merged.ProjectName)
@@ -201,6 +225,8 @@ func TestMerge(t *testing.T) {
 	// The result shares nothing with what was merged.
 	merged.SystemUsers[0] = "changed"
 	merged.RateLimit.Burst = 9
+	merged.Justifications["NOT_AFFECTED"] = "changed"
 	require.Equal(t, []string{"a"}, first.SystemUsers)
 	require.Equal(t, 2, first.RateLimit.Burst)
+	require.Equal(t, map[string]string{"NOT_AFFECTED": "NO_CODE"}, first.Justifications)
 }

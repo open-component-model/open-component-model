@@ -1,6 +1,7 @@
 package blackduck_test
 
 import (
+	"encoding/json/jsontext"
 	"io"
 	"net/http"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob/direct"
+	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/plugins"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/blackduck"
@@ -31,7 +33,7 @@ var (
 	openssl = blackducktest.Finding{
 		Component: "OpenSSL", Version: "1.1.1k", OriginID: "openssl/1.1.1k", PackageURL: "pkg:generic/openssl@1.1.1k",
 		ID: "BDSA-2021-3475", Related: "CVE-2021-3711", OverallScore: new(8.4), BaseScore: new(9.8), Severity: "HIGH",
-		Description: "A buffer overflow in the SM2 decryption.",
+		Description: "A buffer overflow in the SM2 decryption.", Vector: "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
 	}
 	zlib = blackducktest.Finding{
 		Component: "zlib", Version: "1.2.11", OriginID: "zlib/1.2.11",
@@ -77,6 +79,41 @@ func connected(t *testing.T, fake *blackducktest.Server, opts ...blackduck.Optio
 	scanner := newScanner(t, fake, opts...)
 	require.NoError(t, scanner.Connect(t.Context()))
 	return scanner
+}
+
+// listOnly returns a ready scanner for the fake server that reads no SBOM report: its
+// findings are what the list of vulnerable components says.
+func listOnly(t *testing.T, fake *blackducktest.Server, opts ...blackduck.Option) *blackduck.Scanner {
+	t.Helper()
+	scanner := blackduck.New(newClient(t, fake, blackduck.WithReport("")), append([]blackduck.Option{
+		blackduck.WithPollInterval(time.Millisecond),
+		blackduck.WithScanTimeout(30 * time.Second),
+	}, opts...)...)
+	require.NoError(t, scanner.Connect(t.Context()))
+	return scanner
+}
+
+// findingData returns the data of a finding as a decision about it carries them.
+func findingData(t *testing.T, finding scan.VulnerabilityFinding) jsontext.Value {
+	t.Helper()
+	data, err := plugins.MarshalJSON(finding)
+	require.NoError(t, err)
+	return data
+}
+
+// decide returns the decision to set the remediation of a finding.
+func decide(t *testing.T, finding scan.VulnerabilityFinding, status, comment string) scan.AssessmentDecision {
+	t.Helper()
+	return scan.AssessmentDecision{Type: scan.FindingTypeVulnerability, Data: findingData(t, finding), Status: status, Comment: comment}
+}
+
+// outcomes returns the outcomes of the results of a write.
+func outcomes(results []scan.AssessmentResult) []scan.AssessmentOutcome {
+	got := make([]scan.AssessmentOutcome, len(results))
+	for i, result := range results {
+		got[i] = result.Outcome
+	}
+	return got
 }
 
 // sbomTarget returns the SBOMs of two platforms of an artifact.

@@ -4,7 +4,7 @@
   "$id": "ocm.software/open-component-model/bindings/go/scan/blackduck/spec/config/v1alpha1/schemas/Config.schema.json",
   "title": "Config",
   "type": "object",
-  "description": "Config configures the Black Duck scanner service.\n\nExample:\n\n\ttype: blackduck.scanner.config.ocm.software/v1alpha1\n\tserver:\n\t  bindAddress: \":8080\"\n\turl: https://blackduck.example.com\n\tprojectName: odg\n\tmaxConcurrentScans: 4\n\tscanTimeout: 25m\n\tpollInterval: 30s\n\tfeedOverlap: 10m\n\trateLimit:\n\t  requestsPerSecond: 5\n\t  burst: 10\n\tautomatedCommentPatterns: [\"^BDSA Auto-remediated:\"]\n\tsystemUsers: [blackduck_system]\n\nThe API token is no part of this configuration: it is the property apiToken of the\ncredentials that credentials.config.ocm.software holds for the consumer identity of\ntype BlackDuck/v1 with the scheme, host name, port and path of url. TLS trust and\nconnection timeouts for the Black Duck host are configured in\nhttp.config.ocm.software.",
+  "description": "Config configures the Black Duck scanner service.\n\nExample:\n\n\ttype: blackduck.scanner.config.ocm.software/v1alpha1\n\tserver:\n\t  bindAddress: \":8080\"\n\turl: https://blackduck.example.com\n\tprojectName: odg\n\tmaxConcurrentScans: 4\n\tscanTimeout: 25m\n\tpollInterval: 30s\n\tfeedOverlap: 10m\n\trateLimit:\n\t  requestsPerSecond: 5\n\t  burst: 10\n\tautomatedCommentPatterns: [\"^BDSA Auto-remediated:\"]\n\tsystemUsers: [blackduck_system]\n\treport: CYCLONEDX_16\n\treportTimeout: 5m\n\tjustifications:\n\t  NOT_AFFECTED: NOT_CONTROLLED\n\nThe API token is no part of this configuration: it is the property apiToken of the\ncredentials that credentials.config.ocm.software holds for the consumer identity of\ntype BlackDuck/v1 with the scheme, host name, port and path of url. TLS trust and\nconnection timeouts for the Black Duck host are configured in\nhttp.config.ocm.software.",
   "properties": {
     "automatedCommentPatterns": {
       "type": "array",
@@ -16,6 +16,13 @@
     "feedOverlap": {
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.types.v1.Duration",
       "description": "FeedOverlap is how far before its cursor the change feed reads notifications\nagain, for notifications that became visible late. 0s reads none again.\nDefault: 10m."
+    },
+    "justifications": {
+      "type": "object",
+      "description": "Justifications names, by remediation status, the justification the scanner sends\nwith a status it writes back to Black Duck: Black Duck wants one with NOT_AFFECTED\n(NO_COMPONENT, NO_CODE, NOT_CONTROLLED, NOT_EXECUTED or ALREADY_MITIGATED) and with\nAFFECTED (MITIGATION, NO_FIX_PLANNED, NONE_AVAILABLE, VENDOR_FIX or WORKAROUND). A\nstatus without an entry is written without one. An empty map names none.\nDefault: {NOT_AFFECTED: NOT_CONTROLLED}.",
+      "additionalProperties": {
+        "type": "string"
+      }
     },
     "maxConcurrentScans": {
       "type": "integer",
@@ -35,6 +42,28 @@
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.scan.blackduck.spec.config.v1alpha1.RateLimit",
       "description": "RateLimit limits all requests of this process to Black Duck. Default: 5 requests\nper second with a burst of 10."
     },
+    "report": {
+      "type": "string",
+      "description": "Report is the SBOM report the scanner reads the rating of a vulnerability from\n(score, severity, CVSS vector), its description and its advisories: the CycloneDX\nreport of Black Duck in the named version of the specification, or none. Which\nvulnerabilities an artifact has, and their remediation, is always read from the\nlist of vulnerable components, which is also all that is read when the report is\nnone, when Black Duck cannot write it and for what it leaves out.\nDefault: CYCLONEDX_16.",
+      "oneOf": [
+        {
+          "const": "CYCLONEDX_14"
+        },
+        {
+          "const": "CYCLONEDX_15"
+        },
+        {
+          "const": "CYCLONEDX_16"
+        },
+        {
+          "const": "none"
+        }
+      ]
+    },
+    "reportTimeout": {
+      "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.types.v1.Duration",
+      "description": "ReportTimeout is how long a scan waits for Black Duck to write the report before\nit goes on without it. Default: 5m."
+    },
     "scanTimeout": {
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.types.v1.Duration",
       "description": "ScanTimeout bounds one scan request, the wait for Black Duck to process an import\nincluded. A scan that is cut off by it is answered as timed out; repeating it\nimports nothing again and goes on waiting. Default: 25m."
@@ -45,7 +74,7 @@
     },
     "systemUsers": {
       "type": "array",
-      "description": "SystemUsers are the names of the users Black Duck's automation acts as. A\nremediation last updated by one of them was not set by a person. An empty list\nnames none. Default: [blackduck_system].",
+      "description": "SystemUsers are the names of the users Black Duck's automation acts as. A\nremediation last updated by one of them was not set by a person. An empty list\nnames none. Default: [blackduck_system].\n\nA remediation whose comment begins with \"[ODG]\" was written by Open Delivery Gear\nand is never taken for the decision of a person, whatever these two lists say.",
       "items": {
         "type": "string"
       }

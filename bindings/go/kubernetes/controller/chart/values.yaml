@@ -440,6 +440,11 @@ odg:
       resources: {}
     ## Black Duck: imports SBOMs into a Black Duck server and reports its findings and remediation states.
     ## Generated entry: timeout 30m (above the scanner's scanTimeout of 25m), resyncInterval 24h.
+    ## Triage decisions are written back to Black Duck as remediations only when all of this holds: the
+    ## entry of the scanner in `odg.scan.scanners` is written out with `writeback: true` (name: blackduck,
+    ## endpoint: http://<fullname>-odg-blackduck-scanner:8080, concurrency, timeout, sbomFrom, resyncInterval),
+    ## the triage policy in force (`odg.triage`) has a `writeback` entry for the source `blackduck`, and the
+    ## user of the API token may remediate vulnerabilities in the project.
     blackduck:
       # -- Deploy the Black Duck scanner service. Requires `config.url` and `ocmConfigSecretRef.name`
       enabled: false
@@ -452,7 +457,7 @@ odg:
         pullPolicy: IfNotPresent
       # -- Replicas of the Black Duck scanner service
       replicas: 1 # @schema minimum:1
-      # -- Body of the `blackduck.scanner.config.ocm.software` entry: `url` (required, the base URL of the Black Duck server), `projectName` (odg), `maxConcurrentScans`, `scanTimeout` (25m), `pollInterval`, `feedOverlap`, `rateLimit`, `automatedCommentPatterns`, `systemUsers`
+      # -- Body of the `blackduck.scanner.config.ocm.software` entry: `url` (required, the base URL of the Black Duck server), `projectName` (odg), `maxConcurrentScans`, `scanTimeout` (25m), `pollInterval`, `feedOverlap`, `rateLimit`, `automatedCommentPatterns`, `systemUsers`, `report` (the CycloneDX SBOM report ratings are read from: `CYCLONEDX_16`, `CYCLONEDX_15`, `CYCLONEDX_14` or `none`), `reportTimeout` (5m), `justifications` (by remediation status, the justification sent with a status that is written back; `{NOT_AFFECTED: NOT_CONTROLLED}`). Writing triage decisions back needs `writeback: true` in the scanner's own entry of `odg.scan.scanners` and a `writeback` entry for `blackduck` in the triage policy
       config:
         maxConcurrentScans: 4
       # -- Scanner whose stored SBOMs are imported into Black Duck. It must be enabled or configured

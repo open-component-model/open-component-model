@@ -50,6 +50,18 @@ func (in *Config) DeepCopyInto(out *Config) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.ReportTimeout != nil {
+		in, out := &in.ReportTimeout, &out.ReportTimeout
+		*out = new(v1.Duration)
+		**out = **in
+	}
+	if in.Justifications != nil {
+		in, out := &in.Justifications, &out.Justifications
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	return
 }
 

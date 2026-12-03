@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"regexp"
@@ -63,8 +64,9 @@ func (notReadyError) Unwrap() error { return scan.ErrNotReady }
 var errNotConnected = errors.New("it has not authenticated with black duck yet")
 
 // Scanner scans SBOMs with a Black Duck server and reports what Black Duck knows about
-// them, the remediation state of every vulnerability included. It implements
-// [scan.Scanner] and [scan.ChangeFeed] and is safe for concurrent use.
+// them, the remediation state of every vulnerability included, and sets remediation
+// states there. It implements [scan.Scanner], [scan.ChangeFeed] and
+// [scan.AssessmentWriter] and is safe for concurrent use.
 //
 // Everything is kept in one Black Duck project. An artifact is a version of that
 // project, named by the hexadecimal part of the digest of the artifact; its SBOMs, one
@@ -76,9 +78,14 @@ type Scanner struct {
 	project          string
 	pollInterval     time.Duration
 	scanTimeout      time.Duration
+	reportTimeout    time.Duration
 	feedOverlap      time.Duration
 	automatedComment []*regexp.Regexp
 	systemUsers      []string
+	// justifications names the justification that is written with a status.
+	justifications map[string]string
+	// parseReport reads the CycloneDX report of a project version.
+	parseReport reportParser
 
 	// connection is what the last attempt to connect found.
 	connection atomic.Pointer[connection]
@@ -100,8 +107,9 @@ type connection struct {
 }
 
 var (
-	_ scan.Scanner    = (*Scanner)(nil)
-	_ scan.ChangeFeed = (*Scanner)(nil)
+	_ scan.Scanner          = (*Scanner)(nil)
+	_ scan.ChangeFeed       = (*Scanner)(nil)
+	_ scan.AssessmentWriter = (*Scanner)(nil)
 )
 
 // Option configures [New].
@@ -156,6 +164,24 @@ func WithSystemUsers(users ...string) Option {
 	return func(s *Scanner) { s.systemUsers = slices.Clone(users) }
 }
 
+// WithReportTimeout sets how long a scan waits for Black Duck to write the SBOM report
+// before it goes on without it. Default: 5m.
+func WithReportTimeout(timeout time.Duration) Option {
+	return func(s *Scanner) {
+		if timeout > 0 {
+			s.reportTimeout = timeout
+		}
+	}
+}
+
+// WithJustifications sets, by remediation status, the justification that is sent with
+// a status [Scanner.WriteAssessments] writes. Without an entry for a status none is
+// sent. Default: the one entry of the configuration type, NOT_CONTROLLED with
+// NOT_AFFECTED.
+func WithJustifications(byStatus map[string]string) Option {
+	return func(s *Scanner) { s.justifications = maps.Clone(byStatus) }
+}
+
 // New returns a scanner that works with the Black Duck server of the client. It is not
 // ready before [Scanner.Connect] succeeded once; [Scanner.Run] sees to that.
 func New(client *Client, opts ...Option) *Scanner {
@@ -164,9 +190,12 @@ func New(client *Client, opts ...Option) *Scanner {
 		project:          blackduckv1alpha1.DefaultProjectName,
 		pollInterval:     blackduckv1alpha1.DefaultPollInterval,
 		scanTimeout:      blackduckv1alpha1.DefaultScanTimeout,
+		reportTimeout:    blackduckv1alpha1.DefaultReportTimeout,
 		feedOverlap:      blackduckv1alpha1.DefaultFeedOverlap,
 		automatedComment: []*regexp.Regexp{regexp.MustCompile(blackduckv1alpha1.DefaultAutomatedCommentPattern)},
 		systemUsers:      []string{blackduckv1alpha1.DefaultSystemUser},
+		justifications:   map[string]string{blackduckv1alpha1.DefaultJustifiedStatus: blackduckv1alpha1.DefaultJustification},
+		parseReport:      parseReport,
 		reconnect:        make(chan struct{}, 1),
 		reconnectFirst:   firstReconnect,
 		reconnectMax:     maxReconnect,
@@ -182,8 +211,9 @@ func New(client *Client, opts ...Option) *Scanner {
 
 // NewFromConfig returns the scanner a configuration describes, as
 // [blackduckv1alpha1.LookupConfig] returns it: the client for the server at its URL
-// with its rate limit, and the scanner with its settings. apiToken is the API token of
-// the Black Duck user the scanner acts as, hc the client its requests are sent with.
+// with its rate limit and the report it reads, and the scanner with its settings.
+// apiToken is the API token of the Black Duck user the scanner acts as, hc the client
+// its requests are sent with.
 func NewFromConfig(cfg *blackduckv1alpha1.Config, apiToken string, hc *http.Client) (*Scanner, error) {
 	if cfg == nil {
 		return nil, errors.New("blackduck: no configuration")
@@ -194,6 +224,13 @@ func NewFromConfig(cfg *blackduckv1alpha1.Config, apiToken string, hc *http.Clie
 	var clientOptions []ClientOption
 	if limit := cfg.RateLimit; limit != nil {
 		clientOptions = append(clientOptions, WithRateLimit(limit.RequestsPerSecond, limit.Burst))
+	}
+	switch cfg.Report {
+	case "":
+	case blackduckv1alpha1.ReportNone:
+		clientOptions = append(clientOptions, WithReport(""))
+	default:
+		clientOptions = append(clientOptions, WithReport(cfg.Report))
 	}
 	client, err := NewClient(cfg.URL, apiToken, hc, clientOptions...)
 	if err != nil {
@@ -220,6 +257,12 @@ func NewFromConfig(cfg *blackduckv1alpha1.Config, apiToken string, hc *http.Clie
 	}
 	if cfg.SystemUsers != nil {
 		options = append(options, WithSystemUsers(cfg.SystemUsers...))
+	}
+	if cfg.ReportTimeout != nil {
+		options = append(options, WithReportTimeout(time.Duration(*cfg.ReportTimeout)))
+	}
+	if cfg.Justifications != nil {
+		options = append(options, WithJustifications(cfg.Justifications))
 	}
 	return New(client, options...), nil
 }
@@ -313,10 +356,10 @@ func (s *Scanner) failed(err error) error {
 }
 
 // Capabilities returns what the scanner scans: SBOMs of resources of any type, for
-// vulnerabilities. Its version is the version of the Black Duck server, and it has a
-// change feed. It fails with an error matching [ErrNotReady] until the scanner has
-// connected to Black Duck, and makes no request: it answers from what the last
-// connection found.
+// vulnerabilities. Its version is the version of the Black Duck server, it has a
+// change feed and it writes assessments back. It fails with an error matching
+// [ErrNotReady] until the scanner has connected to Black Duck, and makes no request: it
+// answers from what the last connection found.
 func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 	version, err := s.ready()
 	if err != nil {
@@ -328,6 +371,7 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 		FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
 		TargetKinds:  []scan.TargetKind{scan.TargetKindSBOM},
 		ChangeFeed:   true,
+		Writeback:    true,
 	}, nil
 }
 
@@ -339,8 +383,12 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 // merged into one CycloneDX document, imported, and the scan waits until Black Duck
 // has processed the import. When it has one, nothing is imported; a scan that was cut
 // off while it waited goes on waiting when it is repeated. Then the vulnerable
-// components of the version are read. Every finding carries the remediation Black Duck
-// holds for it as its assessment.
+// components of the version are read: they are the findings, and every finding carries
+// the remediation Black Duck holds for it as its assessment. What the CycloneDX report
+// of the version says about a finding (its rating with the CVSS vector, description
+// and advisories) replaces what the list of vulnerable components says, for the
+// findings the report lists; see [Scanner.enrich]. A scan that had to do without the
+// report says so in the details of its report ([DetailReportFallback]).
 //
 // The error matches
 //   - [scan.ErrUnsupported] for a target that is no SBOM, for a resource without a
@@ -401,6 +449,11 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (report *scan.Repo
 	findings, details, err := s.findings(s.client.VulnerableComponents(ctx, versionURL))
 	if err != nil {
 		return nil, s.failed(fmt.Errorf("blackduck: %s%s: %w", digestAlgorithm, hex, err))
+	}
+	if len(findings) > 0 {
+		if err := s.enrich(ctx, versionURL, findings, details); err != nil {
+			return nil, s.failed(fmt.Errorf("blackduck: %s%s: %w", digestAlgorithm, hex, err))
+		}
 	}
 	if imported {
 		details[DetailImported] = "true"

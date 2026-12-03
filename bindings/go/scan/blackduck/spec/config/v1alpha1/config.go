@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -46,6 +47,24 @@ const (
 	// DefaultSystemUser is the one user Config.SystemUsers holds by default: the user
 	// Black Duck acts as itself.
 	DefaultSystemUser = "blackduck_system"
+	// DefaultReport is the default of Config.Report.
+	DefaultReport = ReportCycloneDX16
+	// DefaultReportTimeout is the default of Config.ReportTimeout.
+	DefaultReportTimeout = 5 * time.Minute
+	// DefaultJustifiedStatus and DefaultJustification are the one entry
+	// Config.Justifications holds by default: Black Duck wants a justification with the
+	// status "known not affected", and of those it knows this one claims least.
+	DefaultJustifiedStatus = "NOT_AFFECTED"
+	DefaultJustification   = "NOT_CONTROLLED"
+)
+
+// The values of Config.Report: the CycloneDX SBOM reports Black Duck writes, by the
+// version of the specification, and none at all.
+const (
+	ReportCycloneDX14 = "CYCLONEDX_14"
+	ReportCycloneDX15 = "CYCLONEDX_15"
+	ReportCycloneDX16 = "CYCLONEDX_16"
+	ReportNone        = "none"
 )
 
 var Scheme = runtime.NewScheme()
@@ -75,6 +94,10 @@ func init() {
 //	  burst: 10
 //	automatedCommentPatterns: ["^BDSA Auto-remediated:"]
 //	systemUsers: [blackduck_system]
+//	report: CYCLONEDX_16
+//	reportTimeout: 5m
+//	justifications:
+//	  NOT_AFFECTED: NOT_CONTROLLED
 //
 // The API token is no part of this configuration: it is the property apiToken of the
 // credentials that credentials.config.ocm.software holds for the consumer identity of
@@ -134,7 +157,32 @@ type Config struct {
 	// SystemUsers are the names of the users Black Duck's automation acts as. A
 	// remediation last updated by one of them was not set by a person. An empty list
 	// names none. Default: [blackduck_system].
+	//
+	// A remediation whose comment begins with "[ODG]" was written by Open Delivery Gear
+	// and is never taken for the decision of a person, whatever these two lists say.
 	SystemUsers []string `json:"systemUsers,omitempty"`
+
+	// Report is the SBOM report the scanner reads the rating of a vulnerability from
+	// (score, severity, CVSS vector), its description and its advisories: the CycloneDX
+	// report of Black Duck in the named version of the specification, or none. Which
+	// vulnerabilities an artifact has, and their remediation, is always read from the
+	// list of vulnerable components, which is also all that is read when the report is
+	// none, when Black Duck cannot write it and for what it leaves out.
+	// Default: CYCLONEDX_16.
+	// +ocm:jsonschema-gen:enum=CYCLONEDX_14,CYCLONEDX_15,CYCLONEDX_16,none
+	Report string `json:"report,omitempty"`
+
+	// ReportTimeout is how long a scan waits for Black Duck to write the report before
+	// it goes on without it. Default: 5m.
+	ReportTimeout *typesv1.Duration `json:"reportTimeout,omitzero"`
+
+	// Justifications names, by remediation status, the justification the scanner sends
+	// with a status it writes back to Black Duck: Black Duck wants one with NOT_AFFECTED
+	// (NO_COMPONENT, NO_CODE, NOT_CONTROLLED, NOT_EXECUTED or ALREADY_MITIGATED) and with
+	// AFFECTED (MITIGATION, NO_FIX_PLANNED, NONE_AVAILABLE, VENDOR_FIX or WORKAROUND). A
+	// status without an entry is written without one. An empty map names none.
+	// Default: {NOT_AFFECTED: NOT_CONTROLLED}.
+	Justifications map[string]string `json:"justifications,omitempty"`
 }
 
 // RateLimit is a token bucket.
@@ -169,6 +217,7 @@ func (c *Config) validate(complete bool) error {
 	errs = append(errs,
 		positive("scanTimeout", c.ScanTimeout),
 		positive("pollInterval", c.PollInterval),
+		positive("reportTimeout", c.ReportTimeout),
 	)
 	if c.FeedOverlap != nil && time.Duration(*c.FeedOverlap) < 0 {
 		errs = append(errs, fmt.Errorf("invalid value for feedOverlap: %s, must not be negative", time.Duration(*c.FeedOverlap)))
@@ -189,6 +238,17 @@ func (c *Config) validate(complete bool) error {
 	for i, user := range c.SystemUsers {
 		if user == "" {
 			errs = append(errs, fmt.Errorf("invalid value for systemUsers[%d]: a user has a name", i))
+		}
+	}
+	switch c.Report {
+	case "", ReportCycloneDX14, ReportCycloneDX15, ReportCycloneDX16, ReportNone:
+	default:
+		errs = append(errs, fmt.Errorf("invalid value for report: %q, must be one of %s, %s, %s or %s",
+			c.Report, ReportCycloneDX14, ReportCycloneDX15, ReportCycloneDX16, ReportNone))
+	}
+	for status, justification := range c.Justifications {
+		if status == "" || justification == "" {
+			errs = append(errs, fmt.Errorf("invalid value for justifications: %q: %q, a status and its justification are both named", status, justification))
 		}
 	}
 	return errors.Join(errs...)
@@ -230,8 +290,8 @@ func positive(name string, d *typesv1.Duration) error {
 // applies the defaults.
 //
 // It fails unless an entry names the URL of the Black Duck server. In the result the
-// server, every duration, the rate limit and both lists are set; a list that is
-// configured as empty stays empty.
+// server, every duration, the rate limit, the report, both lists and the justifications
+// are set; a list or map that is configured as empty stays empty.
 func LookupConfig(cfg *genericv1.Config) (*Config, error) {
 	var cfgs []*Config
 	if cfg != nil {
@@ -301,11 +361,21 @@ func (c *Config) applyDefaults() {
 	if c.SystemUsers == nil {
 		c.SystemUsers = []string{DefaultSystemUser}
 	}
+	if c.Report == "" {
+		c.Report = DefaultReport
+	}
+	if c.ReportTimeout == nil {
+		c.ReportTimeout = typesv1.NewDuration(DefaultReportTimeout)
+	}
+	if c.Justifications == nil {
+		c.Justifications = map[string]string{DefaultJustifiedStatus: DefaultJustification}
+	}
 }
 
 // Merge merges the provided configs into a single config. For every setting the last
 // configured value wins; the two values of the rate limit are settings of their own,
-// and a list is replaced as a whole, also by an empty one. No defaults are applied.
+// and a list or map is replaced as a whole, also by an empty one. No defaults are
+// applied.
 func Merge(configs ...*Config) *Config {
 	merged := new(Config)
 	_, _ = Scheme.DefaultType(merged)
@@ -349,6 +419,15 @@ func Merge(configs ...*Config) *Config {
 		}
 		if c.SystemUsers != nil {
 			merged.SystemUsers = slices.Clone(c.SystemUsers)
+		}
+		if c.Report != "" {
+			merged.Report = c.Report
+		}
+		if c.ReportTimeout != nil {
+			merged.ReportTimeout = typesv1.NewDuration(time.Duration(*c.ReportTimeout))
+		}
+		if c.Justifications != nil {
+			merged.Justifications = maps.Clone(c.Justifications)
 		}
 	}
 

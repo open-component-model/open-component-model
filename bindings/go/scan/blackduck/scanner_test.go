@@ -25,12 +25,30 @@ import (
 )
 
 func TestScannerKeepsTheScannerContract(t *testing.T) {
-	scantest.Run(t, func(t *testing.T) scan.Scanner {
-		t.Helper()
-		fake := blackducktest.New(t)
-		fake.SetFindings(openssl, zlib, busybox)
-		return connected(t, fake)
-	}, scantest.NewFixtures(t))
+	servers := map[string][]blackducktest.Option{
+		"with the sbom report":               nil,
+		"on a server without sbom reports":   {blackducktest.WithoutReports()},
+		"with a report without what is new":  {blackducktest.WithVersion("2025.10.1")},
+		"with a report of an old server":     {blackducktest.WithVersion("2024.7.0")},
+		"with a report that lists no issues": {blackducktest.WithoutReportVulnerabilities()},
+	}
+	for name, options := range servers {
+		t.Run(name, func(t *testing.T) {
+			newScanner := func(t *testing.T) scan.Scanner {
+				t.Helper()
+				fake := blackducktest.New(t, options...)
+				fake.SetFindings(openssl, zlib, busybox)
+				return connected(t, fake)
+			}
+			scantest.Run(t, newScanner, scantest.NewFixtures(t))
+			status := "NOT_AFFECTED"
+			if name == "with a report of an old server" {
+				// The status came with 2025.1.0.
+				status = "MITIGATED"
+			}
+			scantest.RunWriter(t, newScanner, scantest.NewFixtures(t), scantest.Writeback{Status: status})
+		})
+	}
 }
 
 func TestCapabilities(t *testing.T) {
@@ -53,6 +71,7 @@ func TestCapabilities(t *testing.T) {
 			FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
 			TargetKinds:  []scan.TargetKind{scan.TargetKindSBOM},
 			ChangeFeed:   true,
+			Writeback:    true,
 		}, declared)
 		require.True(t, declared.SBOMOnly())
 	}
@@ -83,7 +102,11 @@ func TestFirstScanImportsOneMergedDocumentAndWaitsUntilItIsProcessed(t *testing.
 	require.Equal(t, scan.TargetKindSBOM, report.Target)
 	require.Equal(t, blackducktest.DefaultVersion, report.ScannerVersion)
 	require.True(t, report.DBUpdatedAt.IsZero())
-	require.Equal(t, map[string]string{blackduck.DetailImported: "true"}, report.Details)
+	require.Equal(t, map[string]string{
+		blackduck.DetailImported:       "true",
+		blackduck.DetailReport:         blackduck.ReportCycloneDX16,
+		blackduck.DetailReportFindings: "2",
+	}, report.Details)
 	findings := byID(t, report)
 	require.Len(t, findings, 2, "the vulnerable components are there only when the BOM is built: the scan waited")
 	require.Nil(t, report.Results[0].SBOM)
@@ -95,7 +118,8 @@ func TestFirstScanImportsOneMergedDocumentAndWaitsUntilItIsProcessed(t *testing.
 		again, err := scanner.Scan(t.Context(), request(t, digest))
 		require.NoError(t, err)
 		require.Len(t, fake.Imports(), 1)
-		require.Nil(t, again.Details, "nothing imported, nothing left out")
+		require.Equal(t, map[string]string{blackduck.DetailReport: blackduck.ReportCycloneDX16, blackduck.DetailReportFindings: "2"},
+			again.Details, "nothing imported, nothing left out")
 		require.Equal(t, report.Results, again.Results)
 	})
 
@@ -139,6 +163,8 @@ func TestDriverLinksNoTestServer(t *testing.T) {
 	}
 }
 
+// TestFindings is about what the list of vulnerable components says: its scanner reads
+// no SBOM report.
 func TestFindings(t *testing.T) {
 	fake := blackducktest.New(t)
 	fake.SetFindings(
@@ -158,7 +184,7 @@ func TestFindings(t *testing.T) {
 		blackducktest.Finding{Component: "curl", Version: "7.79.0", OriginID: "curl/7.79.0-r1", ID: "CVE-2024-0300", BaseScore: new(6.0), Severity: "MEDIUM"},
 		blackducktest.Finding{Component: "curl", Version: "7.79.0", OriginID: "curl/7.79.0-r0", ID: "CVE-2024-0300", BaseScore: new(6.0), Severity: "MEDIUM"},
 	)
-	scanner := connected(t, fake)
+	scanner := listOnly(t, fake)
 
 	report, err := scanner.Scan(t.Context(), request(t, digest))
 	require.NoError(t, err)
@@ -186,7 +212,7 @@ func TestFindings(t *testing.T) {
 	assert.Equal(t, "HIGH", bdsa.Severity)
 	assert.Equal(t, "blackduck", bdsa.RatingSource)
 	assert.Equal(t, "A buffer overflow in the SM2 decryption.", bdsa.Summary)
-	assert.Empty(t, bdsa.CVSSVector, "black duck gives no vector here")
+	assert.Empty(t, bdsa.CVSSVector, "the list of vulnerable components has no vector")
 
 	cve := findings["CVE-2018-25032"]
 	assert.InDelta(t, 7.5, *cve.CVSSScore, 0, "without an overall score the base score")
@@ -598,6 +624,7 @@ func TestScanAndChangesThroughTheService(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "blackduck", declared.Name)
 	require.True(t, declared.ChangeFeed)
+	require.True(t, declared.Writeback)
 
 	req := request(t, digest)
 	report, accepted, err := client.Scan(t.Context(), req)
@@ -648,15 +675,41 @@ func TestNewFromConfig(t *testing.T) {
 		RateLimit:                &blackduckv1alpha1.RateLimit{RequestsPerSecond: 1000, Burst: 100},
 		AutomatedCommentPatterns: []string{},
 		SystemUsers:              []string{},
+		Report:                   blackduckv1alpha1.ReportNone,
+		ReportTimeout:            typesv1.NewDuration(time.Second),
+		Justifications:           map[string]string{"NOT_AFFECTED": "NO_CODE"},
 	}
 
 	scanner, err := blackduck.NewFromConfig(cfg, fake.APIToken, httpClient(t))
 	require.NoError(t, err)
 	require.NoError(t, scanner.Connect(t.Context()))
-	_, err = scanner.Scan(t.Context(), request(t, digest))
+	report, err := scanner.Scan(t.Context(), request(t, digest))
 	require.NoError(t, err)
 	require.Equal(t, []string{digestHex}, fake.Versions("scans"), "the project of the configuration")
 	require.Equal(t, "scans/"+digestHex, fake.Imports()[0].ScanName)
+	require.Empty(t, fake.Reports(), "the configuration asks for no report")
+	require.NotContains(t, report.Details, blackduck.DetailReport)
+	require.NotContains(t, report.Details, blackduck.DetailReportFallback, "a report nobody asked for is not missed")
+
+	finding := report.Results[0].Vulnerabilities[0]
+	results, err := scanner.WriteAssessments(t.Context(), request(t, digest).Resource, []scan.AssessmentDecision{{
+		Type: scan.FindingTypeVulnerability, Data: findingData(t, finding), Status: "NOT_AFFECTED", Comment: "[ODG] decided",
+	}})
+	require.NoError(t, err)
+	require.Equal(t, []scan.AssessmentResult{{Outcome: scan.AssessmentWritten}}, results)
+	require.Equal(t, "NO_CODE", fake.Updates()[0].Justification, "the justification of the configuration")
+
+	t.Run("the report of the configuration", func(t *testing.T) {
+		cfg := *cfg
+		cfg.Report = blackduckv1alpha1.ReportCycloneDX14
+		scanner, err := blackduck.NewFromConfig(&cfg, fake.APIToken, httpClient(t))
+		require.NoError(t, err)
+		require.NoError(t, scanner.Connect(t.Context()))
+		report, err := scanner.Scan(t.Context(), request(t, digest))
+		require.NoError(t, err)
+		require.Equal(t, blackduck.ReportCycloneDX14, report.Details[blackduck.DetailReport])
+		require.Equal(t, blackduck.ReportCycloneDX14, fake.Reports()[0].Kind)
+	})
 
 	t.Run("the defaults of a configuration that was looked up", func(t *testing.T) {
 		scanner, err := blackduck.NewFromConfig(&blackduckv1alpha1.Config{URL: fake.URL}, fake.APIToken, httpClient(t))
