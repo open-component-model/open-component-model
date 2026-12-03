@@ -48,21 +48,22 @@ Justification:
 
 #### Description
 
-* **The service is the central API.** A Kubernetes-free ODG service (REST API, UI, PostgreSQL, scheduler, dispatcher) owns inventory, queue, findings, triage and retention. The UI, CI, `ocm scan` (later), pushing scanners and the OCM Kubernetes controller are clients of its OpenAPI contract. Custom resources are one way to drive the service and never its source of truth; deleting them never deletes assessment data.
+* **The service is the central API.** A Kubernetes-free ODG service (REST API, UI, PostgreSQL, scheduler, dispatcher) owns inventory, queue, findings, triage and retention. The UI, CI, tools and scanners that push reports, and the OCM Kubernetes controller are clients of its OpenAPI contract. Custom resources are one way to drive the service and never its source of truth; deleting them never deletes assessment data.
 * **Coarse intent, fine data.** What to scan is a `ScanPolicy` (an API object, optionally mirrored from a `ScanPolicy` custom resource). The service expands a policy into inventory rows. Per-resource detail lives in PostgreSQL and the API; the custom resource status carries only counts and worst severities.
-* **Content-addressed scanning, every platform.** The scan unit is the artifact digest. Findings belong to the artifact, triage belongs to the usage (a resource in a component version). A multi-arch image is always scanned on all its platforms; no platform can be selected anywhere. The first scan stores one SBOM per platform; later re-checks match the stored SBOMs when a scanner's vulnerability database refreshes, without touching the registry.
-* **Two libraries without "odg" in the path.** `bindings/go/scan` (resolve to target, scanner contract, drivers) and `bindings/go/triage` (categorisation, rescoring precedence, due dates). Neither may import `kubernetes/controller`, a database driver or the generated service API; depguard rules enforce it.
-* **`ocm scan` runs locally**, like the Trivy CLI: it resolves, scans and triages in one process with the CLI's OCM configuration. It reads from and writes to no ODG service.
-* **Any scanner plugs in the same way.** A scanner is a driver behind one contract plus a few lines of binary. It declares its finding types, inputs and refresh signal. Trivy, Black Duck, Grype and a licence scanner are built that way; a scanner in another language implements the OpenAPI contract.
+* **Content-addressed scanning, every platform.** The scan unit is the artifact digest. Findings belong to the artifact, triage belongs to the usage (a resource in a component version, in one tenant). A multi-arch image is always scanned on all its platforms; no platform can be selected anywhere. The first scan stores one SBOM per platform; later re-checks match the stored SBOMs when a scanner's vulnerability database refreshes, without touching the registry.
+* **Two libraries without "odg" in the path.** `bindings/go/scan` (resolve to target, scanner contract, drivers) and `bindings/go/triage` (categorisation, rescoring precedence, due dates, exchange formats). Neither may import `kubernetes/controller`, a database driver or the generated service API; depguard rules enforce it.
+* **`ocm scan` runs locally**, like the Trivy CLI: it resolves, scans and triages in one process with the CLI's OCM configuration. It reads from and writes to no ODG service. Its local drivers are Trivy and Grype (binaries on `PATH`) and the licence scanner (in process); a scanner with an endpoint in `scan.config` is called over HTTP.
+* **Any scanner plugs in the same way.** A scanner is a driver behind one contract plus a few lines of binary. It declares its finding types, inputs and refresh signal. Six drivers are built that way (see [Scanners](#scanners)); a scanner in another language implements the OpenAPI contract, and a tool that is never asked pushes its reports.
 * **Black Duck and BDBA are external triage sources.** The triage state such a source keeps itself (a remediation in Black Duck, a triage in BDBA) is kept as an external assessment beside ODG's own rescorings, never converted into one, and interpreted through the versioned triage policy. Own rescorings always win. Triage decisions made in ODG are written back to such a source only where that is asked for; it is off by default. A write needs `writeback: true` for the scanner in `scan.config`, a scanner that declares it, and a `writeback` mapping for the source in the triage policy in force. The state written is a decision only when every usage of the artifact, of every tenant, has the finding rescored to the same status of the source (the unanimity rule); in every other case it is the source's undecided state. What ODG writes carries the marker `[ODG]` in its comment and is read back as an automated state, never as the decision of a person. Only a change of ODG's own desired state is written: what a person sets at the source afterwards stays until then.
 * **Assessments are kept.** Findings are append-only with resolution history, every change is an event, the triage policy is versioned, due dates are stored at assessment time and discovery dates live in a lineage table that is never collected. Garbage collection removes only queue rows, expired login state and temporary files. Retention of scan and event history, and of the evidence of scans, is an explicit configuration that defaults to keeping everything; evidence is removed by that retention only (`retention.evidence`), and only a document that is older than the setting and that no scan refers to any more.
-* **No job scheduling model.** No CronJob, `BacklogItem`, backlog controller or operator. The queue is in PostgreSQL; workers are goroutines in dispatcher processes that stream content to scanner services over plain HTTP. Kubernetes Jobs exist only for one-shot administration (schema migration hook, optional legacy import).
+* **No job scheduling model.** No CronJob, `BacklogItem`, backlog controller or operator. The queue is in PostgreSQL; workers are goroutines in dispatcher processes that stream content to scanner services over plain HTTP, or tell a scanner where the content is. Kubernetes Jobs exist only for one-shot administration (schema migration hook, optional legacy import).
 * **Configuration is OCM configuration.** Typed entries of `generic.config.ocm.software`, secrets through the credential graph, outbound HTTP through `bindings/go/http`. No ODG flags or environment variables.
 * **Observability is built in.** OpenTelemetry traces and metrics over OTLP/HTTP, the same metrics scrapeable by Prometheus, shipped alerts, and long-running work as `operations` rows with progress and resume.
-* **OpenReports is the Kubernetes reporting format.** The controller manager publishes what the service found as `openreports.io/v1alpha1` objects through the Kubernetes API: one or more `Report` per scanned resource of a `ScanPolicy`, in its namespace and owned by it, with one result per open finding (at most 500 per object; a result stays in the object it was written to, so one changed finding writes one object), and one `ClusterReport` with the health of the scanners. Where they are stored is the cluster's choice: etcd with the plain custom resource definitions, or reports-server, an aggregated API server with a database of its own. ODG serves no API group itself: an APIService owns a whole group, and other producers of reports in the cluster must be able to write theirs. The queue of scan tasks and the operations of the service are visible through its API and dashboard only.
-* **Legacy surface and UI.** The `odg-core` HTTP surface stays available; `odg-ui` is ported 1:1 onto it and embedded. Login is OIDC only.
+* **Standard formats are the exchange formats, not the model.** Findings and assessments leave as CycloneDX with VEX analysis, OpenVEX and SARIF; VEX documents come in as rescorings and SARIF logs as findings (see [Standard formats](#standard-formats)).
+* **OpenReports is the Kubernetes reporting format.** The controller manager publishes what the service found as `openreports.io/v1alpha1` objects through the Kubernetes API (see [Kubernetes side](#kubernetes-side)). ODG serves no API group itself. The queue of scan tasks and the operations of the service are visible through its API and dashboard only.
+* **Legacy surface and UI.** The `odg-core` HTTP surface stays available; `odg-ui` is ported onto it and embedded. The dashboard uses `/api/v2` for the queue, the scanners, scan policies and resources, rescorings (with their justification), and the export and VEX import of a scan policy. Login is OIDC only.
 * **Triage policy changes are explicit.** A changed configuration only proposes a policy; activation is a separate, resumable operation that re-assesses.
-* **Tenancy** is a string on policies and rescorings with regex-scoped role bindings.
+* **Tenancy.** A usage belongs to exactly one tenant: the same resource selected by policies of two tenants is two usages with their own assessments, summaries and history. Findings, SBOMs, scans and tasks stay with the artifact and are shared. A rescoring applies to the usages of its tenant; one without tenant applies to all. Roles are bound to subjects with regex-scoped tenant patterns.
 * **Rescoring precedence** is "most specific scope, then newest" (legacy: newest). The importer records the legacy effective state as events so earlier reports stay reproducible.
 
 Dropped legacy features: search DSL and Query tab, diff, DORA, sprints, special components, tests, upgrade PRs, legacy SBOM download and blob store, runtime-artefact routes, issue-replicator trigger, GitHub OAuth and App login, custom RBAC secrets, profiles.
@@ -75,24 +76,69 @@ What this ADR adds to OCM is an unopinionated ("headless") compliance core. It h
 |---|---|
 | Scanners and the scanner contract; `ocm scan` | `bindings/go/scan`, `bindings/go/cli/cmd/scan` |
 | Triage (categorisation, rescoring, due dates, VEX justification) | `bindings/go/triage` |
-| Scan orchestration (policies, queue, scheduling, re-match waves) | the `odg` service: scheduler and dispatcher |
+| Exchange formats (CycloneDX, OpenVEX, SARIF) | `bindings/go/triage/exchange`, `bindings/go/triage/vex`, `bindings/go/scan/cyclonedx`, `bindings/go/scan/sarif` |
+| Scan orchestration (policies, queue, scheduling, re-match waves, write-back) | the `odg` service: scheduler and dispatcher |
 | Evidence store (what scanners delivered) and derived findings | the `odg` service: PostgreSQL |
-| API for inventory, findings, assessments and component access | `/api/v2` |
+| API for inventory, findings, assessments, evidence, export and import | `/api/v2` |
 | Kubernetes integration (`ScanPolicy`, findings as OpenReports objects) | controller manager |
 
-The **reference implementation** that SAP runs ("ODG") sits on top of the core: the dashboard, the `odg-core` HTTP surface for existing clients, the legacy importer, and integrations that are specific to one organisation (for example issue replication). These parts are separate packages behind existing boundaries today (the dashboard behind a build tag; the legacy routes and the importer each registered by one file) and are meant to move into the Open Delivery Gear repository in a follow-up. No code is moved by this change. A feature a stakeholder needs back goes into the reference implementation and keeps the core clean.
+The **reference implementation** that SAP runs ("ODG") sits on top of the core: the dashboard, the `odg-core` HTTP surface for existing clients, the legacy importer, and integrations that are specific to one organisation (for example issue replication, which is not built here). These parts are separate packages behind existing boundaries today (the dashboard behind a build tag; the legacy routes and the importer each registered by one file). Moving them into the Open Delivery Gear repository is a follow-up; no code is moved by this change. A feature a stakeholder needs back goes into the reference implementation and keeps the core clean.
 
-Two terms are kept apart from here on. A **scanner** is invoked by the service or the CLI: Trivy, Grype, the licence scanner, Black Duck, BDBA, ClamAV. An **integration** is a system the service synchronises with: write-back of triage to Black Duck and BDBA today, GitHub Advanced Security and CodeQL later.
+Two terms are kept apart from here on. A **scanner** is invoked by the service or the CLI, or pushes its reports to the service: Trivy, Grype, the licence scanner, Black Duck, BDBA, ClamAV, and whatever is named in `scan.config`. An **integration** is a system the service synchronises with: write-back of triage to Black Duck and BDBA today; GitHub Advanced Security and CodeQL are a follow-up.
 
 #### Explicit decisions from the review of 2026-12-03
 
+What the review decided, and what was built for it in the same round:
+
 * **Backwards compatibility with Gardener conventions is not a goal.** Soft references, image-vector overwrites and Gardener-specific SBOM attachment are not read. Two resource labels are read because they carry scan intent, not Gardener structure: `odg.ocm.software/binary-scan-policy` (skip a resource) and the risk profile `security.ocm.software/risk-profile` with its alias `gardener.cloud/cve-categorisation`.
-* **SBOMs are the pipeline's job; the service does not depend on them.** A team that produces SBOMs for its component versions gets them used through the modes `sbom` and `sbom_with_binary_fallback`, when they provably cover every platform. The default mode stays `binary` (scan the content): measured on the same image, an attached producer SBOM lost 54 to 82 % of the findings a content scan gives. The SBOM a scanner derives from a content scan is stored and is what every later re-check matches.
-* **How a scanner gets its data.** Two ways, chosen per scanner: the content is streamed to it (the default: the scanner sees no repository and no credential; deduplicated by digest), or it is handed a reference by digest with a short-lived, pull-scoped credential and fetches itself (so Trivy can reuse layers it already scanned, and BDBA can fetch instead of receiving an upload). A long-lived secret never reaches a scanner; a registry that only knows static credentials falls back to streaming.
-* **Access control stays the tenant model.** A usage and a rescoring belong to a tenant; roles are bound to subjects with tenant patterns; a rescoring without tenant is service-wide and needs a binding for every tenant. "A team's triage must not affect other teams" holds when each team's components are scanned under the team's own tenant (with the controller: `<cluster>/<namespace>`); a compliance team is bound to all tenants. Rules finer than tenants (by component, label or action) are an extension point: a pluggable authoriser evaluated after the role and tenant checks. No policy engine is added now.
-* **Standard formats are the exchange formats.** Findings and assessments are exported as CycloneDX (with VEX `analysis`), OpenVEX and SARIF; VEX documents are imported as rescorings and SARIF as findings; sources that offer CycloneDX are read through it (BDBA's export is the source of its findings; Black Duck's report enriches them, because it leaves out states the proprietary list has). A rescoring carries the VEX justification code. The internal model is not replaced by a standard format: none of them carries scopes, tenants, due dates and history.
-* **Data model terms.** *Evidence* is what a scanner delivered: its report as received, addressed by content, and the SBOMs. *Findings* are derived from evidence. An *advisory* (the description of a vulnerability) is stored once per content and referenced by the findings it applies to. An *assessment* is the verdict on a finding for a usage. *Generic data* can still be attached to components (the legacy metadata table).
-* **Recorded as follow-ups, not built:** verdict rules as policy code (Rego or CEL over evidence, findings and assessments); an entity for agentic triage recommendations with their proof (the rescoring proposal endpoint is the starting point); a webhook-based integration with GitHub Advanced Security and CodeQL (SARIF import is the path it will use).
+* **SBOMs are the pipeline's job; the service does not depend on them.** A team that produces SBOMs for its component versions gets them used through the modes `sbom` and `sbom_with_binary_fallback`, when they provably cover every platform. The default mode is `binary` (scan the content): measured on the same image, an attached producer SBOM lost 54 to 82 % of the findings a content scan gives. The SBOM a scanner derives from a content scan is stored and is what every later re-check matches.
+* **How a scanner gets its data.** Two ways, chosen per scanner. The content is streamed to it (the default: the scanner sees no repository and no credential; deduplicated by digest). Or it is told where the content is and fetches it itself, by digest (target kind `reference`, built for Trivy and Grype; see [Scanners](#scanners)). A login never reaches a scanner; a registry that only knows static credentials falls back to streaming. BDBA does not fetch: what its fetch call does with a token is not documented publicly.
+* **Access control stays the tenant model.** A usage and a rescoring belong to a tenant; roles are bound to subjects with tenant patterns; a rescoring without tenant is service-wide and needs a binding for every tenant. "A team's triage must not affect other teams" holds when each team's components are scanned under the team's own tenant (with the controller: `<cluster>/<namespace>`); a compliance team is bound to all tenants. No policy engine is added.
+* **Standard formats are the exchange formats.** Export as CycloneDX (with VEX `analysis`), OpenVEX and SARIF, import of VEX documents as rescorings and of SARIF logs as findings are built, in the CLI and in the service. Sources that offer CycloneDX are read through it: BDBA's export is the source of its findings; Black Duck's SBOM report enriches the findings of its own list (rating, CVSS vector, advisories), because the report leaves out states the list has. A rescoring carries the VEX justification code. The internal model is not replaced by a standard format: none of them carries scopes, tenants, due dates and history.
+* **Data model terms**, each a table now (see [Data Model](#data-model)). *Evidence* is what a scanner delivered: its report in the form of the scanner contract, addressed by content, with the SBOM documents it carries as documents of their own. *Findings* are derived from evidence. An *advisory* (the description of a vulnerability) is stored once per content and referenced by the findings it applies to. An *assessment* is the verdict on a finding for a usage. *Generic data* can still be attached to components (the legacy metadata table).
+* **Recorded as follow-ups, not built:**
+  * verdict rules as policy code (Rego or CEL over evidence, findings and assessments);
+  * an entity for agentic triage recommendations with their proof (the rescoring proposal endpoint is the starting point);
+  * a webhook-based integration with GitHub Advanced Security and CodeQL (the SARIF ingestion that exists is the path it will use);
+  * rules finer than tenants (by component, label or action): a pluggable authoriser evaluated after the role and tenant checks;
+  * the split of the reference implementation into the Open Delivery Gear repository.
+
+#### Scanners
+
+Six drivers live in `bindings/go/scan`; each has a scanner binary and an image of its own. All but Trivy are off by default in the chart.
+
+| Scanner | Consumes | Reports | Asked again |
+|---|---|---|---|
+| `trivy` | content (OCI layout with every platform, archive, file), its own stored SBOMs, optionally a reference | vulnerabilities; one SBOM per platform | when its vulnerability database refreshes |
+| `grype` | as Trivy; a content scan is an inventory run and a match of that inventory, so that content scan and re-match agree | vulnerabilities; one SBOM per platform | when its vulnerability database refreshes |
+| `license` | SBOMs only (CycloneDX or SPDX): those another scanner stored (`sbomFrom`) or attached ones that cover every platform | one licence finding per package and licence; which licences matter is decided by the triage policy | once per digest |
+| `blackduck` | SBOMs only, CycloneDX, merged into one document per digest and imported once as a version of one Black Duck project | vulnerabilities with Black Duck's remediation as external assessment, not attributed to platforms | change feed (added and removed vulnerabilities) and a periodic resync, which is what brings remediation edits |
+| `bdba` | content, uploaded once per digest and platform as a BDBA product; later an SBOM target that only says which products to read | vulnerabilities and licences with BDBA's triages as external assessments; a minimal SBOM per result | periodic resync |
+| `clamav` | content only; every layer of every image by itself | malware findings per file and signature; what a limit or a RAR archive kept from being scanned is a finding as well | periodic resync (weekly in the chart); newer signatures start no scans |
+
+* **Push-only scanners.** An entry in `scan.config` without `endpoint` names a scanner that is never asked and never dispatched: it is the name reports are accepted under. Reports arrive in the form of the scanner contract (`ingestScanReport`) or as a SARIF log (`ingestSARIF`): every result of the log, except those that say a rule passed or does not apply, becomes a finding of the type `finding/sarif`, for which the built-in triage policy has a configuration. A pushed report is committed like a scan under that name, and only for names that are configured. Such a scanner is listed with `push_only` and the finding types found for it.
+* **Target kind `reference`.** A scanner that declares the kind (Trivy and Grype with `fetch.enabled` in their configuration) and whose entry in `scan.config` says `fetch: reference` is told where content is instead of being sent it. It receives an OCI reference by digest or an HTTPS URL with the digest of its content, and, where the content is not public, a bearer token; it fetches by digest and fails on a mismatch. A reference is handed out only when all of this holds: the digest to fetch by is the digest the artifact is identified by; the tenant of the usage may read the location; and the scanner would authenticate with nothing, or with a token the registry's own token service issued whose claims allow pulling that one repository and nothing else and that expires within an hour. In every other case the content is sent as before, with the reason (for example `digest`, `not_allowed`, `static_credentials`, `token`) in the details of the scan and on a counter. Trivy does not pull the image itself: the scanner kit (`scan/fetch`) fetches and verifies every blob and every layer's diff id, and Trivy reads the layers it does not know yet from the fetched layout and the others from its layer cache.
+* **Write-back.** Black Duck and BDBA declare that triage can be written to them (`PUT /v1/assessments` of the scanner contract). The service keeps the state each finding is to hold at its source and what was last written (`source_writebacks`), and the dispatcher works the writes off in a queue lane of their own (task kind `writeback`), under the rules of the description above.
+
+#### Standard formats
+
+* **Out.** CycloneDX 1.6 (a BOM with vulnerabilities and their VEX `analysis`), OpenVEX 0.2.0 and SARIF 2.1.0. Locally: `ocm scan -o cyclonedx|openvex|sarif`. From the service: `exportScanPolicy` (`GET /api/v2/scan-policies/{id}/export?format=…`, optionally one resource of the policy). An export is always of one scan policy: triage is per usage and VEX per product, so only the usages of one policy of one tenant give a document that does not contradict itself. It is read in one database snapshot and built as a whole, so it is bounded: 50 000 findings, two exports at a time.
+* **In, VEX.** OpenVEX and CycloneDX VEX documents become rescorings. Locally: `ocm scan --rescorings <file>` with `--rescoring-scope`. In the service: `importVEX` (`POST /api/v2/scan-policies/{id}/vex?scope=…`): statements are matched to the stored findings of the policy, the rescorings belong to the tenant of the policy, have the scope the caller gives (default `single`), carry the justification of the statement, the origin `vex` and the caller as author. A justification is accepted only with a severity of value 0.
+* **In, SARIF.** A SARIF log of an external tool becomes findings (`ingestSARIF`, see push-only scanners). The evidence of such a scan is the report the log was turned into, not the log.
+* **Created once.** `createRescorings` and the VEX import create a rescoring only when none is in force that says the same; `createRescorings` names the entries that were in force already in `existing`.
+* **One home for the mapping.** `bindings/go/triage/exchange` is the one place that says what a finding and its assessment are in each format, for the CLI and the service: a rescoring to value 0 is `not_affected` (CycloneDX `false_positive` with the justification `component_not_present`), a rescoring above 0 is `affected`, an applied external assessment is `fixed` or `not_affected`, anything else is `under_investigation`. What a format has no member for is written as properties (CycloneDX, SARIF) or status notes (OpenVEX). Reading is in the format packages: `triage/vex`, `scan/sarif`, and `scan/cyclonedx` for every CycloneDX document of a scanner.
+
+#### Kubernetes side
+
+* **One custom resource kind**, `ScanPolicy`, mirrored into the service by a reconciler in the controller manager, which is a client of `/api/v2` and reads nothing from the database. A poller asks the service every `pollInterval` (30 s) for the scan policies of this cluster whose `summary_revision` moved.
+* **Reports.** Every resource a scan policy selects has one `Report` or more in the namespace of the `ScanPolicy`, owned by it, with one result per open finding (`fail` while the effective value is above 0, `skip` when triaged down to 0) and an `error` result for what could not be found out (a failed scan, a task that failed for good, content the tenant may not read). A report holds at most 500 results (`maxResultsPerReport`, 1 to 1000); a resource with more gets several, a result stays in the report it was written to and new ones fill the first report with room, so one changed finding writes one object.
+* **Marks.** Each report carries its digest and its number of results as annotations. The first report of a resource also carries the revision of the resource its reports were published for and the number of its reports.
+* **What is read when.** A resource report of the service carries a `revision` that changes with everything a reader of the resource and its findings can see and with nothing else (not with a scan that reports what the one before it reported). The writer reads the findings only of resources whose revision differs from the mark. A scan policy's `summary_revision` follows the revisions of its resources (`scan_policies.summary_resources`), so a rescoring that changes neither a count nor the worst severity is published too, and an unchanged re-match reads and writes nothing.
+* **Scanners.** One `ClusterReport` `odg-scanners`, written on the poller's tick, has a result per scanner: `pass` while it answers the service, `fail` with the reason while it does not, `skip` for a push-only scanner, of whose health nothing is known.
+* **Deletion.** The reports of a `ScanPolicy` are deleted through its finalizer, after the scan policy is deleted at the service; reports-server did not collect them by owner reference.
+* **`ReportsPublished`.** The condition says whether the reports in the cluster show what the service found as of `status.reportsRevision`: `Published`; `OpenReportsNotInstalled` while the cluster does not serve the API (the policy is mirrored all the same and publication starts when the API appears); `PublishFailed` (retried); and `Unknown` with the reason `Unverified` while reports are known to be missing or are due for comparison and could not be compared yet.
+* **Reports that are gone.** What the status says is believed only together with what the running manager has seen for itself. It compares the reports of every `ScanPolicy` with the resources of its scan policy when it starts, when the cluster answers for the OpenReports API again after it did not, and when the reports changed their store (the `ClusterReport` came back with another UID). Every 10 minutes it lists the metadata of all its reports once and counts them against what it published, which bounds how long a deleted report stays missing: 10 minutes and one poll. While every report is in place the comparison reads no finding and writes nothing.
+* **Storage is the cluster's choice.** The chart ships neither the OpenReports custom resource definitions nor reports-server. With the plain definitions every result is stored in etcd; reports-server serves the API from a database of its own, and that database needs persistent storage: with the persistence of its bundled PostgreSQL chart off, reports-server came back from a node restart with an empty database. The kind workflow installs reports-server with a volume.
 
 #### Service Landscape
 
@@ -102,17 +148,17 @@ flowchart LR
         UI[Dashboard, embedded in the service]
         CTRL[OCM controller manager: ScanPolicy reconciler, poller, report writer]
         CI[CI, scripts, legacy Python clients]
-        PUSH[scanners pushing reports]
+        PUSH[push-only scanners and tools with SARIF logs]
     end
     KUBE[Kubernetes API: openreports.io Report and ClusterReport]
     STORE[(etcd with the OpenReports CRDs, or reports-server with its database)]
     KUBECTL[kubectl, Policy Reporter, other consumers of OpenReports] -->|get, list, watch| KUBE
-    CTRL -->|write the reports of changed policies| KUBE
+    CTRL -->|write the reports of changed resources| KUBE
     KUBE --> STORE
     subgraph odg [odg binary - links no Kubernetes package]
         API[role api: /api/v2, legacy routes, auth, dashboard]
         SCHED[role scheduler: expansion, re-match waves, change feeds, summaries, maintenance]
-        DISP[role dispatcher: worker goroutines per scanner]
+        DISP[role dispatcher: worker goroutines per scanner, write-back lane]
         PG[(PostgreSQL)]
     end
     IDP[OIDC providers, incl. the cluster's service-account issuer]
@@ -122,21 +168,27 @@ flowchart LR
         GRYPE[grype-scanner]
         LIC[license-scanner]
         BD[blackduck-scanner]
+        BDBA[bdba-scanner]
+        CLAM[clamav-scanner]
     end
     BDS[Black Duck server]
+    BDBAS[BDBA server]
     UI --> API
-    CTRL -->|PUT policy, poll summary revisions, read findings| API
-    CI --> API
-    PUSH -->|POST scan-reports| API
+    CTRL -->|PUT policy, poll summary revisions, read resource reports and findings| API
+    CI -->|query, rescore, export, import VEX| API
+    PUSH -->|POST scan-reports, scan-reports/sarif| API
     API -->|verify tokens| IDP
     API --> PG
     SCHED --> PG
     DISP --> PG
     SCHED -->|versions, descriptors| REG
     DISP -->|content, first scan per digest only| REG
-    DISP -->|POST /v1/scans, HTTP/1.1| scanners
+    DISP -->|POST /v1/scans, PUT /v1/assessments, HTTP/1.1| scanners
     SCHED -->|GET /v1/capabilities, /v1/changes| scanners
+    TRIVY -->|fetch by reference| REG
+    GRYPE -->|fetch by reference| REG
     BD --> BDS
+    BDBA --> BDBAS
 ```
 
 The same pipeline runs without the service: `ocm scan` composes the `scan` and `triage` libraries in one process.
@@ -153,7 +205,11 @@ erDiagram
     artifacts ||--o{ scan_tasks : "queued work"
     artifacts ||--o{ scans : "history, monthly partitions"
     artifacts ||--o{ findings : has
+    evidence |o--o{ scans : "what was delivered"
+    evidence |o--o{ artifact_scans : "last report that changed something"
+    advisories |o--o{ findings : "describes a vulnerability"
     findings ||--o| external_assessments : "the source's own triage"
+    findings ||--o| source_writebacks : "state to hold at the source"
     resources ||--o{ assessments : "effective state"
     findings ||--o{ assessments : "assessed per usage"
     resources ||--o{ resource_summaries : "counts per type and scanner"
@@ -166,6 +222,7 @@ erDiagram
         bigint generation
         bigint expanded_generation
         bigint summary_revision
+        bytea summary_resources
     }
     resources {
         bigint id PK
@@ -179,6 +236,40 @@ erDiagram
     artifacts {
         bigint id PK
         text digest UK
+        bigint revision
+    }
+    scans {
+        bigint id PK
+        bigint artifact_id
+        text scanner
+        text kind
+        text status
+        bytea evidence_digest
+        bigint evidence_scan_id
+    }
+    evidence {
+        bytea digest PK
+        text kind PK
+        text media_type
+        bytea content
+        bytea_array parts
+        timestamptz created_at
+    }
+    scan_tasks {
+        bigint id PK
+        text kind
+        text scanner
+        bigint artifact_id FK
+        text state
+        text external_id
+        jsonb details
+    }
+    advisories {
+        bigint id PK
+        text datasource
+        text advisory_id
+        jsonb data
+        bytea content_hash
     }
     findings {
         bigint id PK
@@ -186,6 +277,8 @@ erDiagram
         text type
         text datasource
         text key
+        jsonb data
+        bigint advisory_ref
         timestamptz resolved_at
     }
     assessments {
@@ -196,27 +289,80 @@ erDiagram
         uuid rescoring_id
         text triage_policy
     }
+    resource_summaries {
+        bigint resource_id PK
+        text type PK
+        text datasource PK
+        int open
+        text worst_severity
+        bigint revision
+    }
     rescorings {
         uuid id PK
         text tenant
         text scope
         text severity
+        text justification
+        text origin
         timestamptz revoked_at
     }
 ```
 
-* **Artifact** (content, by digest): findings, SBOMs, scans and tasks hang here and are shared by everyone who uses the artifact.
+* **Artifact** (content, by digest): findings, SBOMs, scans, evidence and tasks hang here and are shared by everyone who uses the artifact.
 * **Usage** (`resources`): one resource of one component version of one tenant. Assessments, summaries and history hang here.
-* Further tables: `events` (append-only history, monthly partitions), `operations` (long-running work with progress and resume), `finding_lineage` (first discovery, never collected), `settings`, `users`, `refresh_tokens`, `oidc_flows`, `rate_limits`, `legacy_metadata`, `summary_marks`.
-* Application code deletes only from `scan_tasks`, `oidc_flows` and `refresh_tokens`, and from `evidence` by retention only: with `retention.evidence` set, a document older than the setting that no row of `scans` and no scan state (`artifact_scans`) references.
+* **Advisories** (`advisories`): what a source knows about a vulnerability itself (id, aliases, summary, recommendation, URLs, scores, rating). A row is addressed by datasource, advisory id and the hash of its content; it is written once and never changed or deleted. A vulnerability finding keeps only what describes the occurrence (package, version, purl) and references the advisory its last report named (`findings.advisory_ref`); reads put the two together. The service resolves advisory rows through a cache per process bounded to 65 536 entries and 64 MiB.
+* **Evidence** (`evidence`): what a scanner delivered, compressed and addressed by the SHA-256 of the document and its kind. A `report` is the scan report in the canonical form of the scanner contract, with each SBOM document replaced by its digest; an `sbom` is such a document. Evidence is stored when a report says something else about the findings than the one before it; a scan whose report says the same references the evidence of the scan that last changed something (`scans.evidence_digest`, `scans.evidence_scan_id`, `artifact_scans.last_evidence_digest`) and writes nothing more. `GET /api/v2/scans/{id}/evidence` returns the document.
+* **Rescorings** carry an optional `justification` (the five VEX justification codes; only with a severity of value 0) and an `origin` (`manual` or `vex`).
+* **Revisions.** `resource_summaries.revision` counts the assessment runs that wrote an assessment of the group; `artifacts.revision` counts changes of findings that came with no scan report (an upload, an explicit resolve). Together with the last scan per scanner that changed something and the failed tasks they give the `revision` of a resource report. `scan_policies.summary_resources` is a digest over the revisions of the usages a policy selects: another digest gives a new `summary_revision` although the summary says the same.
+* **Queue.** `scan_tasks` has the kinds `resolve`, `content`, `match` and `writeback`; a scanner's write-backs are a lane of their own. `scan_tasks.details` carries what was decided when a scan was requested (how the content got to the scanner) across the wait for an asynchronous scanner's report.
+* Further tables: `events` (append-only history, monthly partitions), `operations` (long-running work with progress and resume), `finding_lineage` (first discovery, never collected), `triage_policies`, `settings`, `users`, `refresh_tokens`, `oidc_flows`, `rate_limits`, `legacy_metadata`, `summary_marks`.
+* Application code deletes only from `scan_tasks`, `oidc_flows` and `refresh_tokens`, and from `evidence` by retention only: with `retention.evidence` set, a document older than the setting that no row of `scans` and no scan state (`artifact_scans`) references. Scan and event history is removed by dropping whole monthly partitions, when `retention.scans` or `retention.events` is set.
 
 #### Contract
 
 * Two OpenAPI 3.0.3 documents are the source of truth: `bindings/go/scan/service/openapi.yaml` (scanner contract) and `bindings/go/kubernetes/controller/api/odg/v2/openapi.yaml` (`/api/v2`). Go code is generated with `oapi-codegen` into `zz_generated.oapi.go`.
-* Transport is HTTP/1.1 and HTTP/2 with JSON bodies and multipart uploads.
-* Typed OCM configuration: `odg.config`, `odg.client.config`, `scan.config`, `triage.config`, `telemetry.config` and one `<name>.scanner.config` per scanner, all `…ocm.software/v1alpha1`. Credential consumer identities: `PostgreSQL/v1`, `OIDCClient/v1`, `ODG/v1`, `BlackDuck/v1`.
+* The scanner contract has five operations: capabilities, create a scan (multipart: the request, then one content part per target part; a `reference` target has no content), poll a scan (asynchronous scanners), changes (change feed) and put assessments (write-back).
+* `/api/v2` has 31 operations:
+
+  | Group | Operations |
+  |---|---|
+  | Scan policies | list, put, get, delete, export (`exportScanPolicy`), VEX import (`importVEX`) |
+  | Inventory | resources, the SBOM of an artifact |
+  | Findings and rescorings | query findings, propose rescorings, list, create and revoke rescorings |
+  | Queue | list, get, trigger, change priority, retry and delete scan tasks |
+  | Scans | list scans, the evidence of a scan (`getScanEvidence`) |
+  | Pushed reports | a report in the form of the scanner contract (`ingestScanReport`), a SARIF log (`ingestSARIF`) |
+  | Scanners | list |
+  | Triage policies | list, activate |
+  | Events and operations | list events, list and get operations |
+  | Resource reports | list, get: one per policy and resource, with its `revision` |
+
+  Members the review round added: `ResourceReport.revision`, `RescoringBatch.existing`, `justification` on findings and rescorings, `Rescoring.origin`, `Scan.evidence_digest`, `Scanner.push_only`.
+* Transport is HTTP/1.1 and HTTP/2 with JSON bodies and multipart uploads. The service's client to scanners speaks HTTP/1.1 only.
+* Typed OCM configuration: `odg.config`, `odg.client.config`, `scan.config`, `triage.config`, `telemetry.config` and one `<name>.scanner.config` per scanner (`trivy`, `grype`, `license`, `blackduck`, `bdba`, `clamav`), all `…ocm.software/v1alpha1`. Credential consumer identities: `PostgreSQL/v1`, `OIDCClient/v1`, `ODG/v1`, `BlackDuck/v1`, `BDBA/v1`.
 * One custom resource kind `ScanPolicy` in `delivery.ocm.software/v1alpha1`. Findings are written as `Report` and `ClusterReport` objects of `openreports.io/v1alpha1` (types from `github.com/openreports/reports-api`); the chart ships neither their custom resource definitions nor reports-server.
 * Dependency layering: the `scan` and `triage` depguard rules in `golangci.yml`.
+
+#### Performance
+
+Budgets are part of the design. The numbers are the last measurements of the benchmark ledger (2026-12-04, quiet machine, three repetitions): tier m is 5 000 artifacts, 10 500 usages and 525 000 assessments, tier l is ten times that.
+
+| Benchmark | Result | Budget |
+|---|---|---|
+| Commit of an unchanged report of 200 findings | 1.85 to 1.92 ms; no finding row, no evidence row | 3 ms, 0 rows |
+| Commit of 200 / 5 000 new findings | 28 to 29 ms / 517 to 532 ms | 60 ms / 1.2 s |
+| Reassessment | 120 000 to 128 000 pairs per second | 25 000 |
+| Re-match wave, unchanged reports | 952 to 975 artifacts per second | 400 |
+| `queryFindings`, 50 clients, p95 (m / l) | 108 to 109 ms / 102 to 107 ms | 150 ms |
+| `queryFindings` as a reader of one tenant, p95 (m / l) | 112 to 115 ms / 110 to 117 ms | 150 ms |
+| List of resource reports, p95 (m / l) | 87 to 88 ms / 84 to 86 ms | 150 ms |
+| `listScanPolicies` since a revision, p95 (nothing changed / all 20 changed) | 2.6 ms / 23 to 24 ms | 150 ms |
+| Summary of a policy of 5 000 / 50 000 usages | 18 to 19 ms / 154 to 157 ms | 400 ms |
+
+* **The one miss of the review round and its fix.** With advisories and justifications in the answer, `queryFindings` for a reader of one tenant took 149 to 155 ms at tier l. The listed alternatives (the justification by a join or stored on the assessment row, the advisory by a join) did not help. Two levers inside the store did, and both were adopted: the visibility of a query by scan policy is decided once, on the policy row, because a policy selects usages of its own tenant only; and the lists of assessments return a reference to the advisory of each finding and read the advisory rows, which are written once, through a cache per store bounded to 65 536 entries and 64 MiB, never used or filled by a transaction that writes.
+* **The summariser round.** Saving a summary with the digest over the resource revisions costs about 1 ms; one round for a policy of 50 000 usages is about 156 ms (about 300 ms before the digest was taken from the data the summary is computed from).
+* **Evidence** costs the commit that stores it about 1.5 ms of 29 ms for a report of 200 findings (98 kB, 4.5 kB stored); an unchanged commit stores none.
+* **Fetch by reference**, measured in the test environment: a second image that shares its layers with one already scanned took 0.12 s and 12 kB instead of 1.2 s and 103 MB.
 
 ## Pros and Cons of the Options
 
@@ -237,12 +383,15 @@ Pros:
 * One pipeline for CLI and service; scanning scales with distinct digests.
 * The service runs and is tested without Kubernetes.
 * Assessment history survives the removal of any client, including the cluster.
+* Findings can be checked against what a scanner delivered (evidence), and leave and enter in the formats other tools read.
 
 Cons:
 
 * A large rewrite with a data migration.
 * New dependencies (pgx, the OpenTelemetry SDK, `oapi-codegen`, the OpenReports API types) and new public surface (a CRD kind, config types, a CLI command).
-* PostgreSQL becomes a required component of a deployment.
+* PostgreSQL becomes a required component of a deployment; findings in the cluster need the OpenReports API served there, which the chart does not install.
+* `advisories` only grows: a source that reports another text or score for a vulnerability adds a row, and unreferenced rows stay.
+* Two usages of one artifact that were assessed differently give contradictory VEX statements about the same product; an export is therefore of one scan policy.
 
 ### [Option 3] Operator with custom resources as the source of truth
 
@@ -260,24 +409,40 @@ Cons:
 
 * **Per-task Kubernetes Jobs or custom resources** (the legacy `BacklogItem` model): one object per scan, claimed and scaled through the API server. Rejected for a PostgreSQL queue with `FOR UPDATE SKIP LOCKED` and goroutine workers. The 202 path of the scanner contract still allows a Job-backed scanner later without core changes.
 * **An own aggregated API server for a read-only `kubectl` view** (built and removed again, see the decision log): one more Deployment, 80 MB of `k8s.io/apiserver` with the etcd client and CEL linked unused, an APIService whose unavailability degrades API discovery for the whole cluster, no watch, and a format no other tool reads. Rejected for OpenReports objects written by the controller manager, which every consumer of that format reads. Serving the group `openreports.io` from an aggregated API of ODG was rejected as well: the group belongs to the cluster, and to reports-server where that is installed.
+* **An informer on reports, or a requeue timer per `ScanPolicy`**, to notice reports that are gone: the informer caches every report and does not start without the API; the timer costs a put and two reads per policy and interval. Rejected for one metadata list every 10 minutes that serves all policies.
 * **`kubectl` plugin**: needs installation on every workstation, its own authentication against the service and cannot use Kubernetes RBAC. Rejected.
 * **gRPC, protobuf or Connect contracts**: a second toolchain and no benefit for a contract whose large payloads are streamed file uploads. Rejected for OpenAPI over plain HTTP, which also keeps scanners in other languages trivial.
 * **Valkey (or another broker) for the queue, rate limits or notifications**: a second stateful component with weaker transactional guarantees than the database the findings are committed to. Rejected; queue, token buckets and coordination records live in PostgreSQL, workers poll, and `LISTEN/NOTIFY` is not used.
 * **sqlc, an ORM, a migration tool, a router, a CycloneDX library, `kin-openapi`**: rejected for hand-written pgx SQL, a small own migrator, `http.ServeMux` and minimal own CycloneDX structs.
 * **Platform selection for multi-arch images**: rejected; a finding records the platforms it was seen on.
 * **Converting Black Duck remediation states into ODG rescorings**: rejected; they stay external assessments so their origin, automation and history remain visible.
-* **Per-namespace registry credentials forwarded from the `ScanPolicy`**: not built; repository access belongs to the service.
+* **Storing the evidence of every scan**: rejected; a re-match wave delivers the same findings with other times for every tracked artifact every few hours. Evidence is stored when a report says something else than the one before it.
+* **A standard format as the internal model**: rejected; none of them carries scopes, tenants, due dates and history.
+* **Handing a scanner the service's registry login, or letting Trivy pull an image itself**: rejected; a scanner gets a token limited to one repository or the content. Trivy 0.76.2 scanned a layer whose bytes did not match the digest in the manifest without an error, so the scanner kit fetches and verifies.
+* **Per-namespace registry credentials forwarded from the `ScanPolicy`**: not built; repository access belongs to the service, which has an allow-list of registries per tenant.
 
 ## Discovery and Distribution
 
-* The work is done in ordered packages (P0 spike to P18 verification), one commit each. Every package re-aligns on this architecture before it writes code. A boundary that exists on `main`, a frozen contract, a package move or a new dependency changes only after confirmation.
+* The work was done in ordered packages (P0 spike to P18 verification), followed by a review round (2026-12-03 and 2026-12-04) whose decisions are in the decision log. Every package re-aligned on this architecture before it wrote code. A boundary that exists on `main`, a frozen contract, a package move or a new dependency changed only after confirmation.
 * Libraries: `bindings/go/scan`, `bindings/go/triage`. CLI: `ocm scan component-version`. Service and scanner binaries and the reconciler live under `bindings/go/kubernetes/controller`; the chart deploys them when `odg.enabled` is set.
-* Benchmarks with explicit budgets run in every package (`task bindings/go/kubernetes/controller:bench/odg`). A missed budget or a regression becomes a design change chosen from measured alternatives and is recorded in the decision log below.
+* Images: the service (`odg`) and one per scanner (`trivy-scanner`, `grype-scanner`, `license-scanner`, `blackduck-scanner`, `bdba-scanner`, `clamav-scanner`), each with a Dockerfile beside the controller's. The chart deploys no database, no OpenReports custom resource definitions and no reports-server.
+* A local environment on kind: `task bindings/go/kubernetes/controller:odg/kind/up` (with reports-server and a development PostgreSQL; `AUTH=true`, `CLAMAV=true` and `FETCH=true` turn on authentication, the ClamAV scanner and fetch by reference for Trivy).
+* Benchmarks with explicit budgets ran in every package (`task bindings/go/kubernetes/controller:bench/odg`). A missed budget or a regression became a design change chosen from measured alternatives and is recorded in the decision log below.
 * Existing data is migrated with `odg import-legacy`.
 
 ## Conclusion
 
-ODG becomes a set of OCM libraries, a CLI command and a Kubernetes-free service that share one scan and triage implementation. Scans are content-addressed, assessment data is permanent, and every client, the Kubernetes controller included, uses the same OpenAPI contract.
+ODG becomes a set of OCM libraries, a CLI command and a Kubernetes-free service that share one scan and triage implementation. Scans are content-addressed, assessment data is permanent and can be checked against the evidence scanners delivered, findings and triage are exchanged in standard formats, and every client, the Kubernetes controller included, uses the same OpenAPI contract.
+
+Not verified at the time of writing; each is covered by fakes, documentation or tests in process only:
+
+* Black Duck and BDBA against real servers, reading and write-back (fake servers built from documentation and the legacy client).
+* Fetch by reference against real registries and in a cluster against a private registry; which registries are eligible is taken from their documented behaviour. Real Grype by reference (a fake binary only).
+* The browser login against a real identity provider.
+* Any GitHub Actions run of the new workflows and images, and native amd64.
+* The legacy importer against a real `odg-core` database.
+* Dependency-Track and GitHub code scanning as consumers of the exported CycloneDX, VEX and SARIF documents; the exports were read back with the libraries' own readers, not validated against the official schemas.
+* Consumers of OpenReports (Policy Reporter) on the published reports, and the OpenReports custom resource definitions stored in etcd without reports-server.
 
 ## Decision log
 
