@@ -8,7 +8,7 @@
   "properties": {
     "trustedIdentities": {
       "type": "array",
-      "description": "TrustedIdentities pins the accepted signer identities as Notary Project\ntrusted-identity strings (e.g.\n\"x509.subject: CN=acme.org,O=Acme,ST=Bavaria,C=DE\"). A pinned\ndistinguished name must carry \"O\" plus one of \"C\", \"ST\", or \"S\";\nnotation-go rejects the trust policy otherwise. The special value [\"*\"]\ntrusts any identity that chains to a trusted CA. Empty defaults to\n[\"*\"]: chain-to-trusted-CA is always enforced, while identity pinning is\nopt-in.",
+      "description": "TrustedIdentities pins the accepted signer identities as Notary Project\ntrusted-identity strings (e.g.\n\"x509.subject: CN=acme.org,O=Acme,ST=Bavaria,C=DE\"). A pinned\ndistinguished name must carry \"O\", \"C\" and \"ST\" (spelled \"S\" if\npreferred); notation-go rejects the trust policy otherwise. The special\nvalue [\"*\"] trusts any identity that chains to a trusted CA. Empty\ndefaults to [\"*\"]: chain-to-trusted-CA is always enforced, while identity\npinning is opt-in.",
       "items": {
         "type": "string"
       }

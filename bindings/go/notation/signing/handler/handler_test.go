@@ -3,6 +3,7 @@ package handler
 import (
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
 	"testing"
@@ -218,5 +219,41 @@ func Test_Notation_Handler(t *testing.T) {
 				require.Error(t, err)
 			})
 		}
+	})
+}
+
+func Test_verifyIssuerForLeafCert(t *testing.T) {
+	leaf := &x509.Certificate{
+		Subject: pkix.Name{CommonName: "alice ", Organization: []string{"Acme"}},
+		Issuer:  pkix.Name{CommonName: "Signing CA", Organization: []string{"Acme"}},
+	}
+
+	for _, tc := range []struct {
+		name    string
+		issuer  string
+		wantErr bool
+	}{
+		{name: "empty is skipped", issuer: ""},
+		{name: "blank is skipped", issuer: "   "},
+		// A trailing space is escaped by pkix.Name.String; trimming it would
+		// leave a dangling backslash that no longer parses.
+		{name: "escaped trailing space in subject", issuer: leaf.Subject.String()},
+		{name: "issuing authority accepted", issuer: leaf.Issuer.String()},
+		{name: "unrelated rejected", issuer: "CN=mallory,O=Evil", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := descruntime.Signature{Signature: descruntime.SignatureInfo{Issuer: tc.issuer}}
+			err := verifyIssuerForLeafCert(sig, leaf)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("issuer without a verified certificate", func(t *testing.T) {
+		sig := descruntime.Signature{Signature: descruntime.SignatureInfo{Issuer: "CN=alice,O=Acme"}}
+		require.Error(t, verifyIssuerForLeafCert(sig, nil))
 	})
 }

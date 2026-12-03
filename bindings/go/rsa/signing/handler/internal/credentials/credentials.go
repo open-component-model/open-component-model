@@ -4,10 +4,9 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
-	"os"
 
-	rsapem "ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/pem"
 	rsacredentialsv1 "ocm.software/open-component-model/bindings/go/rsa/spec/credentials/v1"
+	rsapem "ocm.software/open-component-model/bindings/go/signing/pem"
 )
 
 func PrivateKeyFromCredentials(creds *rsacredentialsv1.RSACredentials) (*rsa.PrivateKey, error) {
@@ -60,12 +59,5 @@ func CertificateChainFromCredentials(creds *rsacredentialsv1.RSACredentials) ([]
 }
 
 func loadBytes(inline, file string) ([]byte, error) {
-	if inline != "" {
-		// treat as literal bytes
-		return []byte(inline), nil
-	}
-	if file != "" {
-		return os.ReadFile(file)
-	}
-	return nil, nil
+	return rsapem.Load(inline, file)
 }

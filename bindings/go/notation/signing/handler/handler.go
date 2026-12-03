@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -98,6 +99,7 @@ func (h *Handler) Sign(
 	rawCfg runtime.Typed,
 	creds runtime.Typed,
 ) (descruntime.SignatureInfo, error) {
+	ctx = internal.WithSlogLogger(ctx)
 	var cfg v1alpha1.SignConfig
 	if err := v1alpha1.Scheme.Convert(rawCfg, &cfg); err != nil {
 		return descruntime.SignatureInfo{}, fmt.Errorf("convert config: %w", err)
@@ -177,6 +179,14 @@ func (h *Handler) Verify(
 	rawCfg runtime.Typed,
 	creds runtime.Typed,
 ) error {
+	ctx = internal.WithSlogLogger(ctx)
+	// Notation has no RFC 3161 support in OCM: the envelope carries its own
+	// timestamp model, and the chain is always validated at verification time.
+	// Surface that instead of silently ignoring a TSA-attested signing time.
+	if signedAt, ok := signing.TrustedSigningTimeFrom(ctx); ok {
+		slog.WarnContext(ctx, "notation verification ignores the trusted signing time from the signature timestamp; the certificate chain is validated at the current time",
+			"signature", signed.Name, "trustedSigningTime", signedAt)
+	}
 	var cfg v1alpha1.VerifyConfig
 	if rawCfg != nil {
 		if err := v1alpha1.Scheme.Convert(rawCfg, &cfg); err != nil {
@@ -357,15 +367,20 @@ func verifiedLeaf(outcome *notation.VerificationOutcome) *x509.Certificate {
 }
 
 // verifyIssuerForLeafCert checks that the Issuer field declared in the
-// signature identifies the verified leaf certificate, with the same covering
-// semantics as the RSA/PEM handler: the declared issuer must cover the leaf's
-// Subject, and extra attributes are accepted unless the Subject has no common
-// name, in which case it must match exactly. The field is not covered by the
-// signature, so this only keeps the label consistent with the certificate the
-// envelope was verified against. The check is skipped when Issuer is empty.
+// signature identifies the verified leaf certificate. Following the
+// SignatureInfo.Issuer contract, the declared issuer may name either the
+// leaf's Subject or the distinguished name of the authority that issued it.
+// Matching uses the same covering semantics as the RSA/PEM handler: extra
+// attributes are accepted unless the compared name has no common name, in
+// which case it must match exactly. The field is not covered by the signature,
+// so this only keeps the label consistent with the certificate the envelope
+// was verified against. The check is skipped when Issuer is empty.
 func verifyIssuerForLeafCert(signed descruntime.Signature, leaf *x509.Certificate) error {
-	iss := strings.TrimSpace(signed.Signature.Issuer)
-	if iss == "" {
+	// Only the emptiness check trims: an issuer may legitimately end in an
+	// escaped space ("CN=alice\ "), and trimming it leaves a dangling escape
+	// that no longer parses.
+	iss := signed.Signature.Issuer
+	if strings.TrimSpace(iss) == "" {
 		return nil
 	}
 	if leaf == nil {
@@ -377,15 +392,25 @@ func verifyIssuerForLeafCert(signed descruntime.Signature, leaf *x509.Certificat
 		return fmt.Errorf("parsing issuer %q failed: %w", iss, err)
 	}
 
-	match := rfc2253.Match
-	if leaf.Subject.CommonName == "" {
-		match = rfc2253.Equal
+	subjectErr := matchDN(want, leaf.Subject)
+	if subjectErr == nil {
+		return nil
 	}
-	if err := match(want, leaf.Subject); err != nil {
-		return fmt.Errorf("issuer mismatch: %q does not match the subject %q of the signing certificate: %w",
-			want.String(), leaf.Subject.String(), err)
+	if authorityErr := matchDN(want, leaf.Issuer); authorityErr == nil {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("issuer mismatch: %q matches neither the subject %q nor the issuing authority %q of the signing certificate: %w",
+		want.String(), leaf.Subject.String(), leaf.Issuer.String(), subjectErr)
+}
+
+// matchDN compares a declared distinguished name against one taken from a
+// certificate, requiring an exact match when the certificate's name has no
+// common name to cover (otherwise any name would cover it).
+func matchDN(want, have pkix.Name) error {
+	if have.CommonName == "" {
+		return rfc2253.Equal(want, have)
+	}
+	return rfc2253.Match(want, have)
 }
 
 // issuerForLeafCert renders the leaf's Subject as the signature issuer. It

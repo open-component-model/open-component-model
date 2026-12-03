@@ -781,10 +781,10 @@ This differs from Sigstore, which uses separate `SigstoreSigner/v1alpha1` and `S
 
 ### Identity Attributes
 
-| Attribute     | Required   | Description                                                                                                                                                                                                                             |
-|---------------|------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `type`        | Yes        | Must be `Notation/v1`                                                                                                                                                                                                                   |
-| `signature`   | No         | Logical signature name (e.g. `default`), matching the `--signature` flag of `ocm sign cv`. Omitting it matches **every** signature name, including `prod`; set `signature: default` to scope an entry to the default signature only.    |
+| Attribute       | Required     | Description                                                                                                                                                                                                                               |
+|-----------------|--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `type`          | Yes          | Must be `Notation/v1`                                                                                                                                                                                                                     |
+| `signature`     | No           | Logical signature name, matching the `--signature` flag of `ocm sign cv`. The handler always asks for it, so an entry that omits it never matches: set `signature: default` for the default signature.                                    |
 
 ### Credential Properties
 
@@ -806,9 +806,10 @@ reference.
 
 ### Matching Behavior
 
-Like other signing identities, Notation signing identities use **equality matching**: the attributes of the lookup
-identity must all be present in the configured consumer identity with the same value. `signature` is optional in a
-consumer entry — an entry that omits it matches any signature name.
+Like other signing identities, Notation signing identities use **equality matching**: the attributes of the configured
+consumer entry must all be present in the lookup identity with the same value. The handler always sets `signature`, so
+the attribute is optional in the schema but required in practice — a consumer entry without it never matches, and an
+entry whose `signature` differs from the name being signed or verified is skipped.
 
 ### Examples
 
@@ -817,6 +818,7 @@ consumer entry — an entry that omits it matches any signature name.
 ```yaml
 - identity:
     type: Notation/v1
+    signature: default
   credentials:
     - type: NotationCredentials/v1
       privateKeyPEMFile: /path/to/private-key.pem

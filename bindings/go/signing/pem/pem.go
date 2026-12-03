@@ -1,12 +1,16 @@
-// Package pem contains low-level PEM and X.509 helpers used by the RSA-PSS
-// handler. Functions here are intentionally small and dependency-free.
+// Package pem contains low-level PEM and X.509 helpers shared by the signing
+// handlers. Functions here are intentionally small and dependency-free.
 package pem
 
 import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"os"
 )
 
 // PEM block types used across helpers.
@@ -14,9 +18,55 @@ const (
 	CertificatePEMBlockType = "CERTIFICATE"
 	pemPKCS1PrivateKey      = "RSA PRIVATE KEY"
 	pemPKCS8PrivateKey      = "PRIVATE KEY"
+	pemSEC1PrivateKey       = "EC PRIVATE KEY"
 	pemPKIXPublicKey        = "PUBLIC KEY"
 	pemPKCS1PublicKey       = "RSA PUBLIC KEY"
 )
+
+// Load returns the PEM material a credential configures, preferring inline
+// content over a file path, and nil when neither is set.
+func Load(inline, file string) ([]byte, error) {
+	if inline != "" {
+		return []byte(inline), nil
+	}
+	if file != "" {
+		return os.ReadFile(file)
+	}
+	return nil, nil
+}
+
+// ParsePrivateKeyPEM scans concatenated PEM data and returns the first private
+// key found, supporting PKCS#8 ("PRIVATE KEY"), PKCS#1 ("RSA PRIVATE KEY") and
+// SEC1 ("EC PRIVATE KEY") containers. Unlike [ParseRSAPrivateKeyPEM] it keeps
+// non-RSA keys and reports why parsing failed.
+func ParsePrivateKeyPEM(pemBytes []byte) (crypto.PrivateKey, error) {
+	for len(pemBytes) > 0 {
+		block, rest := pem.Decode(pemBytes)
+		if block == nil {
+			break
+		}
+		switch block.Type {
+		case pemPKCS8PrivateKey:
+			if k, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+				switch k.(type) {
+				case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey:
+					return k, nil
+				}
+			}
+		case pemPKCS1PrivateKey:
+			if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+				return k, nil
+			}
+		case pemSEC1PrivateKey:
+			if k, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+				return k, nil
+			}
+		}
+		pemBytes = rest
+	}
+	return nil, fmt.Errorf("no supported private key PEM block found (want %q, %q, or %q)",
+		pemPKCS8PrivateKey, pemPKCS1PrivateKey, pemSEC1PrivateKey)
+}
 
 // ParseRSAPrivateKeyPEM scans concatenated PEM data and returns the first RSA
 // private key found. It supports PKCS#1 ("RSA PRIVATE KEY") and PKCS#8

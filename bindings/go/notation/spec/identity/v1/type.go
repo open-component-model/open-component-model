@@ -37,6 +37,9 @@ type NotationIdentity struct {
 	// +ocm:jsonschema-gen:enum:deprecated=Notation
 	Type runtime.Type `json:"type"`
 	// Signature restricts this identity to a specific named signature within a
-	// component version. Omit to match all signature names.
+	// component version. Credential lookup compares the attributes of a
+	// configured consumer entry against the identity the handler asks for, and
+	// the handler always sets this attribute, so an entry that omits it never
+	// matches: set it to the signature name, "default" included.
 	Signature string `json:"signature,omitempty"`
 }
