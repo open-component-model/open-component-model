@@ -9,7 +9,7 @@ toc: true
 
 ## Goal
 
-Align the component-name grammar with the one real constraint, the OCI repository path grammar, so a name maps directly to the OCI repository path `<subPath>/component-descriptors/<name>`. This is grammar compatibility. The name itself is limited to 255 characters, but OCI distribution registries cap the repository path after the registry host at 255 characters, so the `component-descriptors/` prefix (22 characters) and any `subPath` reduce the usable name length. A name that is valid on its own may still be rejected by a registry when the full path is too long; that limit is enforced at the storage backend.
+Align the component-name grammar with the one real constraint, the OCI repository path grammar, so a name maps directly to the OCI repository path `<subPath>/component-descriptors/<name>`. This is grammar compatibility. The name itself is limited to 255 characters. Registries and clients apply their own length limits to the full path. Registries based on `distribution` limit the repository path without the host to 255 characters. Many clients limit the host (with optional port), the `/` separator, and the repository path together to 255 characters, as the [OCI distribution specification](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md) notes. The `component-descriptors/` prefix (22 characters) and any `subPath` therefore reduce the usable name length, and for such clients the registry host does too. A name that is valid on its own may still be rejected when the full path is too long; the grammar does not check this.
 
 ## What Changed
 
@@ -38,7 +38,7 @@ Lowercase-only is unchanged. Uppercase would need a new name mapping and is out 
 - **Dropping the letter-first rule is not compatible:** legacy OCM (v1) rejects digit-led names such as `acme.org/1`. Digit-led and digit-only names are readable only by legacy tooling from `v0.57.0`, which relaxes the letter-first rule in its embedded schemas.
 
 {{< callout context="note" >}}
-Minimum legacy OCM (v1) version that reads digit-led component names: `v0.57.0` (see [open-component-model/ocm#2186](https://github.com/open-component-model/ocm/pull/2186)). Older versions reject such names with a schema validation error.
+Minimum legacy OCM (v1) version that reads digit-led component names: `v0.57.0` (see [open-component-model/ocm#2186](https://github.com/open-component-model/ocm/pull/2186)). The prerelease `v0.57.0-rc.1` reads them too. `v0.56.0` and older reject such names with a schema validation error.
 {{< /callout >}}
 
 ## Action Required

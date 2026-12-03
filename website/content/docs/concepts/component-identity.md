@@ -55,10 +55,10 @@ The grammar follows the OCI repository path grammar, so a name maps directly to 
 - Names are lowercase only.
 - The `component-descriptors` segment is reserved for the storage mapping and must not appear in a name.
 
-This is grammar compatibility only. The 255 character limit applies to the name itself. A component version is stored at the OCI repository path `<subPath>/component-descriptors/<name>`, and OCI distribution registries cap the repository path after the registry host at 255 characters, with no per-segment limit. The `component-descriptors/` prefix (22 characters) and any repository `subPath` reduce the usable name length, so a name that is valid on its own may still be rejected by a registry when the full path is too long. This is enforced at the storage backend, not by the grammar.
+This is grammar compatibility only. The 255 character limit applies to the name itself. A component version is stored at the OCI repository path `<subPath>/component-descriptors/<name>`, with no per-segment limit. Registries and clients apply their own length limits to the full path. Registries based on `distribution` limit the repository path without the host to 255 characters. Many clients limit the host (with optional port), the `/` separator, and the repository path together to 255 characters, as the [OCI distribution specification](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md) notes. The `component-descriptors/` prefix (22 characters) and any repository `subPath` therefore reduce the usable name length, and for such clients the registry host does too. A name that is valid on its own may still be rejected when the full path is too long. The grammar does not check this.
 
 {{< callout context="note" >}}
-Digit-led and digit-only segments (for example `acme.org/1`) are readable only by legacy OCM tooling (v1) from `v0.57.0`; older binaries reject such names. See the changelog entry for details.
+Digit-led and digit-only segments (for example `acme.org/1`) are readable only by legacy OCM tooling (v1) from `v0.57.0` (including the prerelease `v0.57.0-rc.1`); `v0.56.0` and older reject such names. See [Component Name Grammar Aligned with OCI]({{< relref "docs/changelog/component-name-grammar-oci.md" >}}) for details.
 {{< /callout >}}
 
 ### Component Version
