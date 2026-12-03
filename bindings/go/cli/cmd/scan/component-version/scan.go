@@ -19,42 +19,19 @@ import (
 	"ocm.software/open-component-model/bindings/go/scan/sbom"
 	"ocm.software/open-component-model/bindings/go/scan/trivy"
 	"ocm.software/open-component-model/bindings/go/triage"
-)
-
-// Status of the scan of a resource.
-const (
-	// statusSucceeded: the resource was scanned and its findings were assessed.
-	statusSucceeded = "succeeded"
-	// statusSkipped: the resource is not something the scanner scans.
-	statusSkipped = "skipped"
-	// statusFailed: the resource should have been scanned and was not.
-	statusFailed = "failed"
+	"ocm.software/open-component-model/bindings/go/triage/exchange"
+	"ocm.software/open-component-model/bindings/go/triage/vex"
 )
 
 // errNoSBOM is the reason a resource is skipped by a scanner that only reads SBOMs
 // when there is none to give it.
 var errNoSBOM = errors.New("no sbom available")
 
-// result is the outcome of the scan of one resource.
-type result struct {
-	// resource is the usage that was scanned.
-	resource scan.Resource
-	// target is the kind of target the scanner was given, "" when it did not get
-	// that far.
-	target scan.TargetKind
-	// platforms are the platforms that were scanned, empty for content without.
-	platforms []string
-	status    string
-	// reason says why the resource was skipped or failed.
-	reason string
-	// findings are the findings the triage policy reports.
-	findings []finding
-}
-
-// finding is a finding and its effective state in the usage it was found in.
-type finding struct {
-	observation triage.Observation
-	assessment  triage.Assessment
+// vexRescorings are rescorings that come from a VEX document: what its statements say
+// about the findings of a resource, at the scope the caller chose.
+type vexRescorings struct {
+	document *vex.Document
+	scope    triage.Scope
 }
 
 // scanRun scans resources with one scanner and assesses what it finds.
@@ -69,6 +46,9 @@ type scanRun struct {
 	mode                 scan.Mode
 	policy               triage.Policy
 	rescorings           []triage.Rescoring
+	// vex, when set, is where the rescorings come from instead: they are worked out
+	// per resource, from its findings.
+	vex *vexRescorings
 	// discoveredAt is when findings count as discovered: deadlines run from it.
 	discoveredAt time.Time
 	// source gives access to the resources of a component version.
@@ -102,63 +82,81 @@ func (r *scanRun) selectResourcesByType(selected []selection, types []string) []
 
 // scanAndAssessResource scans one resource and assesses its findings. What goes wrong is part of the
 // result.
-func (r *scanRun) scanAndAssessResource(ctx context.Context, sel selection) result {
+func (r *scanRun) scanAndAssessResource(ctx context.Context, sel selection) exchange.Result {
 	component := sel.component.descriptor.Component
-	res := result{resource: scan.FromDescriptor(component.Name, component.Version, sel.resource)}
+	res := exchange.Result{
+		Resource: scan.FromDescriptor(component.Name, component.Version, sel.resource),
+		Scanners: []exchange.Scanner{{Name: r.capabilities.Name, Version: r.capabilities.Version, DBUpdatedAt: r.capabilities.DBUpdatedAt}},
+	}
 	logger := r.logger.With(
 		slog.String("component", component.Name+":"+component.Version),
 		slog.String("resource", sel.resource.ToIdentity().String()))
 	if sel.skip != "" {
-		res.status, res.reason = statusSkipped, sel.skip
+		res.Status, res.Reason = exchange.StatusSkipped, sel.skip
 		return res
 	}
 
 	logger.Info("scanning resource", slog.String("scanner", r.capabilities.Name))
-	report, target, err := r.scanResource(ctx, sel, res.resource)
-	res.target = target.Kind
+	report, target, err := r.scanResource(ctx, sel, res.Resource)
+	res.Target = target.Kind
 	switch {
 	case err == nil:
 	case errors.Is(err, scan.ErrSkipped), errors.Is(err, scan.ErrUnsupported), errors.Is(err, errNoSBOM):
-		res.status, res.reason = statusSkipped, err.Error()
-		logger.Info("resource was skipped", slog.String("reason", res.reason))
+		res.Status, res.Reason = exchange.StatusSkipped, err.Error()
+		logger.Info("resource was skipped", slog.String("reason", res.Reason))
 		return res
 	default:
 		return r.markResultFailed(logger, res, err)
 	}
-	res.platforms = scannedPlatforms(report, target)
+	res.Platforms = scannedPlatforms(report, target)
 
 	observations, uncategorisable, err := triage.Observations(report)
 	if err != nil {
 		return r.markResultFailed(logger, res, fmt.Errorf("scanner %q returned a report that cannot be read: %w", r.capabilities.Name, err))
 	}
+	rescorings := r.rescorings
+	if r.vex != nil {
+		findings := make([]triage.Finding, len(observations))
+		for i := range observations {
+			findings[i] = observations[i].Finding
+		}
+		rescorings, _, err = r.vex.document.RescoringsFor(findings, vex.Conversion{
+			Policy:   r.policy,
+			Scope:    triage.ScopeFor(res.Resource, r.vex.scope),
+			Resource: &res.Resource,
+		})
+		if err != nil {
+			return r.markResultFailed(logger, res, fmt.Errorf("applying the VEX document failed: %w", err))
+		}
+	}
 	for i := range observations {
 		observation := &observations[i]
 		external := r.policy.ExternalFor(r.capabilities.Name, observation.Assessment)
-		assessment, reported, err := r.policy.Assess(res.resource, observation.Finding, r.rescorings, external, r.discoveredAt)
+		assessment, reported, err := r.policy.Assess(res.Resource, observation.Finding, rescorings, external, r.discoveredAt)
 		if err != nil {
 			return r.markResultFailed(logger, res, err)
 		}
 		if reported {
-			res.findings = append(res.findings, finding{observation: *observation, assessment: assessment})
+			res.Findings = append(res.Findings, exchange.Finding{Observation: *observation, Assessment: assessment, Scanner: r.capabilities.Name})
 		}
 	}
-	res.status = statusSucceeded
+	res.Status = exchange.StatusSucceeded
 	logger.Info("resource was scanned",
-		slog.String("target", string(res.target)),
-		slog.Int("findings", len(res.findings)),
+		slog.String("target", string(res.Target)),
+		slog.Int("findings", len(res.Findings)),
 		// What the scanner found and the triage policy does not report.
-		slog.Int("not_reported", len(observations)-len(res.findings)+uncategorisable),
+		slog.Int("not_reported", len(observations)-len(res.Findings)+uncategorisable),
 		slog.String("unrated", cmp.Or(report.Details[scan.DetailUnratedVulnerabilities], "0")))
 	return res
 }
 
-func (r *scanRun) markResultFailed(logger *slog.Logger, res result, err error) result {
-	res.status, res.reason = statusFailed, err.Error()
+func (r *scanRun) markResultFailed(logger *slog.Logger, res exchange.Result, err error) exchange.Result {
+	res.Status, res.Reason = exchange.StatusFailed, err.Error()
 	if errors.Is(err, trivy.ErrJavaDBRequired) {
 		// What trivy says about it helps nobody: say what to do.
-		res.reason = fmt.Sprintf("trivy needs its Java index database to scan this resource: run the command with --%s to download it (about 1 GiB)", FlagJavaDB)
+		res.Reason = fmt.Sprintf("trivy needs its Java index database to scan this resource: run the command with --%s to download it (about 1 GiB)", FlagJavaDB)
 	}
-	logger.Error("resource failed to scan", slog.String("reason", res.reason), slog.String("error", err.Error()))
+	logger.Error("resource failed to scan", slog.String("reason", res.Reason), slog.String("error", err.Error()))
 	return res
 }
 

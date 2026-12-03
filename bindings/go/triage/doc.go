@@ -20,7 +20,9 @@
 // A Rescoring is about a Subject (RescoringSubject) in a RescoringScope (ScopeFor). The subject of a finding
 // (FindingSubject) carries every key of its package and every id of its issue, so that a rescoring keeps matching
 // when another scanner names the package by its package URL or the issue by another id. LoadRescorings reads
-// rescorings from a file.
+// rescorings from a file. A rescoring that says that a finding does not count can say why in the terms of VEX
+// (Justification); the Assessment carries the justification of the rescoring that decided. The package vex turns
+// VEX documents into rescorings, and the package exchange writes assessed findings as CycloneDX, OpenVEX and SARIF.
 //
 // # Writing decisions back
 //

@@ -28,23 +28,24 @@ const (
 )
 
 // Analysis is the analysis a CycloneDX document carries for a vulnerability: the VEX
-// statement of its producer.
+// statement of its producer. Its JSON form is the one of the document.
 type Analysis struct {
 	// State is the state literal, one of the Analysis constants for a document that
 	// keeps to the specification. It is returned as the document writes it.
-	State string
+	State string `json:"state,omitempty"`
 	// Justification is why the component is not affected, for example
 	// "code_not_reachable"; "" when the document gives none.
-	Justification string
-	// Detail is the free text of the analysis.
-	Detail string
+	Justification string `json:"justification,omitempty"`
 	// Response is what the producer does about the vulnerability, for example
 	// "will_not_fix" or "workaround_available".
-	Response []string
+	Response []string `json:"response,omitempty"`
+	// Detail is the free text of the analysis.
+	Detail string `json:"detail,omitempty"`
 	// FirstIssued and LastUpdated are when the analysis was first made and last
 	// changed (CycloneDX 1.5 and later). Zero when the document gives none, or
 	// something that is no RFC 3339 instant.
-	FirstIssued, LastUpdated time.Time
+	FirstIssued time.Time `json:"firstIssued,omitzero"`
+	LastUpdated time.Time `json:"lastUpdated,omitzero"`
 }
 
 // clone returns a copy that shares nothing with a; nil for nil.
@@ -91,6 +92,13 @@ type AnalysedFinding struct {
 	// for it. A vulnerability that affects several components has one analysis; every
 	// finding carries a copy of its own.
 	Analysis *Analysis
+	// Within is the component the affected component is part of: the one it is nested
+	// in, else the one the document is about (metadata.component). Of it the bom-ref,
+	// the name, the version and the package URL are read. Nil when the document names
+	// neither, and for a finding about the component the document is about. It is what
+	// a VEX statement calls the product, where the affected component is the
+	// subcomponent.
+	Within *Component
 }
 
 // AnalysisOption configures [ParseVulnerabilitiesWithAnalysis].
@@ -127,8 +135,11 @@ func IncludeUnrated() AnalysisOption {
 // skipped counts as for [ParseVulnerabilities]; with [IncludeUnrated] it only counts the
 // vulnerabilities that name no affected component.
 func ParseVulnerabilitiesWithAnalysis(r io.Reader, opts ...AnalysisOption) (findings []AnalysedFinding, skipped int, err error) {
-	var analyses []*Analysis
-	options := parseOptions{analyses: &analyses}
+	var (
+		analyses []*Analysis
+		within   []*Component
+	)
+	options := parseOptions{analyses: &analyses, within: &within}
 	for _, opt := range opts {
 		opt(&options)
 	}
@@ -141,7 +152,7 @@ func ParseVulnerabilitiesWithAnalysis(r io.Reader, opts ...AnalysisOption) (find
 	}
 	findings = make([]AnalysedFinding, len(plain))
 	for i := range plain {
-		findings[i] = AnalysedFinding{VulnerabilityFinding: plain[i], Analysis: analyses[i]}
+		findings[i] = AnalysedFinding{VulnerabilityFinding: plain[i], Analysis: analyses[i], Within: within[i]}
 	}
 	return findings, skipped, nil
 }

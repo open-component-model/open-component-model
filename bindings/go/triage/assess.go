@@ -40,6 +40,9 @@ type Assessment struct {
 	// Rescoring is the rescoring that decided the effective categorisation. Nil when none
 	// applies. It points into the candidates Assess was given.
 	Rescoring *Rescoring
+	// Justification is the justification of that rescoring: why the finding does not
+	// affect the usage. Empty without a rescoring, and for one that gives none.
+	Justification Justification
 	// External is the assessment of the finding's source, as Assess was given it. It is
 	// set whether or not it changed anything.
 	External *ExternalAssessment
@@ -221,6 +224,7 @@ func (p Policy) Assess(
 					ErrUnknownCategorisation, rescoring.Severity, rescoring.ID, f.Type)
 			}
 			assessment.Rescoring = rescoring
+			assessment.Justification = rescoring.Justification
 		}
 	}
 	if assessment.Rescoring == nil && p.accepts(external) {

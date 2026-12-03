@@ -107,6 +107,9 @@ type parseOptions struct {
 	// findings and nil for a vulnerability without one. Vulnerabilities whose analysis
 	// says not_affected are findings then.
 	analyses *[]*Analysis
+	// within, when set, receives for every finding the component its package is part
+	// of, in the order of the findings and nil where there is none.
+	within *[]*Component
 	// versionless accepts an affected component without a version.
 	versionless bool
 	// unrated makes a vulnerability with neither a score nor a severity a finding.
@@ -118,10 +121,16 @@ type parseOptions struct {
 func parseVulnerabilities(r io.Reader, o parseOptions) (findings []scan.VulnerabilityFinding, skipped int, err error) {
 	var (
 		packages = map[string]pkg{}
-		root     component
-		reports  []reported
-		total    int
+		// parents has the bom-ref of the component a component is nested in. It is
+		// kept only for the reader that returns what a package is part of.
+		parents map[string]string
+		root    component
+		reports []reported
+		total   int
 	)
+	if o.within != nil {
+		parents = map[string]string{}
+	}
 
 	dec := jsontext.NewDecoder(r)
 	if dec.PeekKind() != '{' {
@@ -148,6 +157,9 @@ func parseVulnerabilities(r io.Reader, o parseOptions) (findings []scan.Vulnerab
 					return err
 				}
 				index(packages, c)
+				if parents != nil {
+					indexParents(parents, c, "")
+				}
 				return nil
 			})
 		case "metadata":
@@ -199,6 +211,9 @@ func parseVulnerabilities(r io.Reader, o parseOptions) (findings []scan.Vulnerab
 
 	// A component listed under components wins over metadata.component of the same ref.
 	index(packages, root)
+	if parents != nil {
+		indexParents(parents, root, "")
+	}
 
 	if total == 0 {
 		return nil, skipped, nil
@@ -243,6 +258,9 @@ func parseVulnerabilities(r io.Reader, o parseOptions) (findings []scan.Vulnerab
 			findings = append(findings, f)
 			if o.analyses != nil {
 				*o.analyses = append(*o.analyses, rep.analysis.clone())
+			}
+			if o.within != nil {
+				*o.within = append(*o.within, enclosing(packages, parents, &root, ref))
 			}
 		}
 	}
@@ -290,6 +308,37 @@ func index(packages map[string]pkg, c component) {
 	for _, nested := range c.Components {
 		index(packages, nested)
 	}
+}
+
+// indexParents adds, for the components nested in c, the bom-ref of the nearest
+// component around them that has one: c itself, else parent. The first component of a
+// bom-ref wins, as in index.
+func indexParents(parents map[string]string, c component, parent string) {
+	if c.BOMRef != "" {
+		parent = c.BOMRef
+	}
+	for _, nested := range c.Components {
+		if nested.BOMRef != "" && parent != "" {
+			if _, ok := parents[nested.BOMRef]; !ok {
+				parents[nested.BOMRef] = parent
+			}
+		}
+		indexParents(parents, nested, parent)
+	}
+}
+
+// enclosing returns the component the component ref is part of: the one it is nested
+// in, else the one the document is about. Nil when there is neither, and for the
+// component the document is about.
+func enclosing(packages map[string]pkg, parents map[string]string, root *component, ref string) *Component {
+	if parent, ok := parents[ref]; ok {
+		p := packages[parent]
+		return &Component{BOMRef: parent, Name: p.name, Version: p.version, PURL: p.purl}
+	}
+	if root.Name == "" || (root.BOMRef != "" && root.BOMRef == ref) {
+		return nil
+	}
+	return &Component{BOMRef: root.BOMRef, Name: root.Name, Version: root.Version, PURL: root.PURL}
 }
 
 // reduce turns a vulnerability into a finding without package and the references of the

@@ -349,9 +349,10 @@ type scanDocument struct {
 			EffectiveSeverityValue int            `json:"effective_severity_value"`
 			DueDate                *string        `json:"due_date"`
 			Rescoring              *struct {
-				Severity string `json:"severity"`
-				Comment  string `json:"comment"`
-				Scope    string `json:"scope"`
+				Severity      string `json:"severity"`
+				Comment       string `json:"comment"`
+				Scope         string `json:"scope"`
+				Justification string `json:"justification"`
 			} `json:"rescoring"`
 			ExternalAssessment map[string]any `json:"external_assessment"`
 		} `json:"findings"`

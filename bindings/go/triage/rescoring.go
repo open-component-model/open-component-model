@@ -28,6 +28,10 @@ type Rescoring struct {
 	Severity string
 	// Comment explains the decision.
 	Comment string
+	// Justification says why what the findings are about does not affect the usages the
+	// rescoring covers, in the terms of VEX. Empty when the decision gives none; it
+	// belongs to a rescoring to a categorisation of value 0.
+	Justification Justification
 	// AllowedProcessingTime, when set, replaces the allowed processing time of the
 	// categorisation.
 	AllowedProcessingTime *time.Duration
@@ -58,6 +62,7 @@ type rescoringEntry struct {
 	ArtefactKind                 string     `json:"artefact_kind"`
 	Severity                     string     `json:"severity"`
 	Comment                      string     `json:"comment"`
+	Justification                string     `json:"justification"`
 	AllowedProcessingTimeSeconds *int64     `json:"allowed_processing_time_seconds"`
 	DueDate                      string     `json:"due_date"`
 	MatchingRules                []string   `json:"matching_rules"`
@@ -72,8 +77,9 @@ type rescoringEntry struct {
 // An entry has the members finding_type, subject (the selector, see RescoringSubject),
 // scope (global, component, artefact or single), resource (component_name,
 // component_version, name, version, extra_identity, kind: the usage the scope is taken
-// from), severity, and optionally id, comment, allowed_processing_time_seconds,
-// due_date (YYYY-MM-DD), created_at and matching_rules. The kind of the artefact
+// from), severity, and optionally id, comment, justification (one of Justifications),
+// allowed_processing_time_seconds, due_date (YYYY-MM-DD), created_at and
+// matching_rules. The kind of the artefact
 // (resource, source or runtime) is read from resource.kind or from the member
 // artefact_kind of the entry, and is a resource when neither is given. Other members
 // are ignored. An entry with revoked_at is left out.
@@ -158,6 +164,10 @@ func (e *rescoringEntry) toRescoring() (Rescoring, error) {
 	if err := scope.Validate(); err != nil {
 		return Rescoring{}, err
 	}
+	justification := Justification(e.Justification)
+	if err := justification.Validate(); err != nil {
+		return Rescoring{}, err
+	}
 
 	rescoring := Rescoring{
 		ID:            e.ID,
@@ -166,6 +176,7 @@ func (e *rescoringEntry) toRescoring() (Rescoring, error) {
 		Scope:         scope,
 		Severity:      e.Severity,
 		Comment:       e.Comment,
+		Justification: justification,
 		MatchingRules: e.MatchingRules,
 	}
 	if e.AllowedProcessingTimeSeconds != nil {

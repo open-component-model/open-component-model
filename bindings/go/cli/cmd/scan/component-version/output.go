@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,13 +20,37 @@ import (
 	"ocm.software/open-component-model/bindings/go/scan"
 	servicev1 "ocm.software/open-component-model/bindings/go/scan/service/v1"
 	"ocm.software/open-component-model/bindings/go/triage"
+	"ocm.software/open-component-model/bindings/go/triage/exchange"
 )
 
 // none is what a table cell without a value shows.
 const none = "-"
 
-// writeResults writes the results in the given format.
-func writeResults(w io.Writer, format string, scanner scan.Capabilities, policy triage.Policy, results []result) error {
+// The output formats of the command beside table, json and yaml: standard formats
+// other tools read.
+const (
+	// outputCycloneDX is a CycloneDX BOM with the vulnerabilities and their analysis.
+	outputCycloneDX = "cyclonedx"
+	// outputOpenVEX is an OpenVEX document.
+	outputOpenVEX = "openvex"
+	// outputSARIF is a SARIF log.
+	outputSARIF = "sarif"
+)
+
+// outputFormats returns the output formats, the default first.
+func outputFormats() []string {
+	return []string{
+		render.OutputFormatTable.String(), render.OutputFormatJSON.String(), render.OutputFormatYAML.String(),
+		outputCycloneDX, outputOpenVEX, outputSARIF,
+	}
+}
+
+// writeResults writes the results in the given format. The options are what the
+// documents of the standard formats are written with.
+func writeResults(
+	w io.Writer, logger *slog.Logger, format string, scanner scan.Capabilities, policy triage.Policy,
+	results []exchange.Result, options exchange.Options,
+) error {
 	switch format {
 	case render.OutputFormatTable.String():
 		return writeResultsTable(w, results)
@@ -46,8 +71,41 @@ func writeResults(w io.Writer, format string, scanner scan.Capabilities, policy 
 		}
 		_, err = w.Write(data)
 		return err
+	case outputCycloneDX:
+		bom, omitted, err := exchange.CycloneDX(results, options)
+		if err != nil {
+			return fmt.Errorf("writing the scan results as CycloneDX failed: %w", err)
+		}
+		warnAboutOmittedFindings(logger, format, omitted)
+		return bom.Write(w)
+	case outputOpenVEX:
+		document, omitted, err := exchange.OpenVEX(results, options)
+		if err != nil {
+			return fmt.Errorf("writing the scan results as OpenVEX failed: %w", err)
+		}
+		warnAboutOmittedFindings(logger, format, omitted)
+		if len(document.Statements) == 0 {
+			logger.Warn("there is no vulnerability to make a statement about: the OpenVEX document has no statements, " +
+				"which the OpenVEX schema does not accept")
+		}
+		return document.Write(w)
+	case outputSARIF:
+		log, err := exchange.SARIF(results, options)
+		if err != nil {
+			return fmt.Errorf("writing the scan results as SARIF failed: %w", err)
+		}
+		return log.Write(w)
 	default:
 		return fmt.Errorf("invalid output format %q", format)
+	}
+}
+
+// warnAboutOmittedFindings says that findings are missing from a document whose format
+// has no place for them.
+func warnAboutOmittedFindings(logger *slog.Logger, format string, omitted int) {
+	if omitted > 0 {
+		logger.Warn("findings that are no vulnerabilities have no place in the output format and were left out",
+			slog.String("format", format), slog.Int("findings", omitted))
 	}
 }
 
@@ -108,6 +166,9 @@ type rescoringDocument struct {
 	Severity string       `json:"severity"`
 	Comment  string       `json:"comment"`
 	Scope    triage.Scope `json:"scope"`
+	// Justification says why the finding does not affect the resource, in the code of
+	// VEX; left out when the rescoring gives none.
+	Justification triage.Justification `json:"justification,omitempty"`
 }
 
 type externalDocument struct {
@@ -118,7 +179,7 @@ type externalDocument struct {
 	Applied   bool                   `json:"applied"`
 }
 
-func newResultsDocument(scanner scan.Capabilities, policy triage.Policy, results []result) document {
+func newResultsDocument(scanner scan.Capabilities, policy triage.Policy, results []exchange.Result) document {
 	doc := document{
 		Scanner:      scannerDocument{Name: scanner.Name, Version: scanner.Version},
 		TriagePolicy: policy.Hash,
@@ -130,44 +191,46 @@ func newResultsDocument(scanner scan.Capabilities, policy triage.Policy, results
 	for i := range results {
 		res := &results[i]
 		entry := resultDocument{
-			Resource:  newResourceDocument(res.resource),
-			Target:    string(res.target),
-			Platforms: emptyIfNil(res.platforms),
-			Status:    res.status,
-			Reason:    res.reason,
-			Findings:  make([]findingDocument, len(res.findings)),
+			Resource:  newResourceDocument(res.Resource),
+			Target:    string(res.Target),
+			Platforms: emptyIfNil(res.Platforms),
+			Status:    res.Status,
+			Reason:    res.Reason,
+			Findings:  make([]findingDocument, len(res.Findings)),
 		}
-		for j := range res.findings {
-			entry.Findings[j] = newFindingDocument(&res.findings[j])
+		for j := range res.Findings {
+			entry.Findings[j] = newFindingDocument(&res.Findings[j])
 		}
 		doc.Results[i] = entry
 	}
 	return doc
 }
 
-func newFindingDocument(f *finding) findingDocument {
+func newFindingDocument(f *exchange.Finding) findingDocument {
 	doc := findingDocument{
-		Type:                   f.observation.Type,
-		Platforms:              emptyIfNil(f.observation.Platforms),
-		Data:                   f.observation.Data,
-		Severity:               f.assessment.Severity,
-		SeverityValue:          f.assessment.SeverityValue,
-		EffectiveSeverity:      f.assessment.EffectiveSeverity,
-		EffectiveSeverityValue: f.assessment.EffectiveValue,
+		Type:                   f.Observation.Type,
+		Platforms:              emptyIfNil(f.Observation.Platforms),
+		Data:                   f.Observation.Data,
+		Severity:               f.Assessment.Severity,
+		SeverityValue:          f.Assessment.SeverityValue,
+		EffectiveSeverity:      f.Assessment.EffectiveSeverity,
+		EffectiveSeverityValue: f.Assessment.EffectiveValue,
 	}
-	if !f.assessment.DueDate.IsZero() {
-		doc.DueDate = new(f.assessment.DueDate.Format(time.DateOnly))
+	if !f.Assessment.DueDate.IsZero() {
+		doc.DueDate = new(f.Assessment.DueDate.Format(time.DateOnly))
 	}
-	if rescoring := f.assessment.Rescoring; rescoring != nil {
-		doc.Rescoring = &rescoringDocument{Severity: rescoring.Severity, Comment: rescoring.Comment, Scope: rescoring.Scope.Scope}
+	if rescoring := f.Assessment.Rescoring; rescoring != nil {
+		doc.Rescoring = &rescoringDocument{
+			Severity: rescoring.Severity, Comment: rescoring.Comment, Scope: rescoring.Scope.Scope, Justification: f.Assessment.Justification,
+		}
 	}
-	if external := f.assessment.External; external != nil {
+	if external := f.Assessment.External; external != nil {
 		doc.ExternalAssessment = &externalDocument{
 			Source:    external.Source,
 			Status:    external.Status,
 			Meaning:   external.Meaning,
 			Automated: external.Automated,
-			Applied:   f.assessment.ExternalApplied,
+			Applied:   f.Assessment.ExternalApplied,
 		}
 	}
 	return doc
@@ -195,44 +258,44 @@ type tableRow struct {
 // writeResultsTable writes one row per finding, the ones that matter most first: by effective
 // severity, then by CVSS score, then by resource and id. Resources that were skipped or
 // failed follow with one row each that has the reason where findings have their id.
-func writeResultsTable(w io.Writer, results []result) error {
+func writeResultsTable(w io.Writer, results []exchange.Result) error {
 	var findings, others []tableRow
 	for i := range results {
 		res := &results[i]
-		component := res.resource.ComponentName + ":" + res.resource.ComponentVersion
-		resource := res.resource.Name
-		if extra := scan.NormaliseExtraIdentity(res.resource.ExtraIdentity, false); extra != "" {
+		component := res.Resource.ComponentName + ":" + res.Resource.ComponentVersion
+		resource := res.Resource.Name
+		if extra := scan.NormaliseExtraIdentity(res.Resource.ExtraIdentity, false); extra != "" {
 			resource += " (" + extra + ")"
 		}
-		version := cmp.Or(res.resource.Version, none)
+		version := cmp.Or(res.Resource.Version, none)
 
-		if res.status != statusSucceeded {
+		if !res.Succeeded() {
 			// The reason of a failure can be the error output of a tool: one line of it.
-			reason := res.status + ": " + strings.Join(strings.Fields(res.reason), " ")
+			reason := res.Status + ": " + strings.Join(strings.Fields(res.Reason), " ")
 			others = append(others, tableRow{
 				cells: table.Row{component, resource, version, none, none, none, reason, none, none, none, none},
 			})
 			continue
 		}
-		for j := range res.findings {
-			f := &res.findings[j]
-			row := tableRow{effective: f.assessment.EffectiveValue, score: -1, resource: component + "/" + resource, id: findingID(f)}
+		for j := range res.Findings {
+			f := &res.Findings[j]
+			row := tableRow{effective: f.Assessment.EffectiveValue, score: -1, resource: component + "/" + resource, id: findingID(f)}
 			score := none
-			if value, ok := f.observation.Data["cvss_score"].(float64); ok {
+			if value, ok := f.Observation.Data["cvss_score"].(float64); ok {
 				row.score = value
 				score = strconv.FormatFloat(value, 'f', 1, 64)
 			}
 			due := none
-			if !f.assessment.DueDate.IsZero() {
-				due = f.assessment.DueDate.Format(time.DateOnly)
+			if !f.Assessment.DueDate.IsZero() {
+				due = f.Assessment.DueDate.Format(time.DateOnly)
 			}
 			row.cells = table.Row{
 				component, resource, version,
-				cmp.Or(strings.Join(f.observation.Platforms, ","), none),
-				tableCellText(f.observation.Data["package_name"]),
-				tableCellText(f.observation.Data["package_version"]),
+				cmp.Or(strings.Join(f.Observation.Platforms, ","), none),
+				tableCellText(f.Observation.Data["package_name"]),
+				tableCellText(f.Observation.Data["package_version"]),
 				row.id, score,
-				f.assessment.Severity, f.assessment.EffectiveSeverity, due,
+				f.Assessment.Severity, f.Assessment.EffectiveSeverity, due,
 			}
 			findings = append(findings, row)
 		}
@@ -265,10 +328,10 @@ func writeResultsTable(w io.Writer, results []result) error {
 // findingID returns what identifies the issue a finding is about: the id of a
 // vulnerability, the name of a licence, for other types whatever triage matches
 // rescorings on.
-func findingID(f *finding) string {
-	subject, err := triage.FindingSubject(f.observation.Type, f.observation.Data)
+func findingID(f *exchange.Finding) string {
+	subject, err := triage.FindingSubject(f.Observation.Type, f.Observation.Data)
 	if err != nil || len(subject.IDs) == 0 || subject.IDs[0] == "" {
-		return f.observation.Key
+		return f.Observation.Key
 	}
 	return subject.IDs[0]
 }
