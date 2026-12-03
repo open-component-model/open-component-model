@@ -168,6 +168,35 @@ func TestCache_Fetch_WaitersTakeOverTogetherWhenOwnerLeaves(t *testing.T) {
 	})
 }
 
+// A caller must not join the stalled flight of another scope: without a
+// deadline of its own it could never leave it.
+func TestCache_Fetch_StalledFlightDoesNotHoldOtherScopes(t *testing.T) {
+	c := newTestCache(t, Options{})
+	synctest.Test(t, func(t *testing.T) {
+		stalledBase, healthy := newFakeReadOnly(), newFakeReadOnly()
+		manifest := []byte(`{"stalled":"scope"}`)
+		desc := stalledBase.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
+		healthy.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
+
+		ownerCtx, stopOwner := context.WithCancel(t.Context())
+		var ownerErr error
+		var owner sync.WaitGroup
+		owner.Go(func() {
+			_, ownerErr = c.fetch(ownerCtx, "no-timeout", newStalling(stalledBase, 1), desc)
+		})
+		synctest.Wait()
+
+		rc, err := c.fetch(t.Context(), "timeout", healthy, desc)
+		require.NoError(t, err)
+		assert.Equal(t, manifest, readAllAndClose(t, rc))
+		assert.EqualValues(t, 1, healthy.fetches.Load())
+
+		stopOwner()
+		owner.Wait()
+		require.ErrorIs(t, ownerErr, context.Canceled)
+	})
+}
+
 // stalledResolver never answers, as a registry that accepts a request and
 // then goes silent.
 var stalledResolver = resolverFn(func(ctx context.Context, _ string) (ociImageSpecV1.Descriptor, error) {
@@ -260,5 +289,33 @@ func TestReferenceCache_Resolve_WaitersTakeOverTogetherWhenOwnerLeaves(t *testin
 			assert.Equal(t, desc, results[i], "waiter %d", i)
 		}
 		assert.EqualValues(t, 1, answered.Load(), "the waiters must share one upstream resolve")
+	})
+}
+
+// A caller must not join the stalled resolve of another scope: without a
+// deadline of its own it could never leave it.
+func TestReferenceCache_Resolve_StalledResolveDoesNotHoldOtherScopes(t *testing.T) {
+	c := newTestRefCache(t, Options{})
+	synctest.Test(t, func(t *testing.T) {
+		ref, err := properties.NewReference("ghcr.io/ns:stalled-scope")
+		require.NoError(t, err)
+		desc := ociImageSpecV1.Descriptor{MediaType: ociImageSpecV1.MediaTypeImageManifest, Digest: digest.FromString("stalled-scope"), Size: 1}
+		healthy := resolverFn(func(context.Context, string) (ociImageSpecV1.Descriptor, error) {
+			return desc, nil
+		})
+
+		ownerCtx, stopOwner := context.WithCancel(t.Context())
+		var ownerErr error
+		var owner sync.WaitGroup
+		owner.Go(func() { _, ownerErr = c.resolve(ownerCtx, "no-timeout", stalledResolver, ref) })
+		synctest.Wait()
+
+		got, err := c.resolve(t.Context(), "timeout", healthy, ref)
+		require.NoError(t, err)
+		assert.Equal(t, desc, got)
+
+		stopOwner()
+		owner.Wait()
+		require.ErrorIs(t, ownerErr, context.Canceled)
 	})
 }

@@ -245,6 +245,11 @@ func (c *ReferenceCache) Lookup(ref properties.Reference) (ociImageSpecV1.Descri
 // is supported: the call falls straight through to upstream so
 // resolver decorators can compose without nil-checks.
 func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref properties.Reference) (ociImageSpecV1.Descriptor, error) {
+	return c.resolve(ctx, "", upstream, ref)
+}
+
+// resolve is [ReferenceCache.Resolve] for a caller of a flight scope, see [WithFlightScope].
+func (c *ReferenceCache) resolve(ctx context.Context, scope string, upstream Resolver, ref properties.Reference) (ociImageSpecV1.Descriptor, error) {
 	if c == nil {
 		return upstream.Resolve(ctx, ref.GetReference())
 	}
@@ -270,7 +275,7 @@ func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref pro
 	}
 	// Collapse concurrent misses (or calls that must reach upstream) for
 	// the same key into one upstream round-trip.
-	v, _, err := shareFlight(ctx, &c.sf, k.namespace+"\x00"+ref.GetReference(), func() (any, error) {
+	v, _, err := shareFlight(ctx, &c.sf, scope+"\x00"+k.namespace+"\x00"+ref.GetReference(), func() (any, error) {
 		if servableFromCache {
 			if v, ok := c.lru.Get(k); ok {
 				return v.Descriptor, nil

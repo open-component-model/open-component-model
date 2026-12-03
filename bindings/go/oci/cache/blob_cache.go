@@ -242,6 +242,11 @@ func (c *BlobCache) populate(ctx context.Context, dgst digest.Digest, size int64
 // that its repository served the blob before and that Exists passes, and
 // any other call is not collapsed but fetched by the caller itself.
 func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
+	return c.fetch(ctx, "", upstream, target)
+}
+
+// fetch is [BlobCache.Fetch] for a caller of a flight scope, see [WithFlightScope].
+func (c *BlobCache) fetch(ctx context.Context, scope string, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
 	if c == nil || !c.Accept(target) {
 		return upstream.Fetch(ctx, target)
 	}
@@ -267,7 +272,7 @@ func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, targ
 	// bytes are hashed against target.Digest before we ever put them
 	// on disk. The verified bytes are then persisted (best-effort) and
 	// every waiter is served an independent reader over that copy.
-	v, shared, err := shareFlight(ctx, &c.sf, target.Digest.String(), func() (any, error) {
+	v, shared, err := shareFlight(ctx, &c.sf, scope+"\x00"+target.Digest.String(), func() (any, error) {
 		return c.lead(ctx, upstream, target)
 	})
 	if err != nil {

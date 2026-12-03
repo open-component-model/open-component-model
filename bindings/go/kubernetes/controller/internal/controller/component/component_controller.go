@@ -135,7 +135,6 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, con
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: concurrency,
 			RateLimiter:             r.RateLimit.Limiter(),
-			ReconciliationTimeout:   r.ReconcileTimeout,
 		}).
 		Complete(r)
 }
@@ -193,11 +192,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 
 	old := component.DeepCopy()
 	defer func(ctx context.Context) {
-		err = status.UpdateBeforePatch(ctx, component, r.EventRecorder, component.GetRequeueAfter(), err)
+		status.UpdateBeforePatch(component, r.EventRecorder, component.GetRequeueAfter(), err)
 		if !equality.Semantic.DeepEqual(component.Status, old.Status) {
-			patchCtx, cancel := status.PatchContext(ctx)
-			defer cancel()
-			err = errors.Join(err, r.GetClient().Status().Patch(patchCtx, component, client.MergeFrom(old)))
+			err = errors.Join(err, r.GetClient().Status().Patch(ctx, component, client.MergeFrom(old)))
 		}
 	}(ctx)
 

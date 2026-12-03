@@ -2,6 +2,9 @@ package url
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,8 +35,24 @@ func New(opts ...Option) (*CachingResolver, error) {
 	if resolver.baseURL == "" {
 		return nil, fmt.Errorf("base URL must be set")
 	}
+	resolver.flightScope = flightScope(resolver.httpConfig)
 
 	return resolver, nil
+}
+
+// flightScope identifies cfg, so that only stores with an equal HTTP configuration,
+// and with it equal timeouts, wait for each other's upstream calls in a shared cache.
+func flightScope(cfg *httpv1alpha1.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	data, err := json.Marshal(cfg, runtime.JSONOptions)
+	if err != nil {
+		// Never shared: an address is unique to this configuration.
+		return fmt.Sprintf("%p", cfg)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:8])
 }
 
 // CachingResolver is a Resolver that resolves references to URLs for Component Versions and Resources.
@@ -51,6 +70,8 @@ type CachingResolver struct {
 	plainHTTP bool
 	// httpConfig is the central HTTP client configuration, if any.
 	httpConfig *httpv1alpha1.Config
+	// flightScope is derived from httpConfig, see [cache.WithFlightScope].
+	flightScope string
 
 	DisableCacheProxy bool
 
@@ -165,7 +186,7 @@ func (resolver *CachingResolver) StoreForReference(ctx context.Context, referenc
 	}
 
 	if remoteStore, ok := resolver.getFromCache(key); ok {
-		return cache.Wrap(remoteStore, resolver.blobCache.Load(), resolver.referenceCache.Load()), nil
+		return cache.Wrap(remoteStore, resolver.blobCache.Load(), resolver.referenceCache.Load(), cache.WithFlightScope(resolver.flightScope)), nil
 	}
 
 	plainHTTP, err := resolver.plainHTTPFor(ctx, resolver.schemeFor(ref.Scheme, ref.Registry), ref.Host())
@@ -199,7 +220,7 @@ func (resolver *CachingResolver) StoreForReference(ctx context.Context, referenc
 	}
 	resolver.addToCache(key, store)
 
-	return cache.Wrap(store, resolver.blobCache.Load(), resolver.referenceCache.Load()), nil
+	return cache.Wrap(store, resolver.blobCache.Load(), resolver.referenceCache.Load(), cache.WithFlightScope(resolver.flightScope)), nil
 }
 
 // plainHTTPFor decides whether host is reached over cleartext HTTP by the
