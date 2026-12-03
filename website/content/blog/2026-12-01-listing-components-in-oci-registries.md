@@ -9,7 +9,7 @@ draft: false
 
 *Which components are in this registry?*
 
-The question sounds simple, but until now 3rd party tools were need to answer it for an OCI registry.
+The question sounds simple, but until now 3rd party tools were needed to answer it for an OCI registry.
 
 ## The problem
 
@@ -21,9 +21,9 @@ For a Common Transport Format (CTF) archive, the CLI already had an answer. The 
 
 OCM stores each component in its own OCI repository below `<subPath>/component-descriptors/`. For example, the component `ocm.software/cli` in `ghcr.io/open-component-model` is in the OCI repository `open-component-model/component-descriptors/ocm.software/cli`. If the registry can list its repositories, OCM can find its components.
 
-The [OCI Distribution](https://distribution.github.io/distribution/spec/api/#catalog) API has an endpoint for this: `GET /v2/_catalog`. It returns the names of all repositories in the registry, in lexical order and in pages.
+The [Distribution registry API](https://distribution.github.io/distribution/spec/api/#catalog) has an endpoint for this: `GET /v2/_catalog`. It returns the names of all repositories in the registry, in lexical order and in pages. The endpoint is not part of the OCI Distribution Specification, so not every OCI registry supports it.
 
-A large registry such as ghcr.io has a very large catalog, so OCM does not read all of it. The catalog is sorted, so the lister starts the scan at the sub-path prefix and stops after the last matching repository. For most registries, this is one or two requests. If 20 pages (about 2000 repositories) contain no match, the scan stops with an error, because the sub-path is probably incorrect.
+A large registry such as ghcr.io has a very large catalog, so OCM does not read all of it. The catalog is sorted, so the lister starts the scan at the sub-path prefix and stops after the last matching repository. For most registries, this is one or two requests. If 20 pages contain no match (the registry decides how many repositories go on one page), the scan stops with an error, because the sub-path is probably incorrect.
 
 ## Choose how much you want to know
 
@@ -121,7 +121,7 @@ The default output is now a `COMPONENT` and `VERSION` table for every repository
 ocm get cv ./transport-archive -o yaml
 ```
 
-The new `ocm get components` prints the component names only, from a single catalog request. `ocm get cv -o yaml`, `-o json`, `-o ndjson`, `-o tree` and `-o widetree` fetch the descriptors as before. An unpinned component reference (`repo//component`) lists its versions as a table too; a pinned reference (`repo//component:version`) still shows the tree, as before.
+The new `ocm get components` prints the component names only, from a catalog scan (usually one or two requests). `ocm get cv -o yaml`, `-o json`, `-o ndjson`, `-o tree` and `-o widetree` fetch the descriptors as before. An unpinned component reference (`repo//component`) lists its versions as a table too; a pinned reference (`repo//component:version`) still shows the tree, as before.
 
 The aliases `component`, `components`, `comp`, `comps` and `c` now mean `ocm get components`, not `ocm get cv`. A script that ran `ocm get component <repo>//<name>:<version>` for one component version must use `ocm get cv` instead.
 

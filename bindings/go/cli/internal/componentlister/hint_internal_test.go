@@ -46,3 +46,13 @@ func TestWithComponentHint_Command(t *testing.T) {
 	require.ErrorIs(t, got, ErrNoComponentsFound)
 	assert.Contains(t, got.Error(), `did you mean "ocm get cv ghcr.io/org//ocm.software/cli"?`)
 }
+
+// A sub-path that ends in the descriptor path suggests its parent repository,
+// without a command, because the same command accepts it.
+func TestWithComponentHint_DescriptorPath(t *testing.T) {
+	const ref = "ghcr.io/org/component-descriptors"
+	err := fmt.Errorf("%w in repository %q", ErrNoComponentsFound, ref)
+	got := withComponentHint(err, ref, "ocm get cv")
+	require.ErrorIs(t, got, ErrNoComponentsFound)
+	assert.Contains(t, got.Error(), `did you mean "ghcr.io/org"?`)
+}

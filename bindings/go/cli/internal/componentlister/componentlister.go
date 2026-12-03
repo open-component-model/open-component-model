@@ -76,6 +76,11 @@ func withComponentHint(err error, reference, command string) error {
 	if !errors.Is(err, ErrNoComponentsFound) && !errors.Is(err, docker.ErrCatalogScanLimit) {
 		return err
 	}
+	// A sub-path that ends in the descriptor path means its parent repository.
+	// That reference works with the same command, so no command is prepended.
+	if hint := compref.RepositoryHint(reference); hint != "" {
+		return fmt.Errorf("%w; did you mean %q?", err, hint)
+	}
 	if hint := compref.ComponentHint(reference); hint != "" {
 		if command != "" {
 			hint = command + " " + hint
