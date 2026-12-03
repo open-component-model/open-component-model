@@ -102,6 +102,12 @@ func rowVersions(tb testing.TB, db *storetest.DB, artifactID int64) string {
 		`SELECT count(*)::text || ':' || COALESCE(string_agg(ctid::text || xmin::text, ',' ORDER BY id), '') FROM findings WHERE artifact_id = $1`, artifactID)
 }
 
+// advisoryVersions is a fingerprint of the advisories that changes when one is written.
+func advisoryVersions(tb testing.TB, db *storetest.DB) string {
+	tb.Helper()
+	return storetest.Value[string](tb, db, `SELECT count(*)::text || ':' || COALESCE(max(xmin::text::bigint), 0)::text FROM advisories`)
+}
+
 // The database of B10 (e): one artifact that ten thousand resources are, of a thousand
 // components in ten versions each, with 200 findings. It is a database of its own, so
 // that the two million assessments do not change what the other benchmarks measure, and
@@ -231,6 +237,7 @@ func (c committing) unchanged(b *testing.B) {
 	_, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindContent, syntheticReport(salt, 200, false, 0), nil))
 	require.NoError(b, err)
 	before := rowVersions(b, db, artifactID)
+	advisories := advisoryVersions(b, db)
 	events := storetest.Value[int](b, db, `SELECT count(*) FROM events`)
 
 	written := 0
@@ -247,13 +254,36 @@ func (c committing) unchanged(b *testing.B) {
 	}
 	b.StopTimer()
 	require.Equal(b, before, rowVersions(b, db, artifactID), "no finding row is written")
+	require.Equal(b, advisories, advisoryVersions(b, db), "no advisory is written")
 	require.Equal(b, events, storetest.Value[int](b, db, `SELECT count(*) FROM events`), "no event is written")
 	b.ReportMetric(float64(written)/float64(b.N), "finding_rows/op")
 }
 
-// fresh is B10 (b) and (c): a report of n findings for an artifact that had none. It
-// returns the artifact of the last report.
+// fresh is B10 (b) and (c): a report of n findings for an artifact that had none, every
+// one of a vulnerability no report named before, so that the commit stores n advisories
+// as well. It returns the artifact of the last report.
 func (c committing) fresh(b *testing.B, n int) (artifactID int64) {
+	b.Helper()
+	return c.first(b, n, func() int64 { return benchSequence.Add(1) })
+}
+
+// known is B10 (f): a report of n findings for an artifact that had none, of
+// vulnerabilities other artifacts have too: the advisories are stored, and the commit
+// stores none.
+func (c committing) known(b *testing.B, n int) {
+	b.Helper()
+	salt := benchSequence.Add(1)
+	_, err := c.db.Store.CommitScan(b.Context(), c.params(freshArtifact(b, c.db, c.data), store.ScanKindContent, syntheticReport(salt, n, false, 0), nil))
+	require.NoError(b, err)
+	advisories := advisoryVersions(b, c.db)
+	c.first(b, n, func() int64 { return salt })
+	b.StopTimer()
+	require.Equal(b, advisories, advisoryVersions(b, c.db), "no advisory is written")
+}
+
+// first commits the first report of fresh artifacts: n findings each, of the
+// vulnerabilities of the salt.
+func (c committing) first(b *testing.B, n int, salt func() int64) (artifactID int64) {
 	b.Helper()
 	db, ctx := c.db, b.Context()
 	written := 0
@@ -261,7 +291,7 @@ func (c committing) fresh(b *testing.B, n int) (artifactID int64) {
 		b.StopTimer()
 		artifactID = freshArtifact(b, db, c.data)
 		task := heldTask(b, db, c.scanner, store.TaskContent, artifactID)
-		report := syntheticReport(benchSequence.Add(1), n, false, 0)
+		report := syntheticReport(salt(), n, false, 0)
 		b.StartTimer()
 		res, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindContent, report, task))
 		if err != nil || res.Opened != n || res.Assessed.Changed != int64(n*usagesPerArtifact) {
@@ -310,9 +340,14 @@ func (c committing) manyUsages(b *testing.B, artifactID, salt int64) {
 // B10: committing the report of a scan.
 //
 // Budgets: (a) a report of 200 findings that says what the last one said in at most 3 ms
-// and without writing a finding row; (b) 200 new findings in at most 60 ms; (c) 5 000 new
-// findings in at most 1.2 s; (d) the same findings on other platforms: the rows written
-// are the findings that changed.
+// and without writing a finding row or an advisory; (b) 200 new findings in at most
+// 60 ms; (c) 5 000 new findings in at most 1.2 s; (d) the same findings on other
+// platforms: the rows written are the findings that changed.
+//
+// The new findings of (b) and (c) are of vulnerabilities nobody reported before: each
+// commit stores as many advisories as findings, which is the most it can have to store.
+// (f) is (b) with vulnerabilities other artifacts have, whose advisories are stored: the
+// usual first report of an artifact. It has no budget of its own.
 //
 // (e) has no budget yet: a report that changes all 200 findings of an artifact that ten
 // thousand resources are. Two million pairs are assessed and none of the assessments
@@ -330,6 +365,7 @@ func BenchmarkCommitScan(b *testing.B) {
 	for _, n := range []int{200, 5000} {
 		b.Run("new="+strconv.Itoa(n), func(b *testing.B) { c.fresh(b, n) })
 	}
+	b.Run("known=200", func(b *testing.B) { c.known(b, 200) })
 
 	b.Run("platforms=200", func(b *testing.B) {
 		const changing = 10

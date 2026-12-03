@@ -21,6 +21,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/triage"
 )
 
 // tierEnv selects the benchmark tier; the database benchmarks run for "m" and "l".
@@ -384,12 +385,24 @@ func Test_Integration_Seed(t *testing.T) {
 		"policy_resources": data.PolicyResources, "findings": data.Findings, "finding_lineage": data.Findings,
 		"assessments": data.Assessments, "rescorings": data.Rescorings, "artifact_scans": data.Artifacts,
 		"scans": data.Artifacts, "triage_policies": 1, "resource_summaries": data.Resources,
+		"advisories": data.Advisories,
 	}
 	for _, table := range slices.Sorted(maps.Keys(tables)) {
 		got := count("SELECT count(*) FROM " + table)
 		assert.Equal(t, tables[table], got, table)
 		t.Logf("%-18s %9d rows", table, got)
 	}
+	// What the findings take, and how far they share their advisories: what is measured
+	// on the inventory depends on both.
+	for _, table := range []string{"findings", "advisories"} {
+		t.Logf("%-18s %s with indexes, %d bytes of data per row", table,
+			storetest.Value[string](t, db, `SELECT pg_size_pretty(pg_total_relation_size($1::regclass))`, table),
+			count("SELECT avg(pg_column_size(data))::int FROM "+table))
+	}
+	t.Logf("database           %s", storetest.Value[string](t, db, `SELECT pg_size_pretty(pg_database_size(current_database()))`))
+	t.Logf("%d advisories are referenced, each by the findings of %d artifacts on average",
+		count(`SELECT count(DISTINCT advisory_ref) FROM findings`),
+		count(`SELECT avg(n)::int FROM (SELECT count(DISTINCT artifact_id) AS n FROM findings GROUP BY advisory_ref) x`))
 	for _, tenant := range data.Tenants {
 		got := storetest.Value[int](t, db, `SELECT count(*) FROM resources WHERE tenant = $1`, tenant)
 		assert.Equal(t, data.ResourcesOfTenant[tenant], got, tenant)
@@ -445,6 +458,13 @@ func Test_Integration_Seed(t *testing.T) {
 		"rescorings about a finding that does not exist": {`
 			SELECT count(*) FROM rescorings r WHERE NOT EXISTS (
 				SELECT 1 FROM findings f WHERE f.subject_ids && r.subject_ids AND r.subject_key = ANY(f.subject_keys))`, 0},
+		"findings whose advisory is not stored": {`
+			SELECT count(*) FROM findings f WHERE NOT EXISTS (SELECT 1 FROM advisories a WHERE a.id = f.advisory_ref)`, 0},
+		"findings whose advisory is that of another vulnerability or source": {`
+			SELECT count(*) FROM findings f JOIN advisories a ON a.id = f.advisory_ref
+			WHERE a.datasource <> f.datasource OR NOT a.advisory_id = ANY(f.subject_ids) OR a.data->>'cve' <> a.advisory_id`, 0},
+		"advisories that are stored twice": {`
+			SELECT count(*) FROM (SELECT 1 FROM advisories GROUP BY datasource, advisory_id, data HAVING count(*) > 1) x`, 0},
 		"assessments made under another policy than the active one": {`
 			SELECT count(*) FROM assessments
 			WHERE triage_policy <> (SELECT value->>'hash' FROM settings WHERE key = 'active_triage_policy')`, 0},
@@ -525,6 +545,37 @@ func Test_Integration_Seed(t *testing.T) {
 	report := data.Report(4)
 	require.Len(t, report.Results, 2, "every fourth artifact has two platforms")
 	assert.Len(t, report.Results[0].Vulnerabilities, findingsPerArtifact)
+
+	// The findings are stored as the store stores them, divided into what it keeps with
+	// the finding and the advisory: every finding reads as the report has it, and with
+	// the hash of the last report forgotten, so that the report of an artifact is
+	// compared finding by finding, the store has neither a finding nor an advisory to
+	// write.
+	seededFindings, seededAdvisories := versionsOf("findings"), versionsOf("advisories")
+	for _, i := range []int{1, 4, data.Artifacts} {
+		observations, _, err := triage.Observations(data.Report(i))
+		require.NoError(t, err)
+		for _, o := range observations {
+			stored, err := db.Store.FindFinding(ctx, int64(i), Scanner, o.Type, o.Key)
+			require.NoError(t, err)
+			var read map[string]any
+			require.NoError(t, json.Unmarshal(stored.Data, &read))
+			require.Equal(t, o.Data, read, "finding %s of artifact %d", o.Key, i)
+		}
+		db.Exec(t, `UPDATE artifact_scans SET last_report_hash = NULL WHERE artifact_id = $1`, i)
+		for _, unchanged := range []bool{false, true} {
+			res, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+				ArtifactID: int64(i), Scanner: Scanner, Kind: store.ScanKindMatch, Cause: store.CauseRematch, Report: data.Report(i),
+				FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, unchanged, res.Unchanged, "the first report is compared finding by finding, the second by its hash")
+			assert.Zero(t, res.Opened+res.Changed+res.Reopened+res.Resolved, "the store stores a seeded finding otherwise")
+			assert.Zero(t, res.Assessed.Changed)
+		}
+	}
+	assert.Equal(t, seededFindings, versionsOf("findings"), "the store writes no finding again")
+	assert.Equal(t, seededAdvisories, versionsOf("advisories"), "the store writes no advisory again")
 
 	// The sequences follow the copied ids: the store can go on writing.
 	ref, err := db.Store.UpsertResource(ctx, "", scan.Resource{

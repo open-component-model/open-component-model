@@ -75,39 +75,53 @@
 //     usage to an end takes it together with the artifacts the usages are linked to,
 //     in the one order. Until then a report committed for the artifact may still
 //     assess the usage; after it none does.
-//  4. The triage lock: shared by a transaction that assesses, exclusive for one that
+//  4. Advisories: the rows of the advisories that findings the transaction stores
+//     reference and that are not stored yet ([Queries.CommitScan],
+//     [Queries.UpsertFindings]), inserted by one statement in the order of datasource,
+//     id and content hash. An advisory is a row many artifacts share, so it is written
+//     in a way that locks nothing that exists: a row is addressed by its content,
+//     written once and never changed, an advisory that is stored is found by reading,
+//     and one that is not is inserted as "insert or nothing". The one wait is that of
+//     a transaction which brings an advisory another transaction inserted and has not
+//     committed yet; it lasts until that transaction ends, and then its row is used.
+//     Whoever is waited for is past this place, and takes only locks that follow it
+//     from then on; whoever waits holds only locks that precede it, and its own
+//     advisories, which sort before the one it waits for. Two commits that bring the
+//     same new advisories therefore run one after the other where they meet and never
+//     wait for each other, and commits whose advisories are stored do not meet at all.
+//  5. The triage lock: shared by a transaction that assesses, exclusive for one that
 //     creates or revokes a rescoring or puts a triage policy in force. A transaction
-//     that takes it exclusively holds none of the locks 1 to 3; it then writes
+//     that takes it exclusively holds none of the locks 1 to 4; it then writes
 //     rescorings and the setting that names the policy in force.
-//  5. First discoveries (finding_lineage), in the order of their keys.
-//  6. Assessments, in the order of resource and finding.
-//  7. Summaries of resources (resource_summaries): the rows of the usages whose
+//  6. First discoveries (finding_lineage), in the order of their keys.
+//  7. Assessments, in the order of resource and finding.
+//  8. Summaries of resources (resource_summaries): the rows of the usages whose
 //     assessments the transaction wrote, in the order of resource, finding type and
 //     datasource. Whatever assesses takes them itself, with one statement, after its
 //     last assessment is written and before anything below.
-//  8. States to write back (source_writebacks): the rows of the findings the
+//  9. States to write back (source_writebacks): the rows of the findings the
 //     transaction assessed whose source the triage policy writes decisions back to, in
 //     the order of the finding ids. Whatever assesses takes them itself, after the
 //     summaries; [Queries.RecordWritebacks] takes the rows of the states it records as
 //     its first lock.
-//  9. The write-back lock: shared by a transaction that enqueues write-back tasks for
+//  10. The write-back lock: shared by a transaction that enqueues write-back tasks for
 //     states that became pending, or ends a failed one that has nothing left to write
 //     (whatever assesses, [Queries.RecordWritebacks], the transaction that puts a
 //     triage policy in force).
-//  10. Tasks of the write-back lane ([Queries.ClaimWriteback],
+//  11. Tasks of the write-back lane ([Queries.ClaimWriteback],
 //     [Queries.RecordWritebacks] and the store itself when a state becomes pending), in
 //     the order of scanner and artifact. Of the two tasks a scanner can have for an
 //     artifact, a transaction that deals with both takes the write-back task first.
 //     The statement that removes failed tasks which have nothing left to write comes
 //     after the one that asks for tasks, and waits for nobody: a task whose row
 //     another transaction holds is skipped.
-//  11. Tasks of the work queue that scan or resolve ([Queries.Enqueue], [Queries.Fail],
+//  12. Tasks of the work queue that scan or resolve ([Queries.Enqueue], [Queries.Fail],
 //     [Queries.Release], [Queries.FinishTask] and the others that change a task). A
 //     statement that touches several tasks does so in the order of scanner and artifact.
-//  12. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
-//  13. The lock that orders summary revisions ([Queries.SaveSummary],
+//  13. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
+//  14. The lock that orders summary revisions ([Queries.SaveSummary],
 //     [Queries.FinishExpansion]).
-//  14. The marks of stale summaries, in the order of the policy ids.
+//  15. The marks of stale summaries, in the order of the policy ids.
 //
 // The store sees to the last step itself. Whatever a transaction does that makes policy
 // summaries stale (see Summaries below) is collected, and the marks are written by one
@@ -161,7 +175,8 @@
 // order; two such transactions for different artifacts of one lineage can still meet in
 // opposite order. A transaction that assesses more than once takes the summaries of
 // resources and the states to write back each time: in order each time, but not over
-// all of them. And a caller can
+// all of them. A transaction that stores findings more than once inserts advisories each
+// time: in order each time, but not over all of them. And a caller can
 // break the order. For these cases, and for nothing else, [Store.InTx] and every method
 // that begins a transaction of its own run a transaction again that PostgreSQL ended as
 // the victim of a deadlock, a bounded number of times: a deadlock costs time and is
@@ -177,6 +192,29 @@
 // Categorisation, precedence of rescorings, due dates, keys and subjects come from the
 // triage library, and what the store selects with SQL only narrows what triage is asked
 // about.
+//
+// The data of a vulnerability is kept in two places. What describes the occurrence (the
+// package, its version, its package URL, whatever else the source says about this one
+// occurrence) is the row of the finding. What describes the vulnerability itself (its
+// id and aliases, summary, recommendation, URLs, score, vector, severity literal and
+// rating source) is an advisory: one row per datasource, id and content, which the
+// findings of every artifact with that advisory reference ([SplitFinding] is the
+// division). The subjects rescorings match a finding on, ids and aliases included, and
+// the subject discovery dates are kept by stay with the finding. Whatever reads a
+// finding gets its data in one piece, as its source reported it ([Finding.Data]): every
+// member with the value it was stored with, in an order that says nothing. The division
+// is not visible outside the store. A read fetches the advisory of each finding by its
+// row and puts the two parts together in the process, which costs the database no more
+// than reading the data in one piece did; what is assessed decodes an advisory once
+// for all the findings that reference it.
+//
+// An advisory is addressed by its content and never changed. A source that reports
+// another text or another score for a vulnerability creates another advisory, and a
+// finding references it from the moment the report of its own artifact that says so is
+// committed: that is a change of the finding, with its event, which holds the data as
+// it was. The findings of other artifacts keep the advisory their last report named
+// until their own next report is committed, so no commit assesses the findings of
+// another artifact. Findings of other types have no advisory.
 //
 // Every assessment stores the hash of the triage policy it was made under. For open
 // assessments that is the policy in force, once the activation that put it in force has
@@ -305,7 +343,8 @@
 // state (oidc_flows, refresh_tokens), nowhere else. Everything that describes what was
 // scanned, found and decided stays; "gone" is a timestamp (ended, resolved, revoked,
 // deleted). The states to write back are kept as well, also those of a source the
-// policy in force no longer writes to. Retention is the explicit dropping of whole
+// policy in force no longer writes to, and so are advisories, also those no finding
+// references any more. Retention is the explicit dropping of whole
 // monthly partitions of the scan and event history ([Store.DropExpiredPartitions]).
 //
 // # Tenants
@@ -332,7 +371,10 @@
 // lineage of a usage, which has no tenant: a finding that was discovered for a resource
 // in one tenant, or imported, has that discovery date for the same resource in every
 // tenant. An artifact that only stands for an upload without digest ([UploadDigest]) is
-// per tenant: nothing says that two tenants mean the same content.
+// per tenant: nothing says that two tenants mean the same content. Advisories have no
+// tenant either. A row is shared by whoever reports exactly its content, and it is read
+// through a finding only, by who may read that finding: nobody learns from the store
+// that another tenant has a finding with the same advisory.
 //
 // A rescoring of a tenant can apply to the usages of that tenant only; a rescoring of
 // the empty tenant can apply to the usages of every tenant. The store narrows the

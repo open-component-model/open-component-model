@@ -1,7 +1,7 @@
 -- Open Delivery Gear: initial schema.
 --
 -- Rules the schema enforces:
---   * Assessment data (artifacts, resources, findings, finding_lineage, rescorings, assessments,
+--   * Assessment data (artifacts, resources, findings, advisories, finding_lineage, rescorings, assessments,
 --     events, scans, SBOMs) is never deleted by application code. "Gone" is a timestamp
 --     (ended_at, resolved_at, revoked_at, deleted_at). Rows are deleted only from scan_tasks,
 --     oidc_flows and refresh_tokens; retention drops whole monthly partitions of scans and events.
@@ -186,6 +186,30 @@ CREATE INDEX scan_tasks_claim_age_idx ON scan_tasks (scanner, enqueued_at) WHERE
 CREATE INDEX scan_tasks_claim_writeback_idx ON scan_tasks (scanner, enqueued_at) WHERE kind = 'writeback' AND state = 'pending';                                -- ClaimWriteback
 CREATE INDEX scan_tasks_by_artifact_idx ON scan_tasks (artifact_id);                                                                    -- tasks of an artifact: ListTasks by digest, ListPolicyResources
 
+-- What a source knows about a vulnerability itself, whatever artifact and package it was found in: the
+-- members of the data of a vulnerability finding that describe the advisory (cve, aliases, summary,
+-- recommendation, urls, cvss_score, cvss_v3_score, cvss, severity, rating_source; those the finding has).
+-- A row is addressed by its content: the same advisory reported for a thousand artifacts is one row, and a
+-- source that reports another text or another score creates a new row. A row is written once and never
+-- changed or deleted, also when no finding references it any more: a finding moves to the row its own last
+-- report names when that report is committed, and no commit touches the findings of other artifacts.
+--
+-- The address of the content is the SHA-256 of the data as PostgreSQL writes a JSONB value as text: whatever the
+-- order of the members and the white space it was sent with, the same content has the same address. The function
+-- is the one definition of it, for the column and for the statements that look a row up. It is declared immutable
+-- although the conversion to UTF-8 it uses is only stable: in a database the conversion from its encoding never changes.
+CREATE FUNCTION advisory_content_hash(data JSONB) RETURNS BYTEA
+  LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+  AS $$ SELECT sha256(convert_to(data::text, 'UTF8')) $$;
+CREATE TABLE advisories (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,    -- the data of findings by their reference (reads of findings, Reassess)
+  datasource TEXT NOT NULL,                              -- the scanner, or the uploader, that reported it: findings.datasource
+  advisory_id TEXT NOT NULL,                             -- the id the source reports the vulnerability under: the member cve
+  data JSONB NOT NULL,                                   -- the advisory members, in the shape they have in the data of a finding
+  content_hash BYTEA NOT NULL GENERATED ALWAYS AS (advisory_content_hash(data)) STORED,   -- the address of the content
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (datasource, advisory_id, content_hash)         -- CommitScan and UpsertFindings: the row of an advisory that is reported, and insert-or-nothing for one that is new
+);
 CREATE TABLE findings (                                  -- facts a scanner reported about an artifact; append-only
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   artifact_id BIGINT NOT NULL REFERENCES artifacts(id),
@@ -195,7 +219,8 @@ CREATE TABLE findings (                                  -- facts a scanner repo
   subject_keys TEXT[] NOT NULL,                          -- triage.FindingSubject
   subject_ids TEXT[] NOT NULL,
   lineage_subject TEXT NOT NULL,                         -- triage.LineageSubject
-  data JSONB NOT NULL,                                   -- payload in the legacy per-type `data` shape, including `severity` where the type has one (triage categorises from it)
+  data JSONB NOT NULL,                                   -- payload in the legacy per-type `data` shape, including `severity` where the type has one (triage categorises from it); of a finding with an advisory only the members that describe the occurrence (package_name, package_version, purl and whatever else the source says about it)
+  advisory_ref BIGINT,                                   -- advisories.id: the advisory the last report of the finding named, whose data together with `data` is the payload; NULL for types without advisories. No foreign key: the rows are never deleted, and the check would lock the row of an advisory, which the findings of many artifacts share, with every finding written
   platforms TEXT[] NOT NULL DEFAULT '{}',                -- platforms reporting the finding; '{}' when the scanner attributes none
   first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -203,6 +228,7 @@ CREATE TABLE findings (                                  -- facts a scanner repo
   last_scan_id BIGINT,
   resolved_at TIMESTAMPTZ,                               -- set when a later scan no longer reports it, or on an explicit delete
   resolved_by_scan_id BIGINT,
+  CHECK ((type = 'finding/vulnerability') = (advisory_ref IS NOT NULL)),   -- a vulnerability has an advisory, a finding of another type has none (store.SplitFinding)
   UNIQUE (artifact_id, type, datasource, key)            -- CommitScan and UpsertFindings (one finding per artifact, type, datasource and key); the findings of an artifact: pairs of a usage (Reassess)
 );
 CREATE INDEX findings_subject_ids_idx ON findings USING GIN (subject_ids);       -- findings a rescoring can match (Reassess by rescoring)

@@ -33,7 +33,9 @@ type Finding struct {
 	// (triage.ObservationKey).
 	Key string
 	// Data is the finding in the shape odg-core stores for its type, including the
-	// severity where the type has one.
+	// severity where the type has one: everything its source reported, as one JSON
+	// object, whether a member is stored with the finding or as the advisory the finding
+	// references. The order of the members says nothing.
 	Data jsontext.Value
 	// Platforms are the platforms the finding was reported for; empty when the source
 	// attributes none.
@@ -47,22 +49,29 @@ type Finding struct {
 }
 
 // findingColumns need the tables f (findings) and fs (the scan state of the artifact
-// with the datasource, left joined).
-const findingColumns = `f.id, f.artifact_id, f.type, f.datasource, f.key, f.data, f.platforms, f.first_seen_at,
+// with the datasource, left joined). They are scanned into findingTargets, and the data
+// is put together afterwards (assembleFindingData).
+const findingColumns = `f.id, f.artifact_id, f.type, f.datasource, f.key, ` + findingDataColumns + `, f.platforms, f.first_seen_at,
 	CASE WHEN f.resolved_at IS NULL THEN GREATEST(f.last_seen_at, fs.last_succeeded_at) ELSE f.last_seen_at END, f.resolved_at`
 
 const findingFrom = ` FROM findings f LEFT JOIN artifact_scans fs ON fs.artifact_id = f.artifact_id AND fs.scanner = f.datasource`
 
-func findingTargets(f *Finding) []any {
+// findingTargets are what findingColumns are scanned into; advisory takes the data of
+// the advisory of the finding.
+func findingTargets(f *Finding, advisory *[]byte) []any {
 	return []any{
-		&f.ID, &f.ArtifactID, &f.Type, &f.Datasource, &f.Key, (*[]byte)(&f.Data), &f.Platforms, &f.FirstSeenAt,
+		&f.ID, &f.ArtifactID, &f.Type, &f.Datasource, &f.Key, (*[]byte)(&f.Data), advisory, &f.Platforms, &f.FirstSeenAt,
 		&f.LastSeenAt, &f.ResolvedAt,
 	}
 }
 
 func scanFinding(row pgx.Row) (Finding, error) {
-	var f Finding
-	err := row.Scan(findingTargets(&f)...)
+	var (
+		f        Finding
+		advisory []byte
+	)
+	err := row.Scan(findingTargets(&f, &advisory)...)
+	f.Data = assembleFindingData(f.Data, advisory)
 	return f, err
 }
 
@@ -120,18 +129,23 @@ func (q Queries) FindFindings(ctx context.Context, keys []FindingKey) ([]Finding
 
 // findingInput is a finding as the statement that merges findings reads it.
 type findingInput struct {
-	ArtifactID     int64          `json:"artifact_id"`
-	Type           string         `json:"type"`
-	Datasource     string         `json:"datasource"`
-	Key            string         `json:"key"`
-	SubjectKeys    []string       `json:"subject_keys"`
-	SubjectIDs     []string       `json:"subject_ids"`
-	LineageSubject string         `json:"lineage_subject"`
-	Data           map[string]any `json:"data"`
-	Platforms      []string       `json:"platforms"`
-	FirstSeenAt    *time.Time     `json:"first_seen_at"`
-	LastSeenAt     *time.Time     `json:"last_seen_at"`
-	DiscoveredAt   *string        `json:"discovered_at"`
+	ArtifactID     int64    `json:"artifact_id"`
+	Type           string   `json:"type"`
+	Datasource     string   `json:"datasource"`
+	Key            string   `json:"key"`
+	SubjectKeys    []string `json:"subject_keys"`
+	SubjectIDs     []string `json:"subject_ids"`
+	LineageSubject string   `json:"lineage_subject"`
+	// Data is the finding as it was reported; in what the statement reads, the part of
+	// it that is stored with the finding (splitFindings).
+	Data map[string]any `json:"data"`
+	// AdvisoryRef is the row of the advisory of the finding, nil for a finding without
+	// one. It is set by splitFindings.
+	AdvisoryRef  *int64     `json:"advisory_ref"`
+	Platforms    []string   `json:"platforms"`
+	FirstSeenAt  *time.Time `json:"first_seen_at"`
+	LastSeenAt   *time.Time `json:"last_seen_at"`
+	DiscoveredAt *string    `json:"discovered_at"`
 	// Position is the index of the finding in the input.
 	Position int `json:"position"`
 }
@@ -199,11 +213,17 @@ type mergeResult struct {
 	resolved int
 }
 
-// mergeFindings brings the stored findings in line with the input, with one statement:
-// a finding that is not stored is inserted (finding.opened), one whose data or platforms
-// differ is updated (finding.changed, holding the previous data and platforms), one that
-// was resolved is reopened (finding.reopened), and with mergeOptions.resolve an open one
+// mergeFindings brings the stored findings in line with the input: a finding that is
+// not stored is inserted (finding.opened), one whose data or platforms differ is
+// updated (finding.changed, holding the previous data and platforms), one that was
+// resolved is reopened (finding.reopened), and with mergeOptions.resolve an open one
 // that the input lacks is resolved (finding.resolved with cause "source_absent").
+//
+// The data of a finding with an advisory is stored in two places (splitFindings): the
+// advisories the input brings are stored first, then one statement merges the findings.
+// A finding whose advisory says something else than before references another row from
+// then on; that is a change of its data like any other, and the event holds the data
+// as it was, advisory included.
 //
 // A finding that is stored as the input has it is not written at all: neither the row
 // nor an event. Its last-seen time is the end of the last succeeded scan of its
@@ -213,22 +233,23 @@ func (q Queries) mergeFindings(ctx context.Context, input []findingInput, o merg
 	if len(input) == 0 && (!o.scoped || !o.resolve) {
 		return result, nil
 	}
-	if input == nil {
-		input = []findingInput{}
+	stored, err := q.splitFindings(ctx, input)
+	if err != nil {
+		return result, fmt.Errorf("merging findings: %w", err)
 	}
-	document, err := json.Marshal(input, ocmruntime.JSONOptions)
+	document, err := json.Marshal(stored, ocmruntime.JSONOptions)
 	if err != nil {
 		return result, fmt.Errorf("merging findings: %w", err)
 	}
 
 	// The rows that exist are locked in the order of their ids before anything is written.
-	existing := `SELECT f.id, f.artifact_id, f.type, f.datasource, f.key, f.data, f.platforms, f.resolved_at
+	existing := `SELECT f.id, f.artifact_id, f.type, f.datasource, f.key, f.data, f.advisory_ref, f.platforms, f.resolved_at
 		FROM findings f JOIN input i ON f.artifact_id = i.artifact_id AND f.type = i.type AND f.datasource = i.datasource AND f.key = i.key
 		ORDER BY f.id FOR NO KEY UPDATE OF f`
 	resolved := `SELECT NULL::bigint AS id, NULL::bigint AS artifact_id WHERE false`
 	args := []any{document, o.actor, o.scanID}
 	if o.scoped {
-		existing = `SELECT f.id, f.artifact_id, f.type, f.datasource, f.key, f.data, f.platforms, f.resolved_at
+		existing = `SELECT f.id, f.artifact_id, f.type, f.datasource, f.key, f.data, f.advisory_ref, f.platforms, f.resolved_at
 			FROM findings f WHERE f.artifact_id = $4 AND f.datasource = $5
 			ORDER BY f.id FOR NO KEY UPDATE`
 		resolved = `UPDATE findings f SET resolved_at = now(), resolved_by_scan_id = $3::bigint
@@ -241,17 +262,17 @@ func (q Queries) mergeFindings(ctx context.Context, input []findingInput, o merg
 	rows, err := q.db.Query(ctx, `
 WITH input AS MATERIALIZED (
 	SELECT i.artifact_id, i.type, i.datasource, i.key, i.subject_keys, i.subject_ids, i.lineage_subject, i.data,
-	       i.platforms, i.first_seen_at, i.last_seen_at
+	       i.advisory_ref, i.platforms, i.first_seen_at, i.last_seen_at
 	FROM jsonb_to_recordset($1::jsonb) AS i(artifact_id bigint, type text, datasource text, key text,
-		subject_keys text[], subject_ids text[], lineage_subject text, data jsonb, platforms text[],
+		subject_keys text[], subject_ids text[], lineage_subject text, data jsonb, advisory_ref bigint, platforms text[],
 		first_seen_at timestamptz, last_seen_at timestamptz)
 ), existing AS MATERIALIZED (
 	`+existing+`
 ), opened AS (
-	INSERT INTO findings (artifact_id, type, datasource, key, subject_keys, subject_ids, lineage_subject, data, platforms,
-		first_seen_at, last_seen_at, first_scan_id, last_scan_id)
-	SELECT i.artifact_id, i.type, i.datasource, i.key, i.subject_keys, i.subject_ids, i.lineage_subject, i.data, i.platforms,
-	       COALESCE(i.first_seen_at, now()), COALESCE(i.last_seen_at, i.first_seen_at, now()), $3::bigint, $3::bigint
+	INSERT INTO findings (artifact_id, type, datasource, key, subject_keys, subject_ids, lineage_subject, data, advisory_ref,
+		platforms, first_seen_at, last_seen_at, first_scan_id, last_scan_id)
+	SELECT i.artifact_id, i.type, i.datasource, i.key, i.subject_keys, i.subject_ids, i.lineage_subject, i.data, i.advisory_ref,
+	       i.platforms, COALESCE(i.first_seen_at, now()), COALESCE(i.last_seen_at, i.first_seen_at, now()), $3::bigint, $3::bigint
 	FROM input i
 	WHERE NOT EXISTS (
 		SELECT 1 FROM existing e
@@ -261,15 +282,17 @@ WITH input AS MATERIALIZED (
 	RETURNING id, artifact_id
 ), updated AS (
 	UPDATE findings f SET
-		data = i.data, platforms = i.platforms, subject_keys = i.subject_keys, subject_ids = i.subject_ids,
-		lineage_subject = i.lineage_subject, last_seen_at = COALESCE(i.last_seen_at, now()),
+		data = i.data, advisory_ref = i.advisory_ref, platforms = i.platforms, subject_keys = i.subject_keys,
+		subject_ids = i.subject_ids, lineage_subject = i.lineage_subject, last_seen_at = COALESCE(i.last_seen_at, now()),
 		last_scan_id = COALESCE($3::bigint, f.last_scan_id), resolved_at = NULL, resolved_by_scan_id = NULL
 	FROM existing e
 	JOIN input i ON i.artifact_id = e.artifact_id AND i.type = e.type AND i.datasource = e.datasource AND i.key = e.key
-	WHERE f.id = e.id AND (e.resolved_at IS NOT NULL OR e.data IS DISTINCT FROM i.data OR e.platforms IS DISTINCT FROM i.platforms)
+	WHERE f.id = e.id AND (e.resolved_at IS NOT NULL OR e.data IS DISTINCT FROM i.data
+		OR e.advisory_ref IS DISTINCT FROM i.advisory_ref OR e.platforms IS DISTINCT FROM i.platforms)
 	RETURNING f.id, f.artifact_id, e.resolved_at IS NOT NULL AS reopened,
-	          (e.data IS DISTINCT FROM i.data OR e.platforms IS DISTINCT FROM i.platforms) AS changed,
-	          e.data AS old_data, e.platforms AS old_platforms
+	          (e.data IS DISTINCT FROM i.data OR e.advisory_ref IS DISTINCT FROM i.advisory_ref
+	           OR e.platforms IS DISTINCT FROM i.platforms) AS changed,
+	          e.data AS old_data, e.advisory_ref AS old_advisory, e.platforms AS old_platforms
 ), resolved AS (
 	`+resolved+`
 ), recorded AS (
@@ -279,7 +302,10 @@ WITH input AS MATERIALIZED (
 	SELECT '`+EventFindingReopened+`', $2::text, artifact_id, id, $3::bigint, '{}'::jsonb FROM updated WHERE reopened
 	UNION ALL
 	SELECT '`+EventFindingChanged+`', $2::text, artifact_id, id, $3::bigint,
-	       jsonb_build_object('data', old_data, 'platforms', to_jsonb(old_platforms)) FROM updated WHERE changed
+	       jsonb_build_object(
+	           'data', CASE WHEN old_advisory IS NULL THEN old_data
+	                   ELSE old_data || (SELECT a.data FROM advisories a WHERE a.id = old_advisory) END,
+	           'platforms', to_jsonb(old_platforms)) FROM updated WHERE changed
 	UNION ALL
 	SELECT '`+EventFindingResolved+`', $2::text, artifact_id, id, $3::bigint, '{"cause":"source_absent"}'::jsonb FROM resolved
 )
@@ -730,6 +756,7 @@ const assessmentJoins = `
 func scanAssessment(row pgx.Row) (Assessment, error) {
 	var (
 		a             Assessment
+		advisory      []byte
 		extraIdentity []byte
 		hasExternal   bool
 		external      ExternalAssessment
@@ -738,7 +765,7 @@ func scanAssessment(row pgx.Row) (Assessment, error) {
 		&a.ResourceID, &a.Tenant, &a.Resource.ComponentName, &a.Resource.ComponentVersion, &a.Resource.Kind, &a.Resource.Name,
 		&a.Resource.Type, &a.Resource.Version, &extraIdentity, &a.Resource.Digest,
 	}
-	targets = append(targets, findingTargets(&a.Finding)...)
+	targets = append(targets, findingTargets(&a.Finding, &advisory)...)
 	targets = append(targets,
 		&a.State, &a.Severity, &a.SeverityValue, &a.EffectiveSeverity, &a.EffectiveValue, &a.RescoringID,
 		&a.DiscoveredAt, &a.DueDate, &a.TriagePolicy, &a.ExternalApplied, &a.UpdatedAt,
@@ -747,6 +774,7 @@ func scanAssessment(row pgx.Row) (Assessment, error) {
 	if err := row.Scan(targets...); err != nil {
 		return Assessment{}, err
 	}
+	a.Finding.Data = assembleFindingData(a.Finding.Data, advisory)
 	if err := json.Unmarshal(extraIdentity, &a.Resource.ExtraIdentity); err != nil {
 		return Assessment{}, fmt.Errorf("resource %d: extra identity: %w", a.ResourceID, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -545,6 +546,9 @@ type assessment struct {
 	// findings holds the findings of the batches so far: the usages of an artifact
 	// follow each other, and their findings are read once.
 	findings map[int64]*assessedFinding
+	// advisories holds the advisories of those findings by their row, each read and
+	// decoded once: findings of many artifacts share one.
+	advisories map[int64]map[string]any
 	// firstError is the first error that made a pair keep its assessment.
 	firstError error
 	// writebacks are the findings the run looked at whose source the policy writes
@@ -575,6 +579,7 @@ func (q Queries) newAssessment(ctx context.Context, exclusive bool, cause Assess
 	run := &assessment{
 		q: q, cause: cause, actor: actor,
 		changed: map[int64]struct{}{}, groups: map[summaryGroup]struct{}{}, findings: map[int64]*assessedFinding{},
+		advisories: map[int64]map[string]any{},
 	}
 	var hash string
 	err := q.db.QueryRow(ctx, `
@@ -710,6 +715,9 @@ func (a *assessment) assessPairs(ctx context.Context, selected []Pair) error {
 	if len(a.findings) > 2*ReassessBatchSize {
 		clear(a.findings)
 	}
+	if len(a.advisories) > 2*ReassessBatchSize {
+		clear(a.advisories)
+	}
 	return nil
 }
 
@@ -764,7 +772,10 @@ func (a *assessment) loadResources(ctx context.Context, pairs []pairRow) (map[in
 	return resources, nil
 }
 
-// loadFindings reads the findings of the pairs that are not held yet.
+// loadFindings reads the findings of the pairs that are not held yet, each with its
+// data as it was reported: what is stored with the finding and, for a finding that
+// references an advisory, the members of the advisory. The members of an advisory are
+// shared by the findings that reference it; nothing changes them.
 func (a *assessment) loadFindings(ctx context.Context, pairs []pairRow) error {
 	missing := make([]int64, 0, len(pairs))
 	requested := make(map[int64]struct{}, len(pairs))
@@ -783,23 +794,32 @@ func (a *assessment) loadFindings(ctx context.Context, pairs []pairRow) error {
 		return nil
 	}
 	rows, err := a.q.db.Query(ctx, `
-		SELECT f.id, f.type, f.datasource, f.data, f.subject_ids, f.resolved_at IS NOT NULL, f.first_seen_at,
+		SELECT f.id, f.type, f.datasource, f.data, f.advisory_ref, f.subject_ids, f.resolved_at IS NOT NULL, f.first_seen_at,
 		       e.finding_id IS NOT NULL, COALESCE(e.status, ''), COALESCE(e.comment, ''), COALESCE(e.automated, false), e.source_updated_at
 		FROM findings f LEFT JOIN external_assessments e ON e.finding_id = f.id AND e.source = f.datasource
 		WHERE f.id = ANY($1::bigint[])`, missing)
 	if err != nil {
 		return fmt.Errorf("reading findings: %w", err)
 	}
+	type referencing struct {
+		id       int64
+		finding  *assessedFinding
+		advisory int64
+	}
 	var (
 		id          int64
 		f           assessedFinding
 		data        []byte
+		advisory    *int64
 		hasExternal bool
 		external    scan.SourceAssessment
 		updatedAt   *time.Time
+
+		references []referencing
+		unread     []int64
 	)
 	_, err = pgx.ForEachRow(rows, []any{
-		&id, &f.findingType, &f.datasource, &data, &f.subjectIDs, &f.resolved, &f.firstSeen,
+		&id, &f.findingType, &f.datasource, &data, &advisory, &f.subjectIDs, &f.resolved, &f.firstSeen,
 		&hasExternal, &external.Status, &external.Comment, &external.Automated, &updatedAt,
 	}, func() error {
 		finding := f
@@ -815,11 +835,46 @@ func (a *assessment) loadFindings(ctx context.Context, pairs []pairRow) error {
 			}
 			finding.external = &source
 		}
+		if advisory != nil {
+			references = append(references, referencing{id: id, finding: &finding, advisory: *advisory})
+			if _, ok := a.advisories[*advisory]; !ok {
+				// Marked as asked for; filled in below.
+				a.advisories[*advisory] = nil
+				unread = append(unread, *advisory)
+			}
+		}
 		a.findings[id] = &finding
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("reading findings: %w", err)
+	}
+	if len(unread) > 0 {
+		rows, err := a.q.db.Query(ctx, `SELECT a.id, a.data FROM advisories a WHERE a.id = ANY($1::bigint[])`, unread)
+		if err != nil {
+			return fmt.Errorf("reading advisories: %w", err)
+		}
+		_, err = pgx.ForEachRow(rows, []any{&id, &data}, func() error {
+			var members map[string]any
+			if err := json.Unmarshal(data, &members); err != nil {
+				return fmt.Errorf("advisory %d: data: %w", id, err)
+			}
+			a.advisories[id] = members
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("reading advisories: %w", err)
+		}
+	}
+	for _, r := range references {
+		members := a.advisories[r.advisory]
+		if members == nil {
+			return fmt.Errorf("reading findings: finding %d references advisory %d, which does not exist", r.id, r.advisory)
+		}
+		if r.finding.data == nil {
+			r.finding.data = make(map[string]any, len(members))
+		}
+		maps.Copy(r.finding.data, members)
 	}
 	return nil
 }

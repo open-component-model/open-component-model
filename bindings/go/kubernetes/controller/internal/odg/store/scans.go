@@ -114,7 +114,10 @@ type CommitScanResult struct {
 // reopened, and an open one the report no longer contains is resolved with the cause
 // "source_absent", unless the report is partial. Nothing is deleted. The assessment a
 // source reports for a finding is stored when it differs from the stored one. Then the
-// touched findings are assessed in every usage of the artifact (Reassess).
+// touched findings are assessed in every usage of the artifact (Reassess). What the
+// report says about a vulnerability itself is stored as an advisory that the findings
+// of every artifact with that advisory share (see the package documentation); a
+// report that names advisories which are stored writes none.
 //
 // The artifact is locked first, before anything of it is read or written, and the task
 // is ended last (see the package documentation on locks): whoever else writes scan

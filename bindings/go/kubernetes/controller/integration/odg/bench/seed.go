@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -68,7 +69,12 @@ const (
 	rescoringsM         = 500
 	components          = 100
 	packages            = 500
-	cves                = 2000
+	// What a scanner says about a vulnerability itself is the same wherever it finds it:
+	// there is one advisory per vulnerability, which the findings of every artifact with
+	// that vulnerability reference. At ScaleM that is 2 000 advisories for 250 000
+	// findings: each is shared by the findings of 125 artifacts (10 at ScaleS, 1 250 at
+	// ScaleL), every one in another package.
+	cves = 2000
 	// The policies are dealt out to the tenants in turn: five each.
 	tenants           = 4
 	policiesPerTenant = policies / tenants
@@ -103,6 +109,10 @@ var versions = [usagesPerArtifact]string{"1.0.0", "1.1.0"}
 // following.
 type Dataset struct {
 	Scale Scale
+
+	// Advisories is the number of advisories the findings share: one per vulnerability,
+	// whatever the scale.
+	Advisories int
 
 	Artifacts           int
 	Resources           int
@@ -319,6 +329,7 @@ func describe(scale Scale, now time.Time, opts ...SeedOption) (*seed, Dataset, e
 
 	d := Dataset{
 		Scale:                 scale,
+		Advisories:            cves,
 		Artifacts:             s.artifacts,
 		Resources:             len(s.usages),
 		Policies:              policies,
@@ -367,7 +378,8 @@ func describe(scale Scale, now time.Time, opts ...SeedOption) (*seed, Dataset, e
 //
 // What is seeded is consistent, as if the service had produced it: every usage belongs
 // to the tenant of the policies that select it, findings carry the keys and subjects
-// the triage library derives, every assessment is what the active triage policy and the
+// the triage library derives and are divided into occurrence and advisory as the store
+// divides them, every assessment is what the active triage policy and the
 // seeded rescorings of the usage's tenant and of no tenant give, every usage has the
 // summary of its assessments and every policy the summary of its usages, every artifact
 // has a succeeded scan whose report hash is that of Report. With WithWriteback the
@@ -392,6 +404,7 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, scale Scale, opts ...SeedOpti
 		{"resources", s.loadResources, d.Resources},
 		{"scan_policies", s.loadPolicies, d.Policies},
 		{"policy_resources", s.loadPolicyResources, d.PolicyResources},
+		{"advisories", s.loadAdvisories, d.Advisories},
 		{"findings", s.loadFindings, d.Findings},
 		{"finding_lineage", s.loadLineage, d.Findings},
 		{"rescorings", s.loadRescorings, d.Rescorings},
@@ -419,6 +432,7 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, scale Scale, opts ...SeedOpti
 		`SELECT setval(pg_get_serial_sequence('artifacts', 'id'), (SELECT max(id) FROM artifacts))`,
 		`SELECT setval(pg_get_serial_sequence('resources', 'id'), (SELECT max(id) FROM resources))`,
 		`SELECT setval(pg_get_serial_sequence('findings', 'id'), (SELECT max(id) FROM findings))`,
+		`SELECT setval(pg_get_serial_sequence('advisories', 'id'), (SELECT max(id) FROM advisories))`,
 		`SELECT setval(pg_get_serial_sequence('scans', 'id'), (SELECT max(id) FROM scans))`,
 		`SELECT setval('scan_policy_revision', (SELECT max(summary_revision) FROM scan_policies))`,
 		`VACUUM (ANALYZE)`,
@@ -456,11 +470,20 @@ func (u usage) resource() scan.Resource {
 }
 
 func vulnerability(i, k int) scan.VulnerabilityFinding {
-	pkg := (i*7 + k) % packages
-	cve := (i*13 + k*17) % cves
+	return vulnerabilityIn((i*7+k)%packages, (i*13+k*17)%cves)
+}
+
+const cveIDPrefix = "CVE-2024-"
+
+// vulnerabilityIn returns the finding of vulnerability cve in package pkg. What it says
+// about the vulnerability itself (id, score, vector, summary, recommendation, URLs)
+// depends on the vulnerability alone, as in the reports of the scanners: the advice
+// names the package the vulnerability was first known in, not the one it was found in.
+func vulnerabilityIn(pkg, cve int) scan.VulnerabilityFinding {
 	name := "package-" + strconv.Itoa(pkg)
+	origin := "package-" + strconv.Itoa(cve%packages)
 	version := "1." + strconv.Itoa(pkg%9) + "." + strconv.Itoa(pkg%17)
-	id := "CVE-2024-" + strconv.Itoa(10000+cve)
+	id := cveIDPrefix + strconv.Itoa(10000+cve)
 	return scan.VulnerabilityFinding{
 		PackageName:    name,
 		PackageVersion: version,
@@ -469,10 +492,20 @@ func vulnerability(i, k int) scan.VulnerabilityFinding {
 		CVSSScore:      new([4]float64{2.5, 5.0, 7.5, 9.8}[cve%4]),
 		CVSSVector:     "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
 		RatingSource:   "nvd",
-		Summary:        "A flaw was found in the way " + name + " handles its input.",
-		Recommendation: "Upgrade " + name + " to version 2.0.0",
+		Summary:        "A flaw was found in the way " + origin + " handles its input.",
+		Recommendation: "Upgrade " + origin + " to version 2.0.0",
 		URLs:           []string{"https://nvd.nist.gov/vuln/detail/" + id},
 	}
+}
+
+// advisoryRow returns the id of the row of the advisory of a seeded vulnerability, by
+// the id of the vulnerability: the advisories are loaded in the order of their numbers.
+func advisoryRow(id string) (int64, error) {
+	number, err := strconv.Atoi(strings.TrimPrefix(id, cveIDPrefix))
+	if err != nil || number < 10000 || number >= 10000+cves {
+		return 0, fmt.Errorf("%q is not the id of a seeded vulnerability", id)
+	}
+	return int64(number - 10000 + 1), nil
 }
 
 // Report returns the report the seeded scan of artifact i (1-based) stands for: the
@@ -512,9 +545,12 @@ func report(i int, at time.Time) *scan.Report {
 type finding struct {
 	triage.Observation
 
-	subject    triage.Subject
-	lineage    string
+	subject triage.Subject
+	lineage string
+	// data is what the store keeps with the finding, advisory the row of the advisory
+	// that holds the rest of its data (store.SplitFinding).
 	data       []byte
+	advisory   int64
 	discovered time.Time
 }
 
@@ -537,7 +573,11 @@ func (s *seed) findings(i int) ([]finding, [32]byte, error) {
 		if f.lineage, err = triage.LineageSubject(o.Type, o.Data); err != nil {
 			return nil, [32]byte{}, err
 		}
-		if f.data, err = json.Marshal(o.Data, ocmruntime.JSONOptions); err != nil {
+		occurrence, _, id := store.SplitFinding(o.Type, o.Data)
+		if f.data, err = json.Marshal(occurrence, ocmruntime.JSONOptions); err != nil {
+			return nil, [32]byte{}, err
+		}
+		if f.advisory, err = advisoryRow(id); err != nil {
 			return nil, [32]byte{}, err
 		}
 		f.discovered = s.today.AddDate(0, 0, -((i + k) % discoverySpreadDays))
@@ -696,6 +736,34 @@ func (s *seed) loadPolicyResources(ctx context.Context, pool *pgxpool.Pool) (int
 		})
 }
 
+// loadAdvisories loads the advisory of every vulnerability, in the order of their
+// numbers: what the store keeps of a finding of that vulnerability apart from its
+// occurrence. The hash the rows are addressed by is the database's own.
+func (s *seed) loadAdvisories(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	return copyRows(ctx, pool, "advisories", []string{"id", "datasource", "advisory_id", "data", "created_at"}, cves,
+		func(n int) ([]any, error) {
+			observations, _, err := triage.Observations(&scan.Report{
+				Results: []scan.PlatformResult{{Vulnerabilities: []scan.VulnerabilityFinding{vulnerabilityIn(0, n)}}},
+			})
+			if err != nil {
+				return nil, err
+			}
+			if len(observations) != 1 {
+				return nil, fmt.Errorf("vulnerability %d is %d findings", n, len(observations))
+			}
+			_, advisory, id := store.SplitFinding(observations[0].Type, observations[0].Data)
+			data, err := json.Marshal(advisory, ocmruntime.JSONOptions)
+			if err != nil {
+				return nil, err
+			}
+			row, err := advisoryRow(id)
+			if err != nil {
+				return nil, err
+			}
+			return []any{row, Scanner, id, data, s.now}, nil
+		})
+}
+
 // perArtifact calls row for every finding of every artifact, in the order of the
 // finding ids, computing the findings of an artifact once.
 func (s *seed) perArtifact(row func(i, k int, f *finding, hash [32]byte) ([]any, error)) func(n int) ([]any, error) {
@@ -720,13 +788,13 @@ func (s *seed) perArtifact(row func(i, k int, f *finding, hash [32]byte) ([]any,
 func (s *seed) loadFindings(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 	columns := []string{
 		"id", "artifact_id", "type", "datasource", "key", "subject_keys", "subject_ids", "lineage_subject", "data",
-		"platforms", "first_seen_at", "last_seen_at", "first_scan_id", "last_scan_id",
+		"advisory_ref", "platforms", "first_seen_at", "last_seen_at", "first_scan_id", "last_scan_id",
 	}
 	return copyRows(ctx, pool, "findings", columns, s.artifacts*findingsPerArtifact,
 		s.perArtifact(func(i, k int, f *finding, _ [32]byte) ([]any, error) {
 			return []any{
 				int64((i-1)*findingsPerArtifact + k + 1), int64(i), string(f.Type), Scanner, f.Key, f.subject.Keys, f.subject.IDs,
-				f.lineage, f.data, f.Platforms, s.now, s.now, int64(i), int64(i),
+				f.lineage, f.data, f.advisory, f.Platforms, s.now, s.now, int64(i), int64(i),
 			}, nil
 		}))
 }

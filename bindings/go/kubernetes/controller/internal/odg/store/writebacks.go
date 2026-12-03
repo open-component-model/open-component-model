@@ -523,13 +523,17 @@ func (q Queries) PendingWritebacks(ctx context.Context, artifactID int64, scanne
 		return nil, nil
 	}
 	rows, err := q.db.Query(ctx, `
-		SELECT w.finding_id, f.type, f.key, f.data, w.desired_status, w.desired_comment, w.attempts
+		SELECT w.finding_id, f.type, f.key, `+findingDataColumns+`, w.desired_status, w.desired_comment, w.attempts
 		FROM source_writebacks w JOIN findings f ON f.id = w.finding_id
 		WHERE w.pending AND w.source = $2 AND w.artifact_id = $1
 		ORDER BY w.finding_id`, artifactID, scanner)
 	pending, err := collect(rows, err, func(row pgx.Row) (PendingWriteback, error) {
-		var p PendingWriteback
-		err := row.Scan(&p.FindingID, &p.Type, &p.Key, (*[]byte)(&p.Data), &p.Status, &p.Comment, &p.Attempts)
+		var (
+			p        PendingWriteback
+			advisory []byte
+		)
+		err := row.Scan(&p.FindingID, &p.Type, &p.Key, (*[]byte)(&p.Data), &advisory, &p.Status, &p.Comment, &p.Attempts)
+		p.Data = assembleFindingData(p.Data, advisory)
 		return p, err
 	})
 	if err != nil {

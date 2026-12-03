@@ -370,6 +370,67 @@ func Test_Integration_LockOrder(t *testing.T) {
 		}
 		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
 	})
+
+	t.Run("reports for several artifacts bring the same new advisories", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		const (
+			artifacts = 6
+			perRound  = 12
+		)
+		ids := make([]int64, artifacts)
+		resources := make([]int64, artifacts)
+		for n := range ids {
+			ref := upsert(t, db, usage("1.0.0", "img-"+strconv.Itoa(n), n+1))
+			ids[n], resources[n] = *ref.ArtifactID, ref.ID
+		}
+		selected(t, db, "app", "", resources...)
+
+		for round := range lockOrderRounds {
+			// Every artifact has the vulnerabilities of the round, which nobody reported
+			// before, each in a package of its own: the findings of an artifact are stored
+			// in the order of their packages, which is another order of the
+			// vulnerabilities for every artifact. One report is an upload.
+			report := func(n int) []scan.VulnerabilityFinding {
+				findings := make([]scan.VulnerabilityFinding, perRound)
+				for k := range findings {
+					pkg := "package-" + strconv.Itoa((k*(n+1)+n)%perRound) + "-of-" + strconv.Itoa(n)
+					findings[k] = vuln(pkg, "CVE-"+strconv.Itoa(round)+"-"+strconv.Itoa(k), 5)
+				}
+				return findings
+			}
+			commits := make([]func() error, artifacts)
+			for n := range artifacts - 1 {
+				commits[n] = func() error {
+					_, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+						ArtifactID: ids[n], Scanner: trivy, Kind: store.ScanKindMatch, Report: reportOf(result("", report(n)...)), FindingTypes: vulnerabilities,
+					})
+					return err
+				}
+			}
+			commits[artifacts-1] = func() error {
+				observations, _, err := triage.Observations(reportOf(result("", report(artifacts-1)...)))
+				if err != nil {
+					return err
+				}
+				uploads := make([]store.FindingUpload, len(observations))
+				for i, o := range observations {
+					uploads[i] = store.FindingUpload{ArtifactID: ids[artifacts-1], Datasource: trivy, Type: o.Type, Data: o.Data}
+				}
+				_, _, err = db.Store.UpsertFindings(ctx, uploads, store.UpsertFindingsOptions{})
+				return err
+			}
+			require.NoError(t, race(commits...), "round %d", round)
+			require.Equal(t, (round+1)*perRound, count(t, db, `SELECT count(*) FROM advisories`), "round %d: every advisory once", round)
+		}
+		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
+		assert.Equal(t, lockOrderRounds*perRound*artifacts, count(t, db, `SELECT count(*) FROM findings f JOIN advisories a ON a.id = f.advisory_ref
+			WHERE a.advisory_id = ANY(f.subject_ids)`), "every finding has the advisory of its vulnerability")
+		assert.Equal(t, artifacts, count(t, db, `SELECT min(n) FROM (SELECT count(*) AS n FROM findings GROUP BY advisory_ref) x`),
+			"and shares it with the finding of every other artifact")
+	})
 }
 
 // A deadlock that happens all the same, because a caller takes locks in another order

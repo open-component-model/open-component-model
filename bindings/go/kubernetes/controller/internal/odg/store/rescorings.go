@@ -263,7 +263,8 @@ RETURNING `+rescoringColumns,
 		}
 		if evidence != 0 {
 			err := q.db.QueryRow(ctx, `
-				UPDATE rescorings SET evidence = (SELECT data FROM findings WHERE id = $2) WHERE id = $1::uuid RETURNING evidence`,
+				UPDATE rescorings SET evidence = (SELECT `+findingData+` FROM findings f WHERE f.id = $2)
+				WHERE id = $1::uuid RETURNING evidence`,
 				created.ID, evidence).Scan((*[]byte)(&created.Evidence))
 			if err != nil {
 				return err
@@ -444,7 +445,7 @@ func (q Queries) ApplicableRescorings(ctx context.Context, resourceID int64, typ
 			typeNames = append(typeNames, string(t))
 		}
 		rows, err := q.db.Query(ctx, `
-			SELECT f.id, f.type, f.data, f.subject_ids
+			SELECT f.id, f.type, `+findingDataColumns+`, f.subject_ids
 			FROM assessments a JOIN findings f ON f.id = a.finding_id
 			WHERE a.resource_id = $1 AND a.state = 'open' AND ($2::text[] IS NULL OR a.type = ANY($2::text[]))
 			ORDER BY f.id`, resourceID, typeNames)
@@ -465,11 +466,12 @@ func (q Queries) ApplicableRescorings(ctx context.Context, resourceID int64, typ
 			id         int64
 			typeName   string
 			data       []byte
+			advisory   []byte
 			subjectIDs []string
 		)
-		_, err = pgx.ForEachRow(rows, []any{&id, &typeName, &data, &subjectIDs}, func() error {
+		_, err = pgx.ForEachRow(rows, []any{&id, &typeName, &data, &advisory, &subjectIDs}, func() error {
 			f := openFinding{id: id, finding: triage.Finding{Type: scan.FindingType(typeName)}}
-			if err := json.Unmarshal(data, &f.finding.Data); err != nil {
+			if err := json.Unmarshal(assembleFindingData(data, advisory), &f.finding.Data); err != nil {
 				return fmt.Errorf("finding %d: data: %w", id, err)
 			}
 			findings = append(findings, f)
