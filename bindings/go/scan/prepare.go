@@ -49,6 +49,18 @@ type Source interface {
 	SBOMs(ctx context.Context, res *descriptor.Resource) ([]repository.SBOM, error)
 }
 
+// ReferenceSource is a Source that can say where the content of a resource is fetched
+// from, for a scanner that fetches content itself. Prepare asks it where it would
+// otherwise download the content.
+type ReferenceSource interface {
+	Source
+	// Reference returns the part of a reference target for the content of the
+	// resource: where it is fetched from (Part.Reference) and, for a URL, its media
+	// type. It returns false when the content has to be handed over instead, for
+	// whatever reason; that is not an error, and the content is downloaded then.
+	Reference(ctx context.Context, res *descriptor.Resource) (Part, bool, error)
+}
+
 // Prepare turns a resolved resource into a scan target.
 //
 //   - A resource labelled LabelBinaryScanPolicy with the policy BinaryScanPolicySkip is
@@ -61,10 +73,13 @@ type Source interface {
 //     CycloneDX over SPDX. Without an SBOM for every platform ModeSBOM fails with an error
 //     matching ErrSBOMNotAvailable (and repository.ErrIncompleteSBOMCoverage when some
 //     platforms have one), and ModeSBOMWithBinaryFallback continues with the content.
-//   - Otherwise, and always in ModeBinary, the content is downloaded once and becomes a
-//     single part: TargetKindOCILayout for an OCI layout media type, TargetKindArchive
-//     for any other media type naming tar, TargetKindFile for everything else. Nothing is
-//     narrowed to a platform.
+//   - Otherwise, and always in ModeBinary, the content is scanned. A ReferenceSource is
+//     asked for the place the content is fetched from, and when it names one, that is the
+//     single part of a target of kind TargetKindReference: nothing is downloaded. In
+//     every other case the content is downloaded once and becomes a single part:
+//     TargetKindOCILayout for an OCI layout media type, TargetKindArchive for any other
+//     media type naming tar, TargetKindFile for everything else. Nothing is narrowed to
+//     a platform.
 //
 // An empty mode is DefaultMode.
 func Prepare(ctx context.Context, src Source, res *descriptor.Resource, mode Mode) (Target, error) {
@@ -127,6 +142,22 @@ func prepareTarget(ctx context.Context, src Source, res *descriptor.Resource, mo
 			return Target{}, err
 		}
 		// ModeSBOMWithBinaryFallback: the content of every platform is scanned instead.
+	}
+
+	if referring, ok := src.(ReferenceSource); ok {
+		part, found, err := referring.Reference(ctx, res)
+		switch {
+		case err != nil:
+			return Target{}, fmt.Errorf("failed to name where resource %q is fetched from: %w", res.Name, err)
+		case found && part.Reference == nil:
+			return Target{}, fmt.Errorf("the source named no reference for resource %q", res.Name)
+		case found:
+			if err := part.Reference.Validate(); err != nil {
+				return Target{}, fmt.Errorf("resource %q: %w", res.Name, err)
+			}
+			part.Content = nil
+			return Target{Kind: TargetKindReference, Parts: []Part{part}}, nil
+		}
 	}
 
 	part, err := downloadContentPart(ctx, src, res)

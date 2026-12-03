@@ -8,6 +8,7 @@ import (
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
+	fetchv1alpha1 "ocm.software/open-component-model/bindings/go/scan/spec/fetch/v1alpha1"
 	serverv1alpha1 "ocm.software/open-component-model/bindings/go/scan/spec/server/v1alpha1"
 )
 
@@ -34,6 +35,8 @@ const (
 	// refreshes missed. It is the limit Grype sets itself, so that the vulnerability
 	// scanners of one installation stop at the same age.
 	DefaultDBMaxAge = 120 * time.Hour
+	// DefaultLayerCacheMaxBytes is the default of Config.LayerCacheMaxBytes.
+	DefaultLayerCacheMaxBytes = 256 << 20
 )
 
 var Scheme = runtime.NewScheme()
@@ -114,6 +117,21 @@ type Config struct {
 	// as well, except with --skip-db-update, which scans with the database that is
 	// there whatever its age. Default: 120h.
 	DBMaxAge *typesv1.Duration `json:"dbMaxAge,omitzero"`
+
+	// Fetch configures whether the scanner service fetches content itself when it is
+	// told where an image is instead of being sent it. Trivy then pulls the image
+	// from the registry and keeps what it found in each layer in a cache below
+	// CacheDir, so that a layer it has analysed is neither downloaded nor analysed
+	// again. It does not matter to "ocm scan". Default: off.
+	Fetch *fetchv1alpha1.Fetch `json:"fetch,omitzero"`
+
+	// LayerCacheMaxBytes bounds the cache of analysed layers the scanner service
+	// keeps when it fetches images itself. There is one cache per scan that runs at
+	// the same time (maxConcurrentScans of them at most), each in a directory of its
+	// own below CacheDir; a cache that has grown beyond the bound is emptied before
+	// the next scan uses it. Default: 268435456 (256 MiB).
+	// +ocm:jsonschema-gen:minimum=0
+	LayerCacheMaxBytes int64 `json:"layerCacheMaxBytes,omitempty"`
 }
 
 // Validate checks the configuration as a whole. A value of zero stands for "not
@@ -125,7 +143,10 @@ func (c *Config) Validate() error {
 // validate checks the configuration. An entry that is going to be merged with others
 // is not complete: it may name half of a key pair.
 func (c *Config) validate(complete bool) error {
-	errs := []error{c.Server.Validate(complete)}
+	errs := []error{c.Server.Validate(complete), c.Fetch.Validate()}
+	if c.LayerCacheMaxBytes < 0 {
+		errs = append(errs, fmt.Errorf("invalid value for layerCacheMaxBytes: %d, must not be negative (0 means the default of %d)", c.LayerCacheMaxBytes, DefaultLayerCacheMaxBytes))
+	}
 	if c.MaxConcurrentScans < 0 {
 		errs = append(errs, fmt.Errorf("invalid value for maxConcurrentScans: %d, must not be negative (0 means the default of %d)", c.MaxConcurrentScans, DefaultMaxConcurrentScans))
 	}
@@ -225,6 +246,10 @@ func Merge(configs ...*Config) *Config {
 		if c.DBMaxAge != nil {
 			merged.DBMaxAge = c.DBMaxAge
 		}
+		merged.Fetch = fetchv1alpha1.Merge(merged.Fetch, c.Fetch)
+		if c.LayerCacheMaxBytes != 0 {
+			merged.LayerCacheMaxBytes = c.LayerCacheMaxBytes
+		}
 	}
 
 	return merged
@@ -250,5 +275,8 @@ func (c *Config) applyDefaults() {
 	}
 	if c.DBMaxAge == nil {
 		c.DBMaxAge = typesv1.NewDuration(DefaultDBMaxAge)
+	}
+	if c.LayerCacheMaxBytes == 0 {
+		c.LayerCacheMaxBytes = DefaultLayerCacheMaxBytes
 	}
 }

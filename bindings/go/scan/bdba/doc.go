@@ -84,6 +84,43 @@
 // such a scan back to the caller to ask for later, but the service the drivers are
 // served by answers scans in one go, so this driver waits inside the scan.
 //
+// # No fetching by reference
+//
+// The scanner is handed the content it has BDBA analyse; it does not declare the target
+// kind reference ([scan.TargetKindReference]), and is never told where content is.
+//
+// BDBA can fetch what it analyses on its own (POST /api/fetch/). What is known of that
+// call, and from where (looked up on 2026-12-03, no server at hand):
+//
+//	Known                                              From
+//	The header Url names what BDBA fetches with a      the client of the SAP Piper project
+//	GET of its own; the URL of an image carries the    (pkg/protecode, DeclareFetchURL) and the
+//	prefix "docker-registry-". Headers named           documentation of its step
+//	Custom-Header ("<name>: <value>") are added to     protecodeExecuteScan
+//	the requests BDBA sends, "Authorization: …" being
+//	the example given.
+//	BDBA "supports API fetch for Docker Registry".     titles and summaries of the vendor's
+//	                                                   tutorials; their text and the API
+//	                                                   reference of BDBA are not public (the
+//	                                                   reference is served by a BDBA server
+//	                                                   behind its login)
+//
+// Not known, and each of it decides whether a reference may be handed to BDBA:
+//
+//   - whether the URL of an image can name it by digest, and whether BDBA refuses what
+//     it pulled when it does not have that digest (a scanner that fetches must);
+//   - whether a custom header is sent to the registry with the requests for the
+//     manifest and for every layer, and kept from the hosts a registry redirects layer
+//     downloads to (a bearer token of a registry is for the registry alone);
+//   - how BDBA answers the challenge of a registry with a token service when it is
+//     given a token and no login;
+//   - for how long BDBA keeps a header it was given: it can analyse a product again
+//     later, and would then hold a token for longer than the scan it came with.
+//
+// Nothing of this is guessed at: the call is not built. It can be once the four
+// questions are answered against a server (the opt-in test against a real server,
+// TestRealBDBA, is where they would be asked).
+//
 // # The REST API
 //
 // [Client] is the only place that knows the REST API of BDBA. The calls that upload

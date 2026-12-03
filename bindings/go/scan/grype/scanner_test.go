@@ -25,6 +25,7 @@ import (
 	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/scan/fetch"
 	grypev1alpha1 "ocm.software/open-component-model/bindings/go/scan/grype/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/scan/internal/benchdata"
 	"ocm.software/open-component-model/bindings/go/scan/scantest"
@@ -78,6 +79,21 @@ func TestConformance(t *testing.T) {
 		t.Helper()
 		return f.ready()
 	}, scantest.NewFixtures(t))
+}
+
+// TestConformanceOfAScannerThatFetches: the contract holds for a scanner that fetches
+// content itself, and what it finds by reference is what it finds in the content.
+func TestConformanceOfAScannerThatFetches(t *testing.T) {
+	f := useFake(t)
+	fetcher := fetch.New(fetch.WithPlainHTTP(func(string) bool { return true }))
+	scantest.Run(t, func(t *testing.T) scan.Scanner {
+		t.Helper()
+		return f.ready(WithFetcher(fetcher))
+	}, scantest.NewFixtures(t))
+
+	without, err := f.ready().Capabilities(t.Context())
+	require.NoError(t, err)
+	require.False(t, without.FetchesByReference(), "a scanner without a fetcher does not say that it fetches")
 }
 
 func TestScanOCILayoutTakesTheInventoryOfEveryImageAndMatchesIt(t *testing.T) {

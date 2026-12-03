@@ -9,6 +9,7 @@ import (
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
+	fetchv1alpha1 "ocm.software/open-component-model/bindings/go/scan/spec/fetch/v1alpha1"
 	serverv1alpha1 "ocm.software/open-component-model/bindings/go/scan/spec/server/v1alpha1"
 )
 
@@ -106,6 +107,11 @@ type Config struct {
 	// DBMaxAge is the age, counted from when the database was built, beyond which
 	// Grype refuses to scan with it and the scanner is not ready. Default: 120h.
 	DBMaxAge *typesv1.Duration `json:"dbMaxAge,omitzero"`
+
+	// Fetch configures whether the scanner service fetches content itself when it is
+	// told where the content is instead of being sent it. What it fetches it scans
+	// like content it was sent. It does not matter to "ocm scan". Default: off.
+	Fetch *fetchv1alpha1.Fetch `json:"fetch,omitzero"`
 }
 
 // Validate checks the configuration as a whole. A value of zero stands for "not
@@ -117,7 +123,7 @@ func (c *Config) Validate() error {
 // validate checks the configuration. An entry that is going to be merged with others
 // is not complete: it may name half of a key pair.
 func (c *Config) validate(complete bool) error {
-	errs := []error{c.Server.Validate(complete)}
+	errs := []error{c.Server.Validate(complete), c.Fetch.Validate()}
 	if c.MaxConcurrentScans < 0 {
 		errs = append(errs, fmt.Errorf("invalid value for maxConcurrentScans: %d, must not be negative (0 means the default of %d)", c.MaxConcurrentScans, DefaultMaxConcurrentScans))
 	}
@@ -195,6 +201,7 @@ func Merge(configs ...*Config) *Config {
 			continue
 		}
 		merged.Server = serverv1alpha1.Merge(merged.Server, c.Server)
+		merged.Fetch = fetchv1alpha1.Merge(merged.Fetch, c.Fetch)
 		if c.MaxConcurrentScans != 0 {
 			merged.MaxConcurrentScans = c.MaxConcurrentScans
 		}

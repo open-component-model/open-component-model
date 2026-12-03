@@ -48,7 +48,8 @@ type Unit struct {
 //
 // cleanup removes everything Units created and is never nil; after an error there is
 // nothing left to remove. The error matches [scan.ErrUnsupported] for a kind Units does
-// not know.
+// not know, and for a reference target: its content is not here. The fetch package of
+// this library fetches it and returns its units.
 //
 // Layouts and archives are unpacked by [ocilayout.Extract], with opts: links and special
 // files are left out, and [ocilayout.WithMaxBytes] bounds what a layout or an archive
@@ -58,6 +59,8 @@ func Units(ctx context.Context, t scan.Target, tempDir string, opts ...ocilayout
 	switch {
 	case !t.Kind.Valid():
 		return nil, nothing, fmt.Errorf("%w: target kind %q", scan.ErrUnsupported, t.Kind)
+	case t.Kind == scan.TargetKindReference:
+		return nil, nothing, fmt.Errorf("%w: the content of a %s target has to be fetched before it is laid out", scan.ErrUnsupported, t.Kind)
 	case len(t.Parts) == 0:
 		return nil, nothing, fmt.Errorf("%s target has no parts", t.Kind)
 	case t.Kind != scan.TargetKindSBOM && len(t.Parts) != 1:
@@ -101,18 +104,8 @@ func Units(ctx context.Context, t scan.Target, tempDir string, opts ...ocilayout
 		if err := ocilayout.Extract(ctx, t.Parts[0].Content, path, opts...); err != nil {
 			return nil, nil, fmt.Errorf("lay out oci layout: %w", err)
 		}
-		images, err := ocilayout.Images(path)
-		if err != nil {
+		if units, err = LayoutUnits(path); err != nil {
 			return nil, nil, fmt.Errorf("lay out oci layout: %w", err)
-		}
-		for _, image := range images {
-			units = append(units, Unit{
-				Kind:     t.Kind,
-				Platform: image.Platform,
-				Digest:   image.Digest,
-				Path:     path,
-				Activate: func() error { return ocilayout.Select(path, image) },
-			})
 		}
 	case scan.TargetKindArchive:
 		path := filepath.Join(dir, "archive")
@@ -128,6 +121,28 @@ func Units(ctx context.Context, t scan.Target, tempDir string, opts ...ocilayout
 		units = []Unit{{Kind: t.Kind, Platform: t.Parts[0].Platform, Path: path, Activate: inactive}}
 	}
 	return units, remove, nil
+}
+
+// LayoutUnits returns the units of an OCI image layout that is unpacked at the
+// directory path, or was written there by an [ocilayout.Writer]: one unit of kind
+// oci_layout per image, sorted by platform, attestation manifests left out. The units
+// share the directory; path is expected to be absolute.
+func LayoutUnits(path string) ([]Unit, error) {
+	images, err := ocilayout.Images(path)
+	if err != nil {
+		return nil, err
+	}
+	units := make([]Unit, 0, len(images))
+	for _, image := range images {
+		units = append(units, Unit{
+			Kind:     scan.TargetKindOCILayout,
+			Platform: image.Platform,
+			Digest:   image.Digest,
+			Path:     path,
+			Activate: func() error { return ocilayout.Select(path, image) },
+		})
+	}
+	return units, nil
 }
 
 // writeFile writes content to the new file path.

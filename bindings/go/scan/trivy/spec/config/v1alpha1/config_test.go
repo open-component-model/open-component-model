@@ -35,6 +35,7 @@ func defaults() *trivyspec.Config {
 		DBRefreshInterval:  typesv1.NewDuration(6 * time.Hour),
 		DBDownloadTimeout:  typesv1.NewDuration(30 * time.Minute),
 		DBMaxAge:           typesv1.NewDuration(120 * time.Hour),
+		LayerCacheMaxBytes: 256 << 20,
 	}
 }
 

@@ -126,6 +126,10 @@ type run struct {
 	cleanup func()
 	// tokens are the registry hosts a download token was taken of for this work.
 	tokens map[string]bool
+	// fetch is how the content of the scan gets to the scanner, for a scanner the
+	// configuration has fetch content itself; nil for every other scanner, and before
+	// that is decided.
+	fetch *fetched
 }
 
 // lost reports whether the lease of the task is lost.
@@ -413,6 +417,7 @@ func (d *Dispatcher) record(r *run, status, message string) store.ScanRecord {
 		Cause:          r.task.Cause,
 		Target:         string(r.target),
 		StartedAt:      r.claimedAt,
+		Details:        fetchDetails(r),
 		Error:          message,
 	}
 }

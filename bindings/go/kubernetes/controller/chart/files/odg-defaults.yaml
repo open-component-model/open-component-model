@@ -60,6 +60,14 @@ scanners:
       persistence:
         enabled: false
         size: 10Gi
+    fetch:
+      enabled: false
+      networkPolicy:
+        enabled: false
+        egress: []
+    ocmConfigSecretRef:
+      name: ""
+      key: ".ocmconfig"
   grype:
     enabled: false
     image:
@@ -75,6 +83,14 @@ scanners:
       persistence:
         enabled: false
         size: 10Gi
+    fetch:
+      enabled: false
+      networkPolicy:
+        enabled: false
+        egress: []
+    ocmConfigSecretRef:
+      name: ""
+      key: ".ocmconfig"
   license:
     enabled: false
     image:

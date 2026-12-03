@@ -127,7 +127,9 @@ func fakeTrivy(args []string) error {
 		if args[len(args)-2] != "--input" {
 			return errors.New("image without --input")
 		}
-		inventory, err = fakeImageInventory(args[len(args)-1])
+		if inventory, err = fakeImageInventory(args[len(args)-1]); err == nil {
+			err = fakeAnalyseLayers(args[len(args)-1], cacheDir, slices.Contains(args, "memory"))
+		}
 	case "rootfs":
 		inventory, err = fakeRootfsInventory(args[len(args)-1])
 	default:
@@ -263,6 +265,80 @@ func fakeImageInventory(dir string) ([]fakeComponent, error) {
 		components[i] = fakeComponent{Ref: purl, Type: "library", Name: name, Version: version, PURL: purl}
 	}
 	return components, nil
+}
+
+// fakeAnalyseLayers does with the layers of the image of a layout what the real tool
+// does: a layer its cache on disk knows is not read, every other layer is read, which
+// fails when it is not in the layout, and is known from then on. A run with the cache
+// in memory knows nothing and keeps nothing.
+func fakeAnalyseLayers(dir, cacheDir string, memory bool) error {
+	read := func(digest string, document any) error {
+		algorithm, hex, _ := strings.Cut(digest, ":")
+		data, err := os.ReadFile(filepath.Join(dir, "blobs", algorithm, hex))
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(data, document)
+	}
+	var index struct {
+		Manifests []struct {
+			Digest string `json:"digest"`
+		} `json:"manifests"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &index); err != nil {
+		return err
+	}
+	var manifest struct {
+		Config struct {
+			Digest string `json:"digest"`
+		} `json:"config"`
+		Layers []struct {
+			Digest string `json:"digest"`
+		} `json:"layers"`
+	}
+	if err := read(index.Manifests[0].Digest, &manifest); err != nil {
+		return err
+	}
+	var config struct {
+		RootFS struct {
+			DiffIDs []string `json:"diff_ids"`
+		} `json:"rootfs"`
+	}
+	if err := read(manifest.Config.Digest, &config); err != nil {
+		return err
+	}
+	analysed := filepath.Join(cacheDir, "fanal")
+	for i, layer := range manifest.Layers {
+		diffID := layer.Digest
+		if i < len(config.RootFS.DiffIDs) {
+			diffID = config.RootFS.DiffIDs[i]
+		}
+		known := filepath.Join(analysed, strings.ReplaceAll(diffID, ":", "-"))
+		if _, err := os.Stat(known); err == nil && !memory {
+			continue
+		}
+		algorithm, hex, _ := strings.Cut(layer.Digest, ":")
+		file := filepath.Join(dir, "blobs", algorithm, hex)
+		if _, err := os.Lstat(file); err != nil {
+			return fmt.Errorf("failed to analyze layer (%s): unable to get uncompressed layer %s: failed to get the layer content (%s): lstat %s: no such file or directory",
+				diffID, diffID, diffID, file)
+		}
+		if memory {
+			continue
+		}
+		if err := os.MkdirAll(analysed, 0o700); err != nil {
+			return err
+		}
+		// What the real tool keeps about a layer has a size.
+		if err := os.WriteFile(known, []byte(strings.Repeat("analysis ", 100)), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func fakeRootfsInventory(path string) ([]fakeComponent, error) {

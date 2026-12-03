@@ -26,6 +26,7 @@ const (
 	CodeUnsupported     = "unsupported"      // 422
 	CodeBusy            = "busy"             // 429
 	CodeInternal        = "internal"         // 500
+	CodeFetchFailed     = "fetch_failed"     // 502
 	CodeNotReady        = "not_ready"        // 503
 	CodeTimeout         = "timeout"          // 504
 )
@@ -71,8 +72,9 @@ func WithRouteMiddleware(wrap func(pattern string, next http.Handler) http.Handl
 // content is read. Scans are not accepted for later: getScan always answers 404.
 //
 // An error of s that matches [scan.ErrUnsupported] is answered 422, [scan.ErrBusy] 429,
-// [scan.ErrNotReady] 503 (as is every error of s.Capabilities) and a deadline that
-// passed 504; anything else is 500. So is a report of s that breaks the contract: it is
+// [scan.ErrNotReady] 503 (as is every error of s.Capabilities), a deadline that
+// passed 504 and [scan.ErrFetch] 502; anything else is 500. So is a report of s that
+// breaks the contract: it is
 // checked with [ValidateReport] against the request and the finding types s declares,
 // which is the check a [Client] applies to the answer. Members of a request the handler
 // does not know are ignored.
@@ -283,6 +285,23 @@ func (h *handler) createScan(r *http.Request) response {
 	}()
 
 	for i, part := range wireRequest.Target.Parts {
+		if request.Target.Kind == scan.TargetKindReference {
+			// Nothing is uploaded for the part: the scanner fetches its content itself.
+			reference, err := fromWireReference(part)
+			if err != nil {
+				return errorResponse(http.StatusBadRequest, CodeInvalidArgument, fmt.Sprintf("target part %d: %v", i, err))
+			}
+			request.Target.Parts = append(request.Target.Parts, scan.Part{
+				Platform:  part.Platform,
+				MediaType: part.MediaType,
+				Reference: reference,
+			})
+			continue
+		}
+		if part.Reference != nil {
+			return errorResponse(http.StatusBadRequest, CodeInvalidArgument,
+				fmt.Sprintf("target part %d of a target of kind %q names a reference", i, request.Target.Kind))
+		}
 		content, status, err := receiveContentPart(parts, dir, i, len(wireRequest.Target.Parts))
 		if err != nil {
 			if status == http.StatusBadRequest {
@@ -467,6 +486,10 @@ func failureResponse(r *http.Request, err error) response {
 		return errorResponse(http.StatusServiceUnavailable, CodeNotReady, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		return errorResponse(http.StatusGatewayTimeout, CodeTimeout, err.Error())
+	case errors.Is(err, scan.ErrFetch):
+		// The content of a reference target could not be fetched: nothing was scanned.
+		slog.WarnContext(r.Context(), "the content of a scan could not be fetched", "pattern", r.Pattern, "error", err)
+		return errorResponse(http.StatusBadGateway, CodeFetchFailed, err.Error())
 	default:
 		if r.Context().Err() != nil {
 			// Nobody reads the answer: the caller went away, and with it the request's context.

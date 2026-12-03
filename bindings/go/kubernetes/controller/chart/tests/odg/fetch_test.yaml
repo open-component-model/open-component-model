@@ -1,0 +1,270 @@
+suite: odg scanners that fetch content themselves
+templates:
+  - odg/configmap.yaml
+  - odg/trivy-scanner.yaml
+  - odg/grype-scanner.yaml
+  - odg/extra-scanners.yaml
+release:
+  name: ocm-k8s-toolkit
+  namespace: ocm-k8s-toolkit-system
+tests:
+  - it: leaves a scanner as it was by default - it is sent content, and nothing opens a way out for it
+    values:
+      - values/enabled.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: odg/trivy-scanner.yaml
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: fetch
+        template: odg/trivy-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - notMatchRegex:
+          path: data["service.yaml"]
+          pattern: "fetch:"
+        template: odg/configmap.yaml
+      - notMatchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "fetch:"
+        template: odg/configmap.yaml
+
+  - it: makes Trivy able to fetch with the one switch, and tells the service nothing
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.fetch.enabled: true
+    asserts:
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - cacheDir: /var/cache/trivy
+              fetch:
+                enabled: true
+              maxConcurrentScans: 2
+              server:
+                bindAddress: :8080
+              type: trivy.scanner.config.ocm.software/v1alpha1
+            - serviceName: odg-trivy-scanner
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: odg/trivy-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      # The second switch is the operator's: the generated entry never says fetch.
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "scanners:\\n  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080\\n    name: trivy\\n    timeout: 15m\\n  type: scan.config"
+        template: odg/configmap.yaml
+      - notMatchRegex:
+          path: data["service.yaml"]
+          pattern: "fetch:"
+        template: odg/configmap.yaml
+      # No policy unless asked for: ConfigMap, Deployment and Service.
+      - hasDocuments:
+          count: 3
+        template: odg/trivy-scanner.yaml
+
+  - it: tells the service to hand out references only by the entry the operator writes
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.fetch.enabled: true
+      odg.scan.scanners:
+        - name: trivy
+          endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080
+          concurrency: 2
+          timeout: 15m
+          fetch: reference
+    template: odg/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "scanners:\\n  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080\\n    fetch: reference\\n    name: trivy\\n    timeout: 15m\\n  type: scan.config"
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "scanners:\\n  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080\\n    fetch: reference\\n    name: trivy\\n    timeout: 15m\\n  type: scan.config"
+
+  - it: keeps what the values say about fetching beside the switch, which wins
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.fetch.enabled: true
+      odg.scanners.trivy.config.fetch.enabled: false
+      odg.scanners.trivy.config.fetch.maxBytes: 4096
+      odg.scanners.trivy.config.layerCacheMaxBytes: 1024
+    template: odg/trivy-scanner.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "  fetch:\\n    enabled: true\\n    maxBytes: 4096\\n  layerCacheMaxBytes: 1024\\n"
+
+  - it: opens the way to registries for the pods of a scanner that fetches, when asked to
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.fetch.enabled: true
+      odg.scanners.trivy.fetch.networkPolicy.enabled: true
+    template: odg/trivy-scanner.yaml
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-trivy-scanner-fetch
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: ocm-k8s-toolkit
+                app.kubernetes.io/instance: ocm-k8s-toolkit
+                app.kubernetes.io/component: odg-trivy-scanner
+            # Who may call the scanner is not this policy's business.
+            policyTypes:
+              - Egress
+            egress:
+              - ports:
+                  - port: 53
+                    protocol: UDP
+                  - port: 53
+                    protocol: TCP
+              - ports:
+                  - port: 443
+                    protocol: TCP
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+
+  - it: replaces the default egress rules with those of the values
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.fetch.enabled: true
+      odg.scanners.trivy.fetch.networkPolicy.enabled: true
+      odg.scanners.trivy.fetch.networkPolicy.egress:
+        - ports:
+            - port: 53
+              protocol: UDP
+        - ports:
+            - port: 5000
+              protocol: TCP
+          to:
+            - ipBlock:
+                cidr: 10.0.0.0/8
+    template: odg/trivy-scanner.yaml
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - equal:
+          path: spec.egress
+          value:
+            - ports:
+                - port: 53
+                  protocol: UDP
+            - ports:
+                - port: 5000
+                  protocol: TCP
+              to:
+                - ipBlock:
+                    cidr: 10.0.0.0/8
+
+  - it: hands a scanner that fetches the OCM configuration of a Secret, for the trust of its registries
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.fetch.enabled: true
+      odg.scanners.trivy.ocmConfigSecretRef.name: trivy-registries
+    template: odg/trivy-scanner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --ocm-config=/etc/ocm/config.yaml
+            - --ocm-config=/etc/ocm-secret/.ocmconfig
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: ocm-secret
+            secret:
+              secretName: trivy-registries
+
+  - it: refuses a policy for a scanner that does not fetch
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.trivy.fetch.networkPolicy.enabled: true
+    template: odg/trivy-scanner.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'odg.scanners.trivy.fetch.networkPolicy.enabled=true requires odg.scanners.trivy.fetch.enabled=true'
+
+  - it: does the same for Grype
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.grype.enabled: true
+      odg.scanners.grype.fetch.enabled: true
+      odg.scanners.grype.fetch.networkPolicy.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "- cacheDir: /var/cache/grype\\n  fetch:\\n    enabled: true\\n"
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - equal:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-grype-scanner-fetch
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+      - equal:
+          path: spec.podSelector.matchLabels["app.kubernetes.io/component"]
+          value: odg-grype-scanner
+        template: odg/grype-scanner.yaml
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+      # Trivy is not touched by what Grype is told.
+      - hasDocuments:
+          count: 3
+        template: odg/trivy-scanner.yaml
+      - notMatchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "fetch:"
+        template: odg/configmap.yaml
+
+  - it: passes the fetch setting of a third-party scanner on to the service
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.extra:
+        - name: pulling
+          image:
+            repository: registry.example.org/scanners/pulling
+            tag: 1.0.0
+          scan:
+            concurrency: 2
+            fetch: reference
+    template: odg/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["dispatcher.yaml"]
+          pattern: "- concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-pulling-scanner:8080\\n    fetch: reference\\n    name: pulling\\n"

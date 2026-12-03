@@ -363,6 +363,10 @@ func writeUpload(ctx context.Context, form *multipart.Writer, request *servicev1
 		return err
 	}
 	for i := range parts {
+		if parts[i].Reference != nil {
+			// The part of a reference target: the scanner fetches its content itself.
+			continue
+		}
 		part, err := createPart(form, partContent, "application/octet-stream")
 		if err != nil {
 			return err

@@ -20,6 +20,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/clitool"
 	"ocm.software/open-component-model/bindings/go/scan/cyclonedx"
+	"ocm.software/open-component-model/bindings/go/scan/fetch"
 	grypev1alpha1 "ocm.software/open-component-model/bindings/go/scan/grype/spec/config/v1alpha1"
 )
 
@@ -72,6 +73,9 @@ type Scanner struct {
 	// tempDirErr is why the temporary directory could not be made absolute, nil when it
 	// could.
 	tempDirErr error
+	// fetcher fetches the content of reference targets; nil for a scanner that is only
+	// handed content.
+	fetcher *fetch.Fetcher
 
 	// files guards the database files. A scan holds it shared from its first to its
 	// last run of grype, so that it sees one database; a refresh holds it exclusively
@@ -221,11 +225,16 @@ func New(opts ...Option) *Scanner {
 // Capabilities returns what the scanner scans and when its vulnerability database was
 // built. It fails with an error matching [ErrNotReady] without a database and with one
 // that is older than the maximum age. It runs no command: it answers from what the last
-// look at the database found, and from the clock.
+// look at the database found, and from the clock. The target kind reference is
+// declared by a scanner that was given a fetcher ([WithFetcher]), and by no other.
 func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 	current, err := s.ready()
 	if err != nil {
 		return scan.Capabilities{}, err
+	}
+	kinds := []scan.TargetKind{scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindArchive, scan.TargetKindFile}
+	if s.fetcher != nil {
+		kinds = append(kinds, scan.TargetKindReference)
 	}
 	return scan.Capabilities{
 		Name:          Name,
@@ -233,10 +242,28 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 		DBUpdatedAt:   current.built,
 		FindingTypes:  []scan.FindingType{scan.FindingTypeVulnerability},
 		ResourceTypes: scan.ContentResourceTypes(),
-		TargetKinds: []scan.TargetKind{
-			scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindArchive, scan.TargetKindFile,
-		},
+		TargetKinds:   kinds,
 	}, nil
+}
+
+// WithFetcher makes the scanner fetch content itself: it declares the target kind
+// reference, fetches what a reference names through f, which checks everything against
+// its digest, and scans it like content that was sent. The report then names the
+// target kind reference; its results are those the content would have.
+func WithFetcher(f *fetch.Fetcher) Option {
+	return func(s *Scanner) { s.fetcher = f }
+}
+
+// units lays the target out: content as it was sent, the content of a reference after
+// it was fetched.
+func (s *Scanner) units(ctx context.Context, target scan.Target) ([]clitool.Unit, func(), error) {
+	if target.Kind != scan.TargetKindReference {
+		return clitool.Units(ctx, target, s.tempDir)
+	}
+	if s.fetcher == nil {
+		return nil, func() {}, fmt.Errorf("%w: this scanner fetches no content", scan.ErrUnsupported)
+	}
+	return s.fetcher.Units(ctx, target, s.tempDir)
 }
 
 // Scan scans the units of the target one after the other: every SBOM document, every
@@ -248,10 +275,11 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 // inventory, which becomes the SBOM of the result, and the second matches that
 // inventory, which gives the findings of the result.
 //
-// The error matches [scan.ErrUnsupported] for a target kind that does not exist and
-// [ErrNotReady] without a usable database. A run of grype that fails or exceeds the
-// timeout of [WithTimeout] fails the scan with a [*scan.ToolError]; there are no
-// partial reports.
+// The error matches [scan.ErrUnsupported] for a target kind that does not exist, and for
+// a reference target without a fetcher, [ErrNotReady] without a usable database and
+// [scan.ErrFetch] when the content of a reference could not be fetched. A run of grype
+// that fails or exceeds the timeout of [WithTimeout] fails the scan with a
+// [*scan.ToolError]; there are no partial reports.
 func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, error) {
 	if _, err := s.ready(); err != nil {
 		return nil, err
@@ -261,7 +289,7 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	if s.tempDirErr != nil {
 		return nil, s.tempDirErr
 	}
-	units, cleanup, err := clitool.Units(ctx, req.Target, s.tempDir)
+	units, cleanup, err := s.units(ctx, req.Target)
 	defer cleanup()
 	if err != nil {
 		return nil, fmt.Errorf("grype: %w", err)

@@ -63,6 +63,10 @@ type Scanner struct {
 	// declare that it writes assessments back ([Registry.Writeback]) and the triage
 	// policy in force to map decisions to statuses of the source.
 	Writeback bool
+	// FetchByReference says that the configuration has the scanner fetch content
+	// itself (fetch: reference). Whether it is told where content is also takes the
+	// scanner to declare that it fetches, and a reference that may be handed out.
+	FetchByReference bool
 	// Client talks to the scanner service. Its requests have no timeout of their own:
 	// the caller bounds them with the context.
 	Client *service.Client
@@ -309,6 +313,7 @@ func New(cfg *scanv1alpha1.Config, hc *http.Client, opts ...Option) (*Registry, 
 			if configured.ResyncInterval != nil {
 				e.ResyncInterval = time.Duration(*configured.ResyncInterval)
 			}
+			e.FetchByReference = configured.FetchesByReference()
 			r.entries = append(r.entries, e)
 			r.byName[e.Name] = e
 		}

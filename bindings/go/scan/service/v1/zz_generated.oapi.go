@@ -90,6 +90,7 @@ const (
 	TargetKindArchive   TargetKind = "archive"
 	TargetKindFile      TargetKind = "file"
 	TargetKindOciLayout TargetKind = "oci_layout"
+	TargetKindReference TargetKind = "reference"
 	TargetKindSbom      TargetKind = "sbom"
 )
 
@@ -101,6 +102,8 @@ func (e TargetKind) Valid() bool {
 	case TargetKindFile:
 		return true
 	case TargetKindOciLayout:
+		return true
+	case TargetKindReference:
 		return true
 	case TargetKindSbom:
 		return true
@@ -186,7 +189,10 @@ type Capabilities struct {
 	// ResourceTypes The resource types the scanner scans; absent or empty means any
 	ResourceTypes []string `json:"resource_types,omitempty"`
 
-	// TargetKinds The target kinds the scanner accepts; absent or empty means any
+	// TargetKinds The target kinds the scanner accepts; absent or empty means every kind that is
+	// sent as content (`sbom`, `oci_layout`, `archive`, `file`). `reference` is accepted
+	// only by a scanner that lists it: a scanner lists it when it can reach the
+	// places content is kept at and fetches from them itself.
 	TargetKinds []string `json:"target_kinds,omitempty"`
 	Version     string   `json:"version"`
 
@@ -204,6 +210,24 @@ type Changes struct {
 	NextCursor string `json:"next_cursor"`
 }
 
+// ContentReference Where a scanner fetches content from. Exactly one of `oci` and `url` is set.
+type ContentReference struct {
+	// Credential Absent when the content is read anonymously
+	Credential *FetchCredential `json:"credential,omitempty"`
+
+	// Digest The digest of what `url` returns, as `<algorithm>:<hex>` like the `digest` of a
+	// Resource. Absent with `oci`, whose reference carries the digest.
+	Digest string `json:"digest,omitempty"`
+
+	// Oci An OCI reference by digest, `<registry>/<repository>@<algorithm>:<hex>`, without
+	// scheme and without tag: an image manifest or an image index. The scanner reads
+	// the registry with TLS unless its own configuration says otherwise for the host.
+	Oci string `json:"oci,omitempty"`
+
+	// URL An https URL that returns the content as it is; `digest` is required with it
+	URL string `json:"url,omitempty"`
+}
+
 // Error defines model for Error.
 type Error struct {
 	Error ErrorDetail `json:"error"`
@@ -212,9 +236,21 @@ type Error struct {
 // ErrorDetail defines model for ErrorDetail.
 type ErrorDetail struct {
 	// Code One of `invalid_argument` (400), `not_found` (404), `unsupported` (422), `busy` (429),
-	// `internal` (500), `not_ready` (503), `timeout` (504)
+	// `internal` (500), `fetch_failed` (502), `not_ready` (503), `timeout` (504)
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// FetchCredential What a scanner authenticates with to fetch the content of one reference. It is
+// short-lived and limited to reading that content. The scanner sends it to the host
+// of the reference and to no other, and neither stores nor logs it.
+type FetchCredential struct {
+	// BearerToken Sent in the header `Authorization` as `Bearer <token>`
+	BearerToken string `json:"bearer_token"`
+
+	// ExpiresAt When the token stops being accepted; absent when its issuer did not say. A
+	// scan that outlasts it fails (502) and is asked for again with a new reference.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // Finding One finding. What `data` holds follows the type:
@@ -309,6 +345,10 @@ type ScanAccepted struct {
 //     from a scanner that cannot attribute findings to platforms, exactly one result
 //     without a platform that covers every part.
 //   - `archive`, `file`: exactly one result.
+//   - `reference`: the results of what the reference names. An `oci` reference is
+//     answered like an `oci_layout` with the same images: one result per image
+//     (attestation manifests excluded), each with the platform of its image and the
+//     digest of its manifest. A `url` is answered with exactly one result.
 //
 // A failure on any platform fails the whole scan. A caller refuses a report that
 // breaks these rules.
@@ -330,7 +370,8 @@ type ScanReport struct {
 	// Target The form in which content is handed to a scanner. `sbom`: SBOM documents, one part per
 	// platform. `oci_layout`: one part holding an OCI image layout as tar with every platform
 	// of the artifact. `archive`: one part holding a tar archive. `file`: one part holding
-	// any other file.
+	// any other file. `reference`: one part that holds no content and says where the
+	// scanner fetches it from; sent only to a scanner whose capabilities list the kind.
 	Target TargetKind `json:"target"`
 }
 
@@ -349,11 +390,13 @@ type ScanTarget struct {
 	// Kind The form in which content is handed to a scanner. `sbom`: SBOM documents, one part per
 	// platform. `oci_layout`: one part holding an OCI image layout as tar with every platform
 	// of the artifact. `archive`: one part holding a tar archive. `file`: one part holding
-	// any other file.
+	// any other file. `reference`: one part that holds no content and says where the
+	// scanner fetches it from; sent only to a scanner whose capabilities list the kind.
 	Kind TargetKind `json:"kind"`
 
 	// Parts One entry per `content` part of the upload, in upload order. An `sbom` target has
 	// one part per platform, ordered by platform; every other kind has exactly one part.
+	// The part of a `reference` target has no `content` part in the upload.
 	Parts []TargetPart `json:"parts"`
 }
 
@@ -384,17 +427,24 @@ type SourceAssessment struct {
 // TargetKind The form in which content is handed to a scanner. `sbom`: SBOM documents, one part per
 // platform. `oci_layout`: one part holding an OCI image layout as tar with every platform
 // of the artifact. `archive`: one part holding a tar archive. `file`: one part holding
-// any other file.
+// any other file. `reference`: one part that holds no content and says where the
+// scanner fetches it from; sent only to a scanner whose capabilities list the kind.
 type TargetKind string
 
-// TargetPart Describes one `content` part of a scan upload
+// TargetPart Describes one part of a scan target: a `content` part of the upload, or, for a
+// target of kind `reference`, where the content is fetched from
 type TargetPart struct {
-	// MediaType The media type of the part's content; absent when unknown
+	// MediaType The media type of the part's content; absent when unknown. For a `reference`
+	// part that names a `url` it is the media type of what the URL returns: one that
+	// names tar is scanned as an `archive`, anything else as a `file`.
 	MediaType string `json:"media_type,omitempty"`
 
 	// Platform The platform an SBOM document describes, as `os/arch[/variant]`. Absent when the
 	// part is not specific to a platform.
 	Platform string `json:"platform,omitempty"`
+
+	// Reference Set for the part of a target of kind `reference`, and for no other
+	Reference *ContentReference `json:"reference,omitempty"`
 }
 
 // VulnerabilityData The `data` of a finding of type `finding/vulnerability`. Members that are not listed
@@ -608,10 +658,11 @@ type ClientInterface interface {
 	//
 	// The body is `multipart/form-data`. Its first part is named `request` and holds a
 	// ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-	// per entry of `target.parts`, in the same order. The body ends behind the last part: a
-	// scanner reads it to its end before it scans (a server notices only then that the
-	// caller has gone away, which ends a synchronous scan), and may answer 400 to an
-	// upload that goes on instead.
+	// per entry of `target.parts`, in the same order; a target of kind `reference` is
+	// followed by no `content` part, its part says where the content is fetched from. The
+	// body ends behind the last part: a scanner reads it to its end before it scans (a
+	// server notices only then that the caller has gone away, which ends a synchronous
+	// scan), and may answer 400 to an upload that goes on instead.
 	//
 	// The content of a part follows the kind of the target:
 	//
@@ -621,12 +672,22 @@ type ClientInterface interface {
 	// * `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
 	// * `archive`: a tar archive, which may be gzip-compressed.
 	// * `file`: any other file.
+	// * `reference`: no content. The scanner fetches what the `reference` of the part
+	//   names: for `oci` the image manifest or image index with that digest and every
+	//   image below it, for `url` the document the URL returns. It checks the digest of
+	//   everything it fetches and scans nothing when a digest differs.
 	//
 	// A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
 	// the report is then fetched with getScan.
 	//
 	// A request for a target kind or a resource type the scanner does not scan is answered
 	// 422, where possible before the content is read.
+	//
+	// A scanner that could not fetch the content of a `reference` target answers 502
+	// (`fetch_failed`): the place was not reachable, the credential was refused or has
+	// expired, the content is larger than the scanner takes, or a digest differs. Nothing
+	// was scanned. A credential is not renewed during a scan: the caller asks again with a
+	// reference made anew.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -637,8 +698,9 @@ type ClientInterface interface {
 	//
 	// Answers 202 while the scan runs and 200 with its report when it has finished. A scan
 	// that ended without a report is answered like createScan would have answered it: 422
-	// for a target or resource the scanner does not scan, 500 for a scan that failed, 504
-	// for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+	// for a target or resource the scanner does not scan, 500 for a scan that failed, 502
+	// for one whose content could not be fetched, 504 for one that took too long. 429 and
+	// 503 say that the scanner cannot answer right now;
 	// the scan is still known and can be asked for again. 404 is an id the scanner does not
 	// know, or not any more.
 	//
@@ -768,10 +830,11 @@ func (c *Client) GetChanges(ctx context.Context, params *GetChangesParams, reqEd
 //
 // The body is `multipart/form-data`. Its first part is named `request` and holds a
 // ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-// per entry of `target.parts`, in the same order. The body ends behind the last part: a
-// scanner reads it to its end before it scans (a server notices only then that the
-// caller has gone away, which ends a synchronous scan), and may answer 400 to an
-// upload that goes on instead.
+// per entry of `target.parts`, in the same order; a target of kind `reference` is
+// followed by no `content` part, its part says where the content is fetched from. The
+// body ends behind the last part: a scanner reads it to its end before it scans (a
+// server notices only then that the caller has gone away, which ends a synchronous
+// scan), and may answer 400 to an upload that goes on instead.
 //
 // The content of a part follows the kind of the target:
 //
@@ -781,12 +844,22 @@ func (c *Client) GetChanges(ctx context.Context, params *GetChangesParams, reqEd
 //   - `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
 //   - `archive`: a tar archive, which may be gzip-compressed.
 //   - `file`: any other file.
+//   - `reference`: no content. The scanner fetches what the `reference` of the part
+//     names: for `oci` the image manifest or image index with that digest and every
+//     image below it, for `url` the document the URL returns. It checks the digest of
+//     everything it fetches and scans nothing when a digest differs.
 //
 // A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
 // the report is then fetched with getScan.
 //
 // A request for a target kind or a resource type the scanner does not scan is answered
 // 422, where possible before the content is read.
+//
+// A scanner that could not fetch the content of a `reference` target answers 502
+// (`fetch_failed`): the place was not reachable, the credential was refused or has
+// expired, the content is larger than the scanner takes, or a digest differs. Nothing
+// was scanned. A credential is not renewed during a scan: the caller asks again with a
+// reference made anew.
 //
 // Takes any type of body and a specified content type.
 //
@@ -807,8 +880,9 @@ func (c *Client) CreateScanWithBody(ctx context.Context, contentType string, bod
 //
 // Answers 202 while the scan runs and 200 with its report when it has finished. A scan
 // that ended without a report is answered like createScan would have answered it: 422
-// for a target or resource the scanner does not scan, 500 for a scan that failed, 504
-// for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+// for a target or resource the scanner does not scan, 500 for a scan that failed, 502
+// for one whose content could not be fetched, 504 for one that took too long. 429 and
+// 503 say that the scanner cannot answer right now;
 // the scan is still known and can be asked for again. 404 is an id the scanner does not
 // know, or not any more.
 //
@@ -1139,10 +1213,11 @@ type ClientWithResponsesInterface interface {
 	//
 	// The body is `multipart/form-data`. Its first part is named `request` and holds a
 	// ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-	// per entry of `target.parts`, in the same order. The body ends behind the last part: a
-	// scanner reads it to its end before it scans (a server notices only then that the
-	// caller has gone away, which ends a synchronous scan), and may answer 400 to an
-	// upload that goes on instead.
+	// per entry of `target.parts`, in the same order; a target of kind `reference` is
+	// followed by no `content` part, its part says where the content is fetched from. The
+	// body ends behind the last part: a scanner reads it to its end before it scans (a
+	// server notices only then that the caller has gone away, which ends a synchronous
+	// scan), and may answer 400 to an upload that goes on instead.
 	//
 	// The content of a part follows the kind of the target:
 	//
@@ -1152,12 +1227,22 @@ type ClientWithResponsesInterface interface {
 	// * `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
 	// * `archive`: a tar archive, which may be gzip-compressed.
 	// * `file`: any other file.
+	// * `reference`: no content. The scanner fetches what the `reference` of the part
+	//   names: for `oci` the image manifest or image index with that digest and every
+	//   image below it, for `url` the document the URL returns. It checks the digest of
+	//   everything it fetches and scans nothing when a digest differs.
 	//
 	// A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
 	// the report is then fetched with getScan.
 	//
 	// A request for a target kind or a resource type the scanner does not scan is answered
 	// 422, where possible before the content is read.
+	//
+	// A scanner that could not fetch the content of a `reference` target answers 502
+	// (`fetch_failed`): the place was not reachable, the credential was refused or has
+	// expired, the content is larger than the scanner takes, or a digest differs. Nothing
+	// was scanned. A credential is not renewed during a scan: the caller asks again with a
+	// reference made anew.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -1168,8 +1253,9 @@ type ClientWithResponsesInterface interface {
 	//
 	// Answers 202 while the scan runs and 200 with its report when it has finished. A scan
 	// that ended without a report is answered like createScan would have answered it: 422
-	// for a target or resource the scanner does not scan, 500 for a scan that failed, 504
-	// for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+	// for a target or resource the scanner does not scan, 500 for a scan that failed, 502
+	// for one whose content could not be fetched, 504 for one that took too long. 429 and
+	// 503 say that the scanner cannot answer right now;
 	// the scan is still known and can be asked for again. 404 is an id the scanner does not
 	// know, or not any more.
 	//
@@ -1434,6 +1520,8 @@ type CreateScanResponse struct {
 	JSON429 *Busy
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
 	// JSON503 the response for an HTTP 503 `application/json` response
 	JSON503 *Error
 	// JSON504 the response for an HTTP 504 `application/json` response
@@ -1470,6 +1558,11 @@ func (r CreateScanResponse) GetJSON429() *Busy {
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
 func (r CreateScanResponse) GetJSON500() *Error {
 	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r CreateScanResponse) GetJSON502() *Error {
+	return r.JSON502
 }
 
 // GetJSON503 returns the response for an HTTP 503 `application/json` response
@@ -1531,6 +1624,8 @@ type GetScanResponse struct {
 	JSON429 *Busy
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *Error
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *Error
 	// JSON503 the response for an HTTP 503 `application/json` response
 	JSON503 *Error
 	// JSON504 the response for an HTTP 504 `application/json` response
@@ -1567,6 +1662,11 @@ func (r GetScanResponse) GetJSON429() *Busy {
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
 func (r GetScanResponse) GetJSON500() *Error {
 	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r GetScanResponse) GetJSON502() *Error {
+	return r.JSON502
 }
 
 // GetJSON503 returns the response for an HTTP 503 `application/json` response
@@ -1718,10 +1818,11 @@ func (c *ClientWithResponses) GetChangesWithResponse(ctx context.Context, params
 //
 // The body is `multipart/form-data`. Its first part is named `request` and holds a
 // ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-// per entry of `target.parts`, in the same order. The body ends behind the last part: a
-// scanner reads it to its end before it scans (a server notices only then that the
-// caller has gone away, which ends a synchronous scan), and may answer 400 to an
-// upload that goes on instead.
+// per entry of `target.parts`, in the same order; a target of kind `reference` is
+// followed by no `content` part, its part says where the content is fetched from. The
+// body ends behind the last part: a scanner reads it to its end before it scans (a
+// server notices only then that the caller has gone away, which ends a synchronous
+// scan), and may answer 400 to an upload that goes on instead.
 //
 // The content of a part follows the kind of the target:
 //
@@ -1731,12 +1832,22 @@ func (c *ClientWithResponses) GetChangesWithResponse(ctx context.Context, params
 //   - `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
 //   - `archive`: a tar archive, which may be gzip-compressed.
 //   - `file`: any other file.
+//   - `reference`: no content. The scanner fetches what the `reference` of the part
+//     names: for `oci` the image manifest or image index with that digest and every
+//     image below it, for `url` the document the URL returns. It checks the digest of
+//     everything it fetches and scans nothing when a digest differs.
 //
 // A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
 // the report is then fetched with getScan.
 //
 // A request for a target kind or a resource type the scanner does not scan is answered
 // 422, where possible before the content is read.
+//
+// A scanner that could not fetch the content of a `reference` target answers 502
+// (`fetch_failed`): the place was not reachable, the credential was refused or has
+// expired, the content is larger than the scanner takes, or a digest differs. Nothing
+// was scanned. A credential is not renewed during a scan: the caller asks again with a
+// reference made anew.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -1753,8 +1864,9 @@ func (c *ClientWithResponses) CreateScanWithBodyWithResponse(ctx context.Context
 //
 // Answers 202 while the scan runs and 200 with its report when it has finished. A scan
 // that ended without a report is answered like createScan would have answered it: 422
-// for a target or resource the scanner does not scan, 500 for a scan that failed, 504
-// for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+// for a target or resource the scanner does not scan, 500 for a scan that failed, 502
+// for one whose content could not be fetched, 504 for one that took too long. 429 and
+// 503 say that the scanner cannot answer right now;
 // the scan is still known and can be asked for again. 404 is an id the scanner does not
 // know, or not any more.
 //
@@ -2027,6 +2139,13 @@ func ParseCreateScanResponse(rsp *http.Response) (*CreateScanResponse, error) {
 		}
 		response.JSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest Error
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -2114,6 +2233,13 @@ func ParseGetScanResponse(rsp *http.Response) (*GetScanResponse, error) {
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest Error

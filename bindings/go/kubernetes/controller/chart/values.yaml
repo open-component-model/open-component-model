@@ -353,6 +353,12 @@ odg:
   ## names the scanner. In a generated entry, `concurrency` (scans in flight per dispatcher) is
   ## replicas x config.maxConcurrentScans / odg.dispatcher.replicas: what the scanner admits. More would be
   ## answered 429 and go back to the queue.
+  ## Fetch by reference (Trivy, Grype): instead of being sent an image, the scanner is told where it is and
+  ## pulls it itself, by digest. It takes two switches. `odg.scanners.<name>.fetch.enabled` makes the scanner
+  ## able to: it declares that it fetches, and its pods need a way out to the registries. The entry of the
+  ## scanner in `odg.scan.scanners`, written out with `fetch: reference` (name, endpoint:
+  ## http://<fullname>-odg-<name>-scanner:8080, concurrency, timeout), tells the service to: the chart never
+  ## generates it. With one switch alone the scanner is sent content as before.
   scanners:
     ## Trivy: vulnerabilities, from content. Generated entry: timeout 15m.
     trivy:
@@ -378,6 +384,19 @@ odg:
           enabled: false
           # -- Size of the cache volume. During a refresh it holds two generations of both databases (about 6.6 GiB)
           size: 10Gi
+      fetch:
+        # -- Let the Trivy scanner pull images from their registries itself instead of being sent them: sets `fetch.enabled` in its configuration, so that it declares that it fetches. The service uses it only when the entry of the scanner in `odg.scan.scanners` is written out with `fetch: reference`. The scanner pods need egress to the registries. Layers it has analysed are not pulled again: `config.layerCacheMaxBytes` (256 MiB per concurrent scan) bounds that cache, `config.fetch.maxBytes` what is pulled for one scan
+        enabled: false
+        networkPolicy:
+          # -- Render a NetworkPolicy for the egress of the Trivy scanner pods. Requires `fetch.enabled`. Where policies are enforced, everything the policy does not name is then closed for these pods
+          enabled: false
+          # -- Egress rules replacing the defaults (DNS on 53, TCP 443 to any destination: registries, their token services and blob storage, and the database downloads of the scanner). Set this for registries on other ports or an OTLP collector; it replaces all defaults, so include DNS. Leave empty to keep defaults
+          egress: []
+      ocmConfigSecretRef:
+        # -- Name of an existing Secret with further OCM configuration for the Trivy scanner, for a scanner that fetches: an `http.config.ocm.software` entry with the TLS trust or `plainHTTP` of the registries it pulls from. Mounted at `/etc/ocm-secret`. Empty: none, and registries need certificates the image trusts
+        name: ""
+        # -- Key of that Secret
+        key: ".ocmconfig"
     ## Grype: vulnerabilities, from content (two runs per platform). Generated entry: timeout 30m.
     grype:
       # -- Deploy the Grype scanner service
@@ -404,6 +423,19 @@ odg:
           enabled: false
           # -- Size of the cache volume. During a database swap it holds the old database, the download and the new one (about 7.2 GiB)
           size: 10Gi
+      fetch:
+        # -- Let the Grype scanner pull images from their registries itself instead of being sent them: sets `fetch.enabled` in its configuration, so that it declares that it fetches. The service uses it only when the entry of the scanner in `odg.scan.scanners` is written out with `fetch: reference`. The scanner pods need egress to the registries. `config.fetch.maxBytes` bounds what is pulled for one scan
+        enabled: false
+        networkPolicy:
+          # -- Render a NetworkPolicy for the egress of the Grype scanner pods. Requires `fetch.enabled`. Where policies are enforced, everything the policy does not name is then closed for these pods
+          enabled: false
+          # -- Egress rules replacing the defaults (DNS on 53, TCP 443 to any destination: registries, their token services and blob storage, and the database downloads of the scanner). Set this for registries on other ports or an OTLP collector; it replaces all defaults, so include DNS. Leave empty to keep defaults
+          egress: []
+      ocmConfigSecretRef:
+        # -- Name of an existing Secret with further OCM configuration for the Grype scanner, for a scanner that fetches: an `http.config.ocm.software` entry with the TLS trust or `plainHTTP` of the registries it pulls from. Mounted at `/etc/ocm-secret`. Empty: none, and registries need certificates the image trusts
+        name: ""
+        # -- Key of that Secret
+        key: ".ocmconfig"
     ## Licences declared in SBOMs. It is sent SBOMs only. Generated entry: timeout 15m.
     license:
       # -- Deploy the licence scanner service

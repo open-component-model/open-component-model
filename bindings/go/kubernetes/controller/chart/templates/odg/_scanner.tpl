@@ -22,6 +22,8 @@ The scanners that are enabled, as YAML: {scanners: [...]}. Each has:
   configEntries  OCM configuration entries of the process; empty: no ConfigMap
   secretRef      {name, key} of a Secret with further OCM configuration; name may be empty
   cache          absent, or {path, persistent, size} of the directory of its databases
+  egress         absent, or {rules} for a scanner that fetches content itself and gets a
+                 NetworkPolicy for the way out to the registries; rules may be empty
   resources      resources of the container
   entry          the entry of the scanner in the scan.config of the service
 
@@ -48,8 +50,8 @@ would have to be downloaded again each time): every artifact is scanned again at
 resync interval, a week.
 */}}
 {{- $known := dict
-    "trivy" (dict "cacheDir" "/var/cache/trivy" "timeout" "15m")
-    "grype" (dict "cacheDir" "/var/cache/grype" "timeout" "30m")
+    "trivy" (dict "cacheDir" "/var/cache/trivy" "timeout" "15m" "fetches" true)
+    "grype" (dict "cacheDir" "/var/cache/grype" "timeout" "30m" "fetches" true)
     "license" (dict "timeout" "15m")
     "blackduck" (dict "timeout" "30m" "resyncInterval" "24h")
     "bdba" (dict "timeout" "30m" "resyncInterval" "24h" "maxConcurrentScans" 2)
@@ -84,6 +86,25 @@ resync interval, a week.
 {{- /* The directory is the one the cache volume is mounted at. */}}
 {{- $_ := set $config "cacheDir" $about.cacheDir }}
 {{- $_ := set $scanner "cache" (dict "path" $about.cacheDir "persistent" $persistence.enabled "size" $persistence.size) }}
+{{- end }}
+
+{{- /*
+A scanner that can fetch content itself (pull an image from its registry instead of
+being sent it) is told to by its own configuration: it then declares the target kind
+"reference". That is one of two switches. The other is the service's: the entry of the
+scanner in its scan.config says fetch: reference, which the chart never generates.
+*/}}
+{{- if get $about "fetches" }}
+{{- $fetch := get $values "fetch" | default dict }}
+{{- $policy := get $fetch "networkPolicy" | default dict }}
+{{- if get $fetch "enabled" }}
+{{- $_ := set $config "fetch" (merge (dict "enabled" true) (deepCopy (get $config "fetch" | default dict))) }}
+{{- if get $policy "enabled" }}
+{{- $_ := set $scanner "egress" (dict "rules" (get $policy "egress" | default list)) }}
+{{- end }}
+{{- else if get $policy "enabled" }}
+{{- fail (printf "odg.scanners.%s.fetch.networkPolicy.enabled=true requires odg.scanners.%s.fetch.enabled=true: the policy opens the way to registries for a scanner that fetches content itself" $name $name) }}
+{{- end }}
 {{- end }}
 
 {{- if eq $name "blackduck" }}
@@ -365,4 +386,39 @@ spec:
           targetPort: http
     selector:
         {{- include "ocm-k8s-toolkit.odg.selectorLabels" $labels | nindent 8 }}
+{{- with $scanner.egress }}
+---
+{{- /*
+A scanner that fetches content itself reaches registries, which a scanner that is sent
+content never does. The policy is about the way out only: who may call the scanner is
+left as it is. Its rules replace nothing but themselves: once a policy selects the
+pods for egress, everything it does not name is closed where policies are enforced.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+    labels:
+        {{- include "ocm-k8s-toolkit.odg.labels" $labels | nindent 8 }}
+    name: {{ $scanner.fullname }}-fetch
+    namespace: {{ $root.Release.Namespace }}
+spec:
+    podSelector:
+        matchLabels:
+            {{- include "ocm-k8s-toolkit.odg.selectorLabels" $labels | nindent 12 }}
+    policyTypes:
+        - Egress
+    egress:
+        {{- with .rules }}
+        {{- toYaml . | nindent 8 }}
+        {{- else }}
+        - ports:
+            - port: 53
+              protocol: UDP
+            - port: 53
+              protocol: TCP
+        - ports:
+            - port: 443
+              protocol: TCP
+        {{- end }}
+{{- end }}
 {{- end }}

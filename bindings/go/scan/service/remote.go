@@ -75,6 +75,11 @@ func asScanError(err error) error {
 		return fmt.Errorf("%w: %w", scan.ErrBusy, err)
 	case http.StatusUnprocessableEntity:
 		return fmt.Errorf("%w: %w", scan.ErrUnsupported, err)
+	case http.StatusBadGateway:
+		if answer.Code == CodeFetchFailed {
+			return fmt.Errorf("%w: %w", scan.ErrFetch, err)
+		}
+		return err
 	default:
 		return err
 	}

@@ -28,6 +28,7 @@ type metrics struct {
 	unwritten       metric.Int64ObservableGauge
 	evidence        metric.Int64Counter
 	evidenceBytes   metric.Int64Counter
+	fetches         metric.Int64Counter
 
 	meter metric.Meter
 	// queue is what the gauge of the queue shows, and pending what the gauge of the
@@ -81,6 +82,9 @@ func newMetrics(d *Dispatcher) (*metrics, error) {
 	keep(err)
 	m.evidenceBytes, err = meter.Int64Counter(telemetry.MetricEvidenceStored, metric.WithUnit(telemetry.UnitBytes),
 		metric.WithDescription("Compressed size of the documents stored as the evidence of scans, by scanner"))
+	keep(err)
+	m.fetches, err = meter.Int64Counter(telemetry.MetricScanFetches,
+		metric.WithDescription("How the content of scans got to scanners that are configured to fetch it themselves: by reference, or handed over and why"))
 	keep(err)
 
 	if err := errors.Join(errs...); err != nil {
@@ -185,4 +189,18 @@ func (m *metrics) kept(ctx context.Context, scanner string, documents int, bytes
 	attributes := metric.WithAttributes(attribute.String(telemetry.AttrScanner, scanner))
 	m.evidence.Add(ctx, int64(documents), attributes)
 	m.evidenceBytes.Add(ctx, bytes, attributes)
+}
+
+// fetched counts how the content of a scan got to a scanner that is configured to
+// fetch content itself.
+func (m *metrics) fetched(ctx context.Context, scanner string, decision *fetched) {
+	mode := telemetry.FetchContent
+	if decision.reference {
+		mode = telemetry.FetchReference
+	}
+	m.fetches.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(telemetry.AttrScanner, scanner),
+		attribute.String(telemetry.AttrFetch, mode),
+		attribute.String(telemetry.AttrReason, decision.reason),
+	))
 }

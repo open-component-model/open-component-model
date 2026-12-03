@@ -798,6 +798,10 @@ type IngestScanReportRequest struct {
 	//   from a scanner that cannot attribute findings to platforms, exactly one result
 	//   without a platform that covers every part.
 	// * `archive`, `file`: exactly one result.
+	// * `reference`: the results of what the reference names. An `oci` reference is
+	//   answered like an `oci_layout` with the same images: one result per image
+	//   (attestation manifests excluded), each with the platform of its image and the
+	//   digest of its manifest. A `url` is answered with exactly one result.
 	//
 	// A failure on any platform fails the whole scan. A caller refuses a report that
 	// breaks these rules.

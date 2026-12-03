@@ -20,6 +20,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/clitool"
+	"ocm.software/open-component-model/bindings/go/scan/fetch"
 	trivyv1alpha1 "ocm.software/open-component-model/bindings/go/scan/trivy/spec/config/v1alpha1"
 )
 
@@ -83,6 +84,11 @@ type Scanner struct {
 	// tempDirErr is why the temporary directory could not be made absolute, nil when it
 	// could.
 	tempDirErr error
+	// fetcher fetches the content of reference targets; nil for a scanner that is only
+	// handed content.
+	fetcher *fetch.Fetcher
+	// layerCaches are the caches of analysed layers of the images trivy pulls itself.
+	layerCaches layerCaches
 
 	// files guards the database files. A scan holds it shared from its first to its
 	// last run of trivy, so that it sees one database; a refresh holds it exclusively
@@ -232,6 +238,7 @@ func WithConfig(cfg *trivyv1alpha1.Config) Option {
 		if cfg.DBMaxAge != nil {
 			WithDBMaxAge(time.Duration(*cfg.DBMaxAge))(s)
 		}
+		WithLayerCacheMaxBytes(cfg.LayerCacheMaxBytes)(s)
 	}
 }
 
@@ -244,6 +251,7 @@ func New(opts ...Option) *Scanner {
 		refreshInterval: trivyv1alpha1.DefaultDBRefreshInterval,
 		downloadTimeout: trivyv1alpha1.DefaultDBDownloadTimeout,
 		maxAge:          trivyv1alpha1.DefaultDBMaxAge,
+		layerCaches:     layerCaches{maxBytes: trivyv1alpha1.DefaultLayerCacheMaxBytes},
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -262,11 +270,16 @@ func New(opts ...Option) *Scanner {
 // Capabilities returns what the scanner scans and the version of its vulnerability
 // database. It fails with an error matching [ErrNotReady] until the databases it needs
 // are in place: both, or with [WithOptionalJavaDB] the vulnerability database. It runs
-// no command: it answers from what the last refresh found.
+// no command: it answers from what the last refresh found. The target kind reference
+// is declared by a scanner that was given a fetcher ([WithFetcher]), and by no other.
 func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 	current, err := s.ready()
 	if err != nil {
 		return scan.Capabilities{}, err
+	}
+	kinds := []scan.TargetKind{scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindArchive, scan.TargetKindFile}
+	if s.fetcher != nil {
+		kinds = append(kinds, scan.TargetKindReference)
 	}
 	return scan.Capabilities{
 		Name:          Name,
@@ -274,9 +287,7 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 		DBUpdatedAt:   current.updatedAt,
 		FindingTypes:  []scan.FindingType{scan.FindingTypeVulnerability},
 		ResourceTypes: scan.ContentResourceTypes(),
-		TargetKinds: []scan.TargetKind{
-			scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindArchive, scan.TargetKindFile,
-		},
+		TargetKinds:   kinds,
 	}, nil
 }
 
@@ -285,11 +296,17 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 // or on a file. The platform and the manifest digest of a result come from the target,
 // not from Trivy.
 //
-// The error matches [scan.ErrUnsupported] for a target kind that does not exist and
-// [ErrNotReady] without databases. A run of trivy that fails or exceeds the timeout of
-// [WithTimeout] fails the scan with a [*scan.ToolError]; there are no partial reports.
-// The error matches [ErrJavaDBRequired] as well when the run failed for want of the
-// Java index database.
+// A reference target ([WithFetcher]) is scanned like the content it names: an OCI
+// reference with one run per image of the artifact, each of which pulls its image from
+// the registry; a reference by URL after it was fetched. The report then names the
+// target kind reference, and its results are those the content would have.
+//
+// The error matches [scan.ErrUnsupported] for a target kind that does not exist, and for
+// a reference target without a fetcher, and [ErrNotReady] without databases. A run of
+// trivy that fails or exceeds the timeout of [WithTimeout] fails the scan with a
+// [*scan.ToolError]; there are no partial reports. The error matches
+// [ErrJavaDBRequired] as well when the run failed for want of the Java index database,
+// and [scan.ErrFetch] when the content of a reference could not be fetched.
 func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, error) {
 	if _, err := s.ready(); err != nil {
 		return nil, err
@@ -299,10 +316,10 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	if s.tempDirErr != nil {
 		return nil, s.tempDirErr
 	}
-	units, cleanup, err := clitool.Units(ctx, req.Target, s.tempDir)
+	units, shared, cleanup, err := s.units(ctx, req.Target)
 	defer cleanup()
 	if err != nil {
-		return nil, fmt.Errorf("trivy: %w", err)
+		return nil, err
 	}
 
 	s.files.RLock()
@@ -322,7 +339,7 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	}
 	unrated := 0
 	for _, unit := range units {
-		result, skipped, err := s.scanUnit(ctx, unit)
+		result, skipped, err := s.scanUnit(ctx, unit, shared)
 		if err != nil {
 			return nil, err
 		}
@@ -336,8 +353,35 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 	return report, nil
 }
 
-// scanUnit runs trivy on one unit.
-func (s *Scanner) scanUnit(ctx context.Context, unit clitool.Unit) (_ scan.PlatformResult, unrated int, err error) {
+// units returns the units of a target and, for the images of an OCI reference, what
+// their runs share.
+func (s *Scanner) units(ctx context.Context, target scan.Target) ([]clitool.Unit, *fetched, func(), error) {
+	if target.Kind != scan.TargetKindReference {
+		units, cleanup, err := clitool.Units(ctx, target, s.tempDir)
+		if err != nil {
+			err = fmt.Errorf("trivy: %w", err)
+		}
+		return units, nil, cleanup, err
+	}
+	if s.fetcher == nil {
+		return nil, nil, func() {}, fmt.Errorf("trivy: %w: this scanner fetches no content", scan.ErrUnsupported)
+	}
+	if len(target.Parts) == 1 && target.Parts[0].Reference != nil && target.Parts[0].Reference.OCI != "" {
+		if err := target.Parts[0].Reference.Validate(); err != nil {
+			return nil, nil, func() {}, fmt.Errorf("trivy: %w", err)
+		}
+		return s.referenceUnits(ctx, target.Parts[0].Reference)
+	}
+	units, cleanup, err := s.fetcher.Units(ctx, target, s.tempDir)
+	if err != nil {
+		err = fmt.Errorf("trivy: %w", err)
+	}
+	return units, nil, cleanup, err
+}
+
+// scanUnit runs trivy on one unit. shared is set for an image of an OCI reference: its
+// layout was fetched, and its runs use the cache of analysed layers.
+func (s *Scanner) scanUnit(ctx context.Context, unit clitool.Unit, shared *fetched) (_ scan.PlatformResult, unrated int, err error) {
 	args := s.scanArgs(unit)
 	ctx, span := otel.Tracer(scan.TracerName).Start(ctx, spanScan, trace.WithAttributes(
 		attribute.String(attributeSubcommand, args[0]),
@@ -354,7 +398,12 @@ func (s *Scanner) scanUnit(ctx context.Context, unit clitool.Unit) (_ scan.Platf
 	if err := unit.Activate(); err != nil {
 		return scan.PlatformResult{}, 0, fmt.Errorf("trivy %s: %w", args[0], err)
 	}
-	stdout, err := s.run(ctx, s.timeout, args...)
+	var stdout []byte
+	if shared != nil {
+		stdout, err = s.scanFetched(ctx, unit, shared)
+	} else {
+		stdout, err = s.run(ctx, s.timeout, args...)
+	}
 	if err != nil {
 		err = fmt.Errorf("trivy %s%s: %w", args[0], onPlatform(unit), err)
 		var failed *scan.ToolError

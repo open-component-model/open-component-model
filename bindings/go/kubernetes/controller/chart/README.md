@@ -275,6 +275,84 @@ still scanned: it is shipped with the image. Things to know before turning it on
   `config.dbMirror` names a private mirror. It is not ready without signatures, nor with
   signatures older than `config.dbMaxAge` (a week).
 
+#### Scanners that pull images themselves (fetch by reference)
+
+By default the dispatcher downloads what is scanned and sends it to the scanner. Trivy and Grype
+can instead be told where an image is and pull it themselves, by digest. Trivy then keeps what
+it learned about a layer and does not pull a layer again that it has analysed: a new version
+of an image that shares its base layers costs the changed layers only. It is off by default
+and takes **two switches**, because two parties decide:
+
+1. **The scanner must be able to.** `odg.scanners.trivy.fetch.enabled` (or `…grype…`) sets
+   `fetch.enabled` in the configuration of the scanner, which then declares that it fetches. Its
+   pods need a way out to the registries, which a scanner that is sent content never needs: a
+   decision about the deployment.
+2. **The service must be told to.** The entry of the scanner in `odg.scan.scanners` says
+   `fetch: reference`. The chart never generates that; write the entry out:
+
+   ```yaml
+   odg:
+     scanners:
+       trivy:
+         fetch:
+           enabled: true
+     scan:
+       scanners:
+         - name: trivy
+           endpoint: http://<fullname>-odg-trivy-scanner:8080
+           concurrency: 2   # replicas x maxConcurrentScans / odg.dispatcher.replicas
+           timeout: 15m     # 30m for Grype
+           fetch: reference
+   ```
+
+With one switch alone the scanner is sent content as before: a scanner that is told to fetch and
+does not declare it is handed the content, and so is a scanner that declares it and is not told.
+
+**Network.** `odg.scanners.<name>.fetch.networkPolicy.enabled` renders a `NetworkPolicy` for the
+scanner pods, for clusters that close egress by default. It is about egress only and opens DNS
+(port 53, UDP and TCP) and TCP 443 to any destination: the registries, their token services and
+the storage they redirect blob downloads to, and the database downloads the scanner does anyway.
+`…networkPolicy.egress` replaces these rules, for registries on other ports or to narrow the
+destinations. Mind that the policy then also governs everything else these pods send, an OTLP
+collector for example. A scanner reaches registries with the certificates its image trusts
+(public authorities). For a registry with a private authority, or one without TLS, name a
+Secret in `odg.scanners.<name>.ocmConfigSecretRef` that holds an `http.config.ocm.software`
+entry for its host: the same setting the service has for it in `odg.extraConfigurations`.
+
+**What a scanner receives, and for how long.** Either `{oci: <registry>/<repository>@<digest>}`
+or, for a plain HTTPS download, `{url, digest}`; and, only where the content is not public, a
+bearer token. That token is one the registry's own token service issued to the service for this
+scan: the service reads its claims and hands it out only if it allows pulling that one
+repository and nothing else and expires within an hour (registries usually issue five
+minutes). The scanner uses it for that scan and stores it nowhere; when it runs out before the
+pull is done, the scan fails and is asked for again with a new token. **The login of the service
+at a registry, a configured access token or any other long-lived secret is never sent to a
+scanner.** Where that cannot be guaranteed, the content is sent instead, and the details of the
+scan say so (`fetch: content`, `fetch_fallback: <reason>: …`), as does the counter
+`ocm_system_ocm_k8s_toolkit_scan_fetches_total{scanner, fetch, reason}` of the dispatcher:
+
+| Reason | The content is sent because |
+|---|---|
+| `scanner` | the scanner does not declare that it fetches |
+| `access` | the content is stored with its component version (local blob), or its access is neither an OCI image by an absolute reference nor a plain GET of an `https` URL |
+| `digest` | the digest a scanner would pull by is not the digest the artifact is identified by: the component version records no manifest digest (`ociArtifactDigest/v1`) for the image, or records another one than the reference names; a URL without `genericBlobDigest/v1` |
+| `not_allowed` | the tenant may not read the location (`odg.config.tenants`), as for downloads |
+| `static_credentials` | the registry wants the login itself with every request (Basic), the service's credential for it is a configured token, or a URL needs a login |
+| `token` | the registry's token is not a JSON Web Token whose `access` is exactly pulling that repository, has no expiry, is valid for more than an hour, or does not open the manifest |
+| `registry` | the registry or its token service could not be asked |
+| `error` | it could not be found out; the download then says what is wrong |
+
+A scanner of another vendor that answers a scan later (202) gets the same details on its
+report; for content that was sent, the detail then reads `not_kept` in place of the reason,
+which the counter and the log of the dispatcher have from the moment the scan was asked for.
+
+Which registries that makes eligible, **by their documented behaviour, not tried** (the tests
+run against a registry in the test process only): Docker Hub, Harbor, GitLab, Quay and
+`distribution` with a token server issue repository-scoped JSON Web Tokens and should be
+eligible. ghcr.io with a personal access token (opaque token), Artifactory and Google Artifact
+Registry (tokens not scoped to one repository), ECR and every registry that only knows Basic
+authentication fall back to content. Public repositories are pulled without any credential.
+
 ### Monitoring
 
 With `prometheus.enable` the chart adds a `ServiceMonitor` per component, a `PrometheusRule`
@@ -503,9 +581,14 @@ Kubernetes: `>=1.26.0-0`
 | odg.scanners.grype.cache.persistence.size | string | `"10Gi"` | Size of the cache volume. During a database swap it holds the old database, the download and the new one (about 7.2 GiB) |
 | odg.scanners.grype.config | object | `{"maxConcurrentScans":2}` | Body of the `grype.scanner.config.ocm.software` entry: `maxConcurrentScans`, `scanTimeout` (10m, per run), `dbUpdateURL`, `dbRefreshInterval` (6h), `dbDownloadTimeout`, `dbMaxAge` (120h). `cacheDir` is set by the chart. Needs outbound access to `grype.anchore.io` or a `dbUpdateURL` |
 | odg.scanners.grype.enabled | bool | `false` | Deploy the Grype scanner service |
+| odg.scanners.grype.fetch.enabled | bool | `false` | Let the Grype scanner pull images from their registries itself instead of being sent them: sets `fetch.enabled` in its configuration, so that it declares that it fetches. The service uses it only when the entry of the scanner in `odg.scan.scanners` is written out with `fetch: reference`. The scanner pods need egress to the registries. `config.fetch.maxBytes` bounds what is pulled for one scan |
+| odg.scanners.grype.fetch.networkPolicy.egress | list | `[]` | Egress rules replacing the defaults (DNS on 53, TCP 443 to any destination: registries, their token services and blob storage, and the database downloads of the scanner). Set this for registries on other ports or an OTLP collector; it replaces all defaults, so include DNS. Leave empty to keep defaults |
+| odg.scanners.grype.fetch.networkPolicy.enabled | bool | `false` | Render a NetworkPolicy for the egress of the Grype scanner pods. Requires `fetch.enabled`. Where policies are enforced, everything the policy does not name is then closed for these pods |
 | odg.scanners.grype.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy of the Grype scanner service |
 | odg.scanners.grype.image.repository | string | `"ghcr.io/open-component-model/kubernetes/odg-grype-scanner"` | Image repository of the Grype scanner service |
 | odg.scanners.grype.image.tag | string | `"latest"` | Image tag of the Grype scanner service |
+| odg.scanners.grype.ocmConfigSecretRef.key | string | `".ocmconfig"` | Key of that Secret |
+| odg.scanners.grype.ocmConfigSecretRef.name | string | `""` | Name of an existing Secret with further OCM configuration for the Grype scanner, for a scanner that fetches: an `http.config.ocm.software` entry with the TLS trust or `plainHTTP` of the registries it pulls from. Mounted at `/etc/ocm-secret`. Empty: none, and registries need certificates the image trusts |
 | odg.scanners.grype.replicas | int | `1` | Replicas of the Grype scanner service. Each has a database cache of its own |
 | odg.scanners.grype.resources | object | `{}` | Resource limits and requests of the Grype scanner service |
 | odg.scanners.grype.sbomFrom | string | `""` | Scanner whose stored SBOMs Grype is given instead of content. Empty: Grype scans content itself, which finds what another scanner's SBOM does not carry |
@@ -521,9 +604,14 @@ Kubernetes: `>=1.26.0-0`
 | odg.scanners.trivy.cache.persistence.size | string | `"10Gi"` | Size of the cache volume. During a refresh it holds two generations of both databases (about 6.6 GiB) |
 | odg.scanners.trivy.config | object | `{"maxConcurrentScans":2}` | Body of the `trivy.scanner.config.ocm.software` entry: `maxConcurrentScans`, `scanTimeout` (10m, per platform), `dbRepository`, `javaDBRepository`, `dbRefreshInterval` (6h), `dbDownloadTimeout`, `dbMaxAge` (120h). `cacheDir` is set by the chart. The scanner is ready once both databases are downloaded (about 1.1 GiB) |
 | odg.scanners.trivy.enabled | bool | `true` | Deploy the Trivy scanner service |
+| odg.scanners.trivy.fetch.enabled | bool | `false` | Let the Trivy scanner pull images from their registries itself instead of being sent them: sets `fetch.enabled` in its configuration, so that it declares that it fetches. The service uses it only when the entry of the scanner in `odg.scan.scanners` is written out with `fetch: reference`. The scanner pods need egress to the registries. Layers it has analysed are not pulled again: `config.layerCacheMaxBytes` (256 MiB per concurrent scan) bounds that cache, `config.fetch.maxBytes` what is pulled for one scan |
+| odg.scanners.trivy.fetch.networkPolicy.egress | list | `[]` | Egress rules replacing the defaults (DNS on 53, TCP 443 to any destination: registries, their token services and blob storage, and the database downloads of the scanner). Set this for registries on other ports or an OTLP collector; it replaces all defaults, so include DNS. Leave empty to keep defaults |
+| odg.scanners.trivy.fetch.networkPolicy.enabled | bool | `false` | Render a NetworkPolicy for the egress of the Trivy scanner pods. Requires `fetch.enabled`. Where policies are enforced, everything the policy does not name is then closed for these pods |
 | odg.scanners.trivy.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy of the Trivy scanner service |
 | odg.scanners.trivy.image.repository | string | `"ghcr.io/open-component-model/kubernetes/odg-trivy-scanner"` | Image repository of the Trivy scanner service |
 | odg.scanners.trivy.image.tag | string | `"latest"` | Image tag of the Trivy scanner service |
+| odg.scanners.trivy.ocmConfigSecretRef.key | string | `".ocmconfig"` | Key of that Secret |
+| odg.scanners.trivy.ocmConfigSecretRef.name | string | `""` | Name of an existing Secret with further OCM configuration for the Trivy scanner, for a scanner that fetches: an `http.config.ocm.software` entry with the TLS trust or `plainHTTP` of the registries it pulls from. Mounted at `/etc/ocm-secret`. Empty: none, and registries need certificates the image trusts |
 | odg.scanners.trivy.replicas | int | `1` | Replicas of the Trivy scanner service. Each has a database cache of its own |
 | odg.scanners.trivy.resources | object | `{}` | Resource limits and requests of the Trivy scanner service |
 | odg.service.port | int | `80` | Port of the Service of the API, UI and legacy routes |

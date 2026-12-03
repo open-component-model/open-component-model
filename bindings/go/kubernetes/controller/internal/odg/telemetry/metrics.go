@@ -167,6 +167,16 @@ const (
 	// Observable gauge, unit [UnitBytes]; no attributes. Recorded by the scheduler.
 	// Scraped as ocm_system_ocm_k8s_toolkit_evidence_size_bytes.
 	MetricEvidenceSize = metricPrefix + "evidence_size"
+
+	// MetricScanFetches counts, for scanners the configuration has fetch content
+	// themselves (scan.config.ocm.software, fetch: reference), how the content of a
+	// scan got to the scanner: by a reference the scanner fetched from, or handed over
+	// because no reference could be given.
+	// Counter, no unit; attributes scanner, fetch ([FetchReference], [FetchContent])
+	// and reason ([ReasonEligible] for a reference, else why the content was handed
+	// over). Recorded by the dispatcher.
+	// Scraped as ocm_system_ocm_k8s_toolkit_scan_fetches_total.
+	MetricScanFetches = metricPrefix + "scan_fetches"
 )
 
 // UnitSeconds is the unit of every duration, age and timestamp metric.
@@ -191,6 +201,26 @@ const (
 	// AttrResult is what became of a state that was to be written to a source: the
 	// outcome the scanner answered with (scan.AssessmentOutcome).
 	AttrResult = "result"
+	// AttrFetch is how the content of a scan got to its scanner.
+	AttrFetch = "fetch"
+)
+
+// Values of [AttrFetch].
+const (
+	// FetchReference: the scanner was told where the content is and fetched it.
+	FetchReference = "reference"
+	// FetchContent: the scanner was handed the content.
+	FetchContent = "content"
+)
+
+// Values of [AttrReason] of [MetricScanFetches]. Why content was handed over although
+// the scanner is configured to fetch is one of the reasons of ocmaccess
+// (ocmaccess.ReasonAccess and the others), [ReasonScanner] or [ReasonError].
+const (
+	// ReasonEligible: a reference was handed out.
+	ReasonEligible = "eligible"
+	// ReasonScanner: the scanner does not declare that it fetches content.
+	ReasonScanner = "scanner"
 )
 
 // Values of [AttrOutcome].

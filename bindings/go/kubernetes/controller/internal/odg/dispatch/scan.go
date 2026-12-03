@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -46,6 +47,7 @@ func (d *Dispatcher) scan(r *run) error {
 	if err != nil {
 		return err
 	}
+	d.decided(r)
 	ctx, cancel := context.WithTimeout(r.ctx, scanner.Timeout)
 	defer cancel()
 	report, accepted, err := scanner.Client.Scan(ctx, request)
@@ -87,6 +89,9 @@ func (d *Dispatcher) poll(r *run, scanner scanners.Scanner) error {
 		return fmt.Errorf("the scanner answered with an invalid report: %w", err)
 	}
 	r.target = report.Target
+	// How the content got to the scanner was decided when the scan was requested; the
+	// report says what it was by the kind of its target.
+	r.fetch = fetchOfReport(scanner, report.Target)
 	return d.commit(r, report)
 }
 
@@ -283,7 +288,11 @@ func (d *Dispatcher) content(r *run, latest *store.Resource) (*store.Resource, s
 // component version, the registry host of the usage is asked for a token, and
 // scan.Prepare decides what the scanner is given. What is downloaded is spooled to the
 // temporary directory of the process, and removed when the work on the task ends.
+//
+// For a scanner the configuration has fetch content itself, nothing is downloaded when
+// the scanner can be told where the content is instead (see referring).
 func (d *Dispatcher) contentOf(r *run, usage *store.Resource) (scan.Target, error) {
+	r.fetch = nil
 	ocm := d.ocm.For(d.access, usage.Tenant)
 	if err := ocm.CheckRepository(usage.Repository); err != nil {
 		return scan.Target{}, err
@@ -314,8 +323,12 @@ func (d *Dispatcher) contentOf(r *run, usage *store.Resource) (scan.Target, erro
 	}
 	spooled := &spool{source: source, root: d.tempDir}
 	r.cleanup = spooled.remove
+	var prepared scan.Source = spooled
+	if scanner, ok := d.scanners.Get(r.task.Scanner); ok && scanner.FetchByReference {
+		prepared = &referring{spool: spooled, run: r, ocm: ocm, desc: desc, repository: usage.Repository}
+	}
 
-	target, err := scan.Prepare(r.ctx, spooled, res, r.task.Mode)
+	target, err := scan.Prepare(r.ctx, prepared, res, r.task.Mode)
 	if err != nil {
 		return scan.Target{}, err
 	}
@@ -408,12 +421,22 @@ func sbomFormat(mediaType string) string {
 }
 
 // commit commits the report of the task's scan, which ends the task. The report, as
-// the scanner delivered it, is kept as the evidence of the scan.
+// the scanner delivered it, is kept as the evidence of the scan. For a scanner the
+// configuration has fetch content itself, the details of the scan also say how the
+// content got to it (DetailFetch, DetailFetchFallback): that is the service's to say,
+// and no part of the evidence.
 func (d *Dispatcher) commit(r *run, report *scan.Report) error {
 	task := r.task
 	ctx, cancel := r.settling(max(2*d.lease, minCommitTimeout))
 	defer cancel()
 	started := time.Now()
+	evidence := store.ReportEvidence(report)
+	if r.fetch != nil {
+		details := make(map[string]string, len(report.Details)+2)
+		maps.Copy(details, report.Details)
+		maps.Copy(details, r.fetch.details())
+		report.Details = details
+	}
 	result, err := d.store.CommitScan(ctx, store.CommitScanParams{
 		ArtifactID:     *task.ArtifactID,
 		Scanner:        task.Scanner,
@@ -423,7 +446,7 @@ func (d *Dispatcher) commit(r *run, report *scan.Report) error {
 		Report:         report,
 		FindingTypes:   r.capabilities.FindingTypes,
 		Task:           &store.TaskLease{ID: task.ID, Owner: d.owner},
-		Evidence:       store.ReportEvidence(report),
+		Evidence:       evidence,
 	})
 	if err != nil {
 		return fmt.Errorf("committing the report: %w", err)

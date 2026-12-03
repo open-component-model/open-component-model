@@ -56,10 +56,21 @@ func toWireRequest(req scan.Request) (servicev1.ScanRequest, error) {
 	}
 	parts := make([]servicev1.TargetPart, len(req.Target.Parts))
 	for i, part := range req.Target.Parts {
-		if part.Content == nil {
+		parts[i] = servicev1.TargetPart{Platform: part.Platform, MediaType: part.MediaType}
+		if req.Target.Kind == scan.TargetKindReference {
+			reference, err := toWireReference(part)
+			if err != nil {
+				return servicev1.ScanRequest{}, fmt.Errorf("target part %d: %w", i, err)
+			}
+			parts[i].Reference = reference
+			continue
+		}
+		switch {
+		case part.Reference != nil:
+			return servicev1.ScanRequest{}, fmt.Errorf("target part %d of a target of kind %q names a reference", i, req.Target.Kind)
+		case part.Content == nil:
 			return servicev1.ScanRequest{}, fmt.Errorf("target part %d has no content", i)
 		}
-		parts[i] = servicev1.TargetPart{Platform: part.Platform, MediaType: part.MediaType}
 	}
 	return servicev1.ScanRequest{
 		Resource: servicev1.Resource{
@@ -74,6 +85,41 @@ func toWireRequest(req scan.Request) (servicev1.ScanRequest, error) {
 		},
 		Target: servicev1.ScanTarget{Kind: servicev1.TargetKind(req.Target.Kind), Parts: parts},
 	}, nil
+}
+
+// toWireReference returns the reference of the part of a reference target as it is
+// sent: where the content is fetched from and what the scanner authenticates with.
+func toWireReference(part scan.Part) (*servicev1.ContentReference, error) {
+	switch {
+	case part.Reference == nil:
+		return nil, errors.New("the part of a reference target names no reference")
+	case part.Content != nil:
+		return nil, errors.New("the part of a reference target has content as well")
+	}
+	if err := part.Reference.Validate(); err != nil {
+		return nil, err
+	}
+	reference := &servicev1.ContentReference{Oci: part.Reference.OCI, URL: part.Reference.URL, Digest: part.Reference.Digest}
+	if credential := part.Reference.Credential; credential != nil {
+		reference.Credential = &servicev1.FetchCredential{BearerToken: credential.BearerToken, ExpiresAt: toWireTime(credential.ExpiresAt)}
+	}
+	return reference, nil
+}
+
+// fromWireReference returns the reference a part of a reference target was sent with,
+// checked as the caller checked it.
+func fromWireReference(part servicev1.TargetPart) (*scan.Reference, error) {
+	if part.Reference == nil {
+		return nil, errors.New("the part of a reference target names no reference")
+	}
+	reference := &scan.Reference{OCI: part.Reference.Oci, URL: part.Reference.URL, Digest: part.Reference.Digest}
+	if credential := part.Reference.Credential; credential != nil {
+		reference.Credential = &scan.Credential{BearerToken: credential.BearerToken, ExpiresAt: fromWireTime(credential.ExpiresAt)}
+	}
+	if err := reference.Validate(); err != nil {
+		return nil, err
+	}
+	return reference, nil
 }
 
 func fromWireResource(r servicev1.Resource) scan.Resource {
@@ -147,8 +193,9 @@ func fromWireCapabilities(c servicev1.Capabilities) (*scan.Capabilities, error) 
 //
 // target is the target of the request the report answers, nil when it is not known,
 // for example for a report a scanner pushes. With it the report must be about a target
-// of that kind, and the results of an sbom target must be one per part, in part order,
-// each with the platform of its part, or exactly one without a platform.
+// of that kind, the results of an sbom target must be one per part, in part order,
+// each with the platform of its part, or exactly one without a platform, and a
+// reference target that names a URL has exactly one result.
 //
 // declared are the finding types the capabilities of the scanner declare, nil when
 // they are not known. With them the report must hold no finding of another type.
@@ -169,6 +216,10 @@ func ValidateReport(r *scan.Report, target *scan.Target, declared []scan.Finding
 		}
 		if err := validateSBOMResults(r, target); err != nil {
 			return err
+		}
+		if target.Kind == scan.TargetKindReference && len(target.Parts) == 1 && target.Parts[0].Reference != nil &&
+			target.Parts[0].Reference.URL != "" && len(r.Results) != 1 {
+			return fmt.Errorf("a report for a reference by URL has exactly one result, got %d", len(r.Results))
 		}
 	}
 	for i := range r.Results {

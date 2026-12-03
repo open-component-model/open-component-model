@@ -123,6 +123,18 @@
           "type": "string",
           "description": "Endpoint is the http:// or https:// base URL of the scanner service. Without one\nthe entry names a scanner that only pushes: the name reports are accepted under\nfrom a tool the service never asks (see PushOnly). Such an entry has a name and\nnothing else."
         },
+        "fetch": {
+          "type": "string",
+          "description": "Fetch says how the content of an artifact gets to the scanner: \"content\" (the\ndefault) hands the scanner the content, downloaded by the caller; \"reference\"\ntells the scanner where the content is and has it fetch it itself, where that is\npossible, and hands it the content where it is not. A reference is handed out\nonly to a scanner that declares that it fetches, for content its tenant may\nread, and with a credential that is short-lived and limited to reading that\ncontent, or with none for content that is public.",
+          "oneOf": [
+            {
+              "const": "content"
+            },
+            {
+              "const": "reference"
+            }
+          ]
+        },
         "name": {
           "type": "string",
           "description": "Name identifies the scanner. It is the datasource of its findings and must be a\nDNS-1123 label (lower case letters, digits and \"-\", at most 63 characters)."

@@ -88,6 +88,9 @@ type shared struct {
 	descriptors *expirable.LRU[descriptorKey, *descriptor.Descriptor]
 	// loading collapses concurrent reads of one descriptor into one.
 	loading singleflight.Group
+
+	// http is what registries are asked with whether a scanner can fetch from them.
+	http registryHTTP
 }
 
 // repositoryKey identifies a repository specification: the SHA-256 of its canonical JSON.

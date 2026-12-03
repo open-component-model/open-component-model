@@ -732,6 +732,25 @@
                                 "enabled": {
                                     "type": "boolean"
                                 },
+                                "fetch": {
+                                    "type": "object",
+                                    "properties": {
+                                        "enabled": {
+                                            "type": "boolean"
+                                        },
+                                        "networkPolicy": {
+                                            "type": "object",
+                                            "properties": {
+                                                "egress": {
+                                                    "type": "array"
+                                                },
+                                                "enabled": {
+                                                    "type": "boolean"
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
                                 "image": {
                                     "type": "object",
                                     "properties": {
@@ -742,6 +761,17 @@
                                             "type": "string"
                                         },
                                         "tag": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "ocmConfigSecretRef": {
+                                    "type": "object",
+                                    "properties": {
+                                        "key": {
+                                            "type": "string"
+                                        },
+                                        "name": {
                                             "type": "string"
                                         }
                                     }
@@ -828,6 +858,25 @@
                                 "enabled": {
                                     "type": "boolean"
                                 },
+                                "fetch": {
+                                    "type": "object",
+                                    "properties": {
+                                        "enabled": {
+                                            "type": "boolean"
+                                        },
+                                        "networkPolicy": {
+                                            "type": "object",
+                                            "properties": {
+                                                "egress": {
+                                                    "type": "array"
+                                                },
+                                                "enabled": {
+                                                    "type": "boolean"
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
                                 "image": {
                                     "type": "object",
                                     "properties": {
@@ -838,6 +887,17 @@
                                             "type": "string"
                                         },
                                         "tag": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "ocmConfigSecretRef": {
+                                    "type": "object",
+                                    "properties": {
+                                        "key": {
+                                            "type": "string"
+                                        },
+                                        "name": {
                                             "type": "string"
                                         }
                                     }

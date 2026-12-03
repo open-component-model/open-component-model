@@ -12,6 +12,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/cyclonedx"
+	"ocm.software/open-component-model/bindings/go/scan/fetch/fetchtest"
 	"ocm.software/open-component-model/bindings/go/scan/internal/benchdata"
 )
 
@@ -65,6 +66,12 @@ func NewFixtures(tb testing.TB) Fixtures {
 //   - Scanning the SBOMs a content scan returned finds what the content scan found. A
 //     stored SBOM is what every later re-check of an artifact matches against, so a
 //     difference would open or resolve findings without anything having changed.
+//   - A scanner that declares the target kind reference, and accepts layouts, finds in
+//     the layout fetched by reference what it finds in the layout as content: the same
+//     results, for the same platforms and manifest digests. The suite serves the layout
+//     from a registry in the test process (fetchtest), on a loopback address and
+//     without TLS: the scanner under test must be made to read such a registry in the
+//     clear (fetch.WithPlainHTTP).
 //
 // Checks that need a target kind the scanner does not accept are skipped. What a scanner
 // that writes assessments back has to keep beyond this is checked by [RunWriter].
@@ -103,6 +110,16 @@ func Run(t *testing.T, newScanner func(t *testing.T) scan.Scanner, f Fixtures) {
 			t.Skip("the scanner does not accept both oci_layout and sbom targets")
 		}
 		checkRematch(t, scanner, f)
+	})
+	t.Run("reference target", func(t *testing.T) {
+		scanner := newScanner(t)
+		declared := capabilities(t, scanner)
+		if !declared.FetchesByReference() || !declared.AcceptsTarget(scan.TargetKindOCILayout) {
+			t.Skip("the scanner does not fetch by reference, or accepts no oci_layout targets")
+		}
+		registry := fetchtest.NewRegistry(t)
+		root := registry.AddLayoutBlob("scantest/image", f.Layout)
+		checkReferenceTarget(t, scanner, f, &scan.Reference{OCI: registry.Host() + "/scantest/image@" + root})
 	})
 }
 

@@ -5,9 +5,17 @@ info:
   description: |
     The HTTP contract between a caller that wants content scanned and a scanner service.
 
-    A scanner never sees a component, a repository or a credential: it is sent content
-    (SBOM documents, an OCI image layout, an archive or a file) and answers with findings.
-    A multi-platform artifact is sent as a whole and answered with one result per platform.
+    A scanner never sees a component or a repository: it is sent content (SBOM documents,
+    an OCI image layout, an archive or a file) and answers with findings. A multi-platform
+    artifact is sent as a whole and answered with one result per platform.
+
+    A scanner that says so (it lists the target kind `reference` in its capabilities) may
+    be told where to fetch the content instead of being sent it: an OCI reference by
+    digest or an https URL with the digest of its content. The only credential a scanner
+    is ever given comes with such a reference: a bearer token that is short-lived and
+    limited to reading the content the reference names. A scanner uses it for that scan
+    alone, sends it to the host of the reference and to no other, keeps it nowhere and
+    writes it to no log. A scanner that does not list `reference` is never sent one.
 
     Rules for every implementation:
 
@@ -26,6 +34,8 @@ info:
     * A caller reads at most 1 GiB of a successful answer. A report holds one SBOM per
       platform; a scanner whose report would be larger fails the scan instead.
     * A `content` part has no limit of its own.
+    * A scanner bounds what it fetches for a `reference` target as it bounds what it is
+      sent; content beyond its bound fails the scan (502).
     * An assessments request (putAssessments) is at most 8 MiB and holds between 1 and 1000
       assessments. A caller with more sends several requests.
 paths:
@@ -48,10 +58,11 @@ paths:
       description: |
         The body is `multipart/form-data`. Its first part is named `request` and holds a
         ScanRequest as JSON (at most 1 MiB). It is followed by exactly one part named `content`
-        per entry of `target.parts`, in the same order. The body ends behind the last part: a
-        scanner reads it to its end before it scans (a server notices only then that the
-        caller has gone away, which ends a synchronous scan), and may answer 400 to an
-        upload that goes on instead.
+        per entry of `target.parts`, in the same order; a target of kind `reference` is
+        followed by no `content` part, its part says where the content is fetched from. The
+        body ends behind the last part: a scanner reads it to its end before it scans (a
+        server notices only then that the caller has gone away, which ends a synchronous
+        scan), and may answer 400 to an upload that goes on instead.
 
         The content of a part follows the kind of the target:
 
@@ -61,12 +72,22 @@ paths:
         * `oci_layout`: an OCI image layout as a tar archive, which may be gzip-compressed.
         * `archive`: a tar archive, which may be gzip-compressed.
         * `file`: any other file.
+        * `reference`: no content. The scanner fetches what the `reference` of the part
+          names: for `oci` the image manifest or image index with that digest and every
+          image below it, for `url` the document the URL returns. It checks the digest of
+          everything it fetches and scans nothing when a digest differs.
 
         A synchronous scanner answers 200 with the report. An asynchronous scanner answers 202;
         the report is then fetched with getScan.
 
         A request for a target kind or a resource type the scanner does not scan is answered
         422, where possible before the content is read.
+
+        A scanner that could not fetch the content of a `reference` target answers 502
+        (`fetch_failed`): the place was not reachable, the credential was refused or has
+        expired, the content is larger than the scanner takes, or a digest differs. Nothing
+        was scanned. A credential is not renewed during a scan: the caller asks again with a
+        reference made anew.
       requestBody:
         required: true
         content:
@@ -90,6 +111,7 @@ paths:
         "422": { $ref: '#/components/responses/Error' }
         "429": { $ref: '#/components/responses/Busy' }
         "500": { $ref: '#/components/responses/Error' }
+        "502": { $ref: '#/components/responses/Error' }
         "503": { $ref: '#/components/responses/Error' }
         "504": { $ref: '#/components/responses/Error' }
   /v1/scans/{id}:
@@ -99,8 +121,9 @@ paths:
       description: |
         Answers 202 while the scan runs and 200 with its report when it has finished. A scan
         that ended without a report is answered like createScan would have answered it: 422
-        for a target or resource the scanner does not scan, 500 for a scan that failed, 504
-        for one that took too long. 429 and 503 say that the scanner cannot answer right now;
+        for a target or resource the scanner does not scan, 500 for a scan that failed, 502
+        for one whose content could not be fetched, 504 for one that took too long. 429 and
+        503 say that the scanner cannot answer right now;
         the scan is still known and can be asked for again. 404 is an id the scanner does not
         know, or not any more.
       parameters:
@@ -124,6 +147,7 @@ paths:
         "422": { $ref: '#/components/responses/Error' }
         "429": { $ref: '#/components/responses/Busy' }
         "500": { $ref: '#/components/responses/Error' }
+        "502": { $ref: '#/components/responses/Error' }
         "503": { $ref: '#/components/responses/Error' }
         "504": { $ref: '#/components/responses/Error' }
   /v1/changes:
@@ -260,11 +284,58 @@ components:
         The form in which content is handed to a scanner. `sbom`: SBOM documents, one part per
         platform. `oci_layout`: one part holding an OCI image layout as tar with every platform
         of the artifact. `archive`: one part holding a tar archive. `file`: one part holding
-        any other file.
-      enum: [sbom, oci_layout, archive, file]
+        any other file. `reference`: one part that holds no content and says where the
+        scanner fetches it from; sent only to a scanner whose capabilities list the kind.
+      enum: [sbom, oci_layout, archive, file, reference]
+    FetchCredential:
+      type: object
+      description: |
+        What a scanner authenticates with to fetch the content of one reference. It is
+        short-lived and limited to reading that content. The scanner sends it to the host
+        of the reference and to no other, and neither stores nor logs it.
+      required: [bearer_token]
+      properties:
+        bearer_token:
+          type: string
+          minLength: 1
+          description: 'Sent in the header `Authorization` as `Bearer <token>`'
+        expires_at:
+          type: string
+          format: date-time
+          description: |
+            When the token stops being accepted; absent when its issuer did not say. A
+            scan that outlasts it fails (502) and is asked for again with a new reference.
+    ContentReference:
+      type: object
+      description: |
+        Where a scanner fetches content from. Exactly one of `oci` and `url` is set.
+      properties:
+        oci:
+          type: string
+          description: |
+            An OCI reference by digest, `<registry>/<repository>@<algorithm>:<hex>`, without
+            scheme and without tag: an image manifest or an image index. The scanner reads
+            the registry with TLS unless its own configuration says otherwise for the host.
+          x-go-type-skip-optional-pointer: true
+        url:
+          type: string
+          description: An https URL that returns the content as it is; `digest` is required with it
+          x-go-type-skip-optional-pointer: true
+        digest:
+          type: string
+          description: |
+            The digest of what `url` returns, as `<algorithm>:<hex>` like the `digest` of a
+            Resource. Absent with `oci`, whose reference carries the digest.
+          x-go-type-skip-optional-pointer: true
+        credential:
+          allOf:
+            - $ref: '#/components/schemas/FetchCredential'
+          description: Absent when the content is read anonymously
     TargetPart:
       type: object
-      description: Describes one `content` part of a scan upload
+      description: |
+        Describes one part of a scan target: a `content` part of the upload, or, for a
+        target of kind `reference`, where the content is fetched from
       properties:
         platform:
           type: string
@@ -274,8 +345,15 @@ components:
           x-go-type-skip-optional-pointer: true
         media_type:
           type: string
-          description: The media type of the part's content; absent when unknown
+          description: |
+            The media type of the part's content; absent when unknown. For a `reference`
+            part that names a `url` it is the media type of what the URL returns: one that
+            names tar is scanned as an `archive`, anything else as a `file`.
           x-go-type-skip-optional-pointer: true
+        reference:
+          allOf:
+            - $ref: '#/components/schemas/ContentReference'
+          description: Set for the part of a target of kind `reference`, and for no other
     ScanTarget:
       type: object
       description: What to scan. No platform can be selected; an `oci_layout` part is the complete artifact.
@@ -287,6 +365,7 @@ components:
           description: |
             One entry per `content` part of the upload, in upload order. An `sbom` target has
             one part per platform, ordered by platform; every other kind has exactly one part.
+            The part of a `reference` target has no `content` part in the upload.
           minItems: 1
           maxItems: 64
           items: { $ref: '#/components/schemas/TargetPart' }
@@ -457,6 +536,10 @@ components:
           from a scanner that cannot attribute findings to platforms, exactly one result
           without a platform that covers every part.
         * `archive`, `file`: exactly one result.
+        * `reference`: the results of what the reference names. An `oci` reference is
+          answered like an `oci_layout` with the same images: one result per image
+          (attestation manifests excluded), each with the platform of its image and the
+          digest of its manifest. A `url` is answered with exactly one result.
 
         A failure on any platform fails the whole scan. A caller refuses a report that
         breaks these rules.
@@ -521,7 +604,11 @@ components:
           x-go-type-skip-optional-pointer: true
         target_kinds:
           type: array
-          description: The target kinds the scanner accepts; absent or empty means any
+          description: |
+            The target kinds the scanner accepts; absent or empty means every kind that is
+            sent as content (`sbom`, `oci_layout`, `archive`, `file`). `reference` is accepted
+            only by a scanner that lists it: a scanner lists it when it can reach the
+            places content is kept at and fetches from them itself.
           items: { type: string }
           x-go-type-skip-optional-pointer: true
         change_feed:
@@ -631,7 +718,7 @@ components:
           type: string
           description: |
             One of `invalid_argument` (400), `not_found` (404), `unsupported` (422), `busy` (429),
-            `internal` (500), `not_ready` (503), `timeout` (504)
+            `internal` (500), `fetch_failed` (502), `not_ready` (503), `timeout` (504)
         message: { type: string }
     Error:
       type: object

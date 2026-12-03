@@ -28,6 +28,12 @@ var (
 	// The cause is in the chain. Nothing changes about it until the component version
 	// does: preparing the resource again fails the same way.
 	ErrInvalidScanPolicy = errors.New("invalid binary scan policy label")
+	// ErrFetch is matched by the error of a scanner that could not fetch the content a
+	// reference names: the place was not reachable, the credential was refused or had
+	// expired, the content was larger than the scanner takes, or what was fetched does
+	// not have the digest the reference names. Nothing was scanned. The scan can be
+	// asked for again with a reference made anew, which carries a new credential.
+	ErrFetch = errors.New("content could not be fetched")
 )
 
 // MaxToolErrorOutput is the number of bytes of a tool's error output a ToolError keeps.

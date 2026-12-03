@@ -8,6 +8,7 @@ package v1alpha1
 import (
 	v1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	runtime "ocm.software/open-component-model/bindings/go/runtime"
+	fetchv1alpha1 "ocm.software/open-component-model/bindings/go/scan/spec/fetch/v1alpha1"
 	serverv1alpha1 "ocm.software/open-component-model/bindings/go/scan/spec/server/v1alpha1"
 )
 
@@ -39,6 +40,11 @@ func (in *Config) DeepCopyInto(out *Config) {
 		in, out := &in.DBMaxAge, &out.DBMaxAge
 		*out = new(v1.Duration)
 		**out = **in
+	}
+	if in.Fetch != nil {
+		in, out := &in.Fetch, &out.Fetch
+		*out = new(fetchv1alpha1.Fetch)
+		(*in).DeepCopyInto(*out)
 	}
 	return
 }

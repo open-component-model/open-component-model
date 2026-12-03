@@ -143,6 +143,31 @@ type Scanner struct {
 	// writes assessments back, and the triage policy in force maps decisions to
 	// statuses of the source. Default: false.
 	Writeback bool `json:"writeback,omitempty"`
+
+	// Fetch says how the content of an artifact gets to the scanner: "content" (the
+	// default) hands the scanner the content, downloaded by the caller; "reference"
+	// tells the scanner where the content is and has it fetch it itself, where that is
+	// possible, and hands it the content where it is not. A reference is handed out
+	// only to a scanner that declares that it fetches, for content its tenant may
+	// read, and with a credential that is short-lived and limited to reading that
+	// content, or with none for content that is public.
+	// +ocm:jsonschema-gen:enum=content,reference
+	Fetch string `json:"fetch,omitempty"`
+}
+
+// The values of Scanner.Fetch.
+const (
+	// FetchContent hands a scanner the content of an artifact. It is the default.
+	FetchContent = "content"
+	// FetchReference tells a scanner where the content of an artifact is, where that
+	// is possible.
+	FetchReference = "reference"
+)
+
+// FetchesByReference reports whether the scanner is configured to be told where
+// content is (FetchReference) instead of being handed it.
+func (s *Scanner) FetchesByReference() bool {
+	return s.Fetch == FetchReference
 }
 
 // RateLimit is a token bucket.
@@ -248,6 +273,12 @@ func (s *Scanner) validate() error {
 	}
 	if s.SBOMFrom == s.Name {
 		errs = append(errs, errors.New("sbomFrom must name another scanner"))
+	}
+	switch {
+	case s.Fetch != "" && s.Fetch != FetchContent && s.Fetch != FetchReference:
+		errs = append(errs, fmt.Errorf("invalid value for fetch: %q, must be %q or %q", s.Fetch, FetchContent, FetchReference))
+	case s.Fetch == FetchReference && s.Endpoint == "":
+		errs = append(errs, fmt.Errorf("fetch %q needs an endpoint: a scanner that is not asked is told nothing", FetchReference))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("scanner %q: %w", s.Name, err)

@@ -52,6 +52,11 @@ func target(kind scan.TargetKind, f Fixtures) scan.Target {
 		return scan.Target{Kind: kind, Parts: f.SBOMParts}
 	case scan.TargetKindOCILayout:
 		return scan.Target{Kind: kind, Parts: []scan.Part{{Content: f.Layout}}}
+	case scan.TargetKindReference:
+		// A place nothing is fetched from: the name is reserved for that.
+		return scan.Target{Kind: kind, Parts: []scan.Part{{Reference: &scan.Reference{
+			OCI: "registry.invalid/scantest/image@sha256:5ca27e57ca27e57ca27e57ca27e57ca27e57ca27e57ca27e57ca27e57ca27e57",
+		}}}}
 	default:
 		return scan.Target{Kind: kind, Parts: []scan.Part{{Content: direct.NewFromBytes([]byte("scantest"))}}}
 	}
@@ -81,7 +86,9 @@ func checkUnsupported(t testingT, scanner scan.Scanner, f Fixtures) {
 	t.Helper()
 	declared := capabilities(t, scanner)
 	kinds := []scan.TargetKind{unknownKind}
-	for _, kind := range []scan.TargetKind{scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindArchive, scan.TargetKindFile} {
+	for _, kind := range []scan.TargetKind{
+		scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindArchive, scan.TargetKindFile, scan.TargetKindReference,
+	} {
 		if !declared.AcceptsTarget(kind) {
 			kinds = append(kinds, kind)
 		}
@@ -90,6 +97,28 @@ func checkUnsupported(t testingT, scanner scan.Scanner, f Fixtures) {
 		report, err := scanner.Scan(t.Context(), request(declared, target(kind, f)))
 		require.ErrorIs(t, err, scan.ErrUnsupported, "a %s target must be refused as unsupported", kind)
 		require.Nil(t, report, "a refused scan has no report")
+	}
+}
+
+// checkReferenceTarget has the scanner scan the layout of the fixtures once as content
+// and once by a reference to it, and compares: what is found does not depend on how
+// the content arrived.
+func checkReferenceTarget(t testingT, scanner scan.Scanner, f Fixtures, reference *scan.Reference) {
+	t.Helper()
+	declared := capabilities(t, scanner)
+	content := checkLayoutTarget(t, scanner, f)
+
+	report, err := scanner.Scan(t.Context(), request(declared, scan.Target{Kind: scan.TargetKindReference, Parts: []scan.Part{{Reference: reference}}}))
+	require.NoError(t, err)
+	checkReport(t, declared, scan.TargetKindReference, report)
+	require.Len(t, report.Results, len(content.Results), "a reference to an image has the results of the image")
+	for i := range content.Results {
+		require.Equal(t, content.Results[i].Platform, report.Results[i].Platform, "result %d", i)
+		require.Equal(t, content.Results[i].Digest, report.Results[i].Digest, "result %d", i)
+		require.Equal(t, findingKeys(t, content.Results[i]), findingKeys(t, report.Results[i]),
+			"platform %q: fetching an image must find what scanning it as content found", content.Results[i].Platform)
+		require.Equal(t, content.Results[i].SBOM == nil, report.Results[i].SBOM == nil,
+			"platform %q: an inventory is taken of fetched content as of content that was sent", content.Results[i].Platform)
 	}
 }
 

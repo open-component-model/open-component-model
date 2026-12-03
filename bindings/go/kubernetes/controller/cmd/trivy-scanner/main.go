@@ -50,7 +50,17 @@ func build(_ context.Context, b scannerapp.BuildContext) (scannerapp.Built, erro
 	if cacheDir == "" {
 		cacheDir = filepath.Join(os.TempDir(), "trivy")
 	}
-	scanner := trivy.New(trivy.WithConfig(cfg), trivy.WithCacheDir(cacheDir), trivy.WithTempDir(b.TempDir))
+	options := []trivy.Option{trivy.WithConfig(cfg), trivy.WithCacheDir(cacheDir), trivy.WithTempDir(b.TempDir)}
+	// Only a service that is configured to fetch says that it does (fetch.enabled): it
+	// needs a network path to registries that a service that is sent content does not.
+	fetcher, err := scannerapp.NewFetcher(b, cfg.Fetch)
+	if err != nil {
+		return scannerapp.Built{}, err
+	}
+	if fetcher != nil {
+		options = append(options, trivy.WithFetcher(fetcher))
+	}
+	scanner := trivy.New(options...)
 	return scannerapp.Built{
 		Scanner:    scanner,
 		Server:     scannerapp.NewServerConfig(cfg.Server, cfg.MaxConcurrentScans),

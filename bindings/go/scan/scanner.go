@@ -56,12 +56,16 @@ const (
 	TargetKindArchive TargetKind = "archive"
 	// TargetKindFile is a single file of any other content.
 	TargetKindFile TargetKind = "file"
+	// TargetKindReference is content the scanner fetches itself: the one part of the
+	// target has no content and says where it is fetched from (Part.Reference). Only a
+	// scanner that lists the kind among its Capabilities.TargetKinds is given one.
+	TargetKindReference TargetKind = "reference"
 )
 
 // Valid reports whether k is one of the defined target kinds.
 func (k TargetKind) Valid() bool {
 	switch k {
-	case TargetKindSBOM, TargetKindOCILayout, TargetKindArchive, TargetKindFile:
+	case TargetKindSBOM, TargetKindOCILayout, TargetKindArchive, TargetKindFile, TargetKindReference:
 		return true
 	default:
 		return false
@@ -73,14 +77,19 @@ type Part struct {
 	// Platform is the platform an SBOM document describes, as "os/arch[/variant]". It is ""
 	// when the part is not specific to a platform: an OCI layout part holds every platform.
 	Platform string
-	// MediaType is the media type of Content, "" when unknown.
+	// MediaType is the media type of Content, "" when unknown. For a part of a reference
+	// target that names a URL it is the media type of what the URL returns.
 	MediaType string
-	// Content is the part itself.
+	// Content is the part itself. It is nil for a part of a reference target.
 	Content blob.ReadOnlyBlob
+	// Reference says where the scanner fetches the content of the part from. It is set
+	// for the part of a reference target and for no other.
+	Reference *Reference
 }
 
-// Target is what a scanner scans: a resource reduced to content. A scanner never sees a
-// component, a repository or a credential.
+// Target is what a scanner scans: a resource reduced to content, or, for a scanner
+// that fetches content itself, to the place its content is fetched from. A scanner never
+// sees a component, a repository or a credential that outlives the scan.
 type Target struct {
 	// Kind is the form of the content.
 	Kind TargetKind
@@ -111,8 +120,10 @@ type Capabilities struct {
 	FindingTypes []FindingType
 	// ResourceTypes are the resource types the scanner scans. Empty means any.
 	ResourceTypes []string
-	// TargetKinds are the target kinds the scanner accepts. Empty means any; a scanner that
-	// only matches SBOMs lists TargetKindSBOM.
+	// TargetKinds are the target kinds the scanner accepts. Empty means any kind that is
+	// handed over as content; a scanner that only matches SBOMs lists TargetKindSBOM.
+	// TargetKindReference is accepted only by a scanner that lists it: fetching content
+	// needs a network the scanner may not have.
 	TargetKinds []TargetKind
 	// ChangeFeed reports that the scanner implements ChangeFeed.
 	ChangeFeed bool
@@ -120,9 +131,13 @@ type Capabilities struct {
 	Writeback bool
 }
 
-// AcceptsTarget reports whether the scanner accepts targets of the given kind.
+// AcceptsTarget reports whether the scanner accepts targets of the given kind. A
+// scanner that lists no kinds accepts every kind but TargetKindReference.
 func (c Capabilities) AcceptsTarget(kind TargetKind) bool {
-	return len(c.TargetKinds) == 0 || slices.Contains(c.TargetKinds, kind)
+	if len(c.TargetKinds) == 0 {
+		return kind != TargetKindReference
+	}
+	return slices.Contains(c.TargetKinds, kind)
 }
 
 // AcceptsResourceType reports whether the scanner scans resources of the given type.
