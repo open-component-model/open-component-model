@@ -101,8 +101,12 @@ type Scanner struct {
 	// a re-match wave was started for, when the change feed was last read, and what
 	// the scanner declared last.
 	State store.ScannerState
-	// Pending, Running, Waiting and Failed count the tasks for the scanner by state,
-	// over the whole queue.
+	// Pending, Running, Waiting and Failed count the scan tasks for the scanner by
+	// state, over the whole queue: the tasks that have it scan an artifact. The tasks
+	// of its write-back lane (store.TaskWriteback) are not among them: they are no
+	// scans, and what is still to be written back is not said per scanner here (the
+	// API has no member for it) but per finding (Finding.Writeback) and by the metrics
+	// of the dispatcher.
 	Pending int64
 	Running int64
 	Waiting int64
@@ -129,7 +133,7 @@ func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error)
 			return nil, err
 		}
 		for _, count := range counts {
-			if count.Scanner != entry.Name {
+			if count.Scanner != entry.Name || count.Kind == store.TaskWriteback {
 				continue
 			}
 			switch count.State {

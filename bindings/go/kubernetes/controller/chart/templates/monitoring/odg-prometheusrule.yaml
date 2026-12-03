@@ -22,7 +22,7 @@ spec:
             - alert: ODGScanTaskStuck
               annotations:
                 summary: Scan tasks of a lane of Open Delivery Gear are not worked off
-                description: 'The oldest pending {{ "{{ $labels.kind }}" }} task of scanner "{{ "{{ $labels.scanner }}" }}" that is due has been waiting for {{ "{{ $value | humanizeDuration }}" }}. No dispatcher works for the lane, or its scanner does not keep up.'
+                description: 'The oldest pending {{ "{{ $labels.kind }}" }} task of scanner "{{ "{{ $labels.scanner }}" }}" that is due has been waiting for {{ "{{ $value | humanizeDuration }}" }}. No dispatcher works for the lane, or its scanner does not keep up. The kind "writeback" is the lane of triage decisions to write back through the scanner: every dispatcher whose scan.config enables write-back for the scanner works it off.'
               expr: max by (kind, scanner) ({{ $m }}scan_tasks_oldest_pending_age_seconds) > {{ int $alerts.scanTaskStuckSeconds }}
               for: 15m
               labels:
@@ -97,6 +97,14 @@ spec:
                 description: 'Scanner "{{ "{{ $labels.scanner }}" }}" has not read {{ "{{ $value }}" }} tracked artifacts for twice its resync interval. What the source says about their findings is out of date.'
               expr: max by (scanner) ({{ $m }}artifact_scans_stale) > 0
               for: 1h
+              labels:
+                severity: warning
+            - alert: ODGWritebackFailing
+              annotations:
+                summary: Triage decisions of Open Delivery Gear are not written back to the source of a scanner
+                description: 'States the source of scanner "{{ "{{ $labels.scanner }}" }}" is to hold are still to be written, and writing them failed within the last 30 minutes or a write-back task of the scanner has failed for good. Each finding says why (source_writeback.error), and so do the failed tasks of the kind "writeback" in the queue ("kubectl get scantasks"), which run again when retried or when what is to be written changes.'
+              expr: (sum by (scanner) (increase({{ $m }}source_writebacks_total{result="failed"}[30m])) > 0 or max by (scanner) ({{ $m }}scan_tasks{kind="writeback",state="failed"}) > 0) and on (scanner) max by (scanner) ({{ $m }}source_writebacks_pending) > 0
+              for: 30m
               labels:
                 severity: warning
 {{- end }}

@@ -271,7 +271,11 @@ func writebackEnabled(scanner string) string {
 // decisions are written back: one that does not exist is enqueued, one that had failed
 // starts over, and one that is running runs once more afterwards, because it may have
 // read what is pending before the request. A task that is pending is what is asked
-// for. The tasks are written in the order of scanner and artifact.
+// for; when it is waiting out a delay (it went back to the queue after an attempt that
+// failed, see Release), it is due at once: what is to be written is something else
+// than what failed. Its attempts stay counted, so that a task that keeps failing still
+// ends as failed after the last one, however often the states change meanwhile. The
+// tasks are written in the order of scanner and artifact.
 func writebackTasks(targets string) string {
 	return `
 INSERT INTO scan_tasks AS q (kind, scanner, artifact_id, priority, cause)
@@ -283,10 +287,10 @@ ON CONFLICT (scanner, artifact_id) WHERE kind = 'writeback' DO UPDATE SET
 	state = CASE WHEN q.state = 'failed' THEN 'pending' ELSE q.state END,
 	attempts = CASE WHEN q.state = 'failed' THEN 0 ELSE q.attempts END,
 	enqueued_at = CASE WHEN q.state = 'failed' THEN now() ELSE q.enqueued_at END,
-	not_before = CASE WHEN q.state = 'failed' THEN now() ELSE q.not_before END,
+	not_before = CASE WHEN q.state = 'failed' THEN now() WHEN q.state = 'pending' THEN LEAST(q.not_before, now()) ELSE q.not_before END,
 	last_error = CASE WHEN q.state = 'failed' THEN NULL ELSE q.last_error END,
 	rerun = q.rerun OR q.state = 'running'
-WHERE q.state = 'failed' OR (q.state = 'running' AND NOT q.rerun)`
+WHERE q.state = 'failed' OR (q.state = 'running' AND NOT q.rerun) OR (q.state = 'pending' AND q.not_before > now())`
 }
 
 var (

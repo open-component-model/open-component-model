@@ -223,7 +223,7 @@ tests:
           path: metadata.name
           value: ocm-k8s-toolkit-odg-dispatcher-metrics-monitor
 
-  - it: alerts on exactly the ten conditions, on the metrics the processes register
+  - it: alerts on exactly the eleven conditions, on the metrics the processes register
     values:
       - ../odg/values/enabled.yaml
     set:
@@ -243,7 +243,7 @@ tests:
           value: odg
       - lengthEqual:
           path: spec.groups[0].rules
-          count: 10
+          count: 11
       # Names, expressions and durations in one place: a metric name here that the telemetry
       # package does not register (internal/odg/telemetry, constants Metric*) is an alert that never fires.
       - equal:
@@ -344,6 +344,28 @@ tests:
       - equal:
           path: spec.groups[0].rules[9].for
           value: 1h
+      - equal:
+          path: spec.groups[0].rules[10].alert
+          value: ODGWritebackFailing
+      # Writes that failed lately, or a write-back task that failed for good, while states are
+      # still to be written: a failure that a later attempt made good leaves nothing pending.
+      - equal:
+          path: spec.groups[0].rules[10].expr
+          value: (sum by (scanner) (increase(ocm_system_ocm_k8s_toolkit_source_writebacks_total{result="failed"}[30m])) > 0 or max by (scanner) (ocm_system_ocm_k8s_toolkit_scan_tasks{kind="writeback",state="failed"}) > 0) and on (scanner) max by (scanner) (ocm_system_ocm_k8s_toolkit_source_writebacks_pending) > 0
+      - equal:
+          path: spec.groups[0].rules[10].for
+          value: 30m
+      - equal:
+          path: spec.groups[0].rules[10].labels.severity
+          value: warning
+      - matchRegex:
+          path: spec.groups[0].rules[10].annotations.description
+          pattern: 'source of scanner "\{\{ \$labels\.scanner \}\}"'
+      # The lane of the write-back tasks is a lane of the queue like the others: the alert on
+      # tasks that are not worked off watches it by its kind, and says what the kind is.
+      - matchRegex:
+          path: spec.groups[0].rules[0].annotations.description
+          pattern: 'The kind "writeback" is the lane of triage decisions to write back'
       # The annotations are templates of Prometheus, not of Helm: they must arrive unrendered.
       - matchRegex:
           path: spec.groups[0].rules[0].annotations.description
@@ -443,6 +465,18 @@ tests:
       - matchRegex:
           path: data["odg-dashboard.json"]
           pattern: '"title": "ODGResyncOverdue: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: '"title": "ODGWritebackFailing: '
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: 'sum by \(scanner, result\) \(increase\(ocm_system_ocm_k8s_toolkit_source_writebacks_total\[30m\]\)\)'
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: 'max by \(scanner\) \(ocm_system_ocm_k8s_toolkit_source_writebacks_pending\)'
+      - matchRegex:
+          path: data["odg-dashboard.json"]
+          pattern: 'max by \(scanner\) \(ocm_system_ocm_k8s_toolkit_scan_tasks\{kind=\\"writeback\\",state=\\"failed\\"\}\)'
       # The legends are templates of Grafana: they must arrive unrendered.
       - matchRegex:
           path: data["odg-dashboard.json"]

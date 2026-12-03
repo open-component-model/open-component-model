@@ -259,6 +259,7 @@ with the alerts below (thresholds under `odg.alerts`) and a ConfigMap with a Gra
 | `ODGScannerUnavailable` | tasks of a scanner keep going back to the queue and none of its scans ends |
 | `ODGChangeFeedStale` | the change feed of a scanner has not been read for 15 minutes |
 | `ODGResyncOverdue` | artifacts have not been read again from a scanner for twice its resync interval |
+| `ODGWritebackFailing` | triage decisions are still to be written back to the source of a scanner, and writing them failed in the last 30 minutes or a write-back task failed for good |
 
 ### The aggregated API
 

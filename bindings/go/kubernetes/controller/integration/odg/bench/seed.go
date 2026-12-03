@@ -142,8 +142,12 @@ type Dataset struct {
 	// SummaryRevision is the highest summary revision of the policies: every policy has
 	// a summary, and none changed after this revision.
 	SummaryRevision int64
-	// TriagePolicy is the hash of the active triage policy, the built-in default.
+	// TriagePolicy is the hash of the active triage policy: the built-in default, with
+	// the sources of WithWriteback when there are any.
 	TriagePolicy string
+	// Writebacks is the number of findings the store keeps the state of their source
+	// for: every finding with WithWriteback for the seeded scanner, none without.
+	Writebacks int
 	// SeededAt is the time the rows are stamped with.
 	SeededAt time.Time
 	// Elapsed is how long the seeding took.
@@ -177,13 +181,35 @@ type seed struct {
 	now        time.Time
 	today      time.Time
 	policy     triage.Policy
-	// usages are the resources in the order of their ids.
+	// writeback are the sources the triage policy writes decisions back to.
+	writeback []triage.WritebackSource
+	// usages are the resources in the order of their ids, and usagesOf the usages of
+	// each artifact as indexes of them.
 	usages     []usage
+	usagesOf   [][]int
 	references []reference
 	// candidates are the rescorings, as indexes of rows, by the id of the vulnerability
 	// they are about.
 	candidates map[string][]int
 	rows       []rescoringRow
+	// applicable is what assess collects the rescorings of a usage in.
+	applicable []triage.Rescoring
+}
+
+// SeedOption changes what Seed loads.
+type SeedOption func(*seed)
+
+// WithWriteback seeds an inventory whose triage policy writes decisions back to the
+// given sources (triage.WritebackSource): the built-in policy with these entries is in
+// force, and for every finding of such a source the store has the state the source is
+// to hold, as it has after every finding was assessed under that policy. A state that
+// is a decision (every usage of the artifact has the finding rescored to the same
+// status of the source) is seeded as written, so nothing is pending.
+//
+// The findings of the inventory are all of the scanner Scanner: an entry for another
+// source changes the policy and keeps no state.
+func WithWriteback(sources ...triage.WritebackSource) SeedOption {
+	return func(s *seed) { s.writeback = append(s.writeback, sources...) }
 }
 
 func tenantName(t int) string {
@@ -262,7 +288,7 @@ func (s *seed) layout() {
 
 // describe lays out the inventory of the scale and says what it holds; nothing is
 // loaded.
-func describe(scale Scale, now time.Time) (*seed, Dataset, error) {
+func describe(scale Scale, now time.Time, opts ...SeedOption) (*seed, Dataset, error) {
 	s := &seed{now: now, today: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)}
 	switch scale {
 	case ScaleS:
@@ -274,8 +300,16 @@ func describe(scale Scale, now time.Time) (*seed, Dataset, error) {
 	default:
 		return nil, Dataset{}, fmt.Errorf("unknown scale %q", scale)
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	// Without sources the policy is the built-in one, with its hash.
+	var policyOptions []triage.PolicyOption
+	if len(s.writeback) > 0 {
+		policyOptions = append(policyOptions, triage.WithWriteback(s.writeback...))
+	}
 	var err error
-	if s.policy, err = triage.NewPolicy(triage.DefaultConfig(), nil); err != nil {
+	if s.policy, err = triage.NewPolicy(triage.DefaultConfig(), nil, policyOptions...); err != nil {
 		return nil, Dataset{}, err
 	}
 	s.layout()
@@ -299,6 +333,9 @@ func describe(scale Scale, now time.Time) (*seed, Dataset, error) {
 		SummaryRevision:       policies,
 		TriagePolicy:          s.policy.Hash,
 		SeededAt:              now,
+	}
+	if _, kept := s.policy.WritebackSourceFor(Scanner); kept {
+		d.Writebacks = d.Findings
 	}
 	for t := range tenants {
 		d.Tenants = append(d.Tenants, tenantName(t))
@@ -333,13 +370,14 @@ func describe(scale Scale, now time.Time) (*seed, Dataset, error) {
 // the triage library derives, every assessment is what the active triage policy and the
 // seeded rescorings of the usage's tenant and of no tenant give, every usage has the
 // summary of its assessments and every policy the summary of its usages, every artifact
-// has a succeeded scan whose report hash is that of Report.
+// has a succeeded scan whose report hash is that of Report. With WithWriteback the
+// policy writes decisions back, and the states that sources are to hold are seeded too.
 //
 // Monthly partitions are not created; call the store's EnsurePartitions first so that
 // the scan history lands in its month.
-func Seed(ctx context.Context, pool *pgxpool.Pool, scale Scale) (Dataset, error) {
+func Seed(ctx context.Context, pool *pgxpool.Pool, scale Scale, opts ...SeedOption) (Dataset, error) {
 	start := time.Now()
-	s, d, err := describe(scale, start.UTC().Truncate(time.Microsecond))
+	s, d, err := describe(scale, start.UTC().Truncate(time.Microsecond), opts...)
 	if err != nil {
 		return Dataset{}, err
 	}
@@ -358,6 +396,7 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, scale Scale) (Dataset, error)
 		{"finding_lineage", s.loadLineage, d.Findings},
 		{"rescorings", s.loadRescorings, d.Rescorings},
 		{"assessments", s.loadAssessments, d.Assessments},
+		{"source_writebacks", s.loadWritebacks, d.Writebacks},
 		{"resource_summaries", s.loadSummaries, d.Resources},
 		{"scans", s.loadScans, d.Artifacts},
 		{"artifact_scans", s.loadArtifactScans, d.Artifacts},
@@ -373,14 +412,16 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, scale Scale) (Dataset, error)
 	}
 
 	// COPY sets the ids itself: move the sequences behind them. Then give the planner
-	// statistics; autovacuum would only get to it after the benchmarks have run.
+	// statistics and vacuum what was loaded: autovacuum would get to both only after
+	// the benchmarks have started, and a server that vacuums millions of loaded rows
+	// in one database commits several times as slowly in all of them meanwhile.
 	for _, statement := range []string{
 		`SELECT setval(pg_get_serial_sequence('artifacts', 'id'), (SELECT max(id) FROM artifacts))`,
 		`SELECT setval(pg_get_serial_sequence('resources', 'id'), (SELECT max(id) FROM resources))`,
 		`SELECT setval(pg_get_serial_sequence('findings', 'id'), (SELECT max(id) FROM findings))`,
 		`SELECT setval(pg_get_serial_sequence('scans', 'id'), (SELECT max(id) FROM scans))`,
 		`SELECT setval('scan_policy_revision', (SELECT max(summary_revision) FROM scan_policies))`,
-		`ANALYZE`,
+		`VACUUM (ANALYZE)`,
 	} {
 		if _, err := pool.Exec(ctx, statement); err != nil {
 			return Dataset{}, fmt.Errorf("seeding: %s: %w", statement, err)
@@ -748,14 +789,13 @@ func (s *seed) loadAssessments(ctx context.Context, pool *pgxpool.Pool) (int64, 
 		"effective_value", "rescoring_id", "discovered_at", "due_date", "triage_policy", "external_applied", "updated_at",
 	}
 	var (
-		current    []finding
-		loaded     int
-		candidates []triage.Rescoring
+		current []finding
+		loaded  int
 	)
 	return copyRows(ctx, pool, "assessments", columns, len(s.usages)*findingsPerArtifact, func(n int) ([]any, error) {
 		j, k := n/findingsPerArtifact+1, n%findingsPerArtifact
 		u := s.usages[j-1]
-		res, i, tenant := u.resource(), u.artifact, tenantName(u.tenant)
+		i := u.artifact
 		if j != loaded {
 			var err error
 			if current, _, err = s.findings(i); err != nil {
@@ -764,22 +804,9 @@ func (s *seed) loadAssessments(ctx context.Context, pool *pgxpool.Pool) (int64, 
 			loaded = j
 		}
 		f := &current[k]
-		// The rescorings that can apply to a usage are those of its tenant and those of
-		// no tenant.
-		candidates = candidates[:0]
-		for _, id := range f.subject.IDs {
-			for _, r := range s.candidates[id] {
-				if row := &s.rows[r]; row.tenant == "" || row.tenant == tenant {
-					candidates = append(candidates, row.Rescoring)
-				}
-			}
-		}
-		assessment, ok, err := s.policy.Assess(res, f.Finding, candidates, nil, f.discovered)
+		assessment, err := s.assess(u, f)
 		if err != nil {
 			return nil, err
-		}
-		if !ok {
-			return nil, fmt.Errorf("finding %s of artifact %d is not assessed by the default policy", f.Key, i)
 		}
 		var rescoringID pgtype.UUID // NULL unless a rescoring applies
 		if assessment.Rescoring != nil {
@@ -797,6 +824,80 @@ func (s *seed) loadAssessments(ctx context.Context, pool *pgxpool.Pool) (int64, 
 			f.discovered, due, s.policy.Hash, false, s.now,
 		}, nil
 	})
+}
+
+// assess returns what the policy and the rescorings make of a finding in a usage.
+func (s *seed) assess(u usage, f *finding) (triage.Assessment, error) {
+	// The rescorings that can apply to a usage are those of its tenant and those of no
+	// tenant.
+	tenant := tenantName(u.tenant)
+	s.applicable = s.applicable[:0]
+	for _, id := range f.subject.IDs {
+		for _, r := range s.candidates[id] {
+			if row := &s.rows[r]; row.tenant == "" || row.tenant == tenant {
+				s.applicable = append(s.applicable, row.Rescoring)
+			}
+		}
+	}
+	assessment, ok, err := s.policy.Assess(u.resource(), f.Finding, s.applicable, nil, f.discovered)
+	if err != nil {
+		return triage.Assessment{}, err
+	}
+	if !ok {
+		return triage.Assessment{}, fmt.Errorf("finding %s of artifact %d is not assessed by the default policy", f.Key, u.artifact)
+	}
+	return assessment, nil
+}
+
+// loadWritebacks loads, for every finding, the state its source is to hold: what the
+// triage policy makes of the assessments the finding has in the usages of its artifact,
+// of every tenant (triage.Policy.WritebackFor), which is what the store works out when
+// it assesses. Nothing is loaded when the policy writes nothing back to the scanner of
+// the findings.
+func (s *seed) loadWritebacks(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	if _, kept := s.policy.WritebackSourceFor(Scanner); !kept {
+		return 0, nil
+	}
+	if s.usagesOf == nil {
+		s.usagesOf = make([][]int, s.artifacts+1)
+		for j, u := range s.usages {
+			s.usagesOf[u.artifact] = append(s.usagesOf[u.artifact], j)
+		}
+	}
+	columns := []string{
+		"finding_id", "source", "artifact_id", "desired_status", "desired_comment", "desired_at", "pending",
+		"written_status", "written_comment", "written_at", "result",
+	}
+	var usages []triage.WritebackUsage
+	return copyRows(ctx, pool, "source_writebacks", columns, s.artifacts*findingsPerArtifact,
+		s.perArtifact(func(i, k int, f *finding, _ [32]byte) ([]any, error) {
+			usages = usages[:0]
+			for _, j := range s.usagesOf[i] {
+				assessment, err := s.assess(s.usages[j], f)
+				if err != nil {
+					return nil, err
+				}
+				assessed := triage.WritebackUsage{EffectiveSeverity: assessment.EffectiveSeverity}
+				if assessment.Rescoring != nil {
+					assessed.RescoringID, assessed.RescoringComment = assessment.Rescoring.ID, assessment.Rescoring.Comment
+				}
+				usages = append(usages, assessed)
+			}
+			state, _ := s.policy.WritebackFor(Scanner, usages)
+			// A decision is seeded as written: what the source holds is what it is to hold.
+			var (
+				writtenStatus, result *string
+				writtenAt             *time.Time
+				writtenComment        string
+			)
+			if state.Decided {
+				writtenStatus, writtenComment, writtenAt, result = &state.Status, state.Comment, &s.now, new(string(scan.AssessmentWritten))
+			}
+			return []any{
+				int64((i-1)*findingsPerArtifact + k + 1), Scanner, int64(i), state.Status, state.Comment, s.now, false,
+				writtenStatus, writtenComment, writtenAt, result,
+			}, nil
+		}))
 }
 
 // loadSummaries adds up the open assessments of every usage, as the store keeps them

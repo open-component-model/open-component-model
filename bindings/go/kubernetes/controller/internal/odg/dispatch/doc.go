@@ -28,11 +28,34 @@
 // usage the scan is skipped with that reason, and a resource whose digest was to be
 // found out is not linked.
 //
+// A scanner the configuration enables write-back for (scan.config.ocm.software) has a
+// second lane in the queue, with one more worker per process: the tasks that write the
+// triage decisions that are pending for the findings of an artifact to the source of
+// the scanner (store.TaskWriteback). The store asks for these tasks itself, whenever
+// what a source is to hold changes. Such a task is no scan: it has no entry in the
+// scan history, nothing waits for it as for a scan, and it ends in one of these ways:
+//
+//   - the scanner answered for every state, and its source took them all (written, held
+//     already, or no such finding at the source, which is final): what became of each is
+//     recorded (store.Queries.RecordWritebacks), which ends the task and asks for the
+//     scan that reads back what the source holds now;
+//   - the source did not take a state, or the request failed: that is recorded with the
+//     findings, and the task goes back with the growing delay of a failed scan, or
+//     stays failed after the last attempt with the reason. It is due at once when what
+//     is to be written changes meanwhile;
+//   - the scanner cannot take the request now, or the process is stopping: the task goes
+//     back to the queue and the attempt does not count;
+//   - the scanner says that it cannot write for the artifact: the task fails at once;
+//   - the scanner says that it writes nothing back (any more): the task ends without a
+//     failure, and what is pending waits until the scanner declares write-back again.
+//
 // A worker that loses its lease (it stalled, and the task was given to another worker)
-// stops and writes nothing: the store checks the lease with every write as well.
+// stops and writes nothing: the store checks the lease with every write as well. The
+// answers a scanner gave to a write-back are the one exception: they are recorded
+// whoever holds the task by then, because the source holds what was written.
 //
 // What is scanned is decided elsewhere: package scan turns a resource into a scan
 // target, the scanner contract (scan/service) is how a scanner is asked, the triage
-// library and the store turn a report into findings and assessments. The dispatcher
-// connects them and decides what becomes of the task.
+// library and the store turn a report into findings and assessments, and decide what
+// is written back. The dispatcher connects them and decides what becomes of the task.
 package dispatch

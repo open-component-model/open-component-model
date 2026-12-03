@@ -235,7 +235,9 @@
 // ([Queries.PendingWritebacks]), has the scanner write them, and records what became of
 // each ([Queries.RecordWritebacks]): written and unchanged states are what was written
 // last from then on, a finding the source does not hold is recorded and not tried
-// again, a failure stays pending for the next attempt. After a write the artifact is
+// again, a failure stays pending for the next attempt. A task that waits for its next
+// attempt is due at once when a state of its artifact becomes pending meanwhile; the
+// attempts it used stay counted. After a write the artifact is
 // read again from the scanner (a match task with the cause [CauseWriteback]), so that
 // what the source says now arrives as the external assessment of the finding. What was
 // written is in the history as a source_writeback.written event about the finding and

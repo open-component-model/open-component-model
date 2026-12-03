@@ -139,6 +139,10 @@ type Dispatcher struct {
 	// of content (their sbomFrom is that scanner): their tasks wait for its scan.
 	readers map[string][]string
 
+	// notWriting holds the scanners that were asked to write back and said that they
+	// do not: it is said once per scanner, until one of them writes again.
+	notWriting sync.Map
+
 	o       Options
 	metrics *metrics
 }
@@ -186,8 +190,9 @@ func newDispatcher(rt *server.Runtime, o Options) (*Dispatcher, error) {
 	return d, nil
 }
 
-// Run runs the workers until ctx is done: per scanner as many as its concurrency, and
-// the workers for tasks without scanner. When ctx is done every worker stops the
+// Run runs the workers until ctx is done: per scanner as many as its concurrency, one
+// more for the write-back lane of a scanner the configuration enables write-back for,
+// and the workers for tasks without scanner. When ctx is done every worker stops the
 // request it is waiting for, puts its task back without counting the attempt, and
 // returns; Run returns when all of them have.
 func (d *Dispatcher) Run(ctx context.Context) error {
@@ -205,6 +210,9 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 	}
 	for _, scanner := range d.scanners.List() {
 		start(scanner.Name, scanner.Concurrency)
+		if scanner.Writeback {
+			workers.Go(func() { d.writer(ctx, scanner.Name) })
+		}
 	}
 	// Tasks that find out a digest belong to no scanner: their lane is the empty name.
 	start("", d.resolveWorkers)

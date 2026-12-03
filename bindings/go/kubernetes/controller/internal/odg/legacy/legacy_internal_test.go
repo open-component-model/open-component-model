@@ -705,6 +705,14 @@ func TestSmallRules(t *testing.T) {
 		}
 	})
 
+	t.Run("the tasks that are items of a backlog", func(t *testing.T) {
+		for kind, expected := range map[store.TaskKind]bool{
+			store.TaskContent: true, store.TaskMatch: true, store.TaskResolve: true, store.TaskWriteback: false,
+		} {
+			assert.Equal(t, expected, backlogged(&store.Task{Kind: kind, Scanner: "blackduck"}), string(kind))
+		}
+	})
+
 	t.Run("a principal restricted to a tenant", func(t *testing.T) {
 		reader, err := auth.NewBinding("reader", "a/.*")
 		require.NoError(t, err)

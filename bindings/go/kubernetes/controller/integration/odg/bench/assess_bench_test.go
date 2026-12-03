@@ -74,12 +74,16 @@ func freshArtifact(tb testing.TB, db *storetest.DB, data Dataset) int64 {
 	return artifactID
 }
 
+// benchScanner is the scanner of the reports the benchmarks commit where no triage
+// policy writes decisions back: none of the seeded findings is its.
+const benchScanner = "bench-scanner"
+
 // heldTask enqueues a task of the kind for the artifact and claims it, as the worker
 // that then commits the report of its scan does.
-func heldTask(tb testing.TB, db *storetest.DB, kind store.TaskKind, artifactID int64) *store.TaskLease {
+func heldTask(tb testing.TB, db *storetest.DB, scanner string, kind store.TaskKind, artifactID int64) *store.TaskLease {
 	tb.Helper()
 	ctx := tb.Context()
-	const scanner, owner = "bench-scanner", "bench-worker"
+	const owner = "bench-worker"
 	_, err := db.Store.Enqueue(ctx, store.NewTask{Kind: kind, Scanner: scanner, ArtifactID: artifactID, Priority: store.PriorityLow, Cause: store.CauseRematch})
 	require.NoError(tb, err)
 	db.Settle(tb)
@@ -107,34 +111,58 @@ const (
 	manyUsagesFindings = 200
 )
 
-var (
-	manyUsagesOnce     sync.Once
-	manyUsagesDB       *storetest.DB
-	manyUsagesArtifact int64
-	manyUsagesSalt     int64
-	errManyUsages      error
-)
+// manyUsagesSetup is such a database, set up once: with the built-in triage policy, or
+// with one that writes decisions back to the source of the scanner of its findings.
+type manyUsagesSetup struct {
+	once     sync.Once
+	db       *storetest.DB
+	artifact int64
+	salt     int64
+	// scanner is the scanner of the findings of the artifact.
+	scanner string
+	err     error
+}
 
-func artifactWithManyUsages(tb testing.TB) (db *storetest.DB, artifactID, salt int64) {
+var manyUsagesPlain, manyUsagesWriting manyUsagesSetup
+
+// artifactWithManyUsages returns the database of B10 (e). With writeback the triage
+// policy in force writes decisions back to the source of the scanner of the findings
+// (writebackSource), and write-back is switched on for that scanner.
+func artifactWithManyUsages(tb testing.TB, writeback bool) *manyUsagesSetup {
 	tb.Helper()
 	srv := startServer(tb)
-	manyUsagesOnce.Do(func() {
+	setup := &manyUsagesPlain
+	if writeback {
+		setup = &manyUsagesWriting
+	}
+	setup.once.Do(func() {
 		ctx := context.Background()
-		errManyUsages = func() error {
+		setup.err = func() error {
 			var err error
-			if manyUsagesDB, err = srv.OpenDB(ctx, storeConns); err != nil {
+			if setup.db, err = srv.OpenDB(ctx, storeConns); err != nil {
 				return err
 			}
-			st := manyUsagesDB.Store
+			st := setup.db.Store
 			if err := st.EnsurePartitions(ctx); err != nil {
 				return err
 			}
-			policy, err := triage.NewPolicy(triage.DefaultConfig(), nil)
+			setup.scanner = benchScanner
+			var options []triage.PolicyOption
+			if writeback {
+				setup.scanner = Scanner
+				options = append(options, triage.WithWriteback(writebackSource()))
+			}
+			policy, err := triage.NewPolicy(triage.DefaultConfig(), nil, options...)
 			if err != nil {
 				return err
 			}
 			if _, err := st.EnsureTriagePolicy(ctx, policy, "bench"); err != nil {
 				return err
+			}
+			if writeback {
+				if _, err := st.SetScannerWriteback(ctx, setup.scanner, true); err != nil {
+					return err
+				}
 			}
 			selecting, _, err := st.PutPolicy(ctx, store.PolicyInput{ID: "many-usages", Tenant: "bench", Spec: []byte(`{"component":"example.org/bench/many"}`)})
 			if err != nil {
@@ -152,17 +180,17 @@ func artifactWithManyUsages(tb testing.TB) (db *storetest.DB, artifactID, salt i
 						return err
 					}
 					resources = append(resources, ref.ID)
-					manyUsagesArtifact = *ref.ArtifactID
+					setup.artifact = *ref.ArtifactID
 				}
 				_, _, err := tx.SetPolicyResources(ctx, selecting.ID, selecting.Generation, resources)
 				return err
 			}); err != nil {
 				return err
 			}
-			manyUsagesSalt = benchSequence.Add(1)
+			setup.salt = benchSequence.Add(1)
 			res, err := st.CommitScan(ctx, store.CommitScanParams{
-				ArtifactID: manyUsagesArtifact, Scanner: "bench-scanner", Kind: store.ScanKindContent, Cause: store.CauseExpansion,
-				Report: syntheticReport(manyUsagesSalt, manyUsagesFindings, false, 0), FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+				ArtifactID: setup.artifact, Scanner: setup.scanner, Kind: store.ScanKindContent, Cause: store.CauseExpansion,
+				Report: syntheticReport(setup.salt, manyUsagesFindings, false, 0), FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
 			})
 			if err != nil {
 				return err
@@ -170,12 +198,113 @@ func artifactWithManyUsages(tb testing.TB) (db *storetest.DB, artifactID, salt i
 			if res.Assessed.Changed != manyUsages*manyUsagesFindings {
 				return fmt.Errorf("the first report was assessed in %d pairs, not %d", res.Assessed.Changed, manyUsages*manyUsagesFindings)
 			}
-			_, err = manyUsagesDB.Pool.Exec(ctx, `ANALYZE`)
+			// As after seeding (Seed): nothing is left for autovacuum to do while the
+			// benchmark runs.
+			_, err = setup.db.Pool.Exec(ctx, `VACUUM (ANALYZE)`)
 			return err
 		}()
 	})
-	require.NoError(tb, errManyUsages, "setting up the artifact with many usages")
-	return manyUsagesDB, manyUsagesArtifact, manyUsagesSalt
+	require.NoError(tb, setup.err, "setting up the artifact with many usages")
+	return setup
+}
+
+// committing is what a benchmark of B10 commits reports with: a database with its
+// inventory, and the scanner whose reports they are.
+type committing struct {
+	db      *storetest.DB
+	data    Dataset
+	scanner string
+}
+
+func (c committing) params(artifactID int64, kind store.ScanKind, report *scan.Report, task *store.TaskLease) store.CommitScanParams {
+	return store.CommitScanParams{
+		ArtifactID: artifactID, Scanner: c.scanner, Kind: kind, Cause: store.CauseRematch, Report: report, Task: task,
+		FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+	}
+}
+
+// unchanged is B10 (a): a report of 200 findings that says what the last one said.
+func (c committing) unchanged(b *testing.B) {
+	db, ctx := c.db, b.Context()
+	artifactID := freshArtifact(b, db, c.data)
+	salt := benchSequence.Add(1)
+	_, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindContent, syntheticReport(salt, 200, false, 0), nil))
+	require.NoError(b, err)
+	before := rowVersions(b, db, artifactID)
+	events := storetest.Value[int](b, db, `SELECT count(*) FROM events`)
+
+	written := 0
+	for b.Loop() {
+		b.StopTimer()
+		task := heldTask(b, db, c.scanner, store.TaskMatch, artifactID)
+		report := syntheticReport(salt, 200, false, 0)
+		b.StartTimer()
+		res, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindMatch, report, task))
+		if err != nil || !res.Unchanged {
+			b.Fatalf("unchanged %t, error %v", res.Unchanged, err)
+		}
+		written += res.Opened + res.Changed + res.Reopened + res.Resolved
+	}
+	b.StopTimer()
+	require.Equal(b, before, rowVersions(b, db, artifactID), "no finding row is written")
+	require.Equal(b, events, storetest.Value[int](b, db, `SELECT count(*) FROM events`), "no event is written")
+	b.ReportMetric(float64(written)/float64(b.N), "finding_rows/op")
+}
+
+// fresh is B10 (b) and (c): a report of n findings for an artifact that had none. It
+// returns the artifact of the last report.
+func (c committing) fresh(b *testing.B, n int) (artifactID int64) {
+	b.Helper()
+	db, ctx := c.db, b.Context()
+	written := 0
+	for b.Loop() {
+		b.StopTimer()
+		artifactID = freshArtifact(b, db, c.data)
+		task := heldTask(b, db, c.scanner, store.TaskContent, artifactID)
+		report := syntheticReport(benchSequence.Add(1), n, false, 0)
+		b.StartTimer()
+		res, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindContent, report, task))
+		if err != nil || res.Opened != n || res.Assessed.Changed != int64(n*usagesPerArtifact) {
+			b.Fatalf("opened %d, assessed %d, error %v", res.Opened, res.Assessed.Changed, err)
+		}
+		written += res.Opened + res.Changed + res.Reopened + res.Resolved
+	}
+	b.ReportMetric(float64(written)/float64(b.N), "finding_rows/op")
+	return artifactID
+}
+
+// manyUsages is B10 (e): a report that changes all findings of the artifact that ten
+// thousand resources are, and nothing about what is to be done about them.
+func (c committing) manyUsages(b *testing.B, artifactID, salt int64) {
+	b.Helper()
+	db, ctx := c.db, b.Context()
+	var (
+		measured time.Duration
+		pairs    int64
+	)
+	for b.Loop() {
+		b.StopTimer()
+		task := heldTask(b, db, c.scanner, store.TaskMatch, artifactID)
+		// The same findings with other advice in each of them: every finding changes,
+		// and what is to be done about it does not.
+		report := syntheticReport(salt, manyUsagesFindings, false, 0)
+		revision := strconv.FormatInt(benchSequence.Add(1), 10)
+		for k := range report.Results[0].Vulnerabilities {
+			report.Results[0].Vulnerabilities[k].Recommendation += " (advisory revision " + revision + ")"
+		}
+		b.StartTimer()
+		start := time.Now()
+		res, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindMatch, report, task))
+		measured += time.Since(start)
+		if err != nil || res.Changed != manyUsagesFindings || res.Assessed.Pairs != manyUsages*manyUsagesFindings ||
+			res.Assessed.Changed != 0 || res.Assessed.Writebacks != 0 {
+			b.Fatalf("changed %d findings, assessed %d pairs and changed %d of them, rewrote %d states to write back, error %v",
+				res.Changed, res.Assessed.Pairs, res.Assessed.Changed, res.Assessed.Writebacks, err)
+		}
+		pairs += res.Assessed.Pairs
+	}
+	b.ReportMetric(float64(pairs)/measured.Seconds(), "pairs/s")
+	b.ReportMetric(float64(measured.Milliseconds())/float64(b.N), "ms/op")
 }
 
 // B10: committing the report of a scan.
@@ -193,57 +322,13 @@ func BenchmarkCommitScan(b *testing.B) {
 	scale := tier(b)
 	db, data := mutable(b, scale)
 	ctx := b.Context()
-	const scanner = "bench-scanner"
-	params := func(artifactID int64, kind store.ScanKind, report *scan.Report, task *store.TaskLease) store.CommitScanParams {
-		return store.CommitScanParams{
-			ArtifactID: artifactID, Scanner: scanner, Kind: kind, Cause: store.CauseRematch, Report: report, Task: task,
-			FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
-		}
-	}
+	c := committing{db: db, data: data, scanner: benchScanner}
+	params := c.params
 
-	b.Run("unchanged=200", func(b *testing.B) {
-		artifactID := freshArtifact(b, db, data)
-		salt := benchSequence.Add(1)
-		_, err := db.Store.CommitScan(ctx, params(artifactID, store.ScanKindContent, syntheticReport(salt, 200, false, 0), nil))
-		require.NoError(b, err)
-		before := rowVersions(b, db, artifactID)
-		events := storetest.Value[int](b, db, `SELECT count(*) FROM events`)
-
-		written := 0
-		for b.Loop() {
-			b.StopTimer()
-			task := heldTask(b, db, store.TaskMatch, artifactID)
-			report := syntheticReport(salt, 200, false, 0)
-			b.StartTimer()
-			res, err := db.Store.CommitScan(ctx, params(artifactID, store.ScanKindMatch, report, task))
-			if err != nil || !res.Unchanged {
-				b.Fatalf("unchanged %t, error %v", res.Unchanged, err)
-			}
-			written += res.Opened + res.Changed + res.Reopened + res.Resolved
-		}
-		b.StopTimer()
-		require.Equal(b, before, rowVersions(b, db, artifactID), "no finding row is written")
-		require.Equal(b, events, storetest.Value[int](b, db, `SELECT count(*) FROM events`), "no event is written")
-		b.ReportMetric(float64(written)/float64(b.N), "finding_rows/op")
-	})
+	b.Run("unchanged=200", c.unchanged)
 
 	for _, n := range []int{200, 5000} {
-		b.Run("new="+strconv.Itoa(n), func(b *testing.B) {
-			written := 0
-			for b.Loop() {
-				b.StopTimer()
-				artifactID := freshArtifact(b, db, data)
-				task := heldTask(b, db, store.TaskContent, artifactID)
-				report := syntheticReport(benchSequence.Add(1), n, false, 0)
-				b.StartTimer()
-				res, err := db.Store.CommitScan(ctx, params(artifactID, store.ScanKindContent, report, task))
-				if err != nil || res.Opened != n || res.Assessed.Changed != int64(n*usagesPerArtifact) {
-					b.Fatalf("opened %d, assessed %d, error %v", res.Opened, res.Assessed.Changed, err)
-				}
-				written += res.Opened + res.Changed + res.Reopened + res.Resolved
-			}
-			b.ReportMetric(float64(written)/float64(b.N), "finding_rows/op")
-		})
+		b.Run("new="+strconv.Itoa(n), func(b *testing.B) { c.fresh(b, n) })
 	}
 
 	b.Run("platforms=200", func(b *testing.B) {
@@ -257,7 +342,7 @@ func BenchmarkCommitScan(b *testing.B) {
 		lacks := changing
 		for b.Loop() {
 			b.StopTimer()
-			task := heldTask(b, db, store.TaskMatch, artifactID)
+			task := heldTask(b, db, benchScanner, store.TaskMatch, artifactID)
 			// By turns the second platform lacks some findings and has them all again.
 			report := syntheticReport(salt, 200, true, lacks)
 			lacks = changing - lacks
@@ -278,32 +363,53 @@ func BenchmarkCommitScan(b *testing.B) {
 	})
 
 	b.Run("usages=10000", func(b *testing.B) {
-		db, artifactID, salt := artifactWithManyUsages(b)
-		var (
-			measured time.Duration
-			pairs    int64
-		)
-		for b.Loop() {
-			b.StopTimer()
-			task := heldTask(b, db, store.TaskMatch, artifactID)
-			// The same findings with other advice in each of them: every finding changes,
-			// and what is to be done about it does not.
-			report := syntheticReport(salt, manyUsagesFindings, false, 0)
-			revision := strconv.FormatInt(benchSequence.Add(1), 10)
-			for k := range report.Results[0].Vulnerabilities {
-				report.Results[0].Vulnerabilities[k].Recommendation += " (advisory revision " + revision + ")"
-			}
-			b.StartTimer()
-			start := time.Now()
-			res, err := db.Store.CommitScan(ctx, params(artifactID, store.ScanKindMatch, report, task))
-			measured += time.Since(start)
-			if err != nil || res.Changed != manyUsagesFindings || res.Assessed.Pairs != manyUsages*manyUsagesFindings || res.Assessed.Changed != 0 {
-				b.Fatalf("changed %d findings, assessed %d pairs and changed %d of them, error %v", res.Changed, res.Assessed.Pairs, res.Assessed.Changed, err)
-			}
-			pairs += res.Assessed.Pairs
-		}
-		b.ReportMetric(float64(pairs)/measured.Seconds(), "pairs/s")
-		b.ReportMetric(float64(measured.Milliseconds())/float64(b.N), "ms/op")
+		many := artifactWithManyUsages(b, false)
+		committing{db: many.db, scanner: many.scanner}.manyUsages(b, many.artifact, many.salt)
+	})
+}
+
+// writebackSource is the entry of the triage policy of the benchmarks that run with
+// write-back in effect: decisions about findings of the seeded scanner are written back
+// to its source, where a finding that every usage of its artifact has rescored to NONE
+// is not affected.
+func writebackSource() triage.WritebackSource {
+	return triage.WritebackSource{Source: Scanner, Open: "open", Statuses: map[string]string{"NONE": "not_affected"}}
+}
+
+// B10 (a), (b) and (e) with write-back in effect for the source of the findings: the
+// triage policy in force maps decisions for it, and write-back is switched on for its
+// scanner. Nobody decides anything about the findings of the reports, so nothing is
+// written back: what is measured is what it costs to find that out, on top of
+// BenchmarkCommitScan. For every finding a commit assesses, the store keeps the state
+// its source is to hold, and works it out from the assessments the finding has in
+// every usage of its artifact: per finding one more row to insert or lock, and one
+// probe per usage.
+//
+// No budget of its own: (a) is held to the budget of BenchmarkCommitScan, 3 ms, because
+// a report that changes nothing assesses nothing; (b) and (e) are reported.
+func BenchmarkCommitScanWriteback(b *testing.B) {
+	scale := tier(b)
+	db, data := writing(b, scale)
+	c := committing{db: db, data: data, scanner: Scanner}
+	kept := func(b *testing.B, db *storetest.DB, artifactID int64, findings int) {
+		b.Helper()
+		require.Equal(b, findings, storetest.Value[int](b, db,
+			`SELECT count(*) FROM source_writebacks WHERE artifact_id = $1 AND source = $2 AND NOT pending`, artifactID, Scanner),
+			"the state of the source of every finding is kept, and none is to be written")
+		require.Zero(b, storetest.Value[int](b, db, `SELECT count(*) FROM scan_tasks WHERE kind = 'writeback'`), "nothing is queued to be written")
+	}
+
+	b.Run("unchanged=200", c.unchanged)
+	b.Run("new=200", func(b *testing.B) {
+		artifactID := c.fresh(b, 200)
+		b.StopTimer()
+		kept(b, db, artifactID, 200)
+	})
+	b.Run("usages=10000", func(b *testing.B) {
+		many := artifactWithManyUsages(b, true)
+		committing{db: many.db, scanner: many.scanner}.manyUsages(b, many.artifact, many.salt)
+		b.StopTimer()
+		kept(b, many.db, many.artifact, manyUsagesFindings)
 	})
 }
 
@@ -314,6 +420,27 @@ func BenchmarkCommitScan(b *testing.B) {
 func BenchmarkReassess(b *testing.B) {
 	scale := tier(b)
 	db, data := seeded(b, scale)
+	reassessStale(b, db, data)
+}
+
+// B11 with write-back in effect for the source of the seeded findings. Assessing a pair
+// again also works out, for its finding, what the source is to hold: 100 000 findings
+// whose rows are locked and whose usages are read, and none of the states changes.
+//
+// No budget of its own; held against the budget of BenchmarkReassess, 25 000 pairs/s.
+func BenchmarkReassessWriteback(b *testing.B) {
+	scale := tier(b)
+	db, data := writing(b, scale)
+	reassessStale(b, db, data)
+	b.StopTimer()
+	require.Zero(b, storetest.Value[int](b, db, `SELECT count(*) FROM source_writebacks WHERE pending`), "no state became pending")
+	require.Zero(b, storetest.Value[int](b, db, `SELECT count(*) FROM scan_tasks WHERE kind = 'writeback'`), "nothing is queued to be written")
+}
+
+// reassessStale is B11: the first 100 000 pairs of an inventory are assessed again when
+// one in a hundred of their assessments is out of date.
+func reassessStale(b *testing.B, db *storetest.DB, data Dataset) {
+	b.Helper()
 	ctx := b.Context()
 	const resources = 100_000 / findingsPerArtifact
 	require.LessOrEqual(b, resources, data.Resources)
@@ -340,8 +467,9 @@ func BenchmarkReassess(b *testing.B) {
 		start := time.Now()
 		res, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: ids, Cause: store.AssessLink})
 		measured += time.Since(start)
-		if err != nil || res.Pairs != 100_000 || res.Changed != tag.RowsAffected() {
-			b.Fatalf("%d pairs, %d changed of %d that were out of date, error %v", res.Pairs, res.Changed, tag.RowsAffected(), err)
+		if err != nil || res.Pairs != 100_000 || res.Changed != tag.RowsAffected() || res.Writebacks != 0 {
+			b.Fatalf("%d pairs, %d changed of %d that were out of date, %d states to write back rewritten, error %v",
+				res.Pairs, res.Changed, tag.RowsAffected(), res.Writebacks, err)
 		}
 		pairs += res.Pairs
 		changed += res.Changed

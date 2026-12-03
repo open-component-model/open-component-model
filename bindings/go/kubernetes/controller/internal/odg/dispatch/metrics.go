@@ -12,6 +12,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scheduler/cached"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
+	"ocm.software/open-component-model/bindings/go/scan"
 )
 
 // metrics are the instruments of the dispatcher.
@@ -23,16 +24,24 @@ type metrics struct {
 	externalChanges metric.Int64Counter
 	silentChanges   metric.Int64Counter
 	tasks           metric.Int64ObservableGauge
+	writebacks      metric.Int64Counter
+	unwritten       metric.Int64ObservableGauge
 
 	meter metric.Meter
-	// queue is what the gauge of the queue shows, read from the database at most once
-	// per time to live.
-	queue *cached.Value[[]store.TaskCount]
+	// queue is what the gauge of the queue shows, and pending what the gauge of the
+	// states that are still to be written back shows: each read from the database at
+	// most once per time to live.
+	queue   *cached.Value[[]store.TaskCount]
+	pending *cached.Value[[]store.WritebackCount]
 }
 
 func newMetrics(d *Dispatcher) (*metrics, error) {
 	meter := telemetry.Meter()
-	m := &metrics{meter: meter, queue: cached.New(d.o.MetricsTTL, d.store.CountByState)}
+	m := &metrics{
+		meter:   meter,
+		queue:   cached.New(d.o.MetricsTTL, d.store.CountByState),
+		pending: cached.New(d.o.MetricsTTL, d.store.PendingWritebackCounts),
+	}
 	var errs []error
 	keep := func(err error) { errs = append(errs, err) }
 	var err error
@@ -59,6 +68,12 @@ func newMetrics(d *Dispatcher) (*metrics, error) {
 	m.tasks, err = meter.Int64ObservableGauge(telemetry.MetricScanTasks,
 		metric.WithDescription("Tasks in the queue, by kind, scanner and state"))
 	keep(err)
+	m.writebacks, err = meter.Int64Counter(telemetry.MetricSourceWritebacks,
+		metric.WithDescription("Triage states a scanner was asked to write to its source, by scanner and what became of them"))
+	keep(err)
+	m.unwritten, err = meter.Int64ObservableGauge(telemetry.MetricSourceWritebacksPending,
+		metric.WithDescription("Triage states that are still to be written to the source of a scanner"))
+	keep(err)
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -66,14 +81,13 @@ func newMetrics(d *Dispatcher) (*metrics, error) {
 	return m, nil
 }
 
-// observe makes the gauge of the queue show what the database says for as long as the
-// dispatcher runs. The returned function ends that.
+// observe makes the gauges show what the database says for as long as the dispatcher
+// runs: the queue, and the states that are still to be written back. The returned
+// function ends that.
 func (m *metrics) observe() (func(), error) {
 	registration, err := m.meter.RegisterCallback(func(ctx context.Context, observer metric.Observer) error {
-		counts, err := m.queue.Get(ctx)
-		if err != nil {
-			return err
-		}
+		// One gauge is shown although the other could not be read.
+		counts, queueErr := m.queue.Get(ctx)
 		for _, count := range counts {
 			observer.ObserveInt64(m.tasks, count.Count, metric.WithAttributes(
 				attribute.String(telemetry.AttrKind, string(count.Kind)),
@@ -81,18 +95,43 @@ func (m *metrics) observe() (func(), error) {
 				attribute.String(telemetry.AttrState, string(count.State)),
 			))
 		}
-		return nil
-	}, m.tasks)
+		// One value per source the triage policy in force writes decisions back to,
+		// zero included; none without such a policy.
+		pending, pendingErr := m.pending.Get(ctx)
+		for _, count := range pending {
+			observer.ObserveInt64(m.unwritten, count.Pending, metric.WithAttributes(attribute.String(telemetry.AttrScanner, count.Scanner)))
+		}
+		return errors.Join(queueErr, pendingErr)
+	}, m.tasks, m.unwritten)
 	if err != nil {
 		return nil, err
 	}
 	return func() { _ = registration.Unregister() }, nil
 }
 
+// writes makes the counter of the states a scanner was asked to write show the scanner
+// from now on, with nothing counted yet: a counter that appears with its first failure
+// shows no increase for it, and the alert on failing write-backs is about increases.
+func (m *metrics) writes(ctx context.Context, scanner string) {
+	for _, outcome := range []scan.AssessmentOutcome{
+		scan.AssessmentWritten, scan.AssessmentUnchanged, scan.AssessmentNotFound, scan.AssessmentFailed,
+	} {
+		m.wrote(ctx, scanner, outcome, 0)
+	}
+}
+
+// wrote counts the states a scanner was asked to write to its source, by what became
+// of them.
+func (m *metrics) wrote(ctx context.Context, scanner string, outcome scan.AssessmentOutcome, states int) {
+	m.writebacks.Add(ctx, int64(states), metric.WithAttributes(
+		attribute.String(telemetry.AttrScanner, scanner), attribute.String(telemetry.AttrResult, string(outcome))))
+}
+
 // scanned counts a scan that came to an outcome, and how long its task took from the
-// claim. A task that finds out a digest is no scan.
+// claim. A task that finds out a digest is no scan, and neither is one that writes
+// back.
 func (m *metrics) scanned(ctx context.Context, r *run, status string) {
-	if r.task.Kind == store.TaskResolve {
+	if r.task.Kind == store.TaskResolve || r.task.Kind == store.TaskWriteback {
 		return
 	}
 	attributes := metric.WithAttributes(

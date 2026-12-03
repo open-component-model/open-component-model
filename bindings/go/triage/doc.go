@@ -22,6 +22,24 @@
 // when another scanner names the package by its package URL or the issue by another id. LoadRescorings reads
 // rescorings from a file.
 //
+// # Writing decisions back
+//
+// Some sources keep a triage state of their own per finding, which they report with the finding (Policy.ExternalFor).
+// A Policy may say that decisions made here are written back to such a source: an entry per source (WritebackSource,
+// given to NewPolicy with WithWriteback) maps categorisations to the statuses of the source and names its status for
+// a finding nobody decided about. The entries are part of the policy and of its Hash; a policy without any writes
+// nothing back.
+//
+// A source holds one state per finding of an artifact, whoever uses the artifact. Policy.WritebackFor is the rule
+// for what that state is to be, given the assessments the finding has in every usage of the artifact
+// (WritebackUsage): a decision only when every usage has the finding rescored and all of those rescorings come to
+// the same status of the source, and the undecided status in every other case. That way the decision of one user of
+// an artifact never reaches another one through the source. The comment that goes with a decision
+// (WritebackState.Comment) starts with scan.WrittenAssessmentPrefix, by which a state that was written back is told
+// from one a person set at the source, and repeats what a rescoring says only when one and the same rescoring decides
+// every usage. The package decides what is to be written; when it is written, and what is done when the source says
+// something else afterwards, is the caller's.
+//
 // # Proposing rescorings
 //
 // A RuleSet derives the categorisation of a vulnerability from its CVSS vector (ParseCVSSv3, CVSSv3FromData) and

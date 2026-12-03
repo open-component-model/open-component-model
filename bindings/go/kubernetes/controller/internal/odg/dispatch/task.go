@@ -52,7 +52,8 @@ const (
 	permanent
 )
 
-// classify says what an error of preparing or running a scan means for the task.
+// classify says what an error of preparing or running a scan, or of writing triage
+// decisions back, means for the task.
 //
 // The order matters: a request that got no answer also matches the error of a deadline
 // when the HTTP client gave up, and is safe to repeat either way.
@@ -60,6 +61,11 @@ func classify(err error) disposition {
 	var answer *service.Error
 	var refused *store.ReportError
 	switch {
+	case errors.Is(err, errNotWritable):
+		// The scanner says that it cannot write for the artifact, whatever is to be
+		// written: asking again changes nothing. The error wraps the answer of the
+		// scanner, which for a scan would mean that there is nothing to scan (below).
+		return permanent
 	case errors.As(err, &refused):
 		// The store refuses the report for what it says. The scanner would say the same
 		// about the same artifact again, and the store would refuse it again.
@@ -127,11 +133,22 @@ func (r *run) lost() bool {
 	return errors.Is(context.Cause(r.ctx), errLeaseLost)
 }
 
+// spanOfScan and spanOfWriteback name the span of a task: a task of the write-back lane
+// has a name of its own, every other task is, or leads to, a scan.
+const (
+	spanOfScan      = "odg.scan_task"
+	spanOfWriteback = "odg.writeback_task"
+)
+
 // work works on a claimed task until it is ended, parked or put back.
 func (d *Dispatcher) work(ctx context.Context, task *store.Task) {
 	claimedAt := time.Now()
 	parent, options := spanOf(ctx, task)
-	spanCtx, span := telemetry.Tracer().Start(parent, "odg.scan_task", options...)
+	name := spanOfScan
+	if task.Kind == store.TaskWriteback {
+		name = spanOfWriteback
+	}
+	spanCtx, span := telemetry.Tracer().Start(parent, name, options...)
 	defer span.End()
 
 	// The lease is extended for as long as the task is this worker's, also while the
@@ -148,10 +165,15 @@ func (d *Dispatcher) work(ctx context.Context, task *store.Task) {
 	}()
 
 	var err error
-	if task.Kind == store.TaskResolve {
+	switch task.Kind {
+	case store.TaskResolve:
 		err = d.resolve(r)
-	} else {
+	case store.TaskWriteback:
+		err = d.writeBack(r)
+	case store.TaskContent, store.TaskMatch:
 		err = d.scan(r)
+	default:
+		err = fmt.Errorf("task %d is of kind %q, which no worker knows", task.ID, task.Kind)
 	}
 	if err != nil {
 		span.RecordError(err)
@@ -251,6 +273,10 @@ func (d *Dispatcher) settle(r *run, err error) error {
 		}
 	case errors.Is(err, errNeedsContent):
 		settled = d.upgrade(ctx, r)
+	case task.Kind == store.TaskWriteback && errors.Is(err, scan.ErrUnsupported):
+		// The scanner writes nothing back (any more). That is no failure of the task,
+		// and asking again changes nothing before the scanner says otherwise.
+		settled = d.unwritten(ctx, r, err)
 	default:
 		switch classify(err) {
 		case busy:
@@ -302,11 +328,18 @@ func (d *Dispatcher) upgrade(ctx context.Context, r *run) error {
 	return nil
 }
 
+// scans reports whether the work on a task is a scan of an artifact, which has an entry
+// in the scan history however it ends. A task that finds out a digest has no artifact
+// yet, and a write-back is no scan.
+func scans(task *store.Task) bool {
+	return task.ArtifactID != nil && task.Kind != store.TaskWriteback
+}
+
 // skip records that there was nothing to scan and ends the task.
 func (d *Dispatcher) skip(ctx context.Context, r *run, reason string) error {
 	task := r.task
 	err := d.store.InTx(ctx, func(tx *store.Tx) error {
-		if task.ArtifactID != nil {
+		if scans(task) {
 			if _, err := tx.RecordScan(ctx, d.record(r, store.ScanSkipped, reason)); err != nil {
 				return err
 			}
@@ -341,9 +374,9 @@ func (d *Dispatcher) fail(ctx context.Context, r *run, cause error, again bool) 
 	again = again && task.Attempts < d.maxAttempts
 	delay := retryBackoff(d.o.RetryBackoff, task.Attempts)
 	err := d.store.InTx(ctx, func(tx *store.Tx) error {
-		// A task that finds out a digest has no artifact a scan could be recorded for:
-		// its error is kept on the task.
-		if task.ArtifactID != nil {
+		// A task that finds out a digest has no artifact a scan could be recorded for,
+		// and a write-back is no scan: their error is kept on the task.
+		if scans(task) {
 			if _, err := tx.RecordScan(ctx, d.record(r, store.ScanFailed, message)); err != nil {
 				return err
 			}

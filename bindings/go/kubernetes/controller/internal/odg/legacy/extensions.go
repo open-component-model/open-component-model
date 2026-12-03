@@ -134,9 +134,17 @@ func taskOf(name string) (int64, bool) {
 	return id, err == nil && id > 0
 }
 
+// backlogged reports whether a task of the queue is an item of the backlog of its
+// scanner: a task that has the scanner scan. A task of the write-back lane is none: it
+// writes triage decisions to the source of the scanner, and a client of these routes,
+// which asks for scans and watches them, knows nothing to do with it.
+func backlogged(task *store.Task) bool {
+	return task.Kind != store.TaskWriteback
+}
+
 // listBacklogItems serves GET /service-extensions/backlog-items (service_extensions.py,
-// BacklogItems.get): the tasks of the queue for one scanner. The artefact of an item is
-// a usage of the artifact of the task.
+// BacklogItems.get): the tasks of the queue for one scanner that have it scan
+// (backlogged). The artefact of an item is a usage of the artifact of the task.
 //
 // A task belongs to an artifact, whoever uses it: it is listed once. Without the
 // parameter tenant the tasks are those of every artifact a tenant of the principal
@@ -158,6 +166,9 @@ func (a *API) listBacklogItems(r *http.Request, in *request) (answer, error) {
 		}
 		for i := range tasks {
 			task := &tasks[i]
+			if !backlogged(&task.Task) {
+				continue
+			}
 			item := backlogItem{
 				Metadata: backlogMetadata{UID: strconv.FormatInt(task.ID, 10), Name: backlogName(&task.Task)},
 				Spec:     backlogSpec{Priority: int(task.Priority), Timestamp: formatTime(task.EnqueuedAt)},

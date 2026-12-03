@@ -724,6 +724,56 @@ func Test_Integration_WritebackLane(t *testing.T) {
 		assert.False(t, again.Rerun)
 	})
 
+	t.Run("a task that waits out a delay is due at once when a state becomes pending, with its attempts counted", func(t *testing.T) {
+		// Two attempts fail, as the attempts of a worker that could not write do: each
+		// goes back to the queue with an hour to wait, and stays counted.
+		const maxAttempts = 3
+		var closer *store.Rescoring
+		for attempt := 1; attempt < maxAttempts; attempt++ {
+			db.Settle(t)
+			claimed, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)
+			require.NoError(t, err)
+			require.NotNil(t, claimed, "attempt %d", attempt)
+			require.Equal(t, attempt, claimed.Attempts)
+			require.NoError(t, db.Store.Release(ctx, claimed.ID, "writer", time.Hour, true, "the source did not take it"))
+			none, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)
+			require.NoError(t, err)
+			require.Nil(t, none, "the task waits out its delay")
+
+			// A decision by another rescoring, and that one taken back again, are each
+			// another comment to write.
+			if attempt == 1 {
+				closer = rescore(t, db, scopeOf(img, triage.ScopeSingle), "NONE", byTenant("team-a", "not reachable in this version"))
+			} else {
+				_, revoked, err := db.Store.RevokeRescoring(ctx, closer.ID, "", "tester")
+				require.NoError(t, err)
+				require.True(t, revoked)
+			}
+			waiting := task(t, db, writeback.ID)
+			assert.Equal(t, store.TaskPending, waiting.State)
+			assert.Equal(t, attempt, waiting.Attempts, "the attempt stays counted")
+			assert.Equal(t, "the source did not take it", waiting.LastError)
+			assert.True(t, waiting.NotBefore.Before(db.Now(t).Add(time.Minute)), "it is due at once, and not in an hour")
+		}
+
+		// The last attempt: a worker that fails again ends the task as failed, however
+		// often the states changed meanwhile.
+		db.Settle(t)
+		last, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)
+		require.NoError(t, err)
+		require.NotNil(t, last)
+		assert.Equal(t, maxAttempts, last.Attempts, "the attempts bound the retries")
+		require.NoError(t, db.Store.Release(ctx, last.ID, "writer", 0, true, ""))
+
+		// A state that becomes pending leaves a task that is due as it is.
+		db.Settle(t)
+		before := task(t, db, writeback.ID)
+		rescore(t, db, scopeOf(img, triage.ScopeSingle), "NONE", func(in *store.NewRescoring) {
+			in.Tenant, in.Selector, in.Comment = "team-a", map[string]any{"package_name": "zlib", "cve": "CVE-2"}, "not used in this version"
+		})
+		assert.Equal(t, before, task(t, db, writeback.ID))
+	})
+
 	t.Run("it fails, is retried and deleted like every task", func(t *testing.T) {
 		db.Settle(t)
 		claimed, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)

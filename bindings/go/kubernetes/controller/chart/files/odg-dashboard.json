@@ -609,6 +609,69 @@
           }
         }
       ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "ODGWritebackFailing: triage states written back, and still to write",
+      "description": "Per scanner that writes triage decisions back to its source: the states it was asked to write in the last 30 minutes by what became of them, the states that are still to be written, and the write-back tasks that failed for good. The alert fires on failures, or a failed task, with states still to write, for 30m.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (scanner, result) (increase(ocm_system_ocm_k8s_toolkit_source_writebacks_total[30m]))",
+          "legendFormat": "{{result}} {{scanner}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "max by (scanner) (ocm_system_ocm_k8s_toolkit_source_writebacks_pending)",
+          "legendFormat": "still to write {{scanner}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "max by (scanner) (ocm_system_ocm_k8s_toolkit_scan_tasks{kind=\"writeback\",state=\"failed\"})",
+          "legendFormat": "failed tasks {{scanner}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ]
     }
   ]
 }

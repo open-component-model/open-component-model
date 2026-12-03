@@ -46,11 +46,16 @@ var (
 	mutableDB   *storetest.DB
 	mutableData Dataset
 	errMutable  error
+
+	writingOnce sync.Once
+	writingDB   *storetest.DB
+	writingData Dataset
+	errWriting  error
 )
 
 func TestMain(m *testing.M) {
 	code := m.Run()
-	for _, db := range []*storetest.DB{seededDB, mutableDB, manyUsagesDB} {
+	for _, db := range []*storetest.DB{seededDB, mutableDB, writingDB, manyUsagesPlain.db, manyUsagesWriting.db} {
 		if db != nil {
 			db.Close()
 		}
@@ -120,6 +125,32 @@ func mutable(tb testing.TB, scale Scale) (*storetest.DB, Dataset) {
 	})
 	require.NoError(tb, errMutable, "seeding the inventory")
 	return mutableDB, mutableData
+}
+
+// writing returns a third database with the inventory of the scale, for the benchmarks
+// that run with write-back in effect: its triage policy writes decisions about the
+// findings of the seeded scanner back to their source (writebackSource), the states the
+// source is to hold are seeded, and write-back is switched on for the scanner. It is
+// what the databases of the other benchmarks are, with that on top: what a benchmark
+// measures on it is held against what it measures on them.
+func writing(tb testing.TB, scale Scale) (*storetest.DB, Dataset) {
+	tb.Helper()
+	srv := startServer(tb)
+	writingOnce.Do(func() {
+		ctx := context.Background()
+		if writingDB, errWriting = srv.OpenDB(ctx, storeConns); errWriting != nil {
+			return
+		}
+		if errWriting = writingDB.Store.EnsurePartitions(ctx); errWriting != nil {
+			return
+		}
+		if writingData, errWriting = Seed(ctx, writingDB.Pool, scale, WithWriteback(writebackSource())); errWriting != nil {
+			return
+		}
+		_, errWriting = writingDB.Store.SetScannerWriteback(ctx, Scanner, true)
+	})
+	require.NoError(tb, errWriting, "seeding the inventory with write-back in effect")
+	return writingDB, writingData
 }
 
 // B8: a queue of 100 000 pending tasks, 32 workers claiming and finishing them the way
@@ -509,4 +540,83 @@ func Test_Integration_Seed(t *testing.T) {
 	enqueued, err := db.Store.EnqueueMatchForScanner(ctx, Scanner, "")
 	require.NoError(t, err)
 	assert.EqualValues(t, data.Artifacts, enqueued)
+
+	t.Run("with write-back", func(t *testing.T) { seedWithWriteback(t, srv, scale, data) })
+}
+
+// seedWithWriteback checks the inventory Seed loads with WithWriteback: the same
+// inventory under a triage policy that writes decisions back to the source of the
+// seeded findings, with the state the source of every finding is to hold as the store
+// works it out.
+func seedWithWriteback(t *testing.T, srv *storetest.Server, scale Scale, plain Dataset) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := srv.OpenDB(ctx, 8)
+	require.NoError(t, err)
+	t.Cleanup(db.Close)
+	require.NoError(t, db.Store.EnsurePartitions(ctx))
+	data, err := Seed(ctx, db.Pool, scale, WithWriteback(writebackSource()))
+	require.NoError(t, err)
+	t.Logf("seeded scale %s with write-back in %s", scale, data.Elapsed.Round(time.Millisecond))
+	count := func(query string, args ...any) int { return storetest.Value[int](t, db, query, args...) }
+
+	assert.Equal(t, plain.Assessments, data.Assessments, "the inventory is the same")
+	assert.Zero(t, plain.Writebacks)
+	assert.Equal(t, data.Findings, data.Writebacks)
+	assert.NotEqual(t, plain.TriagePolicy, data.TriagePolicy, "what is written back is part of the triage policy")
+	policy, err := db.Store.ActiveTriagePolicy(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, data.TriagePolicy, policy.Hash)
+	entry, writes := policy.WritebackSourceFor(Scanner)
+	require.True(t, writes)
+
+	assert.Equal(t, data.Writebacks, count(`SELECT count(*) FROM source_writebacks`))
+	assert.Zero(t, count(`SELECT count(*) FROM source_writebacks w JOIN findings f ON f.id = w.finding_id
+		WHERE (w.source, w.artifact_id) IS DISTINCT FROM (f.datasource, f.artifact_id)`), "a state is that of its finding")
+	assert.Zero(t, count(`SELECT count(*) FROM source_writebacks WHERE pending`), "nothing is to be written")
+	decided := count(`SELECT count(*) FROM source_writebacks WHERE desired_status <> $1`, entry.Open)
+	assert.Positive(t, decided, "some findings are decided in every usage of their artifact")
+	assert.Equal(t, decided, count(`SELECT count(*) FROM source_writebacks
+		WHERE written_at IS NOT NULL AND result = 'written' AND (written_status, written_comment) = (desired_status, desired_comment)`),
+		"what is decided is seeded as written")
+	assert.Zero(t, count(`SELECT count(*) FROM source_writebacks WHERE desired_status = $1 AND (written_status IS NOT NULL OR desired_comment <> '')`, entry.Open),
+		"nothing was ever written for a finding nobody decided about")
+	// A decision takes every usage of the artifact: no usage is left out of it.
+	assert.Zero(t, count(`SELECT count(*) FROM source_writebacks w JOIN resources r ON r.artifact_id = w.artifact_id
+		LEFT JOIN assessments a ON a.resource_id = r.id AND a.finding_id = w.finding_id
+		WHERE w.desired_status <> $1 AND (a.rescoring_id IS NULL OR a.effective_severity <> 'NONE')`, entry.Open))
+	t.Logf("%d of %d findings are decided in every usage of their artifact", decided, data.Writebacks)
+
+	// The states are what the store makes of the assessments: with write-back switched
+	// on it assesses every pair again, and has no state to write and no task to ask for.
+	changed, err := db.Store.SetScannerWriteback(ctx, Scanner, true)
+	require.NoError(t, err)
+	require.True(t, changed)
+	seeded := storetest.Value[string](t, db, `SELECT count(*)::text || ':' || max(xmin::text::bigint)::text FROM source_writebacks`)
+	every := make([]int64, data.Resources)
+	for i := range every {
+		every[i] = int64(i + 1)
+	}
+	for chunk := range slices.Chunk(every, 2000) {
+		res, err := db.Store.Reassess(ctx, store.AssessScope{ResourceIDs: chunk, Cause: store.AssessLink})
+		require.NoError(t, err)
+		require.Zero(t, res.Changed, "the store assesses a seeded pair otherwise")
+		require.Zero(t, res.Writebacks, "the store works out another state for a source than the seeded one")
+	}
+	assert.Equal(t, seeded, storetest.Value[string](t, db, `SELECT count(*)::text || ':' || max(xmin::text::bigint)::text FROM source_writebacks`),
+		"the store writes no state again")
+	assert.Zero(t, count(`SELECT count(*) FROM scan_tasks`))
+
+	// A decision that is taken back is to be taken back at the source: the seeded
+	// states are states the store goes on from. The first rescoring is of no tenant,
+	// for every component, and rescores to NONE.
+	_, revoked, err := db.Store.RevokeRescoring(ctx, "00000000-0000-4000-8000-000000000001", "", store.ActorSystem)
+	require.NoError(t, err)
+	require.True(t, revoked)
+	pending := count(`SELECT count(*) FROM source_writebacks WHERE pending`)
+	assert.Positive(t, pending)
+	assert.Equal(t, pending, count(`SELECT count(*) FROM source_writebacks WHERE pending AND desired_status = $1 AND written_status <> $1`, entry.Open))
+	assert.Equal(t, count(`SELECT count(DISTINCT artifact_id) FROM source_writebacks WHERE pending`),
+		count(`SELECT count(*) FROM scan_tasks WHERE kind = 'writeback' AND scanner = $1 AND state = 'pending'`, Scanner),
+		"one task per artifact with a state to write")
 }

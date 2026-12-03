@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -175,14 +176,18 @@ func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (sca
 	return target, nil
 }
 
-// scanning reports whether a scanner has the artifact with a digest in its queue: a
-// task that is pending, running or waiting for the scanner.
+// scanning reports whether a scanner has the artifact with a digest in its queue to
+// scan it: a content or match task that is pending, running or waiting for the scanner.
+// The task of the scanner's write-back lane for the artifact is no scan: it stores no
+// SBOM, and nobody waits for it.
 func (d *Dispatcher) scanning(ctx context.Context, scanner, digest string) (bool, error) {
+	// A scanner has at most two tasks for an artifact: one that scans it and one that
+	// writes back.
 	open, _, err := d.store.ListTasks(ctx, store.TaskFilter{
 		Visible: store.AllTenants(), Scanner: scanner, Digest: digest,
 		States: []store.TaskState{store.TaskPending, store.TaskRunning, store.TaskWaiting},
-	}, store.Page{Size: 1})
-	return len(open) > 0, err
+	}, store.Page{Size: 2})
+	return slices.ContainsFunc(open, func(task store.Task) bool { return task.Kind != store.TaskWriteback }), err
 }
 
 // supplied is called when the task of a run has ended, whichever way: its report is
