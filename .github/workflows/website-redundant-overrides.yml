@@ -214,7 +214,5 @@ jobs:
           branch: automation/remove-redundant-overrides
           delete-branch: true
           sign-commits: true
-          labels: |
-            kind/chore
           # No body file on the close path; an empty body-path is not read.
           body-path: ${{ needs.check.outputs.has-changes == 'true' && format('{0}/redundant-override-pr/pr-body.md', runner.temp) || '' }}
