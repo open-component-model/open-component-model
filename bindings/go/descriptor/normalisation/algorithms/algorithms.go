@@ -32,16 +32,23 @@ const (
 	// Default is the normalisation for new digests: new signatures and
 	// component reference digests minted by the constructor.
 	Default = v4alpha3.Algorithm
-	// LegacyV3 is the deprecated jsonNormalisation/v3 algorithm, read as
-	// v4alpha2 (see Resolve).
+	// LegacyV3 is the deprecated jsonNormalisation/v3 algorithm. New digests
+	// requested with it are computed and recorded as v4alpha2 (see Resolve).
+	// Recorded LegacyV3 digests are verified as described below.
 	//
 	// It maps to v4alpha2, not to Default (v4alpha3). v4alpha2 is the faithful
 	// v3 re-implementation: it keeps label.version and emits reference labels
-	// unfiltered, so it reproduces legacy v3 bytes exactly. Mapping v3 to
-	// v4alpha1 (which drops label.version) breaks verification of v3 signatures
-	// over versioned labels; mapping it to v4alpha3 (which filters reference
-	// labels signing-only) breaks verification of v3 signatures that carry
-	// reference labels.
+	// unfiltered, so it reproduces legacy v3 bytes exactly, except for
+	// null-valued entries (see below). Mapping v3 to v4alpha1 (which drops
+	// label.version) breaks verification of v3 signatures over versioned
+	// labels; mapping it to v4alpha3 (which filters reference labels
+	// signing-only) breaks verification of v3 signatures that carry reference
+	// labels.
+	//
+	// One difference remains: legacy v3 keeps null-valued entries such as a
+	// signed label with value: null, which v4alpha2 drops. v4alpha2 stays
+	// byte-frozen so its recorded digests keep verifying; Verify checks a
+	// digest recorded as LegacyV3 against v4alpha2.NormaliseLegacyV3 instead.
 	LegacyV3 = "jsonNormalisation/v3"
 )
 
@@ -52,8 +59,9 @@ var (
 	ErrDigestMismatch = errors.New("digest mismatch")
 )
 
-// Resolve returns the registered normalisation algorithm an algorithm name is
+// Resolve returns the registered normalisation algorithm a new digest is
 // computed with, and whether the name was an alias. Only LegacyV3 is an alias.
+// Do not use it to verify a recorded digest: use Verify.
 func Resolve(normalisationAlgorithm string) (string, bool) {
 	if normalisationAlgorithm == LegacyV3 {
 		return v4alpha2.Algorithm, true
@@ -87,7 +95,7 @@ func Hash(name string) (crypto.Hash, error) {
 // name.
 func Digest(desc *descruntime.Descriptor, normalisationAlgorithm, hashAlgorithm string) (*descruntime.Digest, error) {
 	normalisationAlgorithm, _ = Resolve(normalisationAlgorithm)
-	sum, hash, err := sum(desc, normalisationAlgorithm, hashAlgorithm)
+	sum, hash, err := sum(registered(normalisationAlgorithm), desc, hashAlgorithm)
 	if err != nil {
 		return nil, err
 	}
@@ -102,9 +110,22 @@ func Digest(desc *descruntime.Descriptor, normalisationAlgorithm, hashAlgorithm 
 // algorithms recorded in expected and compares it with expected.Value (hex,
 // case-insensitive). A mismatch, including a value that is not hex, wraps
 // ErrDigestMismatch.
+//
+// A digest recorded as LegacyV3 was minted by legacy OCM v1, which keeps
+// null-valued entries such as a signed label with value: null. It is verified
+// against v4alpha2.NormaliseLegacyV3 only, as OCM v1 is the only producer of
+// such digests. For a descriptor without a null-valued entry these are the
+// v4alpha2 bytes. Digest never records LegacyV3 (it labels such digests
+// v4alpha2), so minting is unaffected.
 func Verify(desc *descruntime.Descriptor, expected descruntime.Digest) error {
-	normalisationAlgorithm, _ := Resolve(expected.NormalisationAlgorithm)
-	fresh, _, err := sum(desc, normalisationAlgorithm, expected.HashAlgorithm)
+	if expected.NormalisationAlgorithm == LegacyV3 {
+		return verify(v4alpha2.NormaliseLegacyV3, desc, expected)
+	}
+	return verify(registered(expected.NormalisationAlgorithm), desc, expected)
+}
+
+func verify(normalise normaliseFunc, desc *descruntime.Descriptor, expected descruntime.Digest) error {
+	fresh, _, err := sum(normalise, desc, expected.HashAlgorithm)
 	if err != nil {
 		return err
 	}
@@ -114,8 +135,18 @@ func Verify(desc *descruntime.Descriptor, expected descruntime.Digest) error {
 	return nil
 }
 
-func sum(desc *descruntime.Descriptor, normalisationAlgorithm, hashAlgorithm string) ([]byte, crypto.Hash, error) {
-	normalised, err := normalisation.Normalise(desc, normalisationAlgorithm)
+type normaliseFunc func(*descruntime.Descriptor) ([]byte, error)
+
+// registered returns the registered normalisation algorithm, alias resolved.
+func registered(normalisationAlgorithm string) normaliseFunc {
+	normalisationAlgorithm, _ = Resolve(normalisationAlgorithm)
+	return func(desc *descruntime.Descriptor) ([]byte, error) {
+		return normalisation.Normalise(desc, normalisationAlgorithm)
+	}
+}
+
+func sum(normalise normaliseFunc, desc *descruntime.Descriptor, hashAlgorithm string) ([]byte, crypto.Hash, error) {
+	normalised, err := normalise(desc)
 	if err != nil {
 		return nil, 0, fmt.Errorf("normalising component version failed: %w", err)
 	}
