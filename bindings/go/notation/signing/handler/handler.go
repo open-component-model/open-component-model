@@ -21,10 +21,13 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	// Register the hash implementations that notation-go's blob descriptor
 	// generator selects from the signing key. crypto/sha512 provides both
@@ -48,6 +51,7 @@ import (
 	identityv1 "ocm.software/open-component-model/bindings/go/notation/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
+	"ocm.software/open-component-model/bindings/go/signing/rfc2253"
 )
 
 var _ signing.Handler = (*Handler)(nil)
@@ -154,11 +158,15 @@ func (h *Handler) Sign(
 		return descruntime.SignatureInfo{}, fmt.Errorf("notation sign blob: %w", err)
 	}
 
-	return descruntime.SignatureInfo{
+	info := descruntime.SignatureInfo{
 		Algorithm: string(algorithm),
 		MediaType: envelopeMediaType,
 		Value:     base64.StdEncoding.EncodeToString(envelope),
-	}, nil
+	}
+	// Mirror the RSA/PEM handler and record the signer's identity (the leaf's
+	// subject DN) so consumers can pin it without decoding the envelope.
+	info.Issuer = issuerForLeafCert(ctx, chain[0])
+	return info, nil
 }
 
 // Verify checks a Notation blob signature via notation.VerifyBlob against an
@@ -229,8 +237,14 @@ func (h *Handler) Verify(
 		ContentMediaType: contentMediaType,
 	}
 
-	if _, _, err := notation.VerifyBlob(ctx, blobVerifier, bytes.NewReader(digestBytes), envelope, opts); err != nil {
+	_, outcome, err := notation.VerifyBlob(ctx, blobVerifier, bytes.NewReader(digestBytes), envelope, opts)
+	if err != nil {
 		return fmt.Errorf("notation verify blob: %w", err)
+	}
+
+	// The signature's Issuer field, when set, must name the verified leaf.
+	if err := verifyIssuerForLeafCert(signed, verifiedLeaf(outcome)); err != nil {
+		return fmt.Errorf("issuer verification based on leaf certificate failed: %w", err)
 	}
 	return nil
 }
@@ -327,4 +341,64 @@ func blobTrustPolicy(cfg v1alpha1.VerifyConfig) *trustpolicy.BlobDocument {
 			},
 		},
 	}
+}
+
+// verifiedLeaf returns the signing certificate notation verified the envelope
+// against, or nil when the outcome carries no chain.
+func verifiedLeaf(outcome *notation.VerificationOutcome) *x509.Certificate {
+	if outcome == nil || outcome.EnvelopeContent == nil {
+		return nil
+	}
+	chain := outcome.EnvelopeContent.SignerInfo.CertificateChain
+	if len(chain) == 0 {
+		return nil
+	}
+	return chain[0]
+}
+
+// verifyIssuerForLeafCert checks that the Issuer field declared in the
+// signature identifies the verified leaf certificate, with the same covering
+// semantics as the RSA/PEM handler: the declared issuer must cover the leaf's
+// Subject, and extra attributes are accepted unless the Subject has no common
+// name, in which case it must match exactly. The field is not covered by the
+// signature, so this only keeps the label consistent with the certificate the
+// envelope was verified against. The check is skipped when Issuer is empty.
+func verifyIssuerForLeafCert(signed descruntime.Signature, leaf *x509.Certificate) error {
+	iss := strings.TrimSpace(signed.Signature.Issuer)
+	if iss == "" {
+		return nil
+	}
+	if leaf == nil {
+		return fmt.Errorf("signature declares issuer %q but the verified envelope carries no signing certificate", iss)
+	}
+
+	want, err := rfc2253.Parse(iss)
+	if err != nil {
+		return fmt.Errorf("parsing issuer %q failed: %w", iss, err)
+	}
+
+	match := rfc2253.Match
+	if leaf.Subject.CommonName == "" {
+		match = rfc2253.Equal
+	}
+	if err := match(want, leaf.Subject); err != nil {
+		return fmt.Errorf("issuer mismatch: %q does not match the subject %q of the signing certificate: %w",
+			want.String(), leaf.Subject.String(), err)
+	}
+	return nil
+}
+
+// issuerForLeafCert renders the leaf's Subject as the signature issuer. It
+// returns "" when the Subject holds a non-string attribute value, because
+// pkix.Name.String renders those as #hex, which cannot be parsed back into the
+// same value.
+func issuerForLeafCert(ctx context.Context, leaf *x509.Certificate) string {
+	for _, atv := range leaf.Subject.Names {
+		if _, ok := atv.Value.(string); !ok {
+			slog.WarnContext(ctx, "signing certificate subject cannot be recorded as signature issuer, omitting it",
+				"subject", leaf.Subject.String(), "attribute", atv.Type.String())
+			return ""
+		}
+	}
+	return leaf.Subject.String()
 }

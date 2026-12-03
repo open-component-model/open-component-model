@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	dn "ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/rfc2253"
+	dn "ocm.software/open-component-model/bindings/go/signing/rfc2253"
 )
 
 func TestMatch_Complete(t *testing.T) {

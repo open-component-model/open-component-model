@@ -18,11 +18,12 @@ If you ran [Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/si
 
 ## Point `.ocmconfig` at the signer's CA
 
-If you signed locally, the same `.ocmconfig` you wrote while signing already works — skip to the verify command.
+If you signed locally by following that guide, its `/tmp/ocm-notation-tutorial/.ocmconfig` already carries the trusted CA and the verifier, so pass it as `--config` below and keep its `transport-archive` as the reference.
 
 To verify a signature **someone else** produced, you need two entries: the trusted CA as a `NotationCredentials/v1` credential, and the Notation verifier. Notation is not the default algorithm, so the `verifier` entry is what tells `ocm verify` to use it:
 
-```yaml
+```bash
+cat > ~/.ocmconfig-notation-verify << 'EOF'
 type: generic.config.ocm.software/v1
 configurations:
   - type: credentials.config.ocm.software
@@ -35,16 +36,19 @@ configurations:
   - type: signing.config.ocm.software/v1alpha1
     verifier:
       type: NotationVerificationConfiguration/v1alpha1
+EOF
 ```
 
 The signing fields (`privateKeyPEMFile`, `certificateChainPEMFile`) are not needed for verification.
 
 ## Verify the signature
 
+The commands below use that consumer configuration and the component version from the signing guide; substitute your own repository reference.
+
 ```bash
 ocm verify cv \
   --config ~/.ocmconfig-notation-verify \
-  /tmp/helloworld/transport-archive//github.com/acme.org/helloworld:1.0.0
+  /tmp/ocm-notation-tutorial/transport-archive//github.com/acme.org/helloworld:1.0.0
 ```
 
 <details>
@@ -68,7 +72,7 @@ If the component carries multiple signatures (e.g. a Notation signature alongsid
 ocm verify cv \
   --config ~/.ocmconfig-notation-verify \
   --signature prod \
-  /tmp/helloworld/transport-archive//github.com/acme.org/helloworld:1.0.0
+  /tmp/ocm-notation-tutorial/transport-archive//github.com/acme.org/helloworld:1.0.0
 ```
 
 Without `--signature`, **every** signature on the descriptor is verified, each under its own name, so each needs a matching verifier entry and credentials.
@@ -87,13 +91,15 @@ Chain-to-trusted-CA is always enforced. To additionally require a specific signe
 
 Verification then succeeds only for signers whose certificate subject matches. The default (`["*"]`) trusts any identity that chains to a trusted CA.
 
-Read the subject of the certificate embedded in a signature to find the value to pin:
+Read the subject of the certificate embedded in a **JWS** signature to find the value to pin (the selector filters on the media type because a COSE envelope is CBOR, which `jq` cannot read):
 
 ```bash
-ocm get cv /tmp/helloworld/transport-archive//github.com/acme.org/helloworld:1.0.0 -o yaml \
-  | yq '.[].signatures[]? | select(.signature.algorithm == "Notation/v1alpha1") | .signature.value' \
+ocm get cv /tmp/ocm-notation-tutorial/transport-archive//github.com/acme.org/helloworld:1.0.0 -o yaml \
+  | yq '.[].signatures[]? | select(.signature.algorithm == "Notation/v1alpha1" and .signature.mediaType == "application/jose+json") | .signature.value' \
   | head -1 | base64 -d | jq -r '.header.x5c[0]' | base64 -d | openssl x509 -inform der -noout -subject -issuer
 ```
+
+For a COSE envelope (`application/cose`), read the signer identity from the signature's `issuer` field instead — the handler records the signing certificate's subject there when it signs — or decode the envelope with a CBOR tool.
 
 ## Relax expiry checks
 
