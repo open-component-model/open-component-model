@@ -222,8 +222,13 @@ type Server struct {
 	detachedTriages     bool
 	historicalInExport  bool
 
+	// How the server takes and lists triages through the newer API.
+	descriptionLimit  int
+	unfilteredTriages bool
+
 	rejections   int
 	rejectMethod string
+	rejectPath   string
 	rejectStatus int
 	rejectRetry  string
 	rejected     int
@@ -296,6 +301,10 @@ func New(tb testing.TB, opts ...Option) *Server {
 		mux.HandleFunc("GET /api-v2/reports/{id}", s.authenticated(s.accepts(MediaTypeReport, s.report)))
 		mux.HandleFunc("GET /api-v2/reports/{id}/download", s.authenticated(s.accepts(MediaTypeCycloneDX, s.download)))
 		mux.HandleFunc("DELETE /api-v2/reports/{id}", s.authenticated(s.deleteReport))
+		mux.HandleFunc("GET /api-v2/triages", s.authenticated(s.accepts(MediaTypeTriageList, s.listTriages)))
+		mux.HandleFunc("POST /api-v2/triages", s.authenticated(s.accepts(MediaTypeTriage, s.createTriage)))
+		mux.HandleFunc("PATCH /api-v2/triages/{id}", s.authenticated(s.accepts(MediaTypeTriage, s.updateTriage)))
+		mux.HandleFunc("DELETE /api-v2/triages/{id}", s.authenticated(s.deleteTriage))
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "the server has no "+r.Method+" "+r.URL.Path)
@@ -306,7 +315,7 @@ func New(tb testing.TB, opts ...Option) *Server {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query()})
-		if s.rejections > 0 && (s.rejectMethod == "" || s.rejectMethod == r.Method) {
+		if s.rejections > 0 && (s.rejectMethod == "" || s.rejectMethod == r.Method) && strings.HasPrefix(r.URL.Path, s.rejectPath) {
 			s.rejections--
 			s.rejected++
 			// The body is read to its end: the client is told as a whole, not cut off.
@@ -382,20 +391,13 @@ func (s *Server) Triage(id int, componentName, cve string, record Triage) {
 	defer s.mu.Unlock()
 	v := s.mustVulnerability(id, componentName, cve)
 	if record.Scope == "" {
-		record.Scope = "R"
+		record.Scope = ScopeProduct
 	}
 	if record.By == "" {
 		record.By = DefaultUser
 	}
-	// A change is later than what was there, whatever the clock says.
-	at := s.instant()
-	for _, existing := range v.triages {
-		if !at.After(existing.modified) {
-			at = existing.modified.Add(time.Millisecond)
-		}
-	}
 	s.triageID++
-	v.triages = append(v.triages, triage{Triage: record, id: s.triageID, modified: at})
+	v.triages = append(v.triages, triage{Triage: record, id: s.triageID, modified: s.later(v)})
 }
 
 // Untriage removes every triage of the vulnerability with the given id of the component
@@ -439,7 +441,7 @@ func (s *Server) SetAPIToken(token string) {
 func (s *Server) RejectNext(requests, status int, retryAfter string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rejections, s.rejectMethod, s.rejectStatus, s.rejectRetry = requests, "", status, retryAfter
+	s.rejections, s.rejectMethod, s.rejectPath, s.rejectStatus, s.rejectRetry = requests, "", "", status, retryAfter
 }
 
 // RejectNextUploads makes the server answer the next count uploads with the given
@@ -448,7 +450,7 @@ func (s *Server) RejectNext(requests, status int, retryAfter string) {
 func (s *Server) RejectNextUploads(count, status int, retryAfter string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rejections, s.rejectMethod, s.rejectStatus, s.rejectRetry = count, http.MethodPut, status, retryAfter
+	s.rejections, s.rejectMethod, s.rejectPath, s.rejectStatus, s.rejectRetry = count, http.MethodPut, "", status, retryAfter
 }
 
 // Rejected returns how many requests the server has turned away because of

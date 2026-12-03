@@ -29,10 +29,12 @@ const RatingSource = Name
 // StatusUntriaged is the status of the assessment of a vulnerability nobody triaged in
 // BDBA: BDBA has no literal for it.
 //
-// The status of a triaged vulnerability is the state of the analysis BDBA exports for
-// it, one of the states CycloneDX knows ("not_affected", "resolved", …). When BDBA
-// exports no analysis for a vulnerability it lists a triage of in its own format, the
-// status is the reason literal of that triage ("NA", "OT", …).
+// The status of a vulnerability somebody triaged is the reason literal of the triage as
+// BDBA lists it in its own format ("NA", "OT", …): the literal BDBA keeps a triage
+// under, and the one a triage is written with ([Scanner.WriteAssessments]). When BDBA
+// exports an analysis for a vulnerability nobody is on record for, because it concluded
+// something on its own, the status is the state of that analysis, one of the states
+// CycloneDX knows ("not_affected", …).
 const StatusUntriaged = ""
 
 const (
@@ -71,9 +73,9 @@ type vulnerabilityID struct {
 //     it. One without a score or a severity is counted and left out by the reader.
 //   - A vulnerability of a component without a version is reported with the version
 //     [UnknownVersion].
-//   - Every vulnerability carries an assessment, whatever it says: one that BDBA
-//     exports as not affected is reported with that state, never dropped. See
-//     [Scanner.exportedAssessment].
+//   - Every vulnerability carries an assessment, whatever it says: one that somebody
+//     triaged, or that BDBA exports as not affected, is reported with that, never
+//     dropped. See [Scanner.exportedAssessment].
 //
 // A licence becomes a finding per component version, in the shape the licence scanner
 // reports, with the id, the name or the expression BDBA exports as its name. The SBOM
@@ -440,12 +442,17 @@ func (s *Scanner) assessment(vulnerability *Vulnerability) *scan.SourceAssessmen
 // is the analysis BDBA exports for it, nil when it exports none; listed is what BDBA
 // says about the vulnerability in its own format, nil when it does not list it there.
 //
-// With an analysis, the assessment is that analysis: its state is the status and its
-// detail the comment. The format of BDBA itself adds what an analysis lacks. It is
-// when the triage was changed, should the analysis not say, and whether somebody
-// recorded a triage at all: an analysis BDBA exports for a vulnerability nobody is on
-// record for is one BDBA made on its own, which is no decision of a person. A state or
-// a detail the analysis leaves empty is the reason or the description of the triage.
+// With a triage on record in the format of BDBA itself, the assessment is that triage,
+// as on a server without the export: the reason of the triage that was changed last is
+// the status and its description the comment. The reason is what BDBA keeps and what a
+// triage is written with; the state of an exported analysis is what BDBA makes of it
+// for the export, and nothing says how the two map. The analysis is kept in the raw
+// form of the assessment, gives the time of the triage when it says one, and gives the
+// status or the comment a triage leaves empty.
+//
+// An analysis BDBA exports for a vulnerability nobody is on record for is one BDBA made
+// on its own, which is no decision of a person: its state is the status and its detail
+// the comment.
 //
 // Without an analysis, the assessment is the triage as the format of BDBA itself
 // records it, and the status [StatusUntriaged] when there is none.
@@ -485,11 +492,11 @@ func (s *Scanner) exportedAssessment(analysis *cyclonedx.Analysis, listed *Vulne
 	raw = append(append(append(raw, rawAnalysisOpen...), encoded...), ',')
 	raw = append(append(append(raw, rawTriagesOpen...), triages...), '}')
 
-	comment := cmp.Or(analysis.Detail, latest.Description)
+	comment := cmp.Or(latest.Description, analysis.Detail)
 	return &scan.SourceAssessment{
-		Status:    cmp.Or(analysis.State, latest.Reason),
+		Status:    cmp.Or(latest.Reason, analysis.State),
 		Comment:   comment,
-		Automated: !onRecord || s.automated(comment) || s.automated(latest.Description),
+		Automated: !onRecord || s.automated(comment),
 		UpdatedAt: updated.UTC(),
 		Raw:       raw,
 	}, nil

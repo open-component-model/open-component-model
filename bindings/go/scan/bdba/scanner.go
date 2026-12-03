@@ -79,8 +79,9 @@ var ErrNoProduct = errors.New("bdba holds no analysis of the artifact, and a sca
 
 // Scanner has content analysed by a BDBA server (Black Duck Binary Analysis) and
 // reports what BDBA finds in it: vulnerabilities, with the triages people recorded for
-// them in BDBA, and licences. It implements [scan.Scanner] and is safe for concurrent
-// use.
+// them in BDBA, and licences. It writes triage decisions that were made elsewhere to
+// BDBA as triages of its own ([Scanner.WriteAssessments]). It implements [scan.Scanner]
+// and [scan.AssessmentWriter] and is safe for concurrent use.
 //
 // BDBA keeps an upload as a product. The scanner keeps one product per artifact and
 // platform, in one BDBA group, and finds it again by two custom data attributes: the
@@ -295,9 +296,10 @@ func (s *Scanner) failed(err error) error {
 
 // Capabilities returns what the scanner scans: the content of images, archives and
 // files, for vulnerabilities and licences; and SBOMs, which stand for an artifact it
-// has scanned before. BDBA does not tell its version, so the scanner has none. It
-// fails with an error matching [ErrNotReady] until the scanner has connected to BDBA,
-// and makes no request: it answers from what the last connection found.
+// has scanned before. It declares that it writes assessments back. BDBA does not tell
+// its version, so the scanner has none. It fails with an error matching [ErrNotReady]
+// until the scanner has connected to BDBA, and makes no request: it answers from what
+// the last connection found.
 func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 	if err := s.ready(); err != nil {
 		return scan.Capabilities{}, err
@@ -308,6 +310,7 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 		// Not the type sbom: a document is nothing BDBA analyses.
 		ResourceTypes: slices.DeleteFunc(scan.ContentResourceTypes(), func(resourceType string) bool { return resourceType == "sbom" }),
 		TargetKinds:   []scan.TargetKind{scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindArchive, scan.TargetKindFile},
+		Writeback:     true,
 	}, nil
 }
 
@@ -330,13 +333,15 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 //
 // The findings of a product are read from what BDBA exports of it in CycloneDX
 // ([Client.Export]), a fresh export at every scan: the vulnerabilities of its
-// components, each with the analysis BDBA exports for it as its assessment, and the
-// licences of the components. The result of a content target carries that document,
+// components and their licences. The result of a content target carries that document,
 // without its vulnerabilities, as its SBOM; it is what an sbom target of a later scan
 // is made of. What BDBA says about the product in its own format is read as well, for
 // what the export does not say: whether the analysis is done, failed or stale, which
-// vulnerabilities affect other versions of a component only, and who recorded a triage
-// and when.
+// vulnerabilities affect other versions of a component only, and the triages people
+// recorded, with their reasons, who recorded them and when. The assessment of a
+// vulnerability is the triage that was changed last, with its reason literal as the
+// status; where nobody is on record and BDBA exports an analysis all the same, a
+// conclusion of its own, the assessment is that analysis.
 //
 // When BDBA gives no export of a product, or one that cannot be read, the scan reports
 // that product from the format of BDBA itself, as a server without the export is

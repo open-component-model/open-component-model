@@ -151,6 +151,12 @@ type writebackTarget struct {
 // same findings meanwhile. A row is written only when the state it holds is another
 // one, so a run that changes nothing about what a source is to hold, such as one a
 // change at the source itself caused, queues nothing.
+//
+// A state that changes back to what was written last, or to the undecided state of a
+// finding nothing was written for, is nothing to write any more. When that leaves a
+// scanner and an artifact without anything to write, a write-back task of the two that
+// had failed is removed (endSettledWritebacks): what it failed to write is no longer
+// wanted.
 func (a *assessment) writeBack(ctx context.Context) error {
 	if len(a.writebacks) == 0 {
 		return nil
@@ -160,7 +166,9 @@ func (a *assessment) writeBack(ctx context.Context) error {
 	for i := range a.policy.Writeback {
 		sources[i], opens[i] = a.policy.Writeback[i].Source, a.policy.Writeback[i].Open
 	}
-	targets := map[writebackTarget]struct{}{}
+	// The scanners and artifacts with a state that is to be written now, and those
+	// with a state that is not to be written any more.
+	targets, settled := map[writebackTarget]struct{}{}, map[writebackTarget]struct{}{}
 	ids := slices.Sorted(maps.Keys(a.writebacks))
 	for chunk := range slices.Chunk(ids, writebackBatch) {
 		if _, err := a.q.db.Exec(ctx, holdWritebacks, chunk, sources, opens); err != nil {
@@ -185,6 +193,8 @@ func (a *assessment) writeBack(ctx context.Context) error {
 			a.result.Writebacks++
 			if pending {
 				targets[target] = struct{}{}
+			} else {
+				settled[target] = struct{}{}
 			}
 			return nil
 		})
@@ -192,7 +202,13 @@ func (a *assessment) writeBack(ctx context.Context) error {
 			return fmt.Errorf("storing the states to write back: %w", err)
 		}
 	}
-	return a.q.enqueueWritebacks(ctx, slices.Collect(maps.Keys(targets)))
+	if err := a.q.enqueueWritebacks(ctx, slices.Collect(maps.Keys(targets))); err != nil {
+		return err
+	}
+	for target := range targets {
+		delete(settled, target)
+	}
+	return a.q.endSettledWritebacks(ctx, slices.Collect(maps.Keys(settled)))
 }
 
 // desiredStates are the states of a batch that differ from what is stored, column by
@@ -331,6 +347,47 @@ func (q Queries) enqueueWritebacks(ctx context.Context, targets []writebackTarge
 	}
 	if _, err := q.db.Exec(ctx, writebackTasksFor, scanners, artifactIDs); err != nil {
 		return fmt.Errorf("enqueueing write-back tasks: %w", err)
+	}
+	return nil
+}
+
+// settledWritebackTasks removes the write-back tasks of the given scanners ($1) and
+// artifacts ($2) that had failed and have nothing left to write: no state of the
+// scanner and the artifact is pending. A task that is pending or running is not
+// touched: it runs, finds nothing and ends. A failed task whose row another transaction
+// holds at that moment is left as it is: the statement waits for nobody, so it can
+// follow the statement that asks for tasks without an order between the two.
+const settledWritebackTasks = `
+DELETE FROM scan_tasks q USING (
+	SELECT t.id FROM scan_tasks t
+	JOIN (SELECT DISTINCT s.scanner, s.artifact_id FROM unnest($1::text[], $2::bigint[]) AS s(scanner, artifact_id)) s
+		ON s.scanner = t.scanner AND s.artifact_id = t.artifact_id
+	WHERE t.kind = 'writeback' AND t.state = 'failed'
+		AND NOT EXISTS (SELECT 1 FROM source_writebacks w WHERE w.pending AND w.source = t.scanner AND w.artifact_id = t.artifact_id)
+	ORDER BY t.scanner, t.artifact_id
+	FOR UPDATE OF t SKIP LOCKED
+) settled
+WHERE q.id = settled.id`
+
+// endSettledWritebacks removes the failed write-back task of every target that has
+// nothing left to write. It is what a transaction does after it changed a state to
+// something that is not to be written: a task that failed to write what was wanted
+// before would otherwise stay in the queue as failed, with nothing that could ever
+// revive it or end it. A failed task that still has something to write stays failed.
+func (q Queries) endSettledWritebacks(ctx context.Context, targets []writebackTarget) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	scanners := make([]string, len(targets))
+	artifactIDs := make([]int64, len(targets))
+	for i, target := range targets {
+		scanners[i], artifactIDs[i] = target.scanner, target.artifactID
+	}
+	if err := q.lockWriteback(ctx, false); err != nil {
+		return fmt.Errorf("ending write-back tasks that have nothing left to write: %w", err)
+	}
+	if _, err := q.db.Exec(ctx, settledWritebackTasks, scanners, artifactIDs); err != nil {
+		return fmt.Errorf("ending write-back tasks that have nothing left to write: %w", err)
 	}
 	return nil
 }

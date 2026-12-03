@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -795,6 +796,125 @@ func Test_Integration_WritebackLane(t *testing.T) {
 		deleted, err := db.Store.DeleteTasks(ctx, []int64{claimed.ID})
 		require.NoError(t, err)
 		assert.EqualValues(t, 1, deleted)
+	})
+	assert.Zero(t, db.Store.Retried())
+}
+
+// A write-back task that failed for good stays in the queue as failed while what it
+// could not write is still to be written. When the states of its artifact go back to
+// what the source holds, nothing would ever revive it: the transaction that changes the
+// last of them removes it.
+func Test_Integration_WritebackTaskThatFailedForNothingLeftToWrite(t *testing.T) {
+	t.Parallel()
+	db := newWritebackDB(t)
+	ctx := t.Context()
+	img := usage("1.0.0", "img", 1)
+	ref := upsertIn(t, db, "team-a", img)
+	selected(t, db, "team-a.app", "team-a", ref.ID)
+	artifactID := *ref.ArtifactID
+	commit(t, db, artifactID, blackduck, twoFindings())
+	first, second := findingOf(t, db, artifactID, cve1), findingOf(t, db, artifactID, cve2)
+	zlib := func(in *store.NewRescoring) {
+		in.Tenant, in.Selector = "team-a", map[string]any{"package_name": "zlib", "cve": "CVE-2"}
+	}
+	// failed fails the write-back task of the artifact for good, as the worker does
+	// whose last attempt to write did not succeed.
+	failed := func(t *testing.T) int64 {
+		t.Helper()
+		db.Settle(t)
+		claimed, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)
+		require.NoError(t, err)
+		require.NotNil(t, claimed, "no write-back task to claim")
+		require.NoError(t, db.Store.Fail(ctx, claimed.ID, "writer", "the source refuses"))
+		require.Equal(t, store.TaskFailed, task(t, db, claimed.ID).State)
+		return claimed.ID
+	}
+	revoke := func(t *testing.T, rescoring *store.Rescoring) {
+		t.Helper()
+		_, revoked, err := db.Store.RevokeRescoring(ctx, rescoring.ID, "", "tester")
+		require.NoError(t, err)
+		require.True(t, revoked)
+	}
+
+	t.Run("decisions nothing was written of are taken back: the task goes with the last of them", func(t *testing.T) {
+		one := rescore(t, db, scopeOf(img, triage.ScopeArtefact), "NONE", byTenant("team-a", "not reachable"))
+		two := rescore(t, db, scopeOf(img, triage.ScopeArtefact), "NONE", zlib)
+		id := failed(t)
+
+		revoke(t, one)
+		require.Equal(t, desired{Status: "NEW"}, desiredOf(t, db, first.ID), "nothing was written for the finding: it is not set back")
+		require.True(t, desiredOf(t, db, second.ID).Pending)
+		left := task(t, db, id)
+		assert.Equal(t, store.TaskFailed, left.State, "the other state is still to be written: the task stays failed")
+		assert.Equal(t, "the source refuses", left.LastError)
+
+		revoke(t, two)
+		require.Equal(t, desired{Status: "NEW"}, desiredOf(t, db, second.ID))
+		assert.Empty(t, writebackTasks(t, db), "nothing is left to write: the task that failed is gone")
+		_, err := db.Store.GetTask(ctx, id)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	})
+
+	t.Run("a state goes back to what was written", func(t *testing.T) {
+		decided := rescore(t, db, scopeOf(img, triage.ScopeArtefact), "NONE", byTenant("team-a", "not reachable"))
+		require.Equal(t, 1, writtenBack(t, db, artifactID, scan.AssessmentWritten).Written)
+		revoke(t, decided)
+		require.Equal(t, 1, writtenBack(t, db, artifactID, scan.AssessmentWritten).Written, "the decision that was taken back is written as well")
+		require.Equal(t, "NEW", writebackOf(t, db, first.ID).WrittenStatus)
+
+		again := rescore(t, db, scopeOf(img, triage.ScopeArtefact), "NONE", byTenant("team-a", "still not reachable"))
+		require.True(t, desiredOf(t, db, first.ID).Pending)
+		id := failed(t)
+		revoke(t, again)
+		require.Equal(t, desired{Status: "NEW"}, desiredOf(t, db, first.ID), "what the source holds already")
+		assert.Empty(t, writebackTasks(t, db))
+		_, err := db.Store.GetTask(ctx, id)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	})
+
+	t.Run("a task that has not failed is left to find out itself", func(t *testing.T) {
+		// A task that waits for its next attempt.
+		decided := rescore(t, db, scopeOf(img, triage.ScopeArtefact), "NONE", byTenant("team-a", "not reachable"))
+		db.Settle(t)
+		waiting, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)
+		require.NoError(t, err)
+		require.NotNil(t, waiting)
+		require.NoError(t, db.Store.Release(ctx, waiting.ID, "writer", time.Hour, true, "the source did not take it"))
+		revoke(t, decided)
+		left := task(t, db, waiting.ID)
+		assert.Equal(t, store.TaskPending, left.State)
+		assert.Equal(t, 1, left.Attempts)
+		assert.True(t, left.NotBefore.After(db.Now(t).Add(30*time.Minute)), "nothing is to be written: nothing makes it due")
+
+		// When it runs, it finds nothing to write and ends.
+		db.Exec(t, `UPDATE scan_tasks SET not_before = now() - interval '1 minute' WHERE id = $1`, waiting.ID)
+		db.Settle(t)
+		running, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)
+		require.NoError(t, err)
+		require.NotNil(t, running)
+		pending, err := db.Store.PendingWritebacks(ctx, artifactID, blackduck)
+		require.NoError(t, err)
+		require.Empty(t, pending)
+
+		// A task that is running, likewise: the state goes back while it runs.
+		decided = rescore(t, db, scopeOf(img, triage.ScopeArtefact), "NONE", byTenant("team-a", "not reachable"))
+		revoke(t, decided)
+		assert.Equal(t, store.TaskRunning, task(t, db, running.ID).State)
+		recorded, err := db.Store.RecordWritebacks(ctx, store.RecordWritebacksParams{
+			ArtifactID: artifactID, Scanner: blackduck, Task: &store.TaskLease{ID: running.ID, Owner: "writer"},
+		})
+		require.NoError(t, err)
+		assert.True(t, recorded.TaskEnded)
+		// The decision made it run once more; that run finds nothing either.
+		db.Settle(t)
+		if once, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease); assert.NoError(t, err) && once != nil {
+			recorded, err := db.Store.RecordWritebacks(ctx, store.RecordWritebacksParams{
+				ArtifactID: artifactID, Scanner: blackduck, Task: &store.TaskLease{ID: once.ID, Owner: "writer"},
+			})
+			require.NoError(t, err)
+			assert.True(t, recorded.TaskEnded)
+		}
+		assert.Empty(t, writebackTasks(t, db))
 	})
 	assert.Zero(t, db.Store.Retried())
 }
@@ -1644,5 +1764,97 @@ func Test_Integration_WritebackLockOrder(t *testing.T) {
 			}
 		}
 		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
+	})
+
+	t.Run("a task that failed is removed, tried again, and its lane switched off and on, while the state it could not write goes back", func(t *testing.T) {
+		t.Parallel()
+		db := newWritebackDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		img := usage("1.0.0", "img", 1)
+		ref := upsertIn(t, db, "team-a", img)
+		selected(t, db, "team-a.app", "team-a", ref.ID)
+		artifactID := *ref.ArtifactID
+		commit(t, db, artifactID, blackduck, comingAndGoing(1))
+		decided := findingOf(t, db, artifactID, cve1)
+		// CVE-1 is decided for every usage. Nothing is ever written for it: its task
+		// fails for good in every round, and then the report of the round no longer
+		// has the vulnerability, which leaves the task with nothing to write.
+		rescore(t, db, scopeOf(img, triage.ScopeGlobal), "NONE", byTenant("", "not exploitable"))
+		scanTask := store.NewTask{Kind: store.TaskMatch, Scanner: blackduck, ArtifactID: artifactID, Priority: store.PriorityLow, Cause: store.CauseResync}
+		ended := func(t *testing.T, round int, held *store.Task) {
+			t.Helper()
+			pending, err := db.Store.PendingWritebacks(ctx, artifactID, blackduck)
+			require.NoError(t, err)
+			require.Empty(t, pending, "round %d", round)
+			recorded, err := db.Store.RecordWritebacks(ctx, store.RecordWritebacksParams{
+				ArtifactID: artifactID, Scanner: blackduck, Task: &store.TaskLease{ID: held.ID, Owner: "writer"},
+			})
+			require.NoError(t, err)
+			require.True(t, recorded.TaskEnded, "round %d", round)
+		}
+
+		for round := range lockOrderRounds {
+			db.Settle(t)
+			failing, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)
+			require.NoError(t, err)
+			require.NotNil(t, failing, "round %d: the state of CVE-1 is to be written", round)
+			require.NoError(t, db.Store.Fail(ctx, failing.ID, "writer", "the source refuses"))
+			_, err = db.Store.Enqueue(ctx, scanTask)
+			require.NoError(t, err)
+			db.Settle(t)
+			scanning, err := db.Store.Claim(ctx, blackduck, "scanner", lease, false)
+			require.NoError(t, err)
+			require.NotNil(t, scanning)
+
+			require.NoError(t, race(
+				func() error {
+					_, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+						ArtifactID: artifactID, Scanner: blackduck, Kind: store.ScanKindMatch, Report: comingAndGoing(0), FindingTypes: vulnerabilities,
+						Task: &store.TaskLease{ID: scanning.ID, Owner: "scanner"},
+					})
+					return err
+				},
+				// Somebody asks for the failed task to be tried again.
+				func() error {
+					_, err := db.Store.Retry(ctx, failing.ID)
+					if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrNotFailed) {
+						return nil
+					}
+					return err
+				},
+				func() error {
+					if _, err := db.Store.SetScannerWriteback(ctx, blackduck, false); err != nil {
+						return err
+					}
+					_, err := db.Store.SetScannerWriteback(ctx, blackduck, true)
+					return err
+				},
+			), "round %d", round)
+
+			// Whichever came first: the vulnerability is gone, nothing is to be written
+			// for it, and no task is left behind as failed.
+			require.Equal(t, desired{Status: "NEW"}, desiredOf(t, db, decided.ID), "round %d", round)
+			left := writebackTasks(t, db)
+			require.LessOrEqual(t, len(left), 1, "round %d", round)
+			for _, queued := range left {
+				require.Equal(t, store.TaskPending, queued.State, "round %d: a task that was tried again, or asked for when the lane was switched on", round)
+			}
+			// Such a task finds nothing to write when it runs, and ends.
+			db.Settle(t)
+			again, err := db.Store.ClaimWriteback(ctx, blackduck, "writer", lease)
+			require.NoError(t, err)
+			if again != nil {
+				ended(t, round, again)
+			}
+			require.Empty(t, writebackTasks(t, db), "round %d", round)
+
+			// The next report has the vulnerability again.
+			commit(t, db, artifactID, blackduck, comingAndGoing(1))
+			db.Exec(t, `DELETE FROM scan_tasks WHERE kind <> 'writeback'`)
+		}
+		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
+		requireWritebacks(t, db, notAffected(t), "the races")
+		requireSummaries(t, db, "the races")
 	})
 }

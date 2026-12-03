@@ -29,26 +29,30 @@ const maxFallbackReason = 300
 // rule of its own about how a CycloneDX document is read.
 type reportParser func(document io.Reader) (findings []scan.VulnerabilityFinding, skipped int, err error)
 
-// parseReport is the reader of the report: [cyclonedx.ParseVulnerabilities].
+// parseReport is the reader of the report: [cyclonedx.ParseVulnerabilitiesWithAnalysis],
+// the reader that keeps a vulnerability whatever its analysis says, and that reads a
+// component without a version as one ([cyclonedx.AllowMissingVersions]).
 //
-// That function was made for the documents of scanners that list what affects an
-// artifact, and it does two things a report of Black Duck does not go well with:
+// A report of Black Duck needs both. Black Duck writes the analysis state not_affected
+// for the remediation statuses NOT_AFFECTED and MITIGATED, and a finding with one of
+// them is to take its rating and its vector from the report like any other. And a
+// component Black Duck knows no version of must not make the whole report unreadable,
+// should Black Duck write it without one instead of with the version "Unknown" it is
+// documented to write.
 //
-//   - It leaves out a vulnerability whose analysis state is not_affected. Black Duck
-//     writes that state for the remediation statuses NOT_AFFECTED and MITIGATED, so the
-//     report says nothing about a finding with one of them: the finding keeps what the
-//     list of vulnerable components says about it and has no CVSS vector.
-//   - It fails on a component without a version that a vulnerability affects. Black
-//     Duck is documented to write the version "Unknown" for such a component; should it
-//     write none, the report cannot be read and the scan does without it.
-//
-// The shared package gets a function that keeps both
-// (ParseVulnerabilitiesWithAnalysis with AllowMissingVersions). It is to replace the
-// body of this function, which then drops the analysis the driver has no use for: the
-// remediation, with the literal of Black Duck, its author and its time, is read from
-// the list of vulnerable components.
+// The analysis itself is dropped: the driver has no use for it. The remediation, with
+// the literal of Black Duck, its author and its time, is read from the list of
+// vulnerable components.
 func parseReport(document io.Reader) ([]scan.VulnerabilityFinding, int, error) {
-	return cyclonedx.ParseVulnerabilities(document)
+	analysed, skipped, err := cyclonedx.ParseVulnerabilitiesWithAnalysis(document, cyclonedx.AllowMissingVersions())
+	if err != nil {
+		return nil, skipped, err
+	}
+	findings := make([]scan.VulnerabilityFinding, len(analysed))
+	for i := range analysed {
+		findings[i] = analysed[i].VulnerabilityFinding
+	}
+	return findings, skipped, nil
 }
 
 // enrich replaces what the findings say about their vulnerabilities by what the

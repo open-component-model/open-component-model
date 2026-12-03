@@ -2,6 +2,7 @@ package bdba
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,12 +46,17 @@ import (
 //
 // The test writes to the server: it uploads a generated image of two platforms as two
 // products into the group of the configuration, once; a later run finds them again. It
-// has BDBA make reports of products and deletes those; it triages nothing and deletes
-// no product. The generated image holds no software, so BDBA is expected to find no
-// components in it; set ODG_BDBA_FILE to a file BDBA knows components of (an
-// executable, an archive) to have a third product made of it, its findings logged, and
-// its export described. What the export says about triages shows only when somebody
-// has triaged a vulnerability of that product in BDBA: do so and run the test again.
+// has BDBA make reports of products and deletes those; it deletes no product. The
+// generated image holds no software, so BDBA is expected to find no components in it;
+// set ODG_BDBA_FILE to a file BDBA knows components of (an executable, an archive) to
+// have a third product made of it, its findings logged, and its export described.
+//
+// With that file the test also writes a triage: for one vulnerability of the product
+// it made of the file that nobody has triaged, it records a triage for that product
+// alone (description "[ODG] …"), reads it back, changes it, and removes it again, also
+// when a step in between fails. It touches no triage it did not write and no other
+// product. What the export says about triages of people shows only when somebody has
+// triaged a vulnerability of that product in BDBA: do so and run the test again.
 const (
 	envE2E       = "ODG_BDBA_E2E"
 	envE2EConfig = "ODG_BDBA_CONFIG"
@@ -333,10 +340,11 @@ func TestRealBDBA(t *testing.T) {
 		content, err := os.ReadFile(path)
 		require.NoError(t, err)
 		fileSum := sha256.Sum256(content)
-		report, err := scanner.Scan(ctx, scan.Request{
+		fileRequest := scan.Request{
 			Resource: scan.Resource{ComponentName: "example.org/odg-e2e", ComponentVersion: "1.0.0", Name: "odg-e2e-file", Version: "1.0.0", Type: "blob", Digest: digestAlgorithm + hex.EncodeToString(fileSum[:])},
 			Target:   scan.Target{Kind: scan.TargetKindFile, Parts: []scan.Part{{Content: direct.NewFromBytes(content)}}},
-		})
+		}
+		report, err := scanner.Scan(ctx, fileRequest)
 		require.NoError(t, err)
 		t.Logf("  details: %v", report.Details)
 		if id, err := strconv.Atoi(report.Details[DetailProducts]); err == nil {
@@ -354,6 +362,7 @@ func TestRealBDBA(t *testing.T) {
 		for _, finding := range report.Results[0].Other {
 			t.Logf("  %s", finding.Data)
 		}
+		writeAndRemoveATriage(t, scanner, recorded, fileRequest, report)
 	}
 
 	// 7. The export: whether bdba makes the reports (POST /api-v2/products/<id>/report
@@ -413,4 +422,108 @@ func TestRealBDBA(t *testing.T) {
 	if len(analysis.Components) > 0 {
 		t.Logf("  the first component in the format of bdba itself: lib %q, version %q", analysis.Components[0].Lib, analysis.Components[0].Version)
 	}
+}
+
+// writeAndRemoveATriage walks what the research left open about writing triages, on a
+// product the test uploaded itself: it records a triage for one vulnerability nobody
+// has triaged, reads it back, writes it again, changes it and removes it. The triage
+// is removed when the test ends, whatever happened in between.
+func writeAndRemoveATriage(t *testing.T, scanner *Scanner, recorded *recorder, request scan.Request, report *scan.Report) {
+	t.Helper()
+	ctx := t.Context()
+	t.Log("question 8: does bdba take a triage for one product (POST /api-v2/triages), list it, change it (PATCH) and remove it (DELETE)?")
+	var chosen *scan.VulnerabilityFinding
+	for i := range report.Results[0].Vulnerabilities {
+		if candidate := &report.Results[0].Vulnerabilities[i]; string(candidate.Assessment.Raw) == rawUntriaged {
+			chosen = candidate
+			break
+		}
+	}
+	if chosen == nil {
+		t.Log("  the product has no vulnerability that nobody triaged and bdba concluded nothing about: nothing is written")
+		return
+	}
+	product, err := strconv.Atoi(report.Details[DetailProducts])
+	require.NoError(t, err)
+	t.Logf("  the triage is for %s of product %d", chosen.Key(), product)
+	data, err := json.Marshal(map[string]string{"package_name": chosen.PackageName, "package_version": chosen.PackageVersion, "cve": chosen.CVE}, runtime.JSONOptions)
+	require.NoError(t, err)
+	decide := func(reason, comment string) scan.AssessmentDecision {
+		return scan.AssessmentDecision{Type: scan.FindingTypeVulnerability, Data: data, Status: reason, Comment: comment}
+	}
+	// Whatever happens below, the triage does not stay.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		_, err := scanner.WriteAssessments(ctx, request.Resource, []scan.AssessmentDecision{decide("", "")})
+		// A server without the API for triages took none either.
+		if err != nil && !errors.Is(err, ErrNoTriageAPI) {
+			t.Errorf("THE TRIAGE OF %s FOR PRODUCT %d COULD NOT BE REMOVED; remove it by hand, its description begins with %q: %v",
+				chosen.Key(), product, scan.WrittenAssessmentPrefix, err)
+		}
+	})
+	write := func(what string, decision scan.AssessmentDecision) scan.AssessmentOutcome {
+		t.Helper()
+		before := recorded.count()
+		results, err := scanner.WriteAssessments(ctx, request.Resource, []scan.AssessmentDecision{decision})
+		for _, e := range recorded.since(before) {
+			t.Logf("    %s %s?%s -> %d in %s: %s", e.method, e.path, e.query, e.status, e.took.Round(time.Millisecond), e.body)
+		}
+		if err != nil {
+			t.Logf("  %s: THE WRITE FAILED: %v", what, err)
+			return ""
+		}
+		t.Logf("  %s: %s %s", what, results[0].Outcome, results[0].Message)
+		return results[0].Outcome
+	}
+	rematch, err := scan.SBOMTarget(report.Results)
+	require.NoError(t, err)
+	reported := func(what string) {
+		t.Helper()
+		again, err := scanner.Scan(ctx, scan.Request{Resource: request.Resource, Target: rematch})
+		if err != nil {
+			t.Logf("  %s: THE SCAN FAILED: %v", what, err)
+			return
+		}
+		for _, finding := range again.Results[0].Vulnerabilities {
+			if finding.Key() == chosen.Key() {
+				t.Logf("  %s: status %q, comment %q, automated %t, %s: %s", what, finding.Assessment.Status,
+					finding.Assessment.Comment, finding.Assessment.Automated, finding.Assessment.UpdatedAt, finding.Assessment.Raw)
+				return
+			}
+		}
+		t.Logf("  %s: THE FINDING IS NO LONGER REPORTED (does bdba leave a triaged vulnerability out of its export?)", what)
+	}
+
+	comment := scan.WrittenAssessmentPrefix + " written by the real-server test of the scanner; it is removed when the test ends"
+	if write("a triage with the reason OT (sent as OTHER) for the product alone", decide("OT", comment)) != scan.AssessmentWritten {
+		t.Log("  BDBA DID NOT TAKE THE TRIAGE: see CreateTriage in client.go for what is sent")
+		return
+	}
+	reported("the next scan (the status is expected to be OT, automated)")
+	if write("the same decision again", decide("OT", comment)) != scan.AssessmentUnchanged {
+		t.Log("  THE TRIAGE WAS NOT RECOGNISED AS WRITTEN: see ProductTriages in client.go (how bdba lists the reason, the description and the id)")
+	}
+
+	// Whether bdba keeps a triage beside the one a person recorded for the product
+	// is a question this test cannot ask without touching what a person recorded. It
+	// changes its own triage instead, to a description at the limit of the client.
+	long := scan.WrittenAssessmentPrefix + " " + strings.Repeat("x", MaxTriageDescription)
+	write("another reason (MI) and a description of the longest length the client writes", decide("MI", long))
+	triages, err := scanner.client.ProductTriages(ctx, product)
+	if err != nil {
+		t.Logf("  THE TRIAGES OF THE PRODUCT COULD NOT BE LISTED: %v", err)
+	}
+	for _, triage := range triages {
+		if triage.VulnID == chosen.CVE {
+			t.Logf("  bdba lists triage %d of %s %q: reason %q, a description of %d characters (%d were sent)",
+				triage.ID, triage.Component, triage.Version, triage.Reason, len([]rune(triage.Description)), MaxTriageDescription)
+		}
+	}
+	reported("the scan after the change (the status is expected to be MI)")
+
+	if write("taking the decision back", decide("", "")) != scan.AssessmentWritten {
+		t.Log("  THE TRIAGE WAS NOT REMOVED: see DeleteTriage in client.go")
+	}
+	reported("the scan after the removal (the status is expected to be empty)")
 }

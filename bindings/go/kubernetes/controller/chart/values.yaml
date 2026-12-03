@@ -476,6 +476,14 @@ odg:
     ## scan of an artifact it is only given SBOMs of is skipped.
     ## Generated entry: concurrency from maxConcurrentScans (2 unless `config` sets it), timeout 30m
     ## (above the scanner's scanTimeout of 25m), resyncInterval 24h.
+    ## Triage decisions are written back to BDBA as triages only when all of this holds: the entry of the
+    ## scanner in `odg.scan.scanners` is written out with `writeback: true` (name: bdba, endpoint:
+    ## http://<fullname>-odg-bdba-scanner:8080, concurrency, timeout, resyncInterval), the triage policy in
+    ## force (`odg.triage`) has a `writeback` entry for the source `bdba` (`open: ""`, and as statuses BDBA
+    ## reason literals that can be written: CO, FD, FP, MI, OT, VP or WF), the BDBA server has its newer API
+    ## (`/api-v2`), and the user of the API token may triage in the group. Such a triage is for the one
+    ## product of an artifact and platform, its description begins with `[ODG]`, and it is the only kind of
+    ## triage the scanner ever changes or removes.
     bdba:
       # -- Deploy the BDBA (Black Duck Binary Analysis) scanner service. Requires `config.url`, `config.group` and `ocmConfigSecretRef.name`
       enabled: false
@@ -488,7 +496,7 @@ odg:
         pullPolicy: IfNotPresent
       # -- Replicas of the BDBA scanner service
       replicas: 1 # @schema minimum:1
-      # -- Body of the `bdba.scanner.config.ocm.software` entry: `url` (required when enabled, the base URL of the BDBA server), `group` (required when enabled, the integer id of the BDBA group, at least 1), `maxConcurrentScans` (2), `scanTimeout` (25m), `pollInterval` (30s), `rateLimit: {requestsPerSecond, burst}` (5, 10), `automatedCommentPatterns` (regular expressions)
+      # -- Body of the `bdba.scanner.config.ocm.software` entry: `url` (required when enabled, the base URL of the BDBA server), `group` (required when enabled, the integer id of the BDBA group, at least 1), `maxConcurrentScans` (2), `scanTimeout` (25m), `pollInterval` (30s), `rateLimit: {requestsPerSecond, burst}` (5, 10), `automatedCommentPatterns` (regular expressions). Writing triage decisions back needs `writeback: true` in the scanner's own entry of `odg.scan.scanners` and a `writeback` entry for `bdba` in the triage policy
       config: {}
       # -- Leave empty. BDBA analyses content and has nothing to analyse in another scanner's SBOMs: with a scanner named here it is never sent content, and every artifact it has not analysed before is skipped
       sbomFrom: ""

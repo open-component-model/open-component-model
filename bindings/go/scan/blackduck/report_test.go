@@ -133,22 +133,23 @@ func TestScanWithoutAVulnerabilityInTheReport(t *testing.T) {
 	require.NoError(t, err)
 	findings := byID(t, report)
 	require.Len(t, findings, 3, "what the report leaves out is still a finding")
-	require.Equal(t, "1", report.Details[blackduck.DetailReportFindings])
+	require.Equal(t, "2", report.Details[blackduck.DetailReportFindings])
 	require.NotEmpty(t, findings["BDSA-2021-3475"].CVSSVector)
 	require.Equal(t, "REMEDIATION_REQUIRED", findings["BDSA-2021-3475"].Assessment.Status)
 	require.Empty(t, findings["CVE-2018-25032"].URLs, "ignored: not in the report")
 	require.Equal(t, "IGNORED", findings["CVE-2018-25032"].Assessment.Status)
 
-	// The reader of the shared package leaves out what is not affecting. This changes
-	// with the reader that keeps the analysis: the finding then takes the report's data.
+	// Black Duck writes what is not affected into the report, with the analysis state
+	// not_affected: the finding takes what the report says about it like any other.
 	require.Equal(t, "NOT_AFFECTED", findings["CVE-2021-42374"].Assessment.Status)
-	require.Empty(t, findings["CVE-2021-42374"].URLs, "the reader in use says nothing about a vulnerability that is not affecting")
+	require.Equal(t, []string{"https://nvd.nist.gov/vuln/detail/CVE-2021-42374"}, findings["CVE-2021-42374"].URLs,
+		"a vulnerability the report lists as not affected is read, not left out")
 }
 
 func TestScanDoesWithoutTheReport(t *testing.T) {
 	garbage := func([]byte) []byte { return []byte("no document at all") }
-	versionless := func(document []byte) []byte {
-		return []byte(strings.ReplaceAll(string(document), `"version":"1.2.11"`, `"version":""`))
+	nameless := func(document []byte) []byte {
+		return []byte(strings.ReplaceAll(string(document), `"name":"zlib"`, `"name":""`))
 	}
 	tests := []struct {
 		name    string
@@ -186,8 +187,8 @@ func TestScanDoesWithoutTheReport(t *testing.T) {
 			prepare: func(fake *blackducktest.Server) { fake.ReportsHold(garbage) },
 		},
 		{
-			name: "a report the shared reader cannot read", reason: "which has no version", asked: true,
-			prepare: func(fake *blackducktest.Server) { fake.ReportsHold(versionless) },
+			name: "a report the shared reader cannot read", reason: "which has no name", asked: true,
+			prepare: func(fake *blackducktest.Server) { fake.ReportsHold(nameless) },
 		},
 		{
 			name: "a download that cannot be had", reason: "downloading the CYCLONEDX_16 report", asked: true,
@@ -240,6 +241,25 @@ func TestScanDoesWithoutTheReport(t *testing.T) {
 		reason := report.Details[blackduck.DetailReportFallback]
 		require.LessOrEqual(t, len(reason), 300)
 		require.True(t, strings.HasSuffix(reason, "ä"), "not cut within a character")
+	})
+
+	t.Run("a component the report gives no version is no reason to do without it", func(t *testing.T) {
+		// Black Duck is documented to write "Unknown" for a version it does not know.
+		// Should it write none, the report is read all the same.
+		fake := blackducktest.New(t)
+		fake.SetFindings(openssl, zlib, busybox)
+		fake.ReportsHold(func(document []byte) []byte {
+			return []byte(strings.ReplaceAll(string(document), `"version":"1.2.11"`, `"version":""`))
+		})
+		scanner := connected(t, fake)
+		report, err := scanner.Scan(t.Context(), request(t, digest))
+		require.NoError(t, err)
+		require.NotContains(t, report.Details, blackduck.DetailReportFallback)
+		require.Equal(t, blackduck.DefaultReport, report.Details[blackduck.DetailReport])
+		require.Equal(t, "2", report.Details[blackduck.DetailReportFindings], "the two findings the report names as the list does")
+		require.Equal(t, "1", report.Details[blackduck.DetailReportUnmatched],
+			"the list knows the version of the third: what the report says about a component without one is about no finding")
+		require.NotEmpty(t, byID(t, report)["BDSA-2021-3475"].CVSSVector)
 	})
 }
 

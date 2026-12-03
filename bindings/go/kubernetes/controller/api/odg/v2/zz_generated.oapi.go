@@ -1007,8 +1007,8 @@ type ReportTask struct {
 	// `content`: the first scan of an artifact by a scanner, from its content or attached
 	// SBOMs. `match`: a later scan from the SBOMs stored for the artifact. `writeback`:
 	// write the triage decisions about the findings of an artifact to the source of the
-	// scanner (see `Scanner.writeback`); it is no scan, and it is not counted in the
-	// summary of a scan policy.
+	// scanner (see `Scanner.writeback`); it is no scan, and it is counted neither in the
+	// summary of a scan policy nor in the task counts of a scanner (`Scanner.pending`).
 	Kind      TaskKind  `json:"kind"`
 	LastError string    `json:"last_error,omitempty"`
 	NotBefore time.Time `json:"not_before"`
@@ -1458,8 +1458,8 @@ type ScanTask struct {
 	// `content`: the first scan of an artifact by a scanner, from its content or attached
 	// SBOMs. `match`: a later scan from the SBOMs stored for the artifact. `writeback`:
 	// write the triage decisions about the findings of an artifact to the source of the
-	// scanner (see `Scanner.writeback`); it is no scan, and it is not counted in the
-	// summary of a scan policy.
+	// scanner (see `Scanner.writeback`); it is no scan, and it is counted neither in the
+	// summary of a scan policy nor in the task counts of a scanner (`Scanner.pending`).
 	Kind TaskKind `json:"kind"`
 
 	// LastError The error of the last attempt; absent when there is none
@@ -1540,7 +1540,9 @@ type Scanner struct {
 
 	// Endpoint The base URL of the scanner service
 	Endpoint string `json:"endpoint"`
-	Failed   int64  `json:"failed"`
+
+	// Failed The number of scan tasks for the scanner in state `failed` (see `pending`)
+	Failed int64 `json:"failed"`
 
 	// FindingTypes The finding types the scanner declared last, to the answering replica or, when
 	// it has not answered that replica, to any process of the service; empty when it
@@ -1556,12 +1558,17 @@ type Scanner struct {
 	// Name The name of the scanner; it is the datasource of its findings
 	Name string `json:"name"`
 
-	// Pending The number of tasks for the scanner in state `pending`, of every kind
+	// Pending The number of scan tasks for the scanner in state `pending`: tasks of the kinds
+	// `content` and `match`. Tasks of the kind `writeback` are no scans and are not
+	// counted here, nor in `running`, `waiting` and `failed`; `listScanTasks` with
+	// `kind=writeback` lists them.
 	Pending int64 `json:"pending"`
 
 	// ResourceTypes The resource types the scanner scans, as it declared them last (see `finding_types`); absent means any
 	ResourceTypes []string `json:"resource_types,omitempty"`
-	Running       int64    `json:"running"`
+
+	// Running The number of scan tasks for the scanner in state `running` (see `pending`)
+	Running int64 `json:"running"`
 
 	// SbomFrom The scanner whose stored SBOMs this scanner is given instead of content; absent for a scanner that is given content
 	SbomFrom string `json:"sbom_from,omitempty"`
@@ -1576,7 +1583,9 @@ type Scanner struct {
 	// not answered that replica, to any process of the service; empty when it never
 	// answered any
 	Version string `json:"version"`
-	Waiting int64  `json:"waiting"`
+
+	// Waiting The number of scan tasks for the scanner in state `waiting` (see `pending`)
+	Waiting int64 `json:"waiting"`
 
 	// Writeback Triage decisions are written back to the source of the scanner as far as the
 	// scanner and the configuration go: the configuration of the answering replica
@@ -1629,8 +1638,8 @@ type TaskCause string
 // `content`: the first scan of an artifact by a scanner, from its content or attached
 // SBOMs. `match`: a later scan from the SBOMs stored for the artifact. `writeback`:
 // write the triage decisions about the findings of an artifact to the source of the
-// scanner (see `Scanner.writeback`); it is no scan, and it is not counted in the
-// summary of a scan policy.
+// scanner (see `Scanner.writeback`); it is no scan, and it is counted neither in the
+// summary of a scan policy nor in the task counts of a scanner (`Scanner.pending`).
 type TaskKind string
 
 // TaskState `pending`: waiting for a worker (not before `not_before`). `running`: a worker holds

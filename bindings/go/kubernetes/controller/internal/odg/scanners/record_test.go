@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -192,6 +193,75 @@ func TestRegistryKeepsWhetherScannersWriteBack(t *testing.T) {
 		assert.True(t, registry.Writeback("away"))
 		assert.False(t, registry.Writeback("gone"), "the configuration of this process does not enable it")
 	})
+}
+
+// gated keeps what the registry hands it once a test lets it.
+type gated struct {
+	*kept
+	// entered is sent to when an answer arrives, release is closed to let it through.
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gated) RecordScannerDeclaration(ctx context.Context, scanner string, answered scan.Capabilities) (bool, error) {
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	return g.kept.RecordScannerDeclaration(ctx, scanner, answered)
+}
+
+// TestRegistryHasKeptTheFirstAnswersWhenItSaysTheScannersWereAsked pins the order a
+// process of the service starts in: it waits until every scanner was asked once before
+// it plans scans, and by then what the scanners answered is kept. A first answer that
+// were kept a moment later would be news then, and every scan policy that was expanded
+// in between would be expanded a second time for nothing.
+func TestRegistryHasKeptTheFirstAnswersWhenItSaysTheScannersWereAsked(t *testing.T) {
+	served := serveScanner(t, newStub("stub"))
+	hc, err := scanners.NewHTTPClient(configuration(t, served.trusting(t)))
+	require.NoError(t, err)
+	registry, err := scanners.New(scanConfig(t, entry("stub", served.URL)), hc, scanners.WithPollInterval(time.Hour))
+	require.NoError(t, err)
+	declarations := &gated{kept: &kept{}, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	registry.KeepDeclarations(declarations)
+
+	ctx, stop := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- registry.Run(ctx) }()
+	t.Cleanup(func() {
+		stop()
+		select {
+		case err := <-ended:
+			assert.NoError(t, err)
+		case <-time.After(wait):
+			t.Error("the registry did not stop")
+		}
+	})
+
+	select {
+	case <-declarations.entered:
+	case <-time.After(wait):
+		require.FailNow(t, "the answer of the scanner was not handed over")
+	}
+	select {
+	case <-registry.Polled():
+		require.FailNow(t, "the registry says the scanners were asked while the first answer is still on its way to where it is kept")
+	default:
+	}
+	assert.Empty(t, declarations.of("stub"))
+
+	close(declarations.release)
+	select {
+	case <-registry.Polled():
+	case <-time.After(wait):
+		require.FailNow(t, "the scanner was not asked")
+	}
+	assert.Len(t, declarations.of("stub"), 1, "the answer is kept when the registry says the scanner was asked")
 }
 
 // TestRegistryKeepsWhatScannersDeclare pins what the registry hands to where the

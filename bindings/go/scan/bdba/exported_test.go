@@ -137,16 +137,16 @@ func TestWhatTheExportSaysAndWhatTheAnalysisAdds(t *testing.T) {
 	require.Equal(t, bdba.RatingSource, patched.RatingSource, "a rating without a source is the one bdba shows")
 	require.Equal(t, "CRITICAL", patched.Severity)
 	require.Equal(t, &scan.SourceAssessment{
-		Status: cyclonedx.AnalysisResolved, Comment: "fixed by the vendor",
+		Status: "VP", Comment: "patched downstream",
 		UpdatedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
 		Raw:       patched.Assessment.Raw,
-	}, patched.Assessment, "the statement of the report of triages, with its own time: not the analysis in the report of the product, not the triage in the format of bdba")
+	}, patched.Assessment, "the triage on record in the format of bdba, with its reason as the status; the statement of the report of triages gives its time")
 	require.Contains(t, string(patched.Assessment.Raw), `{"analysis":{"state":"resolved","response":["update"],"detail":"fixed by the vendor","lastUpdated":"2026-11-30T12:00:00Z"},"triage":[{`)
 	require.Contains(t, string(patched.Assessment.Raw), `"reason":"VP"`)
 
 	commented := findings["CVE-2018-25032"]
-	require.Equal(t, "CO", commented.Assessment.Status, "an analysis without a state: the reason of the triage is the status")
-	require.Equal(t, "only a comment", commented.Assessment.Comment)
+	require.Equal(t, "CO", commented.Assessment.Status)
+	require.Equal(t, "looking into it", commented.Assessment.Comment, "the description of the triage, not what the analysis in the report of the product says")
 	require.Equal(t, time.Date(2026, 11, 30, 7, 0, 0, 0, time.UTC), commented.Assessment.UpdatedAt)
 	require.False(t, commented.Assessment.Automated)
 
@@ -268,24 +268,47 @@ func TestScanReadsTriagesFromTheAnalysisWhenBDBAExportsNone(t *testing.T) {
 	report, err = scanner.Scan(t.Context(), request(digest, sboms("")))
 	require.NoError(t, err)
 	require.NotContains(t, report.Details, bdba.DetailWithoutTriageExport)
-	require.Equal(t, cyclonedx.AnalysisNotAffected, report.Results[0].Vulnerabilities[0].Assessment.Status)
+	require.Equal(t, "NA", report.Results[0].Vulnerabilities[0].Assessment.Status, "the same status with the report of triages as without")
+	require.Contains(t, string(report.Results[0].Vulnerabilities[0].Assessment.Raw), `"state":"not_affected"`, "what bdba exports is in the raw form")
 }
 
+// TestScanThatRunsOutOfTimeWhileBDBAExports pins what a scan leaves behind that is cut
+// off after BDBA has analysed the content, while it exports: the product, which the
+// next scan finds and reads without an upload, and no report.
 func TestScanThatRunsOutOfTimeWhileBDBAExports(t *testing.T) {
-	fake := bdbatest.New(t)
-	fake.AddProduct("image", attributes(digestHex, bdba.NoPlatform), zlib)
-	// A report that is never made, and a client that would wait longer for it than the
-	// scan may take.
+	// BDBA analyses at once, and makes no report however long it is asked.
+	fake := bdbatest.New(t, bdbatest.WithProcessing(0))
+	fake.SetComponents(zlib)
 	fake.ReportsEndIn("", bdbatest.ReportBusy, "")
-	scanner := connected(t, fake, bdba.WithScanTimeout(200*time.Millisecond))
-
-	_, err := scanner.Scan(t.Context(), request(digest, sboms("")))
-	require.ErrorIs(t, err, context.DeadlineExceeded, "the scan timed out: that is no export that failed")
-	require.ErrorContains(t, err, "the scan ran out of time (scan timeout 200ms): bdba exports product 1001")
-	require.Len(t, fake.Reports(), 2)
-	for _, made := range fake.Reports() {
-		require.True(t, made.Deleted, "report %d is deleted although the scan was over", made.ID)
+	// An export first asks about its reports after a second. A scan that may take less
+	// runs out of time when the export begins to wait, at once and whatever the clock
+	// does; the timeout only has to leave room for the upload.
+	impatient := connected(t, fake, bdba.WithScanTimeout(900*time.Millisecond), bdba.WithPollInterval(time.Hour))
+	target := file(scan.TargetKindArchive, "an archive")
+	deleted := func(t *testing.T, reports int) {
+		t.Helper()
+		require.Len(t, fake.Reports(), reports)
+		for _, made := range fake.Reports() {
+			require.True(t, made.Deleted, "report %d (%s) is left behind at bdba", made.ID, made.Type)
+		}
 	}
+
+	_, err := impatient.Scan(t.Context(), request(digest, target))
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the scan timed out: that is no export that failed")
+	require.ErrorContains(t, err, "the scan ran out of time (scan timeout 900ms): bdba exports product 1001")
+	require.Len(t, fake.Uploads(), 1, "the content was uploaded and analysed before the export")
+	deleted(t, 2)
+
+	// BDBA makes reports again, and the scan is repeated with the time it needs: it
+	// finds the product, uploads nothing and leaves no report behind either.
+	fake.ReportsEndIn("", bdbatest.ReportReady, "")
+	patient := connected(t, fake)
+	report, err := patient.Scan(t.Context(), request(digest, target))
+	require.NoError(t, err)
+	require.Len(t, fake.Uploads(), 1, "what was cut off was the export: the product is there, and it is read")
+	require.Equal(t, map[string]string{bdba.DetailProducts: "1001"}, report.Details)
+	require.Len(t, report.Results[0].Vulnerabilities, 1)
+	deleted(t, 4)
 }
 
 func TestClientExport(t *testing.T) {

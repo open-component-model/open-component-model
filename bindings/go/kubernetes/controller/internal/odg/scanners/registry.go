@@ -343,8 +343,13 @@ func (r *Registry) Run(ctx context.Context) error {
 }
 
 // Polled returns a channel that is closed when every scanner has been asked for its
-// capabilities once, whatever the answers were. With Run running that takes no longer
-// than the poll timeout.
+// capabilities once, whatever the answers were, and what they answered has been handed
+// to where the declarations are kept ([Registry.KeepDeclarations]). Whoever waits for
+// it before it plans scans plans with declarations that are kept: a first answer that
+// were still on its way there would be news a moment later, and make every scan policy
+// that was just expanded due once more. With Run running that takes no longer than
+// the poll timeout and the hand-over, which is a read for all but the first answer of
+// a scanner.
 func (r *Registry) Polled() <-chan struct{} {
 	return r.polled
 }
@@ -381,7 +386,6 @@ func (r *Registry) poll(ctx context.Context, e *entry) {
 	}
 	e.status = next
 	e.mu.Unlock()
-	e.first.Do(r.pending.Done)
 	if err == nil {
 		r.keep(ctx, e.Name, next.Capabilities)
 	}
@@ -392,6 +396,8 @@ func (r *Registry) poll(ctx context.Context, e *entry) {
 	case err == nil:
 		r.keepWriteback(ctx, e.Name, next.Capabilities.Writeback)
 	}
+	// Only now has the scanner been asked once: what it answered is kept (Polled).
+	e.first.Do(r.pending.Done)
 
 	switch {
 	case next.Healthy && (!previous.Healthy || previous.CheckedAt.IsZero()):

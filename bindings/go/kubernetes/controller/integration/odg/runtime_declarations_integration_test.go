@@ -111,17 +111,28 @@ func Test_Integration_ScannerDeclarations(t *testing.T) {
 			rtPlainHTTPEntry(registry.address))
 	}
 
+	// A process is ready only when what its scanners answered is kept: the declaration
+	// of the scanner that answers is on record before any policy can be expanded, and
+	// is no news afterwards. (Were it recorded a moment later, it would make the policy
+	// that was just expanded due once more: an expansion that is in flight when a
+	// declaration is recorded is repeated.)
+	first := start()
+	declared, revision := rtDeclared(t, db, "trivy", "grype")
+	require.Contains(t, declared, "trivy", "the process is ready, and what its scanner answered is not kept yet")
+	require.EqualValues(t, 1, revision)
+
 	// The policy is expanded while one scanner has answered and the other has not: no
 	// process was ever told what that one scans.
-	first := start()
 	rtPutPolicy(t, db, "app", "team-a", rtPolicySpec(registry.specification(), rtAppComponent, nil), "")
 	rtScannedBy(t, db, "trivy", 1, "the scanner that had answered did not scan the artifact")
 	eventually(t, func(c *assert.CollectT) {
 		assert.Equal(c, 1, rtExpansions(first))
 	}, "the expansion of the policy did not end")
+	rtNotExpanded(t, db, "app", "the policy was expanded a second time although no scanner declared anything after it was put")
+	require.Equal(t, 1, rtExpansions(first))
 	require.Empty(t, grype.seen(), "nothing is sent to a scanner that has not said what it scans")
 	require.Zero(t, rtCount(t, db, `SELECT count(*) FROM scan_tasks`), "and nothing is queued for it")
-	declared, revision := rtDeclared(t, db, "trivy", "grype")
+	declared, revision = rtDeclared(t, db, "trivy", "grype")
 	require.Contains(t, declared, "trivy")
 	require.NotContains(t, declared, "grype")
 	require.EqualValues(t, 1, revision)

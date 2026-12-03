@@ -28,15 +28,22 @@
 // The findings of a product are read from what BDBA exports of it in CycloneDX, by the
 // reader every CycloneDX document of a scanner is read with
 // (ocm.software/open-component-model/bindings/go/scan/cyclonedx): the vulnerabilities
-// of its components and their licences. The triage of a vulnerability is the analysis
-// BDBA exports for it, a VEX statement, and its state is the status of the assessment.
-// BDBA exports the triages as a document of their own; the scanner reads that as well.
-// A vulnerability BDBA exports as not affected is a finding with that assessment.
+// of its components and their licences.
 //
 // What BDBA says about a product in its own format is read too, for what the export
 // does not say: whether the analysis is done, failed or stale; which vulnerabilities
-// affect other versions of a component only; and who recorded a triage and when, which
-// tells the triage of a person from what BDBA concluded on its own.
+// affect other versions of a component only; and the triages people recorded, with
+// their reasons, who recorded them and when.
+//
+// The assessment of a vulnerability is the triage that was changed last, and its
+// status the reason literal BDBA keeps the triage under ("OT", "MI", …). That is the
+// one literal a triage is read and written with, on a server with the export and on
+// one without. BDBA exports the triages as VEX statements as well, in a document of
+// their own, with a state for each; the scanner reads that document for what BDBA
+// concluded on its own: a vulnerability nobody is on record for that BDBA exports as
+// not affected is a finding with the state of that analysis as its status, and no
+// decision of a person. The analysis BDBA exports for a triage of a person is kept in
+// the raw form of the assessment.
 //
 // A server without the export, a report BDBA fails to make or does not make in time,
 // and a document that cannot be read do not fail a scan: the product is then reported
@@ -81,17 +88,43 @@
 //
 // [Client] is the only place that knows the REST API of BDBA. The calls that upload
 // content and read a product are those of the client the former Open Delivery Gear
-// used; the export is made of the reports of the newer API of BDBA, as its OpenAPI
-// document describes them. No server was at hand when either was written, see the type
-// for what it keeps to.
+// used; the export is made of the reports of the newer API of BDBA, and triages are
+// written through that API, as its OpenAPI document describes them. No server was at
+// hand when either was written, see the type for what it keeps to.
 //
 // # Writing triages
 //
-// The scanner only reads. What a later version needs to write a triage decision back
-// is in place: every result names its products in the details of the report
-// ([DetailProducts]), products are found by digest and platform, and a triage Open
-// Delivery Gear writes is recognised by its description ([ODGCommentPattern]) and never
+// The scanner writes triage decisions that were made elsewhere to BDBA
+// ([Scanner.WriteAssessments]): it is a [scan.AssessmentWriter] and says so in its
+// capabilities. A decision becomes a triage of its own in every product of the
+// artifact, one per platform, that has the vulnerability. The reason of that triage is
+// the status of the decision, a reason literal BDBA can be written ([WritableReasons]),
+// and its description the comment of the decision, which begins with
+// [scan.WrittenAssessmentPrefix]. A decision that is taken back removes those triages.
+//
+// Three rules bound what a write can do in BDBA:
+//
+//   - A triage is for one product (the scope BDBA calls "scan"). The scanner writes no
+//     triage for a group, a file name, file content or the account: such a triage
+//     would apply to artifacts nobody decided about.
+//   - The scanner changes and removes only triages whose description begins with
+//     [scan.WrittenAssessmentPrefix], which are its own. What a person recorded in
+//     BDBA stays as it is: a decision is recorded beside it, and taking the decision
+//     back leaves the triage of the person, which the next scan then reports again.
+//   - BDBA is read before it is written, and a decision it holds already is not
+//     written again. Whether a decision is to be written although a person recorded
+//     something else since is the caller's to say: the scanner keeps no history.
+//
+// A scan reports a triage the scanner wrote as the assessment of the finding, with the
+// reason as its status and as set by automation ([ODGCommentPattern]): it is never
 // taken for a decision of a person.
+//
+// Triages are written through the newer API of BDBA (POST, PATCH and DELETE below
+// /api-v2/triages), not through the call the former Open Delivery Gear set its triages
+// with (PUT /api/triage/vulnerability/): nothing that is known of the older API
+// removes a triage, and the newer one lists the triages of a product with the ids a
+// change and a removal need. A server without the newer API cannot be written to; the
+// write is refused as unsupported then ([ErrNoTriageAPI]).
 //
 // The scanner service is configured by
 // ocm.software/open-component-model/bindings/go/scan/bdba/spec/config/v1alpha1, and

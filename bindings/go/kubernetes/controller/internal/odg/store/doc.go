@@ -91,12 +91,16 @@
 //     summaries; [Queries.RecordWritebacks] takes the rows of the states it records as
 //     its first lock.
 //  9. The write-back lock: shared by a transaction that enqueues write-back tasks for
-//     states that became pending (whatever assesses, [Queries.RecordWritebacks], the
-//     transaction that puts a triage policy in force).
+//     states that became pending, or ends a failed one that has nothing left to write
+//     (whatever assesses, [Queries.RecordWritebacks], the transaction that puts a
+//     triage policy in force).
 //  10. Tasks of the write-back lane ([Queries.ClaimWriteback],
 //     [Queries.RecordWritebacks] and the store itself when a state becomes pending), in
 //     the order of scanner and artifact. Of the two tasks a scanner can have for an
 //     artifact, a transaction that deals with both takes the write-back task first.
+//     The statement that removes failed tasks which have nothing left to write comes
+//     after the one that asks for tasks, and waits for nobody: a task whose row
+//     another transaction holds is skipped.
 //  11. Tasks of the work queue that scan or resolve ([Queries.Enqueue], [Queries.Fail],
 //     [Queries.Release], [Queries.FinishTask] and the others that change a task). A
 //     statement that touches several tasks does so in the order of scanner and artifact.
@@ -237,8 +241,16 @@
 // last from then on, a finding the source does not hold is recorded and not tried
 // again, a failure stays pending for the next attempt. A task that waits for its next
 // attempt is due at once when a state of its artifact becomes pending meanwhile; the
-// attempts it used stay counted. After a write the artifact is
-// read again from the scanner (a match task with the cause [CauseWriteback]), so that
+// attempts it used stay counted. A task that failed for good stays in the queue as
+// failed while what it could not write is still to be written, and starts over when a
+// state of its artifact becomes pending. When the states of its artifact change back to
+// what was written last, or to undecided where nothing was ever written, so that
+// nothing is pending for the scanner and the artifact any more, the transaction that
+// changes the last of them removes the failed task: nothing would ever revive it. (A
+// task that fails in the very moment the states change back can still be left behind
+// as failed; the next change of a state of its artifact deals with it.) After a write
+// the artifact is read again from the scanner (a match task with the cause
+// [CauseWriteback]), so that
 // what the source says now arrives as the external assessment of the finding. What was
 // written is in the history as a source_writeback.written event about the finding and
 // its artifact. A change of the desired state has no event of its own: it follows from

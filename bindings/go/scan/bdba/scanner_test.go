@@ -68,6 +68,7 @@ func TestCapabilities(t *testing.T) {
 			FindingTypes:  []scan.FindingType{scan.FindingTypeVulnerability, scan.FindingTypeLicense},
 			ResourceTypes: []string{"blob", "directoryTree", "executable", "ociArtifact", "ociImage"},
 			TargetKinds:   []scan.TargetKind{scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindArchive, scan.TargetKindFile},
+			Writeback:     true,
 		}, declared)
 		require.False(t, declared.SBOMOnly(), "bdba is given content")
 		require.False(t, declared.AcceptsResourceType("sbom"), "a document is nothing bdba analyses")
@@ -351,8 +352,9 @@ func TestFindings(t *testing.T) {
 func TestAssessments(t *testing.T) {
 	tests := []struct {
 		name string
-		// analysed says that bdba exports an analysis for a triaged vulnerability: the
-		// status is its state then, and the reason literal of the triage otherwise.
+		// analysed says that bdba exports an analysis for a triaged vulnerability: it
+		// is in the raw form of the assessment then. The status is the reason literal
+		// of the triage on every server.
 		analysed bool
 		server   []bdbatest.Option
 		// details is what the details of a report say bdba did not export;
@@ -410,14 +412,6 @@ func TestAssessments(t *testing.T) {
 				}
 				return found
 			}
-			// status returns the status of a triage: the state bdba exports for its
-			// reason, or the reason.
-			status := func(reason, state string) string {
-				if tc.analysed {
-					return state
-				}
-				return reason
-			}
 			untriaged := &scan.SourceAssessment{Status: "", Automated: true, Raw: []byte(`{"triage":[]}`)}
 
 			found := assessments(t, scanner)
@@ -431,7 +425,7 @@ func TestAssessments(t *testing.T) {
 
 				found := assessments(t, scanner)
 				got := found["CVE-2021-3711"]
-				require.Equal(t, status("OT", cyclonedx.AnalysisNotAffected), got.Status)
+				require.Equal(t, "OT", got.Status, "the reason literal of the triage, whatever bdba exports as its analysis")
 				require.Equal(t, "we do not use SM2", got.Comment)
 				require.False(t, got.Automated)
 				require.Equal(t, now, got.UpdatedAt, "the export says no time: it is the one bdba records in its own format, where an instant without a zone is UTC")
@@ -452,7 +446,7 @@ func TestAssessments(t *testing.T) {
 				fake.Triage(1001, "openssl", "CVE-2021-3711", bdbatest.Triage{Reason: "VP", Description: "patched downstream", Scope: "FN"})
 
 				got := assessments(t, scanner)["CVE-2021-3711"]
-				require.Equal(t, status("VP", cyclonedx.AnalysisResolved), got.Status)
+				require.Equal(t, "VP", got.Status)
 				require.Equal(t, "patched downstream", got.Comment)
 				require.Equal(t, now, got.UpdatedAt)
 				require.Contains(t, string(got.Raw), `"reason":"OT"`, "the raw form holds them all")
@@ -465,7 +459,7 @@ func TestAssessments(t *testing.T) {
 				fake.Triage(1001, "zlib", "CVE-2018-25032", bdbatest.Triage{Reason: "OT", Description: "[ODG] not reachable (rescoring 7f3c)"})
 
 				got := assessments(t, scanner)["CVE-2018-25032"]
-				require.Equal(t, status("OT", cyclonedx.AnalysisNotAffected), got.Status)
+				require.Equal(t, "OT", got.Status)
 				require.True(t, got.Automated)
 
 				// Whatever the patterns are set to.
@@ -490,7 +484,7 @@ func TestAssessments(t *testing.T) {
 				fake.Triage(1001, "zlib", "CVE-2018-25032", bdbatest.Triage{Reason: "FP", Description: "another zlib"})
 				got := assessments(t, scanner)["CVE-2018-25032"]
 				require.NotNil(t, got, "the finding is there, with what bdba says about it")
-				require.Equal(t, status("FP", cyclonedx.AnalysisFalsePositive), got.Status)
+				require.Equal(t, "FP", got.Status)
 			})
 
 			t.Run("a triage that is removed in bdba is seen as removed", func(t *testing.T) {
@@ -534,24 +528,31 @@ func TestScanOfAnSBOMTargetOfSomethingBDBADoesNotHold(t *testing.T) {
 }
 
 func TestScanThatRunsOutOfTimeGoesOnWaitingWhenRepeated(t *testing.T) {
-	// BDBA takes longer than any scan may.
+	// BDBA takes longer than any scan may: its analyses end when the test says so.
 	fake := bdbatest.New(t, bdbatest.WithProcessing(1<<30))
 	fake.SetComponents(zlib)
-	scanner := connected(t, fake, bdba.WithScanTimeout(300*time.Millisecond))
+	// A scanner that never waits: the pause before it asks BDBA again is longer than a
+	// scan may take, so a scan that finds BDBA busy runs out of time at once, whatever
+	// the clock does. The timeout itself only has to leave room for the uploads.
+	impatient := connected(t, fake, bdba.WithScanTimeout(4*time.Second), bdba.WithPollInterval(time.Hour))
 	target, _ := layout(t, 2)
 
-	_, err := scanner.Scan(t.Context(), request(digest, target))
+	_, err := impatient.Scan(t.Context(), request(digest, target))
 	require.ErrorIs(t, err, context.DeadlineExceeded, "the service answers it as timed out")
-	require.ErrorContains(t, err, "the scan ran out of time (scan timeout 300ms)")
+	require.ErrorContains(t, err, "the scan ran out of time (scan timeout 4s)")
 	require.ErrorContains(t, err, "bdba is analysing product 100", "the error says what was waited for")
 	require.Len(t, fake.Uploads(), 2, "everything was uploaded before the wait began")
 
-	_, err = scanner.Scan(t.Context(), request(digest, target))
+	_, err = impatient.Scan(t.Context(), request(digest, target))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "bdba is analysing product 100")
 	require.Len(t, fake.Uploads(), 2, "the repeated scan finds the products and uploads nothing")
 
+	// BDBA is done. The scan that is repeated now has all the time it needs: what is
+	// pinned is that it finds the products, not how fast it reads them.
 	fake.FinishAnalyses()
-	report, err := scanner.Scan(t.Context(), request(digest, target))
+	patient := connected(t, fake)
+	report, err := patient.Scan(t.Context(), request(digest, target))
 	require.NoError(t, err)
 	require.Len(t, fake.Uploads(), 2)
 	require.Equal(t, map[string]string{bdba.DetailProducts: "1001,1002"}, report.Details)
@@ -938,7 +939,7 @@ func TestScanThroughTheService(t *testing.T) {
 	require.NoError(t, err)
 	assessment := byCVE(t, reread.Results[0])["CVE-2021-3711"].Assessment
 	require.NotNil(t, assessment, "assessments cross the wire")
-	require.Equal(t, cyclonedx.AnalysisNotAffected, assessment.Status, "the state of the analysis bdba exports")
+	require.Equal(t, "OT", assessment.Status, "the reason literal of the triage")
 	require.Equal(t, "not used", assessment.Comment)
 	require.False(t, assessment.Automated)
 	untriaged := byCVE(t, reread.Results[1])["CVE-2021-3711"].Assessment

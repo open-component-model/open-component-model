@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
 )
 
@@ -122,6 +123,61 @@ const (
 	discardTimeout = 10 * time.Second
 )
 
+// The triages of the newer API of BDBA (below /api-v2): the calls a triage is written,
+// changed and removed with, and the one that lists the triages of a product with the
+// ids those calls need.
+//
+// The API BDBA had before (PUT /api/triage/vulnerability/, what the former Open
+// Delivery Gear set its triages with) is not used for writing: nothing that is known of
+// it removes a triage, and a decision that is taken back has to be removed. The newer
+// API is described by the OpenAPI document BDBA publishes, creates, changes and deletes
+// a triage by its id, and lists the triages of one product; the export is read through
+// it already. A server without it cannot be written to ([ErrNoTriageAPI]).
+const (
+	mediaTypeTriage     = "application/vnd.blackduck.sca.triage-1+json"
+	mediaTypeTriageList = "application/vnd.blackduck.sca.triage-list-1+json"
+
+	// triageScopeScan is the scope of a triage for one product as the newer API names
+	// it: what [TriageScopeResult] is in the format of BDBA itself. It is the only
+	// scope the client writes: a triage of the client never reaches another product.
+	triageScopeScan = "SCAN"
+
+	// triagePage is how many triages the client asks for at a time.
+	triagePage = 100
+
+	// MaxTriageDescription is the number of characters of the description of a triage
+	// the client writes. The OpenAPI document of BDBA gives the description no limit,
+	// where it gives other texts one (255 characters for the description of a group):
+	// the bound is the client's own, so that one decision cannot make a request of
+	// any size.
+	MaxTriageDescription = 1000
+)
+
+// writableReasons are the reasons a triage can be written with, by the literal BDBA
+// lists the reason of a triage with ("OT"); the value is the name the newer API takes
+// for it in a request ("OTHER"). BDBA lists three reasons more that its API takes from
+// nobody: "NA" (not affected), "PA" (patched) and "IG" (ignored).
+var writableReasons = map[string]string{
+	"VP": "VENDOR_PATCHED",
+	"FD": "FEATURE_DISABLED",
+	"OT": "OTHER",
+	"CO": "COMMENT",
+	"FP": "FALSE_POSITIVE",
+	"WF": "WONT_FIX",
+	"MI": "MITIGATED",
+}
+
+// WritableReasons returns the reason literals a triage can be written with, sorted:
+// those of the reasons BDBA lists triages with that its API takes in a request.
+func WritableReasons() []string {
+	return slices.Sorted(maps.Keys(writableReasons))
+}
+
+// ErrNoTriageAPI is matched by the error of a call for triages when the server does
+// not have the newer API of BDBA: it answers 404 there. Nothing can be written to such
+// a server.
+var ErrNoTriageAPI = errors.New("the bdba server has no api to write triages with")
+
 // ErrNoExport is matched by the error of [Client.Export] when BDBA answers but gives no
 // export of the product: the server does not have the API for it, it refuses the
 // request for a report, the report fails, is not made in time, or cannot be read. What
@@ -162,7 +218,10 @@ func IsNotFound(err error) bool {
 // the calls of the client the former Open Delivery Gear used (below /api), which is
 // the reference for them. The export of a product in CycloneDX ([Client.Export]) is
 // made of the reports of the newer API of BDBA (below /api-v2), as its OpenAPI
-// document describes them; the former client did not use them.
+// document describes them; the former client did not use them. Triages are listed,
+// recorded, changed and removed through the newer API as well ([Client.ProductTriages],
+// [Client.CreateTriage], [Client.UpdateTriage], [Client.DeleteTriage]): it is the one
+// that removes a triage.
 //
 // Every request carries the API token as a bearer token; BDBA has no session to
 // obtain. An answer 401 is an error matching [ErrUnauthorized].
@@ -767,6 +826,226 @@ func noExport(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrNoExport, err)
+}
+
+// ProductTriage is a triage that is for one product alone, as the newer API of BDBA
+// lists it.
+type ProductTriage struct {
+	// ID is the id of the triage: what it is changed and removed by. Zero when BDBA
+	// names none for it.
+	ID int
+	// ProductID is the id of the product the triage is for.
+	ProductID int
+	// Component and Version name the component and VulnID the vulnerability the triage
+	// is about. Version is empty for a component BDBA gives no version for.
+	Component, Version, VulnID string
+	// Reason is the reason literal of the triage as BDBA lists it, for example "OT".
+	Reason string
+	// Description is the comment on the triage.
+	Description string
+}
+
+// listedTriage is a triage as the newer API answers with it. It names no id of its
+// own: the id is the end of the link the triage has to itself.
+type listedTriage struct {
+	ID               *int    `json:"id"`
+	ComponentName    string  `json:"componentName"`
+	ComponentVersion *string `json:"componentVersion"`
+	VulnID           string  `json:"vulnId"`
+	Scope            string  `json:"scope"`
+	Rationale        string  `json:"rationale"`
+	Description      string  `json:"description"`
+	Product          *struct {
+		ID *int `json:"id"`
+	} `json:"product"`
+	Links []struct {
+		Rel  string `json:"rel"`
+		Href string `json:"href"`
+	} `json:"_links"`
+}
+
+// triage returns a listed triage as the client hands it out.
+func (l *listedTriage) triage() ProductTriage {
+	read := ProductTriage{Component: l.ComponentName, VulnID: l.VulnID, Reason: l.Rationale, Description: l.Description}
+	if l.ComponentVersion != nil {
+		read.Version = *l.ComponentVersion
+	}
+	if l.Product != nil && l.Product.ID != nil {
+		read.ProductID = *l.Product.ID
+	}
+	// An answer may name the reason the way a request does.
+	for literal, name := range writableReasons {
+		if name == l.Rationale {
+			read.Reason = literal
+		}
+	}
+	if l.ID != nil {
+		read.ID = *l.ID
+		return read
+	}
+	for _, link := range l.Links {
+		if link.Rel != "self" {
+			continue
+		}
+		parsed, err := url.Parse(link.Href)
+		if err != nil {
+			continue
+		}
+		segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+		if id, err := strconv.Atoi(segments[len(segments)-1]); err == nil && id > 0 {
+			read.ID = id
+		}
+	}
+	return read
+}
+
+// ProductTriages returns the triages that are for the given product alone (the scope
+// BDBA calls "scan"), in the order of BDBA. A triage that reaches the product from
+// further up, because it is for its group, its file name, its content or the whole
+// account, is not among them.
+//
+// The filters of the list are not relied upon: a triage BDBA lists that is for another
+// product, or of another scope, is left out here. Neither is the size of a page: the
+// list is read until BDBA has listed as many triages as it says there are, and until
+// a page comes back empty when it does not say. The error matches [ErrNoTriageAPI]
+// when the server does not have the API.
+func (c *Client) ProductTriages(ctx context.Context, productID int) ([]ProductTriage, error) {
+	type page struct {
+		Collection *struct {
+			ItemCount *int `json:"itemCount"`
+		} `json:"_collection"`
+		Items []listedTriage `json:"_items"`
+	}
+	var triages []ProductTriage
+	for pages, offset := 0, 0; ; pages++ {
+		if pages == maxPages {
+			return nil, fmt.Errorf("listing the triages of product %d: more than %d pages", productID, maxPages)
+		}
+		query := url.Values{
+			"product": {strconv.Itoa(productID)},
+			"scope":   {triageScopeScan},
+			"_limit":  {strconv.Itoa(triagePage)},
+			"_offset": {strconv.Itoa(offset)},
+		}
+		got, err := c.call(ctx, http.MethodGet, "/api-v2/triages", query, http.Header{"Accept": {mediaTypeTriageList}}, nil)
+		switch {
+		case IsNotFound(err):
+			return nil, fmt.Errorf("listing the triages of product %d: %w: %w", productID, ErrNoTriageAPI, err)
+		case err != nil:
+			return nil, fmt.Errorf("listing the triages of product %d: %w", productID, err)
+		}
+		var current page
+		if err := decode(got.body, &current); err != nil {
+			return nil, fmt.Errorf("listing the triages of product %d: bdba answered with something that cannot be read: %w", productID, err)
+		}
+		for i := range current.Items {
+			listed := current.Items[i].triage()
+			if listed.ProductID == productID && (current.Items[i].Scope == triageScopeScan || current.Items[i].Scope == TriageScopeResult) {
+				triages = append(triages, listed)
+			}
+		}
+		offset += len(current.Items)
+		if len(current.Items) == 0 || (current.Collection != nil && current.Collection.ItemCount != nil && offset >= *current.Collection.ItemCount) {
+			return triages, nil
+		}
+	}
+}
+
+// rationale returns the name the newer API takes in a request for a reason literal.
+func rationale(reason string) (string, error) {
+	name, ok := writableReasons[reason]
+	if !ok {
+		return "", fmt.Errorf("bdba: %q is no reason a triage can be written with: it is one of %s", reason, strings.Join(WritableReasons(), ", "))
+	}
+	return name, nil
+}
+
+// CreateTriage records a triage for one product: the vulnerability VulnID of the
+// component Component in the version Version does not count there, for the reason
+// Reason (one of [WritableReasons]) and with the description Description. The scope of
+// the triage is the product ProductID and nothing else; ID is not read. It returns the
+// triage with the id BDBA gave it, zero when the answer names none.
+//
+// BDBA is not asked whether the product has such a vulnerability first: that is the
+// caller's to know.
+func (c *Client) CreateTriage(ctx context.Context, triage ProductTriage) (ProductTriage, error) {
+	name, err := rationale(triage.Reason)
+	if err != nil {
+		return ProductTriage{}, err
+	}
+	type product struct {
+		ID int `json:"id"`
+	}
+	request := struct {
+		ComponentName string `json:"componentName"`
+		// The version is a member a request has to have; it is null for a component
+		// without one.
+		ComponentVersion *string `json:"componentVersion"`
+		VulnID           string  `json:"vulnId"`
+		Scope            string  `json:"scope"`
+		Rationale        string  `json:"rationale"`
+		Description      string  `json:"description"`
+		Product          product `json:"product"`
+	}{
+		ComponentName: triage.Component, VulnID: triage.VulnID, Scope: triageScopeScan,
+		Rationale: name, Description: triage.Description, Product: product{ID: triage.ProductID},
+	}
+	if triage.Version != "" {
+		request.ComponentVersion = &triage.Version
+	}
+	got, err := c.sendJSON(ctx, http.MethodPost, "/api-v2/triages", request)
+	if err != nil {
+		return ProductTriage{}, fmt.Errorf("recording a triage of %s for product %d: %w", triage.VulnID, triage.ProductID, err)
+	}
+	var created listedTriage
+	if err := decode(got.body, &created); err == nil {
+		triage.ID = created.triage().ID
+	} else {
+		// The triage is recorded all the same.
+		triage.ID = 0
+	}
+	return triage, nil
+}
+
+// UpdateTriage changes the reason (one of [WritableReasons]) and the description of the
+// triage with the given id. The error is one [IsNotFound] reports when BDBA has no such
+// triage any more.
+func (c *Client) UpdateTriage(ctx context.Context, triageID int, reason, description string) error {
+	name, err := rationale(reason)
+	if err != nil {
+		return err
+	}
+	request := struct {
+		Rationale   string `json:"rationale"`
+		Description string `json:"description"`
+	}{Rationale: name, Description: description}
+	if _, err := c.sendJSON(ctx, http.MethodPatch, "/api-v2/triages/"+strconv.Itoa(triageID), request); err != nil {
+		return fmt.Errorf("changing triage %d: %w", triageID, err)
+	}
+	return nil
+}
+
+// DeleteTriage removes the triage with the given id. A triage BDBA does not have any
+// more is removed: that is no error.
+func (c *Client) DeleteTriage(ctx context.Context, triageID int) error {
+	target := "/api-v2/triages/" + strconv.Itoa(triageID)
+	_, err := c.call(ctx, http.MethodDelete, target, nil, http.Header{"Accept": {mediaTypeTriage}}, nil)
+	if err != nil && !IsNotFound(err) {
+		return fmt.Errorf("removing triage %d: %w", triageID, err)
+	}
+	return nil
+}
+
+// sendJSON sends a request of the newer API for a triage whose body is value as JSON.
+func (c *Client) sendJSON(ctx context.Context, method, target string, value any) (*answer, error) {
+	body, err := json.Marshal(value, runtime.JSONOptions)
+	if err != nil {
+		return nil, fmt.Errorf("bdba: %s %s: %w", method, target, err)
+	}
+	header := http.Header{"Accept": {mediaTypeTriage}, "Content-Type": {"application/json"}}
+	return c.call(ctx, method, target, nil, header, func() (io.ReadCloser, error) {
+		return jsonContent{strings.NewReader(string(body))}, nil
+	})
 }
 
 // jsonContent is the content of a request whose body is a JSON document. Its length is
