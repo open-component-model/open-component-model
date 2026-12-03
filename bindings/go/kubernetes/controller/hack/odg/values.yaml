@@ -1,6 +1,7 @@
 # Helm values of the Open Delivery Gear kind workflow (task odg/kind/up): the controller,
-# the service with its dispatcher, the Trivy, Grype and licence scanners and the aggregated
-# API server, all from the images the workflow built and loaded into the kind node.
+# the service with its dispatcher and the Trivy, Grype and licence scanners, all from the
+# images the workflow built and loaded into the kind node. The findings are published as
+# OpenReports objects, which the cluster serves from reports-server (hack/odg/reports-server.sh).
 # Development only: no authentication, a throwaway database (hack/odg/postgres.yaml).
 manager:
   image:
@@ -136,11 +137,6 @@ odg:
             rescoring: manual
             selector:
               license_names: ["(A|L)?GPL.*", "MPL.*", "EPL.*", "CDDL.*"]
-  apiserver:
-    # One node: a second replica adds nothing here.
-    replicas: 1
-    resources:
-      requests: {cpu: 20m, memory: 96Mi}
   resources:
     requests: {cpu: 50m, memory: 96Mi}
   dispatcher:

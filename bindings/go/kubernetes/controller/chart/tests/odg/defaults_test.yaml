@@ -20,9 +20,7 @@ templates:
   - odg/extra-scanners.yaml
   - odg/migrate-job.yaml
   - odg/import-legacy-job.yaml
-  - odg/apiserver-configmap.yaml
-  - odg/apiserver-deployment.yaml
-  - odg/apiserver-pdb.yaml
+  - manager/ocm-config.yaml
   - monitoring/odg-prometheusrule.yaml
 release:
   name: ocm-k8s-toolkit
@@ -52,7 +50,7 @@ tests:
       odg.migrationJob: null
       odg.legacyImport: null
       odg.alerts: null
-      odg.apiserver: null
+      odg.openReports: null
       odg.scanners: null
       odg.enabled: true
       odg.clusterID: prod
@@ -170,18 +168,11 @@ tests:
       - hasDocuments:
           count: 0
         template: odg/import-legacy-job.yaml
-      # The aggregated API server is on, with two replicas and their budget.
-      - equal:
-          path: spec.replicas
-          value: 2
-        template: odg/apiserver-deployment.yaml
-      - equal:
-          path: spec.template.spec.containers[0].image
-          value: ghcr.io/open-component-model/kubernetes/odg-apiserver:latest
-        template: odg/apiserver-deployment.yaml
-      - hasDocuments:
-          count: 1
-        template: odg/apiserver-pdb.yaml
+      # The manager publishes findings as OpenReports objects, 500 results to a report.
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "controller:\\n    openReports:\\n      enabled: true\\n      maxResultsPerReport: 500\\n"
+        template: manager/ocm-config.yaml
       # The thresholds of the alerts.
       - equal:
           path: spec.groups[0].rules[0].expr

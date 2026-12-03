@@ -42,17 +42,9 @@ alerts:
   maintenanceStaleSeconds: 900
   operationStuckSeconds: 86400
   changeFeedStaleSeconds: 900
-apiserver:
+openReports:
   enabled: true
-  image:
-    repository: ghcr.io/open-component-model/kubernetes/odg-apiserver
-    tag: latest
-    pullPolicy: IfNotPresent
-  replicas: 2
-  resources: {}
-  ocmConfigSecretRef:
-    name: ""
-    key: ".ocmconfig"
+  maxResultsPerReport: 500
 scanners:
   trivy:
     enabled: true

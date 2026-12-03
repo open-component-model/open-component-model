@@ -10,6 +10,10 @@ const (
 	StalledCondition = "Stalled"
 	// TransferInProgressCondition indicates a Replication transfer is in flight.
 	TransferInProgressCondition = "TransferInProgress"
+	// ReportsPublishedCondition indicates whether the findings of a ScanPolicy are published in the
+	// cluster as OpenReports objects (openreports.io). It says nothing about the scans themselves:
+	// Ready does, and is not affected by it.
+	ReportsPublishedCondition = "ReportsPublished"
 )
 
 // Generic condition reasons.
@@ -120,4 +124,21 @@ const (
 
 	// ScanSucceededReason is the reason of the event a ScanPolicy emits when it becomes Ready.
 	ScanSucceededReason = "ScanSucceeded"
+)
+
+// Reasons of the ReportsPublished condition of a ScanPolicy.
+const (
+	// PublishedReason is used when the reports in the cluster show what the service found, as of the
+	// summary revision the status records (status.reportsRevision).
+	PublishedReason = "Published"
+
+	// OpenReportsNotInstalledReason is used while the cluster does not serve the OpenReports API
+	// (openreports.io/v1alpha1): neither its custom resource definitions nor an aggregated server such
+	// as reports-server is installed. The scan policy is mirrored as it is otherwise; the reports are
+	// published when the API appears.
+	OpenReportsNotInstalledReason = "OpenReportsNotInstalled"
+
+	// PublishFailedReason is used when reading what the service found, or writing the reports, failed.
+	// It is retried.
+	PublishFailedReason = "PublishFailed"
 )

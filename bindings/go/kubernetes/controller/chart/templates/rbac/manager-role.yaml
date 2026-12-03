@@ -102,3 +102,16 @@ rules:
       - patch
       - update
       - watch
+  - apiGroups:
+      - openreports.io
+    resources:
+      - clusterreports
+      - reports
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch

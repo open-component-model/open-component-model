@@ -48,7 +48,7 @@ Justification:
 
 #### Description
 
-* **The service is the central API.** A Kubernetes-free ODG service (REST API, UI, PostgreSQL, scheduler, dispatcher) owns inventory, queue, findings, triage and retention. The UI, CI, `ocm scan` (later), pushing scanners, the OCM Kubernetes controller and the aggregated API server are clients of its OpenAPI contract. Custom resources are one way to drive the service and never its source of truth; deleting them never deletes assessment data.
+* **The service is the central API.** A Kubernetes-free ODG service (REST API, UI, PostgreSQL, scheduler, dispatcher) owns inventory, queue, findings, triage and retention. The UI, CI, `ocm scan` (later), pushing scanners and the OCM Kubernetes controller are clients of its OpenAPI contract. Custom resources are one way to drive the service and never its source of truth; deleting them never deletes assessment data.
 * **Coarse intent, fine data.** What to scan is a `ScanPolicy` (an API object, optionally mirrored from a `ScanPolicy` custom resource). The service expands a policy into inventory rows. Per-resource detail lives in PostgreSQL and the API; the custom resource status carries only counts and worst severities.
 * **Content-addressed scanning, every platform.** The scan unit is the artifact digest. Findings belong to the artifact, triage belongs to the usage (a resource in a component version). A multi-arch image is always scanned on all its platforms; no platform can be selected anywhere. The first scan stores one SBOM per platform; later re-checks match the stored SBOMs when a scanner's vulnerability database refreshes, without touching the registry.
 * **Two libraries without "odg" in the path.** `bindings/go/scan` (resolve to target, scanner contract, drivers) and `bindings/go/triage` (categorisation, rescoring precedence, due dates). Neither may import `kubernetes/controller`, a database driver or the generated service API; depguard rules enforce it.
@@ -59,7 +59,7 @@ Justification:
 * **No job scheduling model.** No CronJob, `BacklogItem`, backlog controller or operator. The queue is in PostgreSQL; workers are goroutines in dispatcher processes that stream content to scanner services over plain HTTP. Kubernetes Jobs exist only for one-shot administration (schema migration hook, optional legacy import).
 * **Configuration is OCM configuration.** Typed entries of `generic.config.ocm.software`, secrets through the credential graph, outbound HTTP through `bindings/go/http`. No ODG flags or environment variables.
 * **Observability is built in.** OpenTelemetry traces and metrics over OTLP/HTTP, the same metrics scrapeable by Prometheus, shipped alerts, and long-running work as `operations` rows with progress and resume.
-* **Read-only `kubectl` view.** A small `odg-apiserver` registers `scan.delivery.ocm.software/v1alpha1` as an APIService and serves reports, tasks, scanners and operations straight from the service API. Nothing is stored in etcd and nothing can be written through it.
+* **OpenReports is the Kubernetes reporting format.** The controller manager publishes what the service found as `openreports.io/v1alpha1` objects through the Kubernetes API: one or more `Report` per scanned resource of a `ScanPolicy`, in its namespace and owned by it, with one result per open finding (at most 500 per object; a result stays in the object it was written to, so one changed finding writes one object), and one `ClusterReport` with the health of the scanners. Where they are stored is the cluster's choice: etcd with the plain custom resource definitions, or reports-server, an aggregated API server with a database of its own. ODG serves no API group itself: an APIService owns a whole group, and other producers of reports in the cluster must be able to write theirs. The queue of scan tasks and the operations of the service are visible through its API and dashboard only.
 * **Legacy surface and UI.** The `odg-core` HTTP surface stays available; `odg-ui` is ported 1:1 onto it and embedded. Login is OIDC only.
 * **Triage policy changes are explicit.** A changed configuration only proposes a policy; activation is a separate, resumable operation that re-assesses.
 * **Tenancy** is a string on policies and rescorings with regex-scoped role bindings.
@@ -78,7 +78,7 @@ What this ADR adds to OCM is an unopinionated ("headless") compliance core. It h
 | Scan orchestration (policies, queue, scheduling, re-match waves) | the `odg` service: scheduler and dispatcher |
 | Evidence store (what scanners delivered) and derived findings | the `odg` service: PostgreSQL |
 | API for inventory, findings, assessments and component access | `/api/v2` |
-| Kubernetes integration (`ScanPolicy`, read-only aggregated API) | controller manager, `odg-apiserver` |
+| Kubernetes integration (`ScanPolicy`, findings as OpenReports objects) | controller manager |
 
 The **reference implementation** that SAP runs ("ODG") sits on top of the core: the dashboard, the `odg-core` HTTP surface for existing clients, the legacy importer, and integrations that are specific to one organisation (for example issue replication). These parts are separate packages behind existing boundaries today (the dashboard behind a build tag; the legacy routes and the importer each registered by one file) and are meant to move into the Open Delivery Gear repository in a follow-up. No code is moved by this change. A feature a stakeholder needs back goes into the reference implementation and keeps the core clean.
 
@@ -100,12 +100,15 @@ Two terms are kept apart from here on. A **scanner** is invoked by the service o
 flowchart LR
     subgraph clients [Clients of /api/v2]
         UI[Dashboard, embedded in the service]
-        CTRL[OCM controller manager: ScanPolicy reconciler and poller]
-        AGG[odg-apiserver: aggregated API, get and list only]
+        CTRL[OCM controller manager: ScanPolicy reconciler, poller, report writer]
         CI[CI, scripts, legacy Python clients]
         PUSH[scanners pushing reports]
     end
-    KUBECTL[kubectl + Kubernetes RBAC] -->|APIService| AGG
+    KUBE[Kubernetes API: openreports.io Report and ClusterReport]
+    STORE[(etcd with the OpenReports CRDs, or reports-server with its database)]
+    KUBECTL[kubectl, Policy Reporter, other consumers of OpenReports] -->|get, list, watch| KUBE
+    CTRL -->|write the reports of changed policies| KUBE
+    KUBE --> STORE
     subgraph odg [odg binary - links no Kubernetes package]
         API[role api: /api/v2, legacy routes, auth, dashboard]
         SCHED[role scheduler: expansion, re-match waves, change feeds, summaries, maintenance]
@@ -122,8 +125,7 @@ flowchart LR
     end
     BDS[Black Duck server]
     UI --> API
-    CTRL -->|PUT policy, poll summary revisions| API
-    AGG -->|GET| API
+    CTRL -->|PUT policy, poll summary revisions, read findings| API
     CI --> API
     PUSH -->|POST scan-reports| API
     API -->|verify tokens| IDP
@@ -213,7 +215,7 @@ erDiagram
 * Two OpenAPI 3.0.3 documents are the source of truth: `bindings/go/scan/service/openapi.yaml` (scanner contract) and `bindings/go/kubernetes/controller/api/odg/v2/openapi.yaml` (`/api/v2`). Go code is generated with `oapi-codegen` into `zz_generated.oapi.go`.
 * Transport is HTTP/1.1 and HTTP/2 with JSON bodies and multipart uploads.
 * Typed OCM configuration: `odg.config`, `odg.client.config`, `scan.config`, `triage.config`, `telemetry.config` and one `<name>.scanner.config` per scanner, all `…ocm.software/v1alpha1`. Credential consumer identities: `PostgreSQL/v1`, `OIDCClient/v1`, `ODG/v1`, `BlackDuck/v1`.
-* One custom resource kind `ScanPolicy` in `delivery.ocm.software/v1alpha1`, and the aggregated, read-only group `scan.delivery.ocm.software/v1alpha1`.
+* One custom resource kind `ScanPolicy` in `delivery.ocm.software/v1alpha1`. Findings are written as `Report` and `ClusterReport` objects of `openreports.io/v1alpha1` (types from `github.com/openreports/reports-api`); the chart ships neither their custom resource definitions nor reports-server.
 * Dependency layering: the `scan` and `triage` depguard rules in `golangci.yml`.
 
 ## Pros and Cons of the Options
@@ -239,14 +241,14 @@ Pros:
 Cons:
 
 * A large rewrite with a data migration.
-* New dependencies (pgx, the OpenTelemetry SDK, `oapi-codegen`, `k8s.io/apiserver` for one binary) and new public surface (a CRD kind, config types, a CLI command).
+* New dependencies (pgx, the OpenTelemetry SDK, `oapi-codegen`, the OpenReports API types) and new public surface (a CRD kind, config types, a CLI command).
 * PostgreSQL becomes a required component of a deployment.
 
 ### [Option 3] Operator with custom resources as the source of truth
 
 Pros:
 
-* Familiar Kubernetes model; `kubectl` works without an aggregated API.
+* Familiar Kubernetes model; `kubectl` shows everything, without a service API beside the cluster's.
 
 Cons:
 
@@ -257,8 +259,8 @@ Cons:
 ### Rejected alternatives inside Option 2
 
 * **Per-task Kubernetes Jobs or custom resources** (the legacy `BacklogItem` model): one object per scan, claimed and scaled through the API server. Rejected for a PostgreSQL queue with `FOR UPDATE SKIP LOCKED` and goroutine workers. The 202 path of the scanner contract still allows a Job-backed scanner later without core changes.
-* **`kubectl` plugin instead of an aggregated API**: needs installation on every workstation, its own authentication against the service and cannot use Kubernetes RBAC. Rejected; the aggregated API costs one Deployment and has no watch.
-* **Hand-written aggregated API server**: avoids `k8s.io/apiserver` (and the etcd client and CEL it links unused) but reimplements discovery, content negotiation, Table conversion and delegated authentication. Rejected.
+* **An own aggregated API server for a read-only `kubectl` view** (built and removed again, see the decision log): one more Deployment, 80 MB of `k8s.io/apiserver` with the etcd client and CEL linked unused, an APIService whose unavailability degrades API discovery for the whole cluster, no watch, and a format no other tool reads. Rejected for OpenReports objects written by the controller manager, which every consumer of that format reads. Serving the group `openreports.io` from an aggregated API of ODG was rejected as well: the group belongs to the cluster, and to reports-server where that is installed.
+* **`kubectl` plugin**: needs installation on every workstation, its own authentication against the service and cannot use Kubernetes RBAC. Rejected.
 * **gRPC, protobuf or Connect contracts**: a second toolchain and no benefit for a contract whose large payloads are streamed file uploads. Rejected for OpenAPI over plain HTTP, which also keeps scanners in other languages trivial.
 * **Valkey (or another broker) for the queue, rate limits or notifications**: a second stateful component with weaker transactional guarantees than the database the findings are committed to. Rejected; queue, token buckets and coordination records live in PostgreSQL, workers poll, and `LISTEN/NOTIFY` is not used.
 * **sqlc, an ORM, a migration tool, a router, a CycloneDX library, `kin-openapi`**: rejected for hand-written pgx SQL, a small own migrator, `http.ServeMux` and minimal own CycloneDX structs.
@@ -269,7 +271,7 @@ Cons:
 ## Discovery and Distribution
 
 * The work is done in ordered packages (P0 spike to P18 verification), one commit each. Every package re-aligns on this architecture before it writes code. A boundary that exists on `main`, a frozen contract, a package move or a new dependency changes only after confirmation.
-* Libraries: `bindings/go/scan`, `bindings/go/triage`. CLI: `ocm scan component-version`. Service and scanner binaries, the reconciler and the aggregated API server live under `bindings/go/kubernetes/controller`; the chart deploys them when `odg.enabled` is set.
+* Libraries: `bindings/go/scan`, `bindings/go/triage`. CLI: `ocm scan component-version`. Service and scanner binaries and the reconciler live under `bindings/go/kubernetes/controller`; the chart deploys them when `odg.enabled` is set.
 * Benchmarks with explicit budgets run in every package (`task bindings/go/kubernetes/controller:bench/odg`). A missed budget or a regression becomes a design change chosen from measured alternatives and is recorded in the decision log below.
 * Existing data is migrated with `odg import-legacy`.
 
@@ -356,8 +358,9 @@ One entry per design change accepted during execution, oldest first. Format: `- 
 - 2026-12-02 PT-B5: The OIDC login flow is kept in a sealed cookie instead of a database row. Why: an unauthenticated request to the login address could otherwise grow the database without bound. One login per flow is still enforced by a record written in the login transaction.
 - 2026-12-02 PT-C: `ScanPolicy` (API) carries `expanded_generation` and `summary_generation`; the custom resource is Ready only when both reached its generation. Why: after a spec change the service answered with the summary of the old spec, and the object showed Ready for results it did not have yet.
 - 2026-12-02 P16: The aggregated API reads the reports of namespace N by tenant `<clusterID>/N`, never shows a report of another cluster, and answers an upstream authorisation failure as an internal error naming the cause (not Forbidden, which would send the reader looking for a missing Kubernetes role).
-- 2026-12-02 P17/LF-K: A Kubernetes cluster's service-account issuer is accepted as a provider that issues tokens only (its discovery document has no login endpoints), and the manager and the aggregated API server present a projected token with its own audience (`odg.clientAudience`). Why: the token mounted by default has the kube-apiserver as audience, so the service would have received tokens the kube-apiserver accepts.
+- 2026-12-02 P17/LF-K: A Kubernetes cluster's service-account issuer is accepted as a provider that issues tokens only (its discovery document has no login endpoints), and the manager presents a projected token with its own audience (`odg.clientAudience`). Why: the token mounted by default has the kube-apiserver as audience, so the service would have received tokens the kube-apiserver accepts.
 - 2026-12-02 LF-R: Scanners are selected by what they last declared, kept in the database; a first or changed declaration makes every policy due. Why: a scanner that answered seconds after a policy was expanded got no task until the next expansion, and a memory of one scheduler process would not survive its restart.
 - 2026-12-02 P18: The Black Duck change feed's cursor is the later of the read time and the newest notification. Why: with the notification time alone the newest notification stayed inside the overlap window for good and its artifact was read again at every feed round (601 re-reads in 601 rounds, 11 after the change). The overlap must exceed the clock difference to the server.
 - 2026-12-03 WB (user decision): Triage decisions made in ODG are written back to the source of a scanner that keeps a triage state of its own (Black Duck, BDBA); this reverses "ODG never writes remediation states back". A finding's state at the source is a decision only when every usage of its artifact, of every tenant, has the finding rescored to the same status under the triage policy in force (its `writeback` section, part of the policy hash), and the source's undecided state otherwise; only a change of that desired state is written, never a difference a person made at the source; nothing is written unless `scan.config` enables it for the scanner, the scanner declares it and the policy maps the source. The dispatcher works the write-backs off in a queue lane of their own, one worker per scanner and process, with the retries of the queue, and reads the artifact again after a write. Why: a source holds one state per artifact and finding for everybody, so anything short of unanimity would carry one tenant's decision to another tenant through the source; writing on change only keeps the service from fighting the people who edit there; a lane of its own keeps a write from waiting behind, or being merged with, a scan of the same artifact.
 - 2026-12-03 BDBA (user decision): Black Duck Binary Analysis is a fifth scanner behind the scanner contract (`bdba`, off by default): it analyses the content of every platform, keeps one BDBA product per artifact digest and platform so that a digest it already holds is read and not uploaded again, reports vulnerabilities and licences with BDBA's own triages as external assessments, and hands back a minimal SBOM per result so that a later re-read is a `match` task without a download. Component corrections at BDBA (changing a package's version or licence) are not built. Why: content-addressed like every other scanner, it needs no change to the contract, the store or the API; its REST calls are taken from the legacy client and verified against a fake server only.
+- 2026-12-03 OpenReports (user decision): OpenReports is the Kubernetes reporting format, and the aggregated API server (`odg-apiserver`, `scan.delivery.ocm.software/v1alpha1`) is removed with its image, chart objects, `openapi-gen` tooling and the `k8s.io/apiserver` dependency; this supersedes the entries of P0 and P16 about it. The controller manager writes `openreports.io/v1alpha1` `Report` objects per scanned resource and one `ClusterReport` about the scanners, in the reconciliation that sees a new summary revision; it reads the findings through `/api/v2` and nothing from the database. Why: reports in the format Kyverno, Trivy Operator and Falco write are read by the tools that exist for it, and their storage (etcd or reports-server) is the cluster's choice; an own read-only group was one more Deployment and an APIService the availability of the cluster's API discovery depended on. Measured in the test environment for a resource with 1200 findings: a change of one finding reads the findings in three pages of 500 and writes one of three report objects; an unchanged summary revision reads and writes nothing.

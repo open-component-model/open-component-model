@@ -19,10 +19,12 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"github.com/go-logr/logr"
+	openreportsv1alpha1 "github.com/openreports/reports-api/apis/openreports.io/v1alpha1"
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	kubediscovery "k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -73,6 +75,9 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	// The types of the reports the ScanPolicy controller writes. They are only written and read from
+	// the cluster itself: no informer is started for them, and the cluster need not serve them.
+	utilruntime.Must(openreportsv1alpha1.Install(scheme))
 	// +kubebuilder:scaffold:scheme
 
 	dynamic.MustRegisterMetrics(metrics.Registry)
@@ -502,7 +507,8 @@ func main() {
 const scanPolicyUserAgent = "ocm-k8s-toolkit"
 
 // setupScanPolicy adds the controller that mirrors ScanPolicy objects into the Open Delivery Gear service,
-// and the poller that tells it which scan policies changed there.
+// the poller that tells it which scan policies changed there and, unless the configuration turns it off,
+// what publishes the findings as OpenReports objects.
 func setupScanPolicy(
 	ctx context.Context,
 	mgr ctrl.Manager,
@@ -523,10 +529,36 @@ func setupScanPolicy(
 		return err
 	}
 
-	poller, err := scanpolicy.NewPoller(api, cfg.ClusterID, time.Duration(*cfg.Controller.PollInterval),
+	pollerOptions := []scanpolicy.PollerOption{
 		scanpolicy.WithClusterUID(clusterUID),
 		scanpolicy.WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()),
-	)
+	}
+	var reports *scanpolicy.Reports
+	if openReports := cfg.Controller.OpenReports; *openReports.Enabled {
+		discoveryClient, err := kubediscovery.NewDiscoveryClientForConfigAndClient(mgr.GetConfig(), mgr.GetHTTPClient())
+		if err != nil {
+			return fmt.Errorf("failed to create the discovery client: %w", err)
+		}
+		// Reports are read from the cluster itself: the cache of the manager would hold every report of
+		// the cluster, and would not start in a cluster that does not serve them.
+		reports, err = scanpolicy.NewReports(scanpolicy.ReportsOptions{
+			API:                 api,
+			Reader:              mgr.GetAPIReader(),
+			Writer:              mgr.GetClient(),
+			Objects:             mgr.GetClient(),
+			Discovery:           discoveryClient,
+			MaxResultsPerReport: openReports.MaxResultsPerReport,
+		})
+		if err != nil {
+			return err
+		}
+		pollerOptions = append(pollerOptions, scanpolicy.WithReports(reports))
+	} else {
+		setupLog.Info("the findings of ScanPolicy objects are not published as OpenReports objects: "+
+			"controller.openReports.enabled is false in the "+clientv1alpha1.ConfigType+" entry", "controller", v1alpha1.KindScanPolicy)
+	}
+
+	poller, err := scanpolicy.NewPoller(api, cfg.ClusterID, time.Duration(*cfg.Controller.PollInterval), pollerOptions...)
 	if err != nil {
 		return err
 	}
@@ -545,6 +577,7 @@ func setupScanPolicy(
 		ClusterID:  cfg.ClusterID,
 		ClusterUID: clusterUID,
 		Poller:     poller,
+		Reports:    reports,
 	}).SetupWithManager(ctx, mgr, cfg.Controller.Concurrency)
 }
 

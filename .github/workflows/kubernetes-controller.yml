@@ -203,7 +203,6 @@ jobs:
           blackduck-scanner BLACKDUCK_SCANNER_IMG odg-blackduck-scanner
           bdba-scanner BDBA_SCANNER_IMG odg-bdba-scanner
           clamav-scanner CLAMAV_SCANNER_IMG odg-clamav-scanner
-          odg-apiserver ODG_APISERVER_IMG odg-apiserver
           EOF
 
       # Package Helm chart without digest for use in PR conformance testing

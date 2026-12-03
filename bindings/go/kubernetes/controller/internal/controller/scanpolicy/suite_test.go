@@ -10,7 +10,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	openreportsv1alpha1 "github.com/openreports/reports-api/apis/openreports.io/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
@@ -38,6 +40,9 @@ const (
 	// testPollInterval is short, so that a change in the fake service reaches the cluster
 	// quickly and a test can wait for several polls.
 	testPollInterval = 50 * time.Millisecond
+	// testMaxResults is the number of results per report the controller under test
+	// writes at most: the default of the configuration.
+	testMaxResults = 500
 )
 
 var (
@@ -51,6 +56,11 @@ var (
 	service    *fakeService
 	api        odgv2.ClientWithResponsesInterface
 	events     *eventLog
+	// openReportsCRDs is the directory with the custom resource definitions of the
+	// OpenReports API, as the module the controller takes its types from ships them.
+	openReportsCRDs string
+	// cluster counts the requests for report objects the controllers under test make.
+	cluster = &clusterCalls{}
 )
 
 func TestControllers(t *testing.T) {
@@ -111,6 +121,12 @@ var _ = BeforeSuite(func() {
 
 	By("bootstrapping test environment")
 	testEnv = test.NewEnvTest()
+	// The cluster serves the OpenReports API from its custom resource definitions, as a
+	// cluster without an aggregated server for it does.
+	var err error
+	openReportsCRDs, err = test.OpenReportsCRDDirectory(GinkgoT().Context())
+	Expect(err).NotTo(HaveOccurred())
+	testEnv.CRDDirectoryPaths = append(testEnv.CRDDirectoryPaths, openReportsCRDs)
 
 	cfg, err := testEnv.Start()
 	Expect(err).NotTo(HaveOccurred())
@@ -118,6 +134,7 @@ var _ = BeforeSuite(func() {
 	restConfig = cfg
 
 	Expect(v1alpha1.AddToScheme(scheme.Scheme)).Should(Succeed())
+	Expect(openreportsv1alpha1.Install(scheme.Scheme)).Should(Succeed())
 
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
@@ -166,8 +183,22 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 
 	ctx, cancel := context.WithCancel(suiteCtx)
 
+	// Reports are read and written through clients that count, and read from the cluster
+	// itself, as in the manager binary.
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	Expect(err).ToNot(HaveOccurred())
+	reports, err := NewReports(ReportsOptions{
+		API:                 api,
+		Reader:              countingReader{Reader: mgr.GetAPIReader(), calls: cluster},
+		Writer:              countingWriter{Writer: mgr.GetClient(), calls: cluster},
+		Objects:             mgr.GetClient(),
+		Discovery:           discoveryClient,
+		MaxResultsPerReport: testMaxResults,
+	})
+	Expect(err).ToNot(HaveOccurred())
+
 	poller, err := NewPoller(api, testCluster, testPollInterval,
-		WithClusterUID(clusterUID), WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()))
+		WithClusterUID(clusterUID), WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()), WithReports(reports))
 	Expect(err).ToNot(HaveOccurred())
 	Expect(mgr.Add(poller)).To(Succeed())
 
@@ -181,6 +212,7 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 		ClusterID:  testCluster,
 		ClusterUID: clusterUID,
 		Poller:     poller,
+		Reports:    reports,
 	}).SetupWithManager(ctx, mgr, 2)).To(Succeed())
 
 	done := make(chan struct{})
@@ -194,4 +226,83 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 		cancel()
 		<-done
 	}
+}
+
+// clusterCalls counts requests for report objects by what they do.
+type clusterCalls struct {
+	mu sync.Mutex
+	n  calls
+}
+
+// calls are numbers of requests.
+type calls struct {
+	Lists, Gets, Creates, Updates, Deletes int
+}
+
+func (c *clusterCalls) count(change func(n *calls)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	change(&c.n)
+}
+
+// now returns the numbers so far.
+func (c *clusterCalls) now() calls {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+// since returns what was counted after before was taken.
+func (c *clusterCalls) since(before calls) calls {
+	now := c.now()
+	return calls{
+		Lists: now.Lists - before.Lists, Gets: now.Gets - before.Gets,
+		Creates: now.Creates - before.Creates, Updates: now.Updates - before.Updates, Deletes: now.Deletes - before.Deletes,
+	}
+}
+
+// countingReader counts the reads of Report objects. The ClusterReport about the
+// scanners is read with every poll and is not counted.
+type countingReader struct {
+	client.Reader
+	calls *clusterCalls
+}
+
+func (r countingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
+		r.calls.count(func(n *calls) { n.Gets++ })
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func (r countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	r.calls.count(func(n *calls) { n.Lists++ })
+	return r.Reader.List(ctx, list, opts...)
+}
+
+// countingWriter counts the writes of Report objects.
+type countingWriter struct {
+	client.Writer
+	calls *clusterCalls
+}
+
+func (w countingWriter) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
+		w.calls.count(func(n *calls) { n.Creates++ })
+	}
+	return w.Writer.Create(ctx, obj, opts...)
+}
+
+func (w countingWriter) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
+		w.calls.count(func(n *calls) { n.Updates++ })
+	}
+	return w.Writer.Update(ctx, obj, opts...)
+}
+
+func (w countingWriter) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
+		w.calls.count(func(n *calls) { n.Deletes++ })
+	}
+	return w.Writer.Delete(ctx, obj, opts...)
 }

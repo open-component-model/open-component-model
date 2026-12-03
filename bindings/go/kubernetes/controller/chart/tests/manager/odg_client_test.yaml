@@ -52,13 +52,18 @@ tests:
           path: metadata.name
           value: ocm-k8s-toolkit-ocm-config
         template: manager/ocm-config.yaml
-      # The entry that turns the ScanPolicy controller on: the Service of the release and the
-      # id of the cluster, nothing else. No flag and no environment variable.
+      # The entry that turns the ScanPolicy controller on: the Service of the release, the id
+      # of the cluster and how the findings are published, nothing else. No flag and no
+      # environment variable.
       - equal:
           path: data["config.yaml"]
           value: |
             configurations:
             - clusterID: prod
+              controller:
+                openReports:
+                  enabled: true
+                  maxResultsPerReport: 500
               endpoint: http://ocm-k8s-toolkit-odg:80
               type: odg.client.config.ocm.software/v1alpha1
             type: generic.config.ocm.software/v1
@@ -111,9 +116,37 @@ tests:
             - remotePolicy: Always
               type: oci.cache.config.ocm.software/v1alpha1
             - clusterID: prod
+              controller:
+                openReports:
+                  enabled: true
+                  maxResultsPerReport: 500
               endpoint: http://ocm-k8s-toolkit-odg:8080
               type: odg.client.config.ocm.software/v1alpha1
             type: generic.config.ocm.software/v1
+
+  - it: tells the manager how to publish the findings as OpenReports objects
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      odg.openReports.enabled: false
+      odg.openReports.maxResultsPerReport: 200
+    template: manager/ocm-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "controller:\\n    openReports:\\n      enabled: false\\n      maxResultsPerReport: 200\\n"
+
+  # helm upgrade --reuse-values from a release older than the key: the defaults of the chart.
+  - it: publishes with the defaults when the values of the release have no such key
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      odg.openReports: null
+    template: manager/ocm-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "controller:\\n    openReports:\\n      enabled: true\\n      maxResultsPerReport: 500\\n"
 
   - it: calls the service over https when it serves a certificate
     values:
@@ -138,6 +171,10 @@ tests:
           value: |
             configurations:
             - clusterID: prod
+              controller:
+                openReports:
+                  enabled: true
+                  maxResultsPerReport: 500
               endpoint: http://ocm-k8s-toolkit-odg:80
               type: odg.client.config.ocm.software/v1alpha1
             - consumers:

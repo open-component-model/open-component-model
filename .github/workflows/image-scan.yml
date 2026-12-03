@@ -65,7 +65,6 @@ jobs:
           - odg-blackduck-scanner
           - odg-bdba-scanner
           - odg-clamav-scanner
-          - odg-apiserver
         arch: [arm64, amd64]
         # containerfile: its digest-pinned "certs" stage is the expected source
         # of the image's CA bundle.
@@ -119,10 +118,6 @@ jobs:
             oci_tar: odg-clamav-scanner.tar
             containerfile: bindings/go/kubernetes/controller/clamav-scanner.Dockerfile
             non_fips_executables: /usr/local/bin/clamscan /usr/local/bin/freshclam /usr/lib/ld.so
-          - image: odg-apiserver
-            artifact: ${{ inputs.controller_artifact }}
-            oci_tar: odg-apiserver.tar
-            containerfile: bindings/go/kubernetes/controller/odg-apiserver.Dockerfile
     env:
       IMAGE: ${{ matrix.image }}
       ARCH: ${{ matrix.arch }}
@@ -564,7 +559,7 @@ jobs:
             odg-amd64 odg-arm64 odg-trivy-scanner-amd64 odg-trivy-scanner-arm64
             odg-grype-scanner-amd64 odg-grype-scanner-arm64 odg-license-scanner-amd64 odg-license-scanner-arm64
             odg-blackduck-scanner-amd64 odg-blackduck-scanner-arm64 odg-bdba-scanner-amd64 odg-bdba-scanner-arm64
-            odg-clamav-scanner-amd64 odg-clamav-scanner-arm64 odg-apiserver-amd64 odg-apiserver-arm64
+            odg-clamav-scanner-amd64 odg-clamav-scanner-arm64
           OUTPUT: tmp/reports/bsi-it-grundschutz.json
         with:
           script: |

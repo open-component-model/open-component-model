@@ -34,10 +34,10 @@ tests:
       prometheus.enable: true
     template: monitoring/odg-metrics.yaml
     asserts:
-      # ServiceMonitors of the service, the dispatcher, Trivy and the aggregated API server,
-      # and a Service for the two whose pods no Service names for scraping.
+      # ServiceMonitors of the service, the dispatcher and Trivy, and a Service for the
+      # dispatcher, whose pods no Service names for scraping.
       - hasDocuments:
-          count: 6
+          count: 4
       - equal:
           path: spec
           value:
@@ -97,38 +97,12 @@ tests:
         documentSelector:
           path: metadata.name
           value: ocm-k8s-toolkit-odg-dispatcher-metrics-monitor
-      # The Service of the aggregated API server has the API port only; its metrics are on the health listener.
-      - equal:
-          path: spec
-          value:
-            clusterIP: None
-            ports:
-              - name: metrics
-                port: 8082
-                protocol: TCP
-                targetPort: metrics
-            selector:
-              app.kubernetes.io/name: ocm-k8s-toolkit
-              app.kubernetes.io/instance: ocm-k8s-toolkit
-              app.kubernetes.io/component: odg-apiserver
-        documentSelector:
-          path: metadata.name
-          value: ocm-k8s-toolkit-odg-apiserver-metrics
-      - equal:
-          path: spec.endpoints
-          value:
-            - path: /metrics
-              port: metrics
-        documentSelector:
-          path: metadata.name
-          value: ocm-k8s-toolkit-odg-apiserver-metrics-monitor
 
   - it: scrapes the scanners that are enabled, and none of odg.scanners.extra
     values:
       - ../odg/values/enabled.yaml
     set:
       prometheus.enable: true
-      odg.apiserver.enabled: false
       odg.scanners.grype.enabled: true
       odg.scanners.license.enabled: true
       odg.scanners.extra:
@@ -159,7 +133,6 @@ tests:
       - ../odg/values/enabled.yaml
     set:
       prometheus.enable: true
-      odg.apiserver.enabled: false
       odg.scanners.bdba.enabled: true
       odg.scanners.bdba.config.url: https://bdba.example.com
       odg.scanners.bdba.config.group: 42

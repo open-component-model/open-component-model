@@ -433,46 +433,6 @@
                         }
                     }
                 },
-                "apiserver": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean"
-                        },
-                        "image": {
-                            "type": "object",
-                            "properties": {
-                                "pullPolicy": {
-                                    "type": "string"
-                                },
-                                "repository": {
-                                    "type": "string"
-                                },
-                                "tag": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "ocmConfigSecretRef": {
-                            "type": "object",
-                            "properties": {
-                                "key": {
-                                    "type": "string"
-                                },
-                                "name": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "replicas": {
-                            "type": "integer",
-                            "minimum": 1
-                        },
-                        "resources": {
-                            "type": "object"
-                        }
-                    }
-                },
                 "clientAudience": {
                     "type": "string"
                 },
@@ -560,6 +520,19 @@
                         },
                         "name": {
                             "type": "string"
+                        }
+                    }
+                },
+                "openReports": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "maxResultsPerReport": {
+                            "type": "integer",
+                            "maximum": 1000,
+                            "minimum": 1
                         }
                     }
                 },

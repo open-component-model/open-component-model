@@ -103,17 +103,19 @@ restarts only what runs an image that changed.
 |---|---|
 | kind cluster `ocm-odg` (context `kind-ocm-odg`) | from `hack/odg/kind-cluster.yaml` |
 | registry container `ocm-odg-registry` | `localhost:5557` on the host, `ocm-odg-registry:5000` in the cluster |
+| the OpenReports CRDs and [reports-server](https://github.com/kyverno/reports-server) in namespace `reports-server` | `hack/odg/reports-server.sh` with `REPORTS_SERVER_VERSION` of the root `.env`: what serves the reports the controller publishes (`openreports.io`), with a PostgreSQL of its own, so that none of them is stored in etcd |
 | a development PostgreSQL | `hack/odg/postgres.yaml`; its data is gone with its pod |
-| the chart with `hack/odg/values.yaml` | controller manager, the service and its dispatcher, the Trivy, Grype and licence scanners, the aggregated API server; authentication off |
+| the chart with `hack/odg/values.yaml` | controller manager, the service and its dispatcher, the Trivy, Grype and licence scanners; authentication off |
 | the demo | component `ocm.software/odg/demo:1.0.0` (one image) in the registry, and a `Repository`, `Component` and `ScanPolicy` named `odg-demo` in namespace `default` (`hack/odg/demo.yaml`) |
 
-The task ends when the `ScanPolicy` is ready, that is, scanned by every scanner.
+The task ends when the `ScanPolicy` is ready, that is, scanned by every scanner, and its
+findings are published; it then lists the reports.
 
 | Task or command | |
 |---|---|
 | `task bindings/go/kubernetes/controller:odg/kind/port-forward` | The dashboard at <http://localhost:8082>, the API below `/api/v2`. It ends when the service pod is replaced: start it again after an `up` or `install` |
-| `kubectl --context kind-ocm-odg get scanpolicy,resourcereports -A` | The policies and, through the aggregated API, a report per scanned resource |
-| `kubectl --context kind-ocm-odg get scanners,scantasks,operations` | The scanners, the scan queue and long-running work of the service |
+| `kubectl --context kind-ocm-odg get scanpolicy,reports -A` | The policies and the OpenReports `Report` objects with their findings, one or more per scanned resource (`-o wide` names the `Component` a report is about; `-l reports.delivery.ocm.software/policy=odg-demo` selects those of one policy) |
+| `kubectl --context kind-ocm-odg get clusterreport odg-scanners -o yaml` | The scanners of the service: `pass` while a scanner answers, `fail` with the reason while it does not. The scan queue and long-running work are in the dashboard and the API |
 | `kubectl --context kind-ocm-odg apply -f bindings/go/kubernetes/controller/hack/odg/demo-second-tenant.yaml` | A second tenant: the same component, selected by a `ScanPolicy` of namespace `team-b`. The image is not scanned again; the tenant gets its own report and assessments |
 | `task bindings/go/kubernetes/controller:odg/kind/install AUTH=true` | Turn authentication on (below); without `AUTH` the task turns it off again. Neither builds anything |
 | `task bindings/go/kubernetes/controller:odg/kind/down` | Delete the cluster and the registry container |
@@ -129,8 +131,8 @@ curl -s localhost:8083/metrics | grep scans_total
 
 **Authentication.** With `AUTH=true` (on `odg/kind/up` or `odg/kind/install`) the chart is
 installed with `hack/odg/values-auth.yaml` on top: the service authenticates every request, and
-its identity provider is the cluster. The controller manager and the aggregated API server
-present service account tokens of the audience `odg`, which the chart mounts into them;
+its identity provider is the cluster. The controller manager presents a service account token
+of the audience `odg`, which the chart mounts into it;
 `hack/odg/auth.yaml` holds what the service needs in the cluster, and its session key is
 generated into a Secret when the task runs. A cluster issues tokens and has no login page, so
 nobody can log in to the dashboard in this variant. Call the API with a token of that

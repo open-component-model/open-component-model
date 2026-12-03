@@ -93,6 +93,19 @@ tests:
               namespace: ocm-k8s-toolkit-system
         template: rbac/manager-rolebinding.yaml
 
+  # The ScanPolicy controller publishes findings as OpenReports objects: Report objects in
+  # the namespaces of the ScanPolicy objects and the ClusterReport about the scanners. The
+  # rule is generated from the markers of the controller (task helm/generate-rbac).
+  - it: lets the manager write OpenReports reports and cluster reports
+    template: rbac/manager-role.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [openreports.io]
+            resources: [clusterreports, reports]
+            verbs: [create, delete, get, list, patch, update, watch]
+
   - it: binds the leader-election role in the release namespace
     templates:
       - rbac/leader-election-role.yaml
@@ -541,58 +554,29 @@ tests:
           value: [scanpolicies/status]
         template: rbac/scanpolicy-viewer-role.yaml
 
-  - it: lets viewers of a namespace read its resource reports once the aggregated API serves them
-    # The one place the built-in view role (and through it edit and admin) gets the rule: the
-    # viewer role of odg/apiserver-rbac.yaml carries no aggregation label, see odg/apiserver_test.yaml.
+  - it: grants no reports with the roles of the chart
+    # The findings of a namespace are OpenReports objects (openreports.io). Who reads them is
+    # decided with the roles of that API, which the chart does not ship: neither the built-in
+    # view role nor the viewer role of scan policies grants them.
     templates:
       - rbac/aggregate-to-view-role.yaml
-    values:
-      - ../odg/values/enabled.yaml
-    asserts:
-      - lengthEqual:
-          path: rules
-          count: 3
-      - equal:
-          path: rules[2]
-          value:
-            apiGroups: [scan.delivery.ocm.software]
-            resources: [resourcereports]
-            verbs: [get, list]
-      # The queue, the scanners and the operations belong to the service as a whole.
-      - notContains:
-          path: rules[2].resources
-          content: scantasks
-      - notContains:
-          path: rules[2].resources
-          content: scanners
-      - notContains:
-          path: rules[2].resources
-          content: operations
-
-  - it: aggregates no resource reports without the aggregated API
-    templates:
-      - rbac/aggregate-to-view-role.yaml
+      - rbac/scanpolicy-viewer-role.yaml
     values:
       - ../odg/values/enabled.yaml
     set:
-      odg.apiserver.enabled: false
+      rbacHelpers.enable: true
     asserts:
       - lengthEqual:
           path: rules
           count: 2
+      - equal:
+          path: rules[0].apiGroups
+          value: [delivery.ocm.software]
+      - equal:
+          path: rules[1].apiGroups
+          value: [delivery.ocm.software]
 
-  - it: aggregates no resource reports when the chart is told not to aggregate
-    templates:
-      - rbac/aggregate-to-view-role.yaml
-    values:
-      - ../odg/values/enabled.yaml
-    set:
-      rbacHelpers.aggregateToDefaultRoles: false
-    asserts:
-      - hasDocuments:
-          count: 0
-
-  - it: never lets the built-in edit role create scan policies or write to the aggregated API
+  - it: never lets the built-in edit role create scan policies
     templates:
       - rbac/aggregate-to-edit-role.yaml
     values:

@@ -26,7 +26,8 @@ import (
 // refused, a changed spec counts the generation up and is expanded later, a summary
 // revision is assigned whenever a summary, a last error or the expanded generation
 // changes, a deleted policy is no longer listed, and the list is ordered by revision and
-// paged.
+// paged. What the controller reads to publish reports (resource reports, findings,
+// scanners) is in fake_reports_test.go.
 type fakeService struct {
 	odgv2.ServerInterface
 
@@ -48,6 +49,9 @@ type fakeService struct {
 	gets    []string
 	deletes []string
 	lists   []listCall
+
+	// reporting is what the fake answers about resources, findings and scanners.
+	reporting reporting
 }
 
 // failed is an error the fake is told to answer.
@@ -71,7 +75,7 @@ type listCall struct {
 // newFakeService starts the fake and returns it with a client of it. stop closes the
 // server; it must run after everything that still calls it.
 func newFakeService() (fake *fakeService, client odgv2.ClientWithResponsesInterface, stop func(), err error) {
-	fake = &fakeService{policies: map[string]*odgv2.ScanPolicy{}, failures: map[string]failed{}}
+	fake = &fakeService{policies: map[string]*odgv2.ScanPolicy{}, failures: map[string]failed{}, reporting: newReporting()}
 	server := httptest.NewServer(odgv2.HandlerWithOptions(fake, odgv2.StdHTTPServerOptions{
 		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			answer(w, http.StatusBadRequest, failure(odgv2.ErrorCodeInvalidArgument, err.Error()))

@@ -194,6 +194,10 @@ type ScanPolicyStatus struct {
 	// ResourceIsNotAvailable, ScanServiceFailed, ScanPolicyRejected, DeletionFailed).
 	// Stalled is true when the service refuses the scan policy for what it says: the
 	// object is tried again when it, or what it references, changes.
+	// ReportsPublished says whether the findings are published in the cluster as
+	// OpenReports objects (reasons Published, OpenReportsNotInstalled, PublishFailed);
+	// it is absent when the controller is configured not to publish them, and Ready
+	// does not depend on it.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
@@ -244,6 +248,12 @@ type ScanPolicyStatus struct {
 	// is pending.
 	// +optional
 	OldestPendingSince *metav1.Time `json:"oldestPendingSince,omitempty"`
+
+	// ReportsRevision is the revision of the summary the reports in the cluster were
+	// last published for (condition ReportsPublished). The reports are written again
+	// when the summary has another revision.
+	// +optional
+	ReportsRevision int64 `json:"reportsRevision,omitempty"`
 }
 
 // ScanPolicy is the Schema for the scanpolicies API.
@@ -251,9 +261,11 @@ type ScanPolicyStatus struct {
 // A ScanPolicy makes the Open Delivery Gear service scan the resources of a Component,
 // or one Resource, of its namespace. The controller mirrors the object into the service
 // as the scan policy <clusterID>.<namespace>.<name> of the tenant
-// <clusterID>/<namespace> and copies counts and worst severities back into the status;
-// the findings themselves are read from the service. The name is at most 63 characters
-// long, so that the id is one the service accepts.
+// <clusterID>/<namespace> and copies counts and worst severities back into the status.
+// The findings themselves are published as OpenReports objects (openreports.io Report)
+// in the namespace of the ScanPolicy, owned by it, when the cluster serves that API;
+// they can always be read from the service. The name is at most 63 characters long,
+// so that the id is one the service accepts.
 //
 // Trust boundary: the service resolves component versions and downloads the content of
 // their resources with its own credentials, not with those of the namespace. Whoever
@@ -267,8 +279,9 @@ type ScanPolicyStatus struct {
 // from.
 //
 // Deletion: the object carries the finalizer finalizers.ocm.software/scanpolicy until
-// the service has ended the scan policy (everything that was found is kept). While the
-// service cannot be reached, or while the controller runs without a client
+// the service has ended the scan policy (everything that was found is kept) and the
+// reports of the object are deleted. While the service cannot be reached, while what
+// serves the reports cannot be reached, or while the controller runs without a client
 // configuration of the service, the finalizer therefore holds the object and the
 // deletion of its namespace. The way out is to remove the finalizer by hand; the scan
 // policy then stays in the service and keeps being scanned until the controller, when

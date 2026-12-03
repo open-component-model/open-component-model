@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	openreportsv1alpha1 "github.com/openreports/reports-api/apis/openreports.io/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
@@ -21,14 +22,16 @@ import (
 )
 
 // Test_Integration_ScanPolicyCR runs the ScanPolicy controller of the manager against
-// the service: a control plane (envtest), the reconciler and its poller, the service in
-// the test process with the roles api, scheduler and dispatcher on a PostgreSQL, a
-// scanner that answers what the test tells it to, and a registry with a component.
+// the service: a control plane (envtest), the reconciler, its poller and what publishes
+// its reports, the service in the test process with the roles api, scheduler and
+// dispatcher on a PostgreSQL, a scanner that answers what the test tells it to, and a
+// registry with a component.
 //
 // It follows one ScanPolicy object from its creation to its deletion: the policy the
 // controller stores for it, the expansion and the scans of the service arriving in its
-// status, a change of its spec, findings showing up, and what its deletion leaves
-// behind. Nothing between the object and the database is replaced by a test double.
+// status, a change of its spec, findings showing up in its status and as reports in its
+// namespace, and what its deletion leaves behind. Nothing between the object and the
+// database is replaced by a test double.
 //
 // The test needs the control plane binaries of envtest and is skipped without them; the
 // message of the skip says how to run it.
@@ -200,6 +203,51 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Equal(t, 2, rtCount(t, db, `SELECT count(*) FROM findings`))
 	})
 
+	t.Run("the findings are published as reports in the namespace of the object", func(t *testing.T) {
+		// The service reports the two resources the policy selects, each with the one
+		// vulnerability the scanner found in its artifact: the controller reads that
+		// through the API and writes a report per resource.
+		reports := &openreportsv1alpha1.ReportList{}
+		policy := env.until(key, "the reports were not published", func(c *assert.CollectT, policy *v1alpha1.ScanPolicy) {
+			published := crCondition(policy, v1alpha1.ReportsPublishedCondition)
+			require.NotNil(c, published)
+			require.Equal(c, v1alpha1.PublishedReason, published.Reason, published.Message)
+			require.Equal(c, policy.Status.SummaryRevision, policy.Status.ReportsRevision)
+			require.NoError(c, env.cluster.List(t.Context(), reports,
+				client.InNamespace(namespace), client.MatchingLabels{"reports.delivery.ocm.software/policy": name}))
+			require.Len(c, reports.Items, 2)
+			for _, report := range reports.Items {
+				require.Len(c, report.Results, 1, report.Name)
+			}
+		})
+		assert.Equal(t, "2 result(s) of 2 resource(s) in 2 report(s)", crCondition(policy, v1alpha1.ReportsPublishedCondition).Message)
+
+		resources := map[string]bool{}
+		for _, report := range reports.Items {
+			require.Len(t, report.OwnerReferences, 1)
+			assert.Equal(t, policy.UID, report.OwnerReferences[0].UID, "the report goes with its ScanPolicy")
+			assert.Equal(t, rtAppComponent, report.Annotations["reports.delivery.ocm.software/component"])
+			assert.Equal(t, "1.0.0", report.Annotations["reports.delivery.ocm.software/component-version"])
+			resources[report.Annotations["reports.delivery.ocm.software/resource"]] = true
+			require.NotNil(t, report.Scope)
+			assert.Equal(t, v1alpha1.KindComponent, report.Scope.Kind)
+			assert.Equal(t, "app", report.Scope.Name)
+			assert.Equal(t, openreportsv1alpha1.ReportSummary{Fail: 1}, report.Summary)
+
+			result := report.Results[0]
+			assert.Equal(t, "trivy", result.Source)
+			assert.Equal(t, rtCVE, result.Policy)
+			assert.Equal(t, "finding/vulnerability", result.Category)
+			assert.Equal(t, openreportsv1alpha1.Result("fail"), result.Result)
+			assert.Equal(t, openreportsv1alpha1.ResultSeverity("critical"), result.Severity)
+			assert.Equal(t, "kind/team-a", result.Properties["tenant"])
+			assert.Equal(t, "CRITICAL", result.Properties["effective_severity"])
+			assert.NotEmpty(t, result.Properties["digest"])
+			assert.NotEmpty(t, result.Properties["due_date"])
+		}
+		assert.Equal(t, map[string]bool{"img": true, "base": true}, resources)
+	})
+
 	t.Run("many decisions at once are few writes of the status", func(t *testing.T) {
 		// Five hundred changes of what the findings of the policy count as, one after
 		// the other as fast as the service takes them: a rescoring for every tenant that
@@ -207,7 +255,7 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		// the summary of the policy.
 		const decisions = 500
 		drive := rtStoreDriver{db}
-		from, listed := len(env.seen()), env.requests.of(http.MethodGet)
+		from, listed := len(env.seen()), env.requests.polled()
 		for range decisions / 2 {
 			lowered := drive.rescore(t, rtRescoring{
 				resource: rtUsage("1.0.0", "img"), scope: triage.ScopeGlobal,
@@ -227,7 +275,7 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		// The object is written when the controller asked the service what changed and
 		// was told of the policy: at most once per question, however much changed between
 		// two of them, and never once per decision.
-		writes, asked := len(env.seen())-from, env.requests.of(http.MethodGet)-listed
+		writes, asked := len(env.seen())-from, env.requests.polled()-listed
 		t.Logf("%d decisions: the object was written %d times, the controller asked the service %d times", decisions, writes, asked)
 		assert.LessOrEqual(t, writes, asked, "the object was written more often than the controller asked for changes")
 		assert.Less(t, writes, decisions/5, "the object was written about once per decision")
@@ -315,8 +363,9 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Equal(t, assessments, rtCount(t, db, `SELECT count(*) FROM assessments`))
 		assert.Equal(t, scans, rtCount(t, db, `SELECT count(*) FROM scans`))
 
-		// The controller mirrors objects and creates none: no Job and no Pod per scan,
-		// and no object of any kind of its own besides the Component the test made.
+		// The controller mirrors objects and creates none but the reports: no Job and no
+		// Pod per scan, and no other object of any kind besides the Component the test
+		// made.
 		pods, jobs, policies := &corev1.PodList{}, &batchv1.JobList{}, &v1alpha1.ScanPolicyList{}
 		require.NoError(t, env.cluster.List(t.Context(), pods))
 		require.NoError(t, env.cluster.List(t.Context(), jobs))
@@ -334,5 +383,13 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Empty(t, deployers.Items)
 		assert.Empty(t, repositories.Items)
 		assert.Empty(t, replications.Items)
+
+		// The reports of the four resources went with the ScanPolicy. They named it as
+		// their owner (checked above), and the controller deleted them itself before it
+		// let the object go: this control plane runs no garbage collector, and the one of
+		// a cluster need not know of an aggregated server that stores the reports.
+		reports := &openreportsv1alpha1.ReportList{}
+		require.NoError(t, env.cluster.List(t.Context(), reports, client.InNamespace(namespace)))
+		assert.Empty(t, reports.Items)
 	})
 }

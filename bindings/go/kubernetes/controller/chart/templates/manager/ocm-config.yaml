@@ -5,14 +5,18 @@
 {{- if $odg.enabled }}
 {{- /*
 The entry that turns the ScanPolicy controller on: the manager mirrors ScanPolicy
-objects into the service of this release. When the service authenticates, the entry
+objects into the service of this release, and publishes what the service finds as
+OpenReports objects as odg.openReports says. When the service authenticates, the entry
 that follows names the token the manager presents: the one the Deployment mounts with
 the audience odg.clientAudience.
 */}}
 {{- $client := dict
     "type" "odg.client.config.ocm.software/v1alpha1"
     "endpoint" (include "ocm-k8s-toolkit.odg.endpoint" .)
-    "clusterID" $odg.clusterID }}
+    "clusterID" $odg.clusterID
+    "controller" (dict "openReports" (dict
+        "enabled" $odg.openReports.enabled
+        "maxResultsPerReport" (int $odg.openReports.maxResultsPerReport))) }}
 {{- $entries := append ($config.configurations | default list) $client }}
 {{- if include "ocm-k8s-toolkit.odg.clientToken.enabled" . }}
 {{- $entries = append $entries (include "ocm-k8s-toolkit.odg.clientCredentials" . | fromYaml) }}

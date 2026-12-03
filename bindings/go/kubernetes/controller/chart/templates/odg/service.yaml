@@ -1,8 +1,8 @@
 {{- $odg := include "ocm-k8s-toolkit.odg.values" . | fromYaml }}
 {{- if $odg.enabled }}
 {{- /*
-Where the API, the user interface and the legacy routes are reached: by the manager,
-by the aggregated API server, and by whatever is put in front of it for users.
+Where the API, the user interface and the legacy routes are reached: by the manager
+and by whatever is put in front of it for users.
 */}}
 apiVersion: v1
 kind: Service

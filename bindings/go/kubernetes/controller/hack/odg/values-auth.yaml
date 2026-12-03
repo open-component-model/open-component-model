@@ -10,9 +10,8 @@
 #   token="$(kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system create token odg-admin --audience odg)"
 #   curl -H "Authorization: Bearer ${token}" http://localhost:8082/api/v2/scan-policies
 #
-# The controller manager and the aggregated API server present tokens of that audience as
-# well: the chart mounts one into each (odg.clientAudience, "odg" by default) and writes
-# the credential that names it.
+# The controller manager presents a token of that audience as well: the chart mounts one
+# into it (odg.clientAudience, "odg" by default) and writes the credential that names it.
 #
 # What the variant needs besides these values is in hack/odg/auth.yaml (applied by the
 # task) and in the Secret odg-ocmconfig-auth, which hack/odg/auth-secret.sh makes when the
@@ -53,13 +52,6 @@ odg:
                   name: system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-controller-manager
               roles: [writer]
               tenants: ["kind/.*"]
-            # The aggregated API server reads for kubectl; the empty tenant is what
-            # shows operations.
-            - subjects:
-                - type: oidc-sub
-                  name: system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-odg-apiserver
-              roles: [reader]
-              tenants: ["kind/.*", ""]
             # You (hack/odg/auth.yaml).
             - subjects:
                 - type: oidc-sub

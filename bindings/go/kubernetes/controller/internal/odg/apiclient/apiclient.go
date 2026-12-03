@@ -1,7 +1,8 @@
 // Package apiclient builds the client of the /api/v2 contract of the Open Delivery Gear
 // service. It is the one place that does: the controller that mirrors ScanPolicy objects
-// and the aggregated API server both call [New], so that they find the service, trust its
-// certificate and present their token in the same way.
+// calls [New], and so does whatever else in a cluster is a client of the service, so
+// that all of them find the service, trust its certificate and present their token in
+// the same way.
 //
 // The package knows the contract and the configuration of a client, and nothing else of
 // the service: a binary that imports it links neither the database driver nor the

@@ -24,18 +24,19 @@ func lookup(t *testing.T, yaml string) (*clientspec.Config, error) {
 	return clientspec.LookupConfig(&generic)
 }
 
+// reports is the openReports section with the given settings.
+func reports(enabled bool, maxResults int) *clientspec.OpenReports {
+	return &clientspec.OpenReports{Enabled: &enabled, MaxResultsPerReport: maxResults}
+}
+
 // defaults is the controller section of a configuration that sets none of it.
 func defaults() *clientspec.Controller {
 	return &clientspec.Controller{
 		Concurrency:  4,
 		RateLimit:    &clientspec.RateLimit{QPS: 10, Burst: 100},
 		PollInterval: typesv1.NewDuration(30 * time.Second),
+		OpenReports:  reports(true, 500),
 	}
-}
-
-// serverDefaults is the apiserver section of a configuration that sets none of it.
-func serverDefaults() *clientspec.APIServer {
-	return &clientspec.APIServer{BindAddress: ":8443", HealthBindAddress: ":8082"}
 }
 
 func TestLookupConfig(t *testing.T) {
@@ -65,7 +66,7 @@ configurations:
     endpoint: http://ocm-k8s-toolkit-odg:80
     clusterID: prod-eu-1
 `,
-			want: clientspec.Config{Endpoint: "http://ocm-k8s-toolkit-odg:80", ClusterID: "prod-eu-1", Controller: defaults(), APIServer: serverDefaults()},
+			want: clientspec.Config{Endpoint: "http://ocm-k8s-toolkit-odg:80", ClusterID: "prod-eu-1", Controller: defaults()},
 		},
 		{
 			name: "everything set, with the unversioned type",
@@ -81,6 +82,9 @@ configurations:
         qps: 0.5
         burst: 3
       pollInterval: 5s
+      openReports:
+        enabled: false
+        maxResultsPerReport: 1000
 `,
 			want: clientspec.Config{
 				Endpoint: "https://odg.example.org/", ClusterID: "a",
@@ -88,8 +92,8 @@ configurations:
 					Concurrency:  8,
 					RateLimit:    &clientspec.RateLimit{QPS: 0.5, Burst: 3},
 					PollInterval: typesv1.NewDuration(5 * time.Second),
+					OpenReports:  reports(false, 1000),
 				},
-				APIServer: serverDefaults(),
 			},
 		},
 		{
@@ -104,14 +108,22 @@ configurations:
       rateLimit:
         qps: 1
         burst: 2
+      openReports:
+        enabled: false
+        maxResultsPerReport: 100
   - type: odg.client.config.ocm.software/v1alpha1
     clusterID: kind
     controller:
       rateLimit:
         burst: 7
       pollInterval: 1m
+      openReports:
+        enabled: true
   - type: odg.client.config.ocm.software/v1alpha1
     endpoint: http://last:8082
+    controller:
+      openReports:
+        maxResultsPerReport: 250
 `,
 			want: clientspec.Config{
 				Endpoint: "http://last:8082", ClusterID: "kind",
@@ -119,8 +131,33 @@ configurations:
 					Concurrency:  2,
 					RateLimit:    &clientspec.RateLimit{QPS: 1, Burst: 7},
 					PollInterval: typesv1.NewDuration(time.Minute),
+					OpenReports:  reports(true, 250),
 				},
-				APIServer: serverDefaults(),
+			},
+		},
+		{
+			name: "reports that are turned off stay off when a later entry says nothing about them",
+			yaml: `
+type: generic.config.ocm.software/v1
+configurations:
+  - type: odg.client.config.ocm.software/v1alpha1
+    endpoint: http://odg:80
+    clusterID: kind
+    controller:
+      openReports:
+        enabled: false
+  - type: odg.client.config.ocm.software/v1alpha1
+    controller:
+      openReports: {}
+`,
+			want: clientspec.Config{
+				Endpoint: "http://odg:80", ClusterID: "kind",
+				Controller: &clientspec.Controller{
+					Concurrency:  4,
+					RateLimit:    &clientspec.RateLimit{QPS: 10, Burst: 100},
+					PollInterval: typesv1.NewDuration(30 * time.Second),
+					OpenReports:  reports(false, 500),
+				},
 			},
 		},
 	}
@@ -158,22 +195,14 @@ func TestLookupConfigRejects(t *testing.T) {
 		{name: "negative burst", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    controller:\n      rateLimit:\n        burst: -5\n"), wantErr: "controller.rateLimit.burst"},
 		{name: "poll interval of zero", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    controller:\n      pollInterval: 0s\n"), wantErr: "controller.pollInterval"},
 		{name: "negative poll interval", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    controller:\n      pollInterval: -1s\n"), wantErr: "controller.pollInterval"},
+		{name: "negative results per report", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    controller:\n      openReports:\n        maxResultsPerReport: -1\n"), wantErr: "invalid value for controller.openReports.maxResultsPerReport: -1, must be 1 to 1000 (0 means the default of 500)"},
+		{name: "more results per report than an object should hold", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    controller:\n      openReports:\n        maxResultsPerReport: 1001\n"), wantErr: "controller.openReports.maxResultsPerReport: 1001"},
 		{
 			name:    "an invalid entry is rejected although a later one would replace its value",
 			yaml:    entry("    endpoint: ftp://odg\n") + "  - type: odg.client.config.ocm.software/v1alpha1\n    endpoint: http://odg:80\n    clusterID: kind\n",
 			wantErr: `invalid endpoint "ftp://odg"`,
 		},
 	}
-	tests = append(tests, []struct {
-		name    string
-		yaml    string
-		wantErr string
-	}{
-		{name: "api server address without port", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    apiserver:\n      bindAddress: localhost\n"), wantErr: `invalid apiserver.bindAddress "localhost"`},
-		{name: "health address without port", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    apiserver:\n      healthBindAddress: \"8082\"\n"), wantErr: `invalid apiserver.healthBindAddress "8082"`},
-		{name: "one address for the API and the probes", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    apiserver:\n      bindAddress: \":8082\"\n"), wantErr: `invalid apiserver.healthBindAddress ":8082": it is the address the API is served on`},
-		{name: "half a key pair", yaml: entry("    endpoint: http://odg:80\n    clusterID: kind\n    apiserver:\n      tls:\n        keyFile: tls.key\n"), wantErr: "invalid apiserver.tls: certFile and keyFile must be set together"},
-	}...)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := lookup(t, tc.yaml)
@@ -184,10 +213,11 @@ func TestLookupConfigRejects(t *testing.T) {
 }
 
 func TestValidateReportsEverything(t *testing.T) {
-	err := (&clientspec.Config{Controller: &clientspec.Controller{Concurrency: -1}}).Validate()
+	err := (&clientspec.Config{Controller: &clientspec.Controller{Concurrency: -1, OpenReports: &clientspec.OpenReports{MaxResultsPerReport: -2}}}).Validate()
 	require.ErrorContains(t, err, "endpoint is required")
 	require.ErrorContains(t, err, "clusterID is required")
 	require.ErrorContains(t, err, "controller.concurrency")
+	require.ErrorContains(t, err, "controller.openReports.maxResultsPerReport")
 }
 
 func TestMerge(t *testing.T) {
@@ -198,72 +228,26 @@ func TestMerge(t *testing.T) {
 
 	first := &clientspec.Config{
 		Endpoint: "http://odg:80", ClusterID: "kind",
-		Controller: &clientspec.Controller{PollInterval: typesv1.NewDuration(time.Second)},
-		APIServer:  &clientspec.APIServer{BindAddress: ":8443", TLS: &clientspec.TLS{CertFile: "first.crt", KeyFile: "first.key"}},
+		Controller: &clientspec.Controller{PollInterval: typesv1.NewDuration(time.Second), OpenReports: reports(false, 0)},
 	}
 	merged := clientspec.Merge(first, &clientspec.Config{
-		Controller: &clientspec.Controller{Concurrency: 3},
-		APIServer:  &clientspec.APIServer{HealthBindAddress: ":9082", TLS: &clientspec.TLS{CertFile: "second.crt"}},
+		Controller: &clientspec.Controller{Concurrency: 3, OpenReports: &clientspec.OpenReports{MaxResultsPerReport: 50}},
 	})
 	r.Equal(&clientspec.Config{
 		Type: configType, Endpoint: "http://odg:80", ClusterID: "kind",
-		Controller: &clientspec.Controller{Concurrency: 3, PollInterval: typesv1.NewDuration(time.Second)},
-		APIServer: &clientspec.APIServer{
-			BindAddress: ":8443", HealthBindAddress: ":9082",
-			TLS: &clientspec.TLS{CertFile: "second.crt", KeyFile: "first.key"},
-		},
+		Controller: &clientspec.Controller{Concurrency: 3, PollInterval: typesv1.NewDuration(time.Second), OpenReports: reports(false, 50)},
 	}, merged)
-	merged.APIServer.TLS.KeyFile = "changed.key"
-	r.Equal("first.key", first.APIServer.TLS.KeyFile)
 
 	// The result shares nothing with what was merged.
 	*merged.Controller.PollInterval = typesv1.Duration(time.Hour)
 	r.Equal(typesv1.Duration(time.Second), *first.Controller.PollInterval)
+	*merged.Controller.OpenReports.Enabled = true
+	r.False(*first.Controller.OpenReports.Enabled)
 }
 
 func TestURL(t *testing.T) {
 	require.Equal(t, "https://odg.example.org/base", (&clientspec.Config{Endpoint: "https://odg.example.org/base//"}).URL())
 	require.Equal(t, "http://odg:80", (&clientspec.Config{Endpoint: "http://odg:80"}).URL())
-}
-
-// TestSections pins what lets one file configure every client of the service that runs
-// in a cluster: each client reads the section it knows, the controller the section
-// controller and the aggregated API server the section apiserver, and neither needs the
-// section of the other.
-func TestSections(t *testing.T) {
-	r := require.New(t)
-	cfg, err := lookup(t, `
-type: generic.config.ocm.software/v1
-configurations:
-  - type: odg.client.config.ocm.software/v1alpha1
-    endpoint: http://odg:80
-    clusterID: kind
-    apiserver:
-      bindAddress: "127.0.0.1:9443"
-      tls:
-        certFile: /etc/odg-apiserver/tls/tls.crt
-  - type: odg.client.config.ocm.software/v1alpha1
-    apiserver:
-      healthBindAddress: ":9082"
-      tls:
-        keyFile: /etc/odg-apiserver/tls/tls.key
-`)
-	r.NoError(err)
-	r.Equal(&clientspec.Config{
-		Type: configType, Endpoint: "http://odg:80", ClusterID: "kind", Controller: defaults(),
-		APIServer: &clientspec.APIServer{
-			BindAddress:       "127.0.0.1:9443",
-			HealthBindAddress: ":9082",
-			TLS:               &clientspec.TLS{CertFile: "/etc/odg-apiserver/tls/tls.crt", KeyFile: "/etc/odg-apiserver/tls/tls.key"},
-		},
-	}, cfg)
-	r.True(cfg.APIServer.TLS.Enabled())
-	r.NoError(cfg.Validate())
-
-	// A configuration without a section is complete: every section has its defaults.
-	r.NoError((&clientspec.Config{Endpoint: "http://odg:80", ClusterID: "kind"}).Validate())
-	r.False((*clientspec.TLS)(nil).Enabled())
-	r.False((&clientspec.TLS{CertFile: "tls.crt"}).Enabled())
 }
 
 func keys(m map[string]any) []string {
@@ -279,5 +263,5 @@ func TestSchema(t *testing.T) {
 	require.NoError(t, json.Unmarshal(clientspec.Config{}.JSONSchema(), &schema))
 	properties, ok := schema["properties"].(map[string]any)
 	require.True(t, ok)
-	require.ElementsMatch(t, []string{"type", "endpoint", "clusterID", "controller", "apiserver"}, keys(properties))
+	require.ElementsMatch(t, []string{"type", "endpoint", "clusterID", "controller"}, keys(properties))
 }

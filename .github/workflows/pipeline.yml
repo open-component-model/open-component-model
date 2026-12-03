@@ -404,7 +404,7 @@ jobs:
         run: |
           set -euo pipefail
           digests=()
-          for image in odg odg-trivy-scanner odg-grype-scanner odg-license-scanner odg-blackduck-scanner odg-bdba-scanner odg-clamav-scanner odg-apiserver; do
+          for image in odg odg-trivy-scanner odg-grype-scanner odg-license-scanner odg-blackduck-scanner odg-bdba-scanner odg-clamav-scanner; do
             oras cp --from-oci-layout "tmp/oci/${image}.tar:${VERSION}" "${IMAGE_REPO}/${image}:${VERSION}"
             if [[ "$REF" == main ]]; then
               oras tag "${IMAGE_REPO}/${image}:${VERSION}" "main"
@@ -414,7 +414,7 @@ jobs:
             echo "${image}=${digest}" >> "$GITHUB_OUTPUT"
             digests+=("${image}=${digest}")
           done
-          # All eight on one line: what the chart is pinned to, here and in the release.
+          # All seven on one line: what the chart is pinned to, here and in the release.
           echo "digests=${digests[*]}" >> "$GITHUB_OUTPUT"
 
       - name: Attest Open Delivery Gear service image
@@ -473,15 +473,7 @@ jobs:
           subject-name: ${{ env.IMAGE_REPO }}/odg-clamav-scanner
           push-to-registry: true
 
-      - name: Attest Open Delivery Gear aggregated API server image
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          subject-digest: ${{ steps.odg-images.outputs.odg-apiserver }}
-          subject-name: ${{ env.IMAGE_REPO }}/odg-apiserver
-          push-to-registry: true
-
-      # The chart names every image it runs by digest: the controller and the eight
+      # The chart names every image it runs by digest: the controller and the seven
       # Open Delivery Gear images.
       - name: Package and push chart with digest
         working-directory: ${{ env.CONTROLLER_DIR }}

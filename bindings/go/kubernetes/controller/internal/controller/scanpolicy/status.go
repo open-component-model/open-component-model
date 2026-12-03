@@ -93,7 +93,8 @@ func applyPolicy(policy *v1alpha1.ScanPolicy, remote *odgv2.ScanPolicy) {
 		setNotReady(policy, v1alpha1.ScanFailedReason, fmt.Sprintf(
 			"%d of %d resource(s) failed: a scan of the resource failed, or the resource cannot be scanned "+
 				"(for example because the service may not read where its content is for this namespace); "+
-				"\"kubectl get resourcereports -n %s -o wide\" shows the reason",
+				"the reports of the resources hold the reason, in the results with \"result: error\" "+
+				"(\"kubectl get reports -n %s\")",
 			summary.Failed, summary.Resources, policy.GetNamespace()))
 	default:
 		setReady(policy, fmt.Sprintf("scanned %d of %d resource(s)", summary.Scanned, summary.Resources))
@@ -147,11 +148,20 @@ func truncate(message string) string {
 	if len(message) <= maxMessageLength {
 		return message
 	}
-	cut := maxMessageLength
-	for cut > 0 && !utf8.RuneStart(message[cut]) {
+	return prefix(message, maxMessageLength) + ellipsis
+}
+
+// ellipsis ends a text that was cut.
+const ellipsis = "…"
+
+// prefix returns the longest prefix of text of at most limit bytes that ends at a
+// character boundary. The text is longer than limit.
+func prefix(text string, limit int) string {
+	cut := max(limit, 0)
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	return message[:cut] + "…"
+	return text[:cut]
 }
 
 // recordTransition emits the event of a reconciliation. An event is emitted only when

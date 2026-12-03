@@ -42,19 +42,4 @@ rules:
         - get
         - list
         - watch
-    {{- if include "ocm-k8s-toolkit.odgApiserver.enabled" . }}
-    {{- /*
-    The read-only kubectl view of Open Delivery Gear: the reports of the resources the
-    ScanPolicy objects of a namespace select, with their findings. The queue, the
-    scanners and the operations belong to the service as a whole and are in no
-    built-in role (odg/apiserver-rbac.yaml).
-    */}}
-    - apiGroups:
-        - scan.delivery.ocm.software
-      resources:
-        - resourcereports
-      verbs:
-        - get
-        - list
-    {{- end }}
 {{- end }}

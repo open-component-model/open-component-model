@@ -1,0 +1,559 @@
+package scanpolicy
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	openreportsv1alpha1 "github.com/openreports/reports-api/apis/openreports.io/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
+	conditions "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
+)
+
+var _ = Describe("ScanPolicy reports", func() {
+	var (
+		namespace *corev1.Namespace
+		tenant    string
+	)
+
+	BeforeEach(func(ctx SpecContext) {
+		// The names of these specs are sentences with commas: no names of a namespace.
+		namespace = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "reports-"}}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		tenant = odgv2.Tenant(testCluster, namespace.Name)
+	})
+
+	// scanned is the summary of a policy whose resources were all scanned. What it
+	// counts is of no concern here: a report follows the revision of the summary.
+	scanned := odgv2.PolicySummary{Resources: 1, Artifacts: 1, Scanned: 1}
+
+	// newPolicy creates a Ready Component and a ScanPolicy that refers to it, and waits
+	// until the policy is mirrored and its reports are published for the first time:
+	// none, because the fake reports no resources yet. It returns the id of the policy.
+	newPolicy := func(ctx context.Context, name string) (*v1alpha1.ScanPolicy, string) {
+		GinkgoHelper()
+		test.MockComponent(ctx, "app", namespace.Name, &test.MockComponentOptions{
+			Client:   k8sClient,
+			Recorder: events,
+			Info: v1alpha1.ComponentInfo{
+				RepositorySpec: &apiextensionsv1.JSON{Raw: []byte(legacyRepository)},
+				Component:      componentName,
+				Version:        "1.2.3",
+			},
+			Repository: "repository",
+		})
+		policy := &v1alpha1.ScanPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace.Name, Name: name},
+			Spec:       v1alpha1.ScanPolicySpec{ComponentRef: &corev1.LocalObjectReference{Name: "app"}},
+		}
+		Expect(k8sClient.Create(ctx, policy)).To(Succeed())
+		id := odgv2.PolicyID(testCluster, namespace.Name, name)
+		Eventually(func() int { return len(service.putsOf(id)) }).WithTimeout(waitBound).WithContext(ctx).Should(BeNumerically(">=", 1))
+		return policy, id
+	}
+
+	// condition returns the ReportsPublished condition of the policy as it is in the
+	// cluster now.
+	condition := func(ctx context.Context, policy *v1alpha1.ScanPolicy) *metav1.Condition {
+		GinkgoHelper()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		return conditions.FindCondition(policy, v1alpha1.ReportsPublishedCondition)
+	}
+
+	// publishedAt waits until the reports of the policy are published for the revision.
+	publishedAt := func(ctx context.Context, policy *v1alpha1.ScanPolicy, revision int64, message string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega, ctx context.Context) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+			published := conditions.FindCondition(policy, v1alpha1.ReportsPublishedCondition)
+			g.Expect(published).NotTo(BeNil())
+			g.Expect(published.Reason).To(Equal(v1alpha1.PublishedReason), published.Message)
+			g.Expect(published.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(policy.Status.ReportsRevision).To(Equal(revision))
+			g.Expect(published.Message).To(Equal(message))
+			g.Expect(published.ObservedGeneration).To(Equal(policy.Generation))
+		}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+	}
+
+	// notPublished waits until the policy says that its reports are not published, and
+	// why.
+	notPublished := func(ctx context.Context, policy *v1alpha1.ScanPolicy, reason, message string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega, ctx context.Context) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+			published := conditions.FindCondition(policy, v1alpha1.ReportsPublishedCondition)
+			g.Expect(published).NotTo(BeNil())
+			g.Expect(published.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(published.Reason).To(Equal(reason), published.Message)
+			g.Expect(published.Message).To(ContainSubstring(message))
+		}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+	}
+
+	// reportsOf returns the reports of the policy that are in the cluster, by name.
+	reportsOf := func(ctx context.Context, policy *v1alpha1.ScanPolicy) map[string]openreportsv1alpha1.Report {
+		GinkgoHelper()
+		list := &openreportsv1alpha1.ReportList{}
+		Expect(k8sClient.List(ctx, list, client.InNamespace(policy.Namespace), client.MatchingLabels{labelPolicy: policy.Name})).To(Succeed())
+		reports := make(map[string]openreportsv1alpha1.Report, len(list.Items))
+		for _, report := range list.Items {
+			reports[report.Name] = report
+		}
+		return reports
+	}
+
+	// settle waits for a number of polls, so that whatever a change could have caused
+	// has happened.
+	settle := func(ctx context.Context) {
+		GinkgoHelper()
+		before := len(service.listed())
+		Eventually(func() int { return len(service.listed()) }).
+			WithTimeout(waitBound).WithContext(ctx).Should(BeNumerically(">=", before+polls))
+	}
+
+	// versions returns the resource version of every report.
+	versions := func(reports map[string]openreportsv1alpha1.Report) map[string]string {
+		out := make(map[string]string, len(reports))
+		for name, report := range reports {
+			out[name] = report.ResourceVersion
+		}
+		return out
+	}
+
+	It("publishes the findings of a resource, owned by the ScanPolicy, and reads nothing while nothing changes", func(ctx SpecContext) {
+		policy, id := newPolicy(ctx, "app-scan")
+		publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+		Expect(reportsOf(ctx, policy)).To(BeEmpty())
+		Expect(conditions.FindCondition(policy, v1alpha1.ReadyCondition).Reason).To(Equal(v1alpha1.ScanPendingReason),
+			"that there is nothing to report yet is published; whether the scans are done is another matter")
+
+		By("writing one report with a result per open finding once the resource was scanned")
+		critical := vulnerability(tenant, 1, "CRITICAL", 8)
+		critical.Platforms = []string{"linux/amd64", "linux/arm64"}
+		accepted := vulnerability(tenant, 2, "HIGH", 4)
+		triaged(&accepted)
+		licence := finding(tenant, 3, "finding/license", "license", "zlib|1.3|GPL-3.0-only", "BLOCKER", 16,
+			map[string]any{"package_name": "zlib", "package_version": "1.3", "license": map[string]any{"name": "GPL-3.0-only"}})
+		service.setReports(id, resourceReport(tenant, 7, "image", "grype", "license", "trivy"))
+		service.setFindings(7, critical, accepted, licence)
+		revision := service.change(id, expanded(scanned))
+		publishedAt(ctx, policy, revision, "3 result(s) of 1 resource(s) in 1 report(s)")
+		Expect(conditions.IsReady(policy)).To(BeTrue())
+
+		reports := reportsOf(ctx, policy)
+		Expect(reports).To(HaveKey("app-scan-7-0"))
+		Expect(reports).To(HaveLen(1))
+		report := reports["app-scan-7-0"]
+		Expect(report.OwnerReferences).To(Equal([]metav1.OwnerReference{{
+			APIVersion: "delivery.ocm.software/v1alpha1", Kind: "ScanPolicy", Name: "app-scan", UID: policy.UID,
+			Controller: new(true), BlockOwnerDeletion: new(true),
+		}}), "what the garbage collector deletes the report with its ScanPolicy by")
+		Expect(report.Labels).To(Equal(map[string]string{
+			labelManagedBy: managedBy, labelPolicy: "app-scan", labelResourceID: "7", labelChunk: "0",
+		}))
+		Expect(report.Annotations).To(HaveKeyWithValue(annotationComponent, componentName))
+		Expect(report.Annotations).To(HaveKeyWithValue(annotationResource, "image"))
+		Expect(report.Annotations).To(HaveKey(annotationDigest))
+		Expect(report.Source).To(Equal("odg"))
+		Expect(report.Scope).To(Equal(&corev1.ObjectReference{
+			APIVersion: "delivery.ocm.software/v1alpha1", Kind: "Component", Namespace: namespace.Name, Name: "app",
+		}))
+		Expect(report.Configuration.Limits.MaxResults).To(Equal(testMaxResults))
+		// grype scanned and has nothing open. trivy and the licence scanner each have a
+		// finding that fails.
+		Expect(report.Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 1, Fail: 2, Skip: 1}))
+		Expect(report.Results).To(Equal([]openreportsv1alpha1.ReportResult{
+			findingResult(&licence), findingResult(&critical), findingResult(&accepted),
+		}), "what fails first, worst first, then what was triaged away")
+		Expect(report.Results[1]).To(Equal(openreportsv1alpha1.ReportResult{
+			Source: "trivy", Policy: "CVE-2026-0001", Rule: "lib1@1.0.0", Category: "finding/vulnerability",
+			Severity: "critical", Result: "fail", Scored: true, Description: "an overflow in lib1",
+			Timestamp: metav1.Timestamp{Seconds: day(2).Unix()},
+			Properties: map[string]string{
+				"id": "1", "severity": "CRITICAL", "effective_severity": "CRITICAL", "due_date": "2026-12-03",
+				"digest": testDigest, "platforms": "linux/amd64,linux/arm64", "triage_policy": testTriagePolicy, "tenant": tenant,
+			},
+		}))
+
+		By("reading and writing nothing while the summary has the revision the reports were published for")
+		readBefore, clusterBefore, version := service.reads(), cluster.now(), policy.ResourceVersion
+		settle(ctx)
+		Expect(service.reads()).To(Equal(readBefore))
+		Expect(cluster.since(clusterBefore)).To(Equal(calls{}))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		Expect(policy.ResourceVersion).To(Equal(version))
+
+		By("writing no report when the summary changed and the findings did not")
+		revision = service.change(id, func(*odgv2.ScanPolicy) {})
+		publishedAt(ctx, policy, revision, "3 result(s) of 1 resource(s) in 1 report(s)")
+		Expect(cluster.since(clusterBefore)).To(Equal(calls{Lists: 1}),
+			"the reports are listed without their results, and neither read nor written")
+		Expect(versions(reportsOf(ctx, policy))).To(Equal(versions(reports)))
+	})
+
+	It("keeps a resource with more results than a report holds in chunks, and writes the one chunk that changed", func(ctx SpecContext) {
+		policy, id := newPolicy(ctx, "big")
+		publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+
+		const total = 1200
+		severities := []struct {
+			id    string
+			value int
+		}{{"CRITICAL", 8}, {"HIGH", 4}, {"MEDIUM", 2}, {"LOW", 1}}
+		findings := make([]odgv2.Finding, 0, total+1)
+		for i := 1; i <= total; i++ {
+			severity := severities[i%len(severities)]
+			findings = append(findings, vulnerability(tenant, int64(i), severity.id, severity.value))
+		}
+		service.setReports(id, resourceReport(tenant, 7, "image", "grype", "trivy"))
+		service.setFindings(7, findings...)
+
+		// measure runs a change of the service, waits until the reports follow it and
+		// returns what that cost: requests to the service and requests to the cluster.
+		measure := func(message string, change func()) (reads, calls) {
+			GinkgoHelper()
+			readBefore, clusterBefore := service.reads(), cluster.now()
+			change()
+			publishedAt(ctx, policy, service.change(id, expanded(scanned)), message)
+			after := service.reads()
+			return reads{ReportPages: after.ReportPages - readBefore.ReportPages, FindingPages: after.FindingPages - readBefore.FindingPages},
+				cluster.since(clusterBefore)
+		}
+		// chunkOf returns the name of the report that holds the result of a finding.
+		chunkOf := func(reports map[string]openreportsv1alpha1.Report, findingID int64) string {
+			GinkgoHelper()
+			for name, report := range reports {
+				for _, result := range report.Results {
+					if result.Properties[propertyID] == strconv.FormatInt(findingID, 10) {
+						return name
+					}
+				}
+			}
+			Fail(fmt.Sprintf("no report holds finding %d", findingID))
+			return ""
+		}
+		// sizes returns the number of results of every report.
+		sizes := func(reports map[string]openreportsv1alpha1.Report) map[string]int {
+			out := make(map[string]int, len(reports))
+			for name, report := range reports {
+				out[name] = len(report.Results)
+			}
+			return out
+		}
+		// rewritten returns the names of the reports whose resource version changed.
+		rewritten := func(before, after map[string]openreportsv1alpha1.Report) []string {
+			var names []string
+			for name, report := range after {
+				if was, ok := before[name]; !ok || was.ResourceVersion != report.ResourceVersion {
+					names = append(names, name)
+				}
+			}
+			return names
+		}
+
+		By("publishing 1200 findings as three reports: 500, 500 and 200 results")
+		read, wrote := measure("1200 result(s) of 1 resource(s) in 3 report(s)", func() {})
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}), "the findings are read in pages of 500")
+		Expect(wrote).To(Equal(calls{Lists: 1, Creates: 3}))
+		first := reportsOf(ctx, policy)
+		Expect(sizes(first)).To(Equal(map[string]int{"big-7-0": 500, "big-7-1": 500, "big-7-2": 200}))
+		Expect(first["big-7-0"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 1, Fail: 500}),
+			"chunk 0 counts the scanner that has nothing open; beyond that every chunk counts its own results")
+		Expect(first["big-7-1"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Fail: 500}))
+		Expect(first["big-7-2"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Fail: 200}))
+		Expect(first["big-7-2"].Labels).To(HaveKeyWithValue(labelChunk, "2"))
+		Expect(first["big-7-0"].Results[0].Severity).To(Equal(severityCritical), "the worst come first")
+
+		By("writing exactly one chunk for one new finding")
+		read, wrote = measure("1201 result(s) of 1 resource(s) in 3 report(s)", func() {
+			service.setFindings(7, append(findings, vulnerability(tenant, total+1, "CRITICAL", 8))...)
+		})
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}),
+			"the three chunks are read for what is in which, and the one with room is written")
+		second := reportsOf(ctx, policy)
+		Expect(rewritten(first, second)).To(ConsistOf("big-7-2"))
+		Expect(sizes(second)).To(Equal(map[string]int{"big-7-0": 500, "big-7-1": 500, "big-7-2": 201}))
+		Expect(chunkOf(second, total+1)).To(Equal("big-7-2"), "although it is among the worst: no result moves for another one")
+
+		By("writing exactly one chunk for one finding that is gone")
+		var gone int64
+		for i := range findings {
+			if chunkOf(second, findings[i].ID) == "big-7-1" {
+				gone = findings[i].ID
+				break
+			}
+		}
+		Expect(gone).NotTo(BeZero())
+		remaining := make([]odgv2.Finding, 0, total)
+		for i := range findings {
+			if findings[i].ID != gone {
+				remaining = append(remaining, findings[i])
+			}
+		}
+		remaining = append(remaining, vulnerability(tenant, total+1, "CRITICAL", 8))
+		read, wrote = measure("1200 result(s) of 1 resource(s) in 3 report(s)", func() { service.setFindings(7, remaining...) })
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}))
+		third := reportsOf(ctx, policy)
+		Expect(rewritten(second, third)).To(ConsistOf("big-7-1"))
+		Expect(sizes(third)).To(Equal(map[string]int{"big-7-0": 500, "big-7-1": 499, "big-7-2": 201}))
+
+		By("writing exactly one chunk for one finding that was triaged")
+		var accepted int64
+		for i := range remaining {
+			if chunkOf(third, remaining[i].ID) == "big-7-0" {
+				accepted = remaining[i].ID
+				break
+			}
+		}
+		Expect(accepted).NotTo(BeZero())
+		read, wrote = measure("1200 result(s) of 1 resource(s) in 3 report(s)", func() { service.changeFinding(7, accepted, triaged) })
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}))
+		fourth := reportsOf(ctx, policy)
+		Expect(rewritten(third, fourth)).To(ConsistOf("big-7-0"))
+		Expect(fourth["big-7-0"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 1, Fail: 499, Skip: 1}))
+		last := fourth["big-7-0"].Results[499]
+		Expect(last.Properties[propertyID]).To(Equal(strconv.FormatInt(accepted, 10)), "what was triaged away comes last")
+		Expect(last.Result).To(Equal(resultSkip))
+		Expect(last.Severity).To(Equal(severityInfo))
+		Expect(last.Properties).To(HaveKeyWithValue("rescoring_id", testRescoring))
+
+		By("filling the gap a finding left before the last chunk grows")
+		read, wrote = measure("1201 result(s) of 1 resource(s) in 3 report(s)", func() {
+			service.setFindings(7, append(remaining, vulnerability(tenant, total+2, "LOW", 1))...)
+			service.changeFinding(7, accepted, triaged)
+		})
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}))
+		fifth := reportsOf(ctx, policy)
+		Expect(rewritten(fourth, fifth)).To(ConsistOf("big-7-1"))
+		Expect(chunkOf(fifth, total+2)).To(Equal("big-7-1"))
+
+		By("reading no report when the summary changed and the findings did not")
+		read, wrote = measure("1201 result(s) of 1 resource(s) in 3 report(s)", func() {})
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
+		Expect(wrote).To(Equal(calls{Lists: 1}))
+	})
+
+	It("reports what could not be found out, and deletes the reports of a resource that is no longer selected", func(ctx SpecContext) {
+		policy, id := newPolicy(ctx, "states")
+		publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+
+		failed := resourceReport(tenant, 21, "image", "grype", "trivy")
+		failed.Resource.LastScans[1].Status = odgv2.ScanStatusFailed
+		failed.Resource.LastScans[1].SucceededAt = nil
+		failed.Tasks = []odgv2.ReportTask{{
+			ID: 5, Kind: odgv2.TaskKindContent, Scanner: "trivy", State: odgv2.TaskStateFailed,
+			LastError: "trivy: the image has no layers", NotBefore: day(1).Time,
+		}}
+		refused := resourceReport(tenant, 22, "chart")
+		refused.Resource.LinkError = "the tenant may not read registry.example.org/charts"
+		refused.Resource.Resource.Digest = ""
+		clean := resourceReport(tenant, 23, "sidecar", "trivy")
+		service.setReports(id, failed, refused, clean)
+		service.setFindings(21, vulnerability(tenant, 1, "HIGH", 4))
+		// The finding of grype: so that the scanner that failed has no results at all.
+		service.changeFinding(21, 1, func(finding *odgv2.Finding) { finding.Datasource = "grype" })
+		revision := service.change(id, expanded(odgv2.PolicySummary{Resources: 3, Artifacts: 2, Scanned: 2, Failed: 2}))
+		publishedAt(ctx, policy, revision, "3 result(s) of 3 resource(s) in 3 report(s)")
+		Expect(conditions.FindCondition(policy, v1alpha1.ReadyCondition).Reason).To(Equal(v1alpha1.ScanFailedReason))
+
+		reports := reportsOf(ctx, policy)
+		Expect(reports).To(HaveLen(3))
+		Expect(reports["states-21-0"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Fail: 1, Error: 1}))
+		Expect(reports["states-21-0"].Results[0]).To(Equal(openreportsv1alpha1.ReportResult{
+			Source: "trivy", Policy: "scan", Category: "scan", Severity: "high", Result: "error", Scored: true,
+			Description: "trivy: the image has no layers", Timestamp: metav1.Timestamp{Seconds: day(1).Unix()},
+			Properties: map[string]string{"id": "scan:trivy", "digest": testDigest, "tenant": tenant},
+		}), "the scan that failed comes first, with the reason of its task")
+		Expect(reports["states-22-0"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Error: 1}))
+		Expect(reports["states-22-0"].Results[0].Source).To(Equal("odg"))
+		Expect(reports["states-22-0"].Results[0].Description).To(Equal("the tenant may not read registry.example.org/charts"))
+		Expect(reports["states-23-0"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 1}),
+			"a resource that was scanned and has no finding has a report without results")
+		Expect(reports["states-23-0"].Results).To(BeEmpty())
+
+		By("deleting the reports of the resources the policy no longer selects")
+		before := cluster.now()
+		service.setReports(id, clean)
+		revision = service.change(id, expanded(scanned))
+		publishedAt(ctx, policy, revision, "0 result(s) of 1 resource(s) in 1 report(s)")
+		Expect(cluster.since(before)).To(Equal(calls{Lists: 1, Deletes: 2}))
+		Expect(reportsOf(ctx, policy)).To(And(HaveLen(1), HaveKey("states-23-0")))
+
+		By("deleting the reports with the ScanPolicy, which they name as their owner")
+		owned := reportsOf(ctx, policy)["states-23-0"]
+		Expect(owned.OwnerReferences).To(HaveLen(1))
+		Expect(owned.OwnerReferences[0].UID).To(Equal(policy.UID))
+		Expect(owned.OwnerReferences[0].Controller).To(HaveValue(BeTrue()))
+		Expect(owned.OwnerReferences[0].BlockOwnerDeletion).To(HaveValue(BeTrue()))
+		before = cluster.now()
+		namespaceName, policyName := policy.Namespace, policy.Name
+		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+		Eventually(func(ctx context.Context) bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy))
+		}).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+		// The test environment runs no garbage collector, and the garbage collector of a
+		// cluster need not know of an aggregated server that stores the reports: the
+		// controller deleted the report itself before it let the object go.
+		Expect(cluster.since(before).Deletes).To(Equal(1))
+		left := &openreportsv1alpha1.ReportList{}
+		Expect(k8sClient.List(ctx, left, client.InNamespace(namespaceName), client.MatchingLabels{labelPolicy: policyName})).To(Succeed())
+		Expect(left.Items).To(BeEmpty())
+	})
+
+	It("says that the reports could not be published, stays Ready and tries again", func(ctx SpecContext) {
+		policy, id := newPolicy(ctx, "flaky")
+		publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+
+		service.failFindings(true)
+		DeferCleanup(func() { service.failFindings(false) })
+		service.setReports(id, resourceReport(tenant, 31, "image", "trivy"))
+		service.setFindings(31, vulnerability(tenant, 1, "HIGH", 4))
+		revision := service.change(id, expanded(scanned))
+		notPublished(ctx, policy, v1alpha1.PublishFailedReason,
+			"failed to read the findings of 1 resource(s): the service answered 500 internal: the database is away")
+		Expect(conditions.IsReady(policy)).To(BeTrue(), "Ready says how the scans went, not whether the reports are written")
+		Expect(policy.Status.SummaryRevision).To(Equal(revision), "the summary is copied although the reports are not written")
+		Expect(policy.Status.ReportsRevision).To(BeZero())
+		Expect(reportsOf(ctx, policy)).To(BeEmpty())
+
+		By("trying again with backoff, and publishing once the findings can be read")
+		tries := service.reads().FindingPages
+		Eventually(func() int { return service.reads().FindingPages }).WithTimeout(waitBound).WithContext(ctx).Should(BeNumerically(">=", tries+2))
+		service.failFindings(false)
+		publishedAt(ctx, policy, revision, "1 result(s) of 1 resource(s) in 1 report(s)")
+		Expect(reportsOf(ctx, policy)).To(HaveKey("flaky-31-0"))
+	})
+
+	It("keeps a ClusterReport about the scanners, written when one of them changes", func(ctx SpecContext) {
+		refreshed := day(3).Time
+		service.setScanners(
+			odgv2.Scanner{Name: "trivy", Healthy: true, Version: "0.76.2", DBUpdatedAt: &refreshed, FindingTypes: []string{"finding/vulnerability"}},
+			odgv2.Scanner{Name: "grype", LastError: "connection refused", FindingTypes: []string{}},
+		)
+		DeferCleanup(func() { service.setScanners() })
+
+		report := &openreportsv1alpha1.ClusterReport{}
+		Eventually(func(g Gomega, ctx context.Context) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "odg-scanners"}, report)).To(Succeed())
+			g.Expect(report.Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 1, Fail: 1}))
+		}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+		Expect(report.Labels).To(HaveKeyWithValue(labelManagedBy, managedBy))
+		Expect(report.Source).To(Equal("odg"))
+		Expect(report.Results).To(HaveLen(2))
+		Expect(report.Results[0].Rule).To(Equal("grype"))
+		Expect(report.Results[0].Result).To(Equal(resultFail))
+		Expect(report.Results[0].Description).To(Equal("connection refused"))
+		trivy := report.Results[1]
+		trivy.Timestamp = metav1.Timestamp{}
+		Expect(trivy).To(Equal(openreportsv1alpha1.ReportResult{
+			Source: "odg", Policy: "scanner", Rule: "trivy", Category: "scanner", Result: "pass", Scored: true,
+			Description: "the scanner answers the service",
+			Properties:  map[string]string{"version": "0.76.2", "db_updated_at": "2026-11-04T00:00:00Z", "finding_types": "finding/vulnerability"},
+		}))
+
+		By("not writing it while the scanners say the same")
+		version := report.ResourceVersion
+		settle(ctx)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "odg-scanners"}, report)).To(Succeed())
+		Expect(report.ResourceVersion).To(Equal(version))
+
+		By("writing it when a scanner answers again")
+		since := report.Results[1].Timestamp
+		service.setScanners(
+			odgv2.Scanner{Name: "trivy", Healthy: true, Version: "0.76.2", DBUpdatedAt: &refreshed, FindingTypes: []string{"finding/vulnerability"}},
+			odgv2.Scanner{Name: "grype", Healthy: true, Version: "0.122.1", FindingTypes: []string{"finding/vulnerability"}},
+		)
+		Eventually(func(g Gomega, ctx context.Context) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "odg-scanners"}, report)).To(Succeed())
+			g.Expect(report.Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 2}))
+		}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+		Expect(report.Results[1].Timestamp).To(Equal(since), "the scanner that did not change says so since the same time")
+	})
+
+	Context("in a cluster that does not serve the OpenReports API", Ordered, func() {
+		var (
+			policy   *v1alpha1.ScanPolicy
+			id       string
+			revision int64
+		)
+		installed := envtest.CRDInstallOptions{}
+
+		// served reports whether the kube-apiserver serves reports.
+		served := func(ctx context.Context) bool {
+			err := k8sClient.List(ctx, &openreportsv1alpha1.ReportList{}, client.InNamespace("default"))
+			if err == nil {
+				return true
+			}
+			Expect(meta.IsNoMatchError(err) || apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+			return false
+		}
+
+		BeforeAll(func() {
+			installed.Paths = []string{openReportsCRDs}
+			// Whatever a spec leaves behind, the specs after it find the API.
+			DeferCleanup(func(ctx SpecContext) {
+				_, err := envtest.InstallCRDs(restConfig, installed)
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(served).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+			})
+		})
+
+		It("says so on the ScanPolicy, mirrors it all the same and retries nothing", func(ctx SpecContext) {
+			policy, id = newPolicy(ctx, "later")
+			publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+
+			By("removing the custom resource definitions")
+			Expect(envtest.UninstallCRDs(restConfig, installed)).To(Succeed())
+			Eventually(served).WithTimeout(waitBound).WithContext(ctx).Should(BeFalse())
+
+			service.setReports(id, resourceReport(tenant, 41, "image", "trivy"))
+			service.setFindings(41, vulnerability(tenant, 1, "HIGH", 4))
+			revision = service.change(id, expanded(scanned))
+			notPublished(ctx, policy, v1alpha1.OpenReportsNotInstalledReason,
+				"the cluster does not serve openreports.io/v1alpha1: install the OpenReports custom resource definitions")
+			test.WaitForReadyObject(ctx, k8sClient, policy, map[string]any{"Status.SummaryRevision": revision})
+			Expect(policy.Status.ReportsRevision).To(BeZero())
+
+			By("neither asking the service nor writing the object again while the API is not there")
+			readBefore, puts, version := service.reads(), len(service.putsOf(id)), policy.ResourceVersion
+			settle(ctx)
+			Expect(service.reads()).To(Equal(readBefore), "nothing is read for reports that cannot be written")
+			Expect(service.putsOf(id)).To(HaveLen(puts), "the object is not reconciled in a loop")
+			Expect(condition(ctx, policy).Reason).To(Equal(v1alpha1.OpenReportsNotInstalledReason))
+			Expect(policy.ResourceVersion).To(Equal(version))
+
+			By("following the summary all the same")
+			revision = service.change(id, expanded(scanned))
+			test.WaitForReadyObject(ctx, k8sClient, policy, map[string]any{"Status.SummaryRevision": revision})
+			Expect(condition(ctx, policy).Reason).To(Equal(v1alpha1.OpenReportsNotInstalledReason))
+		})
+
+		It("publishes the reports when the API appears, without a restart", func(ctx SpecContext) {
+			_, err := envtest.InstallCRDs(restConfig, installed)
+			Expect(err).NotTo(HaveOccurred())
+
+			publishedAt(ctx, policy, revision, "1 result(s) of 1 resource(s) in 1 report(s)")
+			Expect(reportsOf(ctx, policy)).To(HaveKey("later-41-0"))
+
+			By("writing the report about the scanners again as well")
+			Eventually(func(ctx context.Context) error {
+				return k8sClient.Get(ctx, client.ObjectKey{Name: "odg-scanners"}, &openreportsv1alpha1.ClusterReport{})
+			}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+		})
+	})
+})

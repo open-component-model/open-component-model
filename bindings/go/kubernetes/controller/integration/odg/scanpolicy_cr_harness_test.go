@@ -1,10 +1,11 @@
 package odg_test
 
 // The harness of the test that runs the ScanPolicy controller against the service: a
-// control plane (envtest: kube-apiserver and etcd, no kubelet and no other controller),
-// the controller and its poller set up as the manager binary sets them up, a client of
-// the service that counts what the controller asks of it, and what a test reads back
-// from the cluster.
+// control plane (envtest: kube-apiserver and etcd, no kubelet and no other controller)
+// that serves the OpenReports API from its custom resource definitions, the controller,
+// its poller and what publishes its reports set up as the manager binary sets them up, a
+// client of the service that counts what the controller asks of it, and what a test
+// reads back from the cluster.
 
 import (
 	"context"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	openreportsv1alpha1 "github.com/openreports/reports-api/apis/openreports.io/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -25,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -42,6 +45,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/apiclient"
 	clientv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/spec/client/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
+	controllertest "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 )
 
 // crAssets names the environment variable that says where the control plane binaries of
@@ -87,12 +91,14 @@ func crControlPlaneBinaries() string {
 	return dir
 }
 
-// crCounter counts the requests a client sends, by method.
+// crCounter counts the requests a client sends, by method, and how often it asked which
+// scan policies changed: the polls of the controller.
 type crCounter struct {
 	next http.RoundTripper
 
 	mu    sync.Mutex
 	calls map[string]int
+	polls int
 }
 
 func (c *crCounter) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -101,6 +107,9 @@ func (c *crCounter) RoundTrip(req *http.Request) (*http.Response, error) {
 		c.calls = map[string]int{}
 	}
 	c.calls[req.Method]++
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/scan-policies" {
+		c.polls++
+	}
 	c.mu.Unlock()
 	return c.next.RoundTrip(req)
 }
@@ -110,6 +119,14 @@ func (c *crCounter) of(method string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.calls[method]
+}
+
+// polled returns how often the controller asked which scan policies changed. Its other
+// reads, for the reports it publishes, are not counted.
+func (c *crCounter) polled() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.polls
 }
 
 // crEvents is an event recorder that keeps the reasons of the events of an object.
@@ -189,11 +206,14 @@ func crStartController(t *testing.T, serviceURL string) *crEnv {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, openreportsv1alpha1.Install(scheme))
 
 	// envtest reads where the binaries are from the environment.
 	t.Setenv(crAssets, crControlPlaneBinaries())
+	openReports, err := controllertest.OpenReportsCRDDirectory(ctx)
+	require.NoError(t, err)
 	controlPlane := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases"), openReports},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
 	}
@@ -226,8 +246,20 @@ func crStartController(t *testing.T, serviceURL string) *crEnv {
 
 	env.uid, err = scanpolicy.ClusterUID(ctx, mgr.GetAPIReader())
 	require.NoError(t, err)
+	discoveryClient, err := discovery.NewDiscoveryClientForConfigAndClient(mgr.GetConfig(), mgr.GetHTTPClient())
+	require.NoError(t, err)
+	reports, err := scanpolicy.NewReports(scanpolicy.ReportsOptions{
+		API:                 env.api,
+		Reader:              mgr.GetAPIReader(),
+		Writer:              mgr.GetClient(),
+		Objects:             mgr.GetClient(),
+		Discovery:           discoveryClient,
+		MaxResultsPerReport: clientv1alpha1.DefaultMaxResultsPerReport,
+	})
+	require.NoError(t, err)
 	poller, err := scanpolicy.NewPoller(env.api, crCluster, crPollInterval,
-		scanpolicy.WithClusterUID(env.uid), scanpolicy.WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()))
+		scanpolicy.WithClusterUID(env.uid), scanpolicy.WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()),
+		scanpolicy.WithReports(reports))
 	require.NoError(t, err)
 	require.NoError(t, mgr.Add(poller))
 
@@ -238,6 +270,7 @@ func crStartController(t *testing.T, serviceURL string) *crEnv {
 		ClusterID:      crCluster,
 		ClusterUID:     env.uid,
 		Poller:         poller,
+		Reports:        reports,
 	}).SetupWithManager(ctx, mgr, 2))
 
 	done := make(chan error, 1)
@@ -328,9 +361,14 @@ func (e *crEnv) until(key client.ObjectKey, what string, condition func(c *asser
 	return found
 }
 
+// crCondition returns a condition of a ScanPolicy object, nil when it has none of the type.
+func crCondition(policy *v1alpha1.ScanPolicy, conditionType string) *metav1.Condition {
+	return apimeta.FindStatusCondition(policy.Status.Conditions, conditionType)
+}
+
 // crReady is the Ready condition of a ScanPolicy object: whether it is ready, and why not.
 func crReady(policy *v1alpha1.ScanPolicy) (bool, string, string) {
-	ready := apimeta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ReadyCondition)
+	ready := crCondition(policy, v1alpha1.ReadyCondition)
 	if ready == nil {
 		return false, "", ""
 	}
@@ -382,9 +420,9 @@ func (e *crEnv) seen() []crState {
 // whatever a change in the service could cause in the cluster has happened by then.
 func (e *crEnv) polls() {
 	e.t.Helper()
-	before := e.requests.of(http.MethodGet)
+	before := e.requests.polled()
 	eventually(e.t, func(c *assert.CollectT) {
-		assert.GreaterOrEqual(c, e.requests.of(http.MethodGet), before+5)
+		assert.GreaterOrEqual(c, e.requests.polled(), before+5)
 	}, "the controller stopped polling")
 }
 

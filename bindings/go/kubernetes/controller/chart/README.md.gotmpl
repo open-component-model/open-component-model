@@ -53,11 +53,11 @@ OCM component versions deliver and keeps the findings and their triage:
 | `<fullname>-odg` | The service: REST API, user interface, legacy routes and the scheduler |
 | `<fullname>-odg-dispatcher` | The workers that take scan tasks from the queue, download content and send it to scanners |
 | `<fullname>-odg-<name>-scanner` | One scanner service per enabled scanner (`trivy` by default; `grype`, `license`, `blackduck`, `bdba`, `clamav`, and those of `odg.scanners.extra`) |
-| `<fullname>-odg-apiserver` | The aggregated API server: `kubectl get resourcereports`, `scantasks`, `scanners`, `operations` (read-only) |
 | `<fullname>-odg-migrate` | A hook Job that migrates the database schema before an install or upgrade replaces pods |
 
 The controller manager becomes a client of the service: `ScanPolicy` objects are mirrored
-into it under the tenant `<odg.clusterID>/<namespace>`.
+into it under the tenant `<odg.clusterID>/<namespace>`, and what the service finds comes
+back into the cluster as OpenReports objects (see [Findings in the cluster](#findings-in-the-cluster-openreports)).
 
 The chart deploys no database. Every process is configured by OCM configuration only, which
 the chart renders into ConfigMaps from `odg.config`, `odg.scan`, `odg.triage`,
@@ -111,35 +111,34 @@ value of the chart.
    - at every provider the redirect URI `<baseURL>/auth/oidc/callback/<provider name>`;
    - `sessionKeys` when the service runs more than one replica, or sessions are to survive a
      restart.
-6. **Role bindings for the clients of the chart**, when authentication is on. They present
-   service account tokens of the cluster, so the service-account issuer of the cluster is one
+6. **A role binding for the controller manager**, when authentication is on. It presents a
+   service account token of the cluster, so the service-account issuer of the cluster is one
    of the providers, with `odg.clientAudience` (default `odg`) as its only entry in `audiences`
    (see [The cluster as an identity provider](#the-cluster-as-an-identity-provider) for what
-   the service needs to verify them).
+   the service needs to verify it).
 
    | Client | Subject (`oidc-sub`) | Role | Tenants |
    |---|---|---|---|
    | Controller manager | `system:serviceaccount:<namespace>:<fullname>-controller-manager` | `writer` | `<clusterID>/.*` |
-   | Aggregated API server | `system:serviceaccount:<namespace>:<fullname>-odg-apiserver` | `reader` | `<clusterID>/.*` and `""` (the empty tenant shows operations) |
    | A scanner that pushes reports (none of this chart does) | its service account | `scanner` | `.*` |
 
    `values.yaml` shows a complete `odg.config` with these bindings, and the notes of an
-   install print the subjects and redirect URIs of the release.
+   install print the subject and redirect URIs of the release.
 
-   The tokens need nothing from you. The token Kubernetes mounts into every pod is meant for
+   The token needs nothing from you. The token Kubernetes mounts into every pod is meant for
    the kube-apiserver, and a service that accepted it would hold tokens the kube-apiserver
    accepts. So with authentication on the chart mounts a second token into the controller
-   manager and the aggregated API server: a projected service account token with the audience
-   `odg.clientAudience`, at `/var/run/secrets/odg/token`, renewed by the kubelet. It also writes
-   the credential that names the file, for the consumer identity
+   manager: a projected service account token with the audience `odg.clientAudience`, at
+   `/var/run/secrets/odg/token`, renewed by the kubelet. It also writes the credential that
+   names the file, for the consumer identity
    `{type: ODG/v1, hostname: <fullname>-odg, port: "<odg.service.port>"}`, into the configuration of
-   both. The chart refuses an audience that is the issuer of a provider, which is what a
+   the manager. The chart refuses an audience that is the issuer of a provider, which is what a
    kube-apiserver accepts by default.
 
-   With `odg.clientAudience: ""` the chart mounts and writes nothing, and each client needs that
+   With `odg.clientAudience: ""` the chart mounts and writes nothing, and the manager needs that
    credential, with `bearerToken` or `bearerTokenFile`, in a Secret named by
-   `manager.ocmConfigSecretRef` and `odg.apiserver.ocmConfigSecretRef`. Do not set both: a client
-   must find one credential for the service.
+   `manager.ocmConfigSecretRef`. Do not set both: a client must find one credential for the
+   service.
 7. **For Black Duck** (`odg.scanners.blackduck.enabled`): `config.url` and a Secret, named by
    its `ocmConfigSecretRef`, with the credential `{type: BlackDuck/v1, scheme: https, hostname: <host of the URL>}`
    and the property `apiToken`.
@@ -297,13 +296,69 @@ with the alerts below (thresholds under `odg.alerts`) and a ConfigMap with a Gra
 | `ODGResyncOverdue` | artifacts have not been read again from a scanner for twice its resync interval |
 | `ODGWritebackFailing` | triage decisions are still to be written back to the source of a scanner, and writing them failed in the last 30 minutes or a write-back task failed for good |
 
-### The aggregated API
+### Findings in the cluster: OpenReports
 
-An `APIService` that is not available degrades API discovery for the whole cluster and blocks
-namespace deletion. The server therefore runs two replicas with a PodDisruptionBudget, and
-neither its readiness nor discovery depends on the Open Delivery Gear service or its database.
-Without `certManager.enable` the APIService skips the verification of the server certificate;
-`odg.apiserver.enabled: false` removes the API.
+The controller manager publishes what the service found as [OpenReports](https://openreports.io)
+objects (`openreports.io/v1alpha1`), the format Kyverno, Trivy Operator, Falco and others report
+in, so that the findings show up wherever those reports do:
+
+- **A `Report` per scanned resource** of a `ScanPolicy`, in the namespace of the `ScanPolicy`,
+  owned by it (deleted with it), named `<ScanPolicy>-<resource id>-<chunk>` and labelled
+  `reports.delivery.ocm.software/policy`, `/resource-id` and `/chunk`. Its `scope` is the
+  `Component` or `Resource` the `ScanPolicy` refers to; its annotations name the component
+  version and the resource. Every open finding is one result:
+
+  | Field | Content |
+  |---|---|
+  | `source` | the scanner (`trivy`, `grype`, `license`, ...) |
+  | `policy`, `rule` | what was found and where: the CVE and `<package>@<version>`, the licence and the package, the malware signature and the file |
+  | `category` | the finding type (`finding/vulnerability`, ...) |
+  | `result` | `fail` while something is to be done; `skip` once the finding was triaged to a categorisation without value; `error` for a scan that failed or a resource that may not be read (`policy: scan`, the reason as `message`) |
+  | `severity` | `critical`, `high`, `medium`, `low`, `info`: the effective categorisation, after triage |
+  | `timestamp` | the day the finding was discovered |
+  | `properties` | `id`, `severity` and `effective_severity` (the categorisation ids), `due_date`, `digest`, `platforms`, `rescoring_id`, `triage_policy`, `tenant` |
+
+  A report holds at most `odg.openReports.maxResultsPerReport` results (500); a resource with
+  more has several reports, its chunks. A result stays in its chunk, so a change of one
+  finding writes one report. `summary` counts the results of that report; a scanner that
+  scanned the resource and has nothing open counts as one `pass` in chunk 0.
+- **The `ClusterReport` `odg-scanners`**: one result per scanner of the service, `pass` while
+  it answers, `fail` with the reason while it does not.
+
+```console
+$ kubectl get reports -A
+NAMESPACE   NAME              PASS   FAIL   WARN   ERROR   SKIP   AGE
+default     odg-demo-1-0      1      41     0      0       1      5m
+$ kubectl get reports -n default -l reports.delivery.ocm.software/policy=odg-demo -o wide
+$ kubectl get clusterreport odg-scanners
+```
+
+**The cluster has to serve the API; the chart ships nothing for it.** Both ways to serve it
+are cluster-wide and may be there for another tool already:
+
+- the [OpenReports CRDs](https://github.com/openreports/reports-api) (`helm install openreports
+  oci://ghcr.io/openreports/charts/openreports`): the reports are stored in etcd;
+- [reports-server](https://github.com/kyverno/reports-server), an aggregated API server that
+  stores them in a database of its own. **Use it for anything but a small cluster**: every
+  open finding is a result of 0.3 to 1 kB, a report can reach several hundred kB, and with the
+  CRDs all of it is in etcd and in the memory of everything that watches reports.
+
+Until the cluster serves the API, the manager mirrors scan policies as it does otherwise and
+says so on every `ScanPolicy`: the condition `ReportsPublished` is `False` with the reason
+`OpenReportsNotInstalled`. It starts publishing when the API appears, without a restart.
+`PublishFailed` is a publication that failed and is retried; `Ready` never depends on the
+reports. `odg.openReports.enabled: false` turns publishing off; reports that are there stay.
+
+Who may read the reports of a namespace is decided with the roles of the OpenReports API: the
+roles of this chart grant `reports` to the controller manager only. Reports are written when
+the summary of a scan policy changes, which the manager finds out by asking the service every
+30 seconds; a rescoring that leaves every count and worst severity of a policy as it was
+shows with the next change that does not.
+
+Consumers of OpenReports read these like any other producer's reports, for example
+[Policy Reporter](https://kyverno.github.io/policy-reporter/) for a UI, metrics and
+notifications. The queue of scan tasks and the operations of the service are not reports:
+they are in the dashboard and the API of the service.
 
 {{ template "chart.maintainersSection" . }}
 
@@ -387,7 +442,7 @@ task helm/package VERSION=1.0.0 APP_VERSION=1.0.0   # Override both
 The packaged chart is saved to `dist/chart-<version>.tgz`.
 
 A release pins every image the chart runs by digest. `IMAGE_REPOSITORY` and `IMAGE_DIGEST` name and
-pin the controller image as `<VERSION>@<digest>`; `ODG_IMAGE_DIGESTS` pins the six Open Delivery Gear
+pin the controller image as `<VERSION>@<digest>`; `ODG_IMAGE_DIGESTS` pins the seven Open Delivery Gear
 images the same way and needs a digest for each of them, and `ODG_IMAGE_REPOSITORY_PREFIX` says where
 they are (`<prefix>/<image>`):
 
@@ -395,7 +450,7 @@ they are (`<prefix>/<image>`):
 task helm/package VERSION=1.0.0 APP_VERSION=1.0.0 \
   IMAGE_REPOSITORY=ghcr.io/open-component-model/kubernetes/controller IMAGE_DIGEST=sha256:... \
   ODG_IMAGE_REPOSITORY_PREFIX=ghcr.io/open-component-model/kubernetes \
-  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-bdba-scanner=sha256:... odg-clamav-scanner=sha256:... odg-apiserver=sha256:..."
+  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-bdba-scanner=sha256:... odg-clamav-scanner=sha256:..."
 ```
 
 The pins are written into `values.yaml`, and `files/odg-defaults.yaml` is generated again from

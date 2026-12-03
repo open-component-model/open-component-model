@@ -304,14 +304,14 @@ named, a Secret with further OCM configuration (credentials). Each takes a dict 
 {{- end }}
 
 {{/*
-The token the clients of the service in this release present to it: the controller
-manager and the aggregated API server, as their service accounts.
+The token the client of the service in this release presents to it: the controller
+manager, as its service account.
 
 The token Kubernetes mounts into every pod is for the kube-apiserver. Presenting that
 one would hand the service a token the kube-apiserver accepts. So the chart mounts a
-second token into both, a projected one with the audience odg.clientAudience, which
-nothing but the service accepts, and writes the credential that names its file into
-their OCM configuration.
+second token into the manager, a projected one with the audience odg.clientAudience,
+which nothing but the service accepts, and writes the credential that names its file
+into its OCM configuration.
 
 "true" when it does: Open Delivery Gear is enabled, the service authenticates, and an
 audience is set. Takes the root context.

@@ -25,33 +25,34 @@ tests:
           pattern: "WARNING: odg.ocmConfigSecretRef.name is not set\\."
       - matchRegexRaw:
           pattern: '\{type: PostgreSQL/v1, hostname: odg-postgres, port: "5432", path: odg\}'
-      # Must match the default of the APIService: no cert-manager, no verification.
-      - matchRegexRaw:
-          pattern: "WARNING: The aggregated API \\(scan.delivery.ocm.software\\) is registered without cert-manager\\."
-      - matchRegexRaw:
-          pattern: "insecureSkipTLSVerify"
       - matchRegexRaw:
           pattern: "WARNING: Authentication of the Open Delivery Gear service is off"
       - notMatchRegexRaw:
           pattern: "redirect URIs"
 
-  - it: does not warn about the aggregated API with cert-manager or without the API
+  # The chart ships neither the OpenReports CRDs nor reports-server: the notes say what the
+  # cluster has to serve, and what a ScanPolicy says until it does.
+  - it: says how the findings reach the cluster and what the cluster has to serve for it
     values:
       - values/enabled.yaml
-    set:
-      certManager.enable: true
     asserts:
-      - notMatchRegexRaw:
-          pattern: "insecureSkipTLSVerify"
+      - matchRegexRaw:
+          pattern: "Reports:  the controller manager publishes the findings of every scanned resource as\n            OpenReports objects \\(openreports.io/v1alpha1\\) in the namespace of its ScanPolicy:\n            kubectl get reports -A\\."
+      - matchRegexRaw:
+          pattern: "install the OpenReports\n            CRDs or reports-server \\(this chart ships neither, see its README\\)"
+      - matchRegexRaw:
+          pattern: "ReportsPublished=False, reason OpenReportsNotInstalled"
 
-  - it: does not warn about an aggregated API that is not deployed
+  - it: says nothing about reports that are not published
     values:
       - values/enabled.yaml
     set:
-      odg.apiserver.enabled: false
+      odg.openReports.enabled: false
     asserts:
       - notMatchRegexRaw:
-          pattern: "insecureSkipTLSVerify"
+          pattern: "Reports:"
+      - notMatchRegexRaw:
+          pattern: "OpenReports"
 
   - it: lists what authentication leaves to the operator
     values:
@@ -67,18 +68,16 @@ tests:
           pattern: "\n       corp: https://odg.example.org/auth/oidc/callback/corp\n"
       - matchRegexRaw:
           pattern: "\n       cluster: https://odg.example.org/auth/oidc/callback/cluster\n"
-      # The subjects are the service accounts the chart renders, with the tenants of this cluster.
+      # The subject is the service account the chart renders, with the tenants of this cluster.
       - matchRegexRaw:
           pattern: "system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-controller-manager\n         roles: \\[writer\\]   tenants: \\[\"prod/\\.\\*\"\\]"
       - matchRegexRaw:
-          pattern: "system:serviceaccount:ocm-k8s-toolkit-system:ocm-k8s-toolkit-odg-apiserver\n         roles: \\[reader\\]   tenants: \\[\"prod/\\.\\*\", \"\"\\]"
-      - matchRegexRaw:
           pattern: "roles: \\[scanner\\]  tenants: \\[\"\\.\\*\"\\]"
-      # The clients present the token the chart mounts, which the cluster provider accepts.
+      # The manager presents the token the chart mounts, which the cluster provider accepts.
       - matchRegexRaw:
-          pattern: 'Both clients present a token of the audience "odg" \(odg.clientAudience\)'
+          pattern: 'The manager presents a token of the audience "odg" \(odg.clientAudience\)'
       - matchRegexRaw:
-          pattern: "\\[\"\\.\\*\"\\]\n\n  3\\. Both clients"
+          pattern: "\\[\"\\.\\*\"\\]\n\n  3\\. The manager presents"
       - notMatchRegexRaw:
           pattern: "WARNING: no provider"
       - notMatchRegexRaw:
@@ -86,16 +85,16 @@ tests:
       - notMatchRegexRaw:
           pattern: "odg.config.auth.sessionKeys is empty"
 
-  - it: warns when no provider accepts the audience of the clients
+  - it: warns when no provider accepts the audience of the manager
     values:
       - values/auth.yaml
     set:
       odg.clientAudience: odg-prod
     asserts:
       - matchRegexRaw:
-          pattern: 'Both clients present a token of the audience "odg-prod"'
+          pattern: 'The manager presents a token of the audience "odg-prod"'
       - matchRegexRaw:
-          pattern: "WARNING: no provider of odg.config.auth.oidc accepts the audience \"odg-prod\": the service\n     answers the manager and the aggregated API server 401\\."
+          pattern: "WARNING: no provider of odg.config.auth.oidc accepts the audience \"odg-prod\": the service\n     answers the manager 401\\."
 
   - it: takes the client id of a provider as its audience when it names none
     values:
@@ -110,23 +109,23 @@ tests:
       - notMatchRegexRaw:
           pattern: "WARNING: no provider"
 
-  - it: asks for the Secrets with the tokens when the chart mounts none
+  - it: asks for the Secret with the token when the chart mounts none
     values:
       - values/auth.yaml
     set:
       odg.clientAudience: ""
     asserts:
       - notMatchRegexRaw:
-          pattern: "Both clients present"
-      # The identity of the token is that of the endpoint the clients are configured with.
+          pattern: "The manager presents a token"
+      # The identity of the token is that of the endpoint the manager is configured with.
       - matchRegexRaw:
           pattern: '\{type: ODG/v1, hostname: ocm-k8s-toolkit-odg, port: "80"\}'
       - matchRegexRaw:
-          pattern: "manager.ocmConfigSecretRef.name is not set"
+          pattern: "named by manager.ocmConfigSecretRef\\.\n"
       - matchRegexRaw:
-          pattern: "odg.apiserver.ocmConfigSecretRef.name is not set"
+          pattern: "manager.ocmConfigSecretRef.name is not set"
 
-  - it: follows the release in the subjects and stops reminding once the Secrets are named
+  - it: follows the release in the subject and stops reminding once the Secret is named
     release:
       name: foo
       namespace: other-ns
@@ -135,40 +134,13 @@ tests:
     set:
       odg.clientAudience: ""
       manager.ocmConfigSecretRef.name: manager-odg-token
-      odg.apiserver.ocmConfigSecretRef.name: apiserver-odg-token
       odg.config.auth.sessionKeys: null
     asserts:
       - matchRegexRaw:
           pattern: "system:serviceaccount:other-ns:foo-ocm-k8s-toolkit-controller-manager\n"
-      - matchRegexRaw:
-          pattern: "system:serviceaccount:other-ns:foo-ocm-k8s-toolkit-odg-apiserver\n"
       - matchRegexRaw:
           pattern: '\{type: ODG/v1, hostname: foo-ocm-k8s-toolkit-odg, port: "80"\}'
       - notMatchRegexRaw:
           pattern: "is not set"
       - matchRegexRaw:
           pattern: "odg.config.auth.sessionKeys is empty"
-
-  - it: leaves the aggregated API server out of the bindings when it is not deployed
-    values:
-      - values/auth.yaml
-    set:
-      odg.apiserver.enabled: false
-      odg.clientAudience: odg-prod
-    asserts:
-      - notMatchRegexRaw:
-          pattern: "odg-apiserver"
-      - matchRegexRaw:
-          pattern: "answers the manager 401\\."
-
-  - it: names only the Secret of the manager when the aggregated API server is not deployed
-    values:
-      - values/auth.yaml
-    set:
-      odg.apiserver.enabled: false
-      odg.clientAudience: ""
-    asserts:
-      - notMatchRegexRaw:
-          pattern: "odg-apiserver"
-      - matchRegexRaw:
-          pattern: "named by manager.ocmConfigSecretRef\\.\n"

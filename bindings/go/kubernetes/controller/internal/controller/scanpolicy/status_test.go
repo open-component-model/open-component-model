@@ -99,7 +99,8 @@ func TestApplyPolicyConditions(t *testing.T) {
 			wantReason: v1alpha1.ScanFailedReason,
 			wantMessage: "1 of 4 resource(s) failed: a scan of the resource failed, or the resource cannot be scanned " +
 				"(for example because the service may not read where its content is for this namespace); " +
-				"\"kubectl get resourcereports -n team-a -o wide\" shows the reason",
+				"the reports of the resources hold the reason, in the results with \"result: error\" " +
+				"(\"kubectl get reports -n team-a\")",
 			wantObserved: true,
 		},
 		{

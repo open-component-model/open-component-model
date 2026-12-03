@@ -67,9 +67,4 @@ spec:
 {{ include "ocm-k8s-toolkit.odg.serviceMonitor" (dict "component" .component "port" "http" "context" $) }}
 {{- end }}
 {{- end }}
-{{- if $odg.apiserver.enabled }}
-{{- /* The Service of the aggregated API server is the one the kube-apiserver calls and has the API port only. */}}
-{{ include "ocm-k8s-toolkit.odg.metricsService" (dict "component" "odg-apiserver" "port" 8082 "targetPort" "metrics" "context" .) }}
-{{ include "ocm-k8s-toolkit.odg.serviceMonitor" (dict "component" "odg-apiserver" "port" "metrics" "context" .) }}
-{{- end }}
 {{- end }}

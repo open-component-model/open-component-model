@@ -1,13 +1,40 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
+
+// openReportsModule is the module the controller takes the types of the OpenReports API
+// (openreports.io) from. It ships the custom resource definitions of the same version.
+const openReportsModule = "github.com/openreports/reports-api"
+
+// OpenReportsCRDDirectory returns the directory with the custom resource definitions of
+// the OpenReports API, in the module cache: the ones of exactly the module version the
+// controller is built with. A test environment that is to serve the API adds it to its
+// CRDDirectoryPaths, or installs and uninstalls it with envtest.InstallCRDs and
+// envtest.UninstallCRDs.
+func OpenReportsCRDDirectory(ctx context.Context) (string, error) {
+	command := exec.CommandContext(ctx, "go", "list", "-m", "-f", "{{.Dir}}", openReportsModule)
+	// The module is the one of this file, whatever directory the test runs in.
+	command.Dir = ControllerRoot()
+	output, err := command.Output()
+	if err != nil {
+		return "", fmt.Errorf("failed to find the module %s: %w", openReportsModule, err)
+	}
+	directory := filepath.Join(strings.TrimSpace(string(output)), "config", "crd")
+	if _, err := os.Stat(directory); err != nil {
+		return "", fmt.Errorf("the module %s has no custom resource definitions: %w", openReportsModule, err)
+	}
+	return directory, nil
+}
 
 // DefaultEnvTestVersion is the Kubernetes version used by envtest when
 // ENVTEST_K8S_VERSION is not set, so plain `go test ./...` sweeps work without

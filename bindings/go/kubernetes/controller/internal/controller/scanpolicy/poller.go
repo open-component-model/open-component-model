@@ -42,7 +42,9 @@ const pollPageSize = 500
 // each finds what that poll listed: a start of the controller puts no policy that is
 // stored as its object wants it.
 //
-// The first poll is also where orphans are found (see WithOrphanSweep).
+// The first poll is also where orphans are found (see WithOrphanSweep). With a Reports
+// (see WithReports), every poll is also when the cluster is asked again for the
+// OpenReports API it did not serve, and when the report about the scanners is kept.
 type Poller struct {
 	api        odgv2.ClientWithResponsesInterface
 	clusterID  string
@@ -62,6 +64,8 @@ type Poller struct {
 	// orphans are the mirrors whose objects are still to be looked up, or whose policy
 	// could not be deleted yet.
 	orphans []mirror
+	// reports is what publishes OpenReports objects; nil without it.
+	reports *Reports
 
 	mu sync.Mutex
 	// polls counts the polls that were started.
@@ -125,6 +129,14 @@ func WithOrphanSweep(cached, live client.Reader) PollerOption {
 	return func(p *Poller) { p.cached, p.live = cached, live }
 }
 
+// WithReports makes the poller do, after every poll, what a Reports has to do without
+// a ScanPolicy that changed: ask the cluster again for the OpenReports API while it
+// does not serve it, have every ScanPolicy reconciled when the API appeared, and keep
+// the ClusterReport about the scanners of the service.
+func WithReports(reports *Reports) PollerOption {
+	return func(p *Poller) { p.reports = reports }
+}
+
 // NewPoller returns a poller for the scan policies that mirror objects of the cluster
 // with the given id. It is added to the manager; its Events are the Events of the
 // Reconciler.
@@ -181,6 +193,9 @@ func (p *Poller) Start(ctx context.Context) error {
 		// Whatever the first poll found, the reconciliations that wait for it go on.
 		p.endFirst()
 		p.sweep(ctx)
+		if p.reports != nil {
+			p.reports.tick(ctx, p.wake)
+		}
 		select {
 		case <-ctx.Done():
 			return nil

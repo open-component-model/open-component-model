@@ -348,10 +348,9 @@ configurations:
 	r.Equal(sent, service.count())
 }
 
-// TestDependencies pins what the package may link: it is a part of the manager and of
-// the aggregated API server, which are clients of the contract. Neither the database
-// driver, nor the parts of the service, nor its telemetry (which links gRPC) belong
-// into them.
+// TestDependencies pins what the package may link: it is a part of the manager, which is
+// a client of the contract. Neither the database driver, nor the parts of the service,
+// nor its telemetry (which links gRPC) belong into it.
 func TestDependencies(t *testing.T) {
 	output, err := exec.CommandContext(t.Context(), "go", "list", "-deps", ".").Output()
 	require.NoError(t, err)

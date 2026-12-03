@@ -10,7 +10,6 @@ env:
   BLACKDUCK_SCANNER_IMG: '{{ env "BLACKDUCK_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-blackduck-scanner:latest" }}'
   BDBA_SCANNER_IMG: '{{ env "BDBA_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-bdba-scanner:latest" }}'
   CLAMAV_SCANNER_IMG: '{{ env "CLAMAV_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-clamav-scanner:latest" }}'
-  ODG_APISERVER_IMG: '{{ env "ODG_APISERVER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-apiserver:latest" }}'
 
 vars:
   GOBIN:
@@ -35,6 +34,8 @@ vars:
     sh: 'source {{.PROJECT_ROOT}}/.env && [ -f .env ] && source .env; echo "$REGISTRY_IMAGE_VERSION"'
   HELM_UNITTEST_VERSION:
     sh: 'source {{.PROJECT_ROOT}}/.env && [ -f .env ] && source .env; echo "$HELM_UNITTEST_VERSION"'
+  REPORTS_SERVER_VERSION:
+    sh: 'source {{.PROJECT_ROOT}}/.env && [ -f .env ] && source .env; echo "$REPORTS_SERVER_VERSION"'
 
   CONTAINER_TOOL: '{{.CONTAINER_TOOL | default "docker"}}'
   LOCALBIN: '{{.TASKFILE_DIR}}/bin'
@@ -180,7 +181,7 @@ tasks:
 
   # Build
   build:
-    desc: "Build the controller manager binary and the Open Delivery Gear binaries: the service, the scanner services and the aggregated API server"
+    desc: "Build the controller manager binary and the Open Delivery Gear binaries: the service and the scanner services"
     deps:
       - manifests
       - generate
@@ -193,7 +194,6 @@ tasks:
       - build/blackduck-scanner
       - build/bdba-scanner
       - build/clamav-scanner
-      - build/odg-apiserver
     cmd: 'go build -o bin/manager {{.TASKFILE_DIR}}/cmd'
 
   build/odg:
@@ -224,10 +224,6 @@ tasks:
   build/clamav-scanner:
     desc: "Build the ClamAV scanner service binary"
     cmd: 'go build -o bin/clamav-scanner {{.TASKFILE_DIR}}/cmd/clamav-scanner'
-
-  build/odg-apiserver:
-    desc: "Build the aggregated API server binary of Open Delivery Gear"
-    cmd: 'go build -o bin/odg-apiserver {{.TASKFILE_DIR}}/cmd/odg-apiserver'
 
   # Open Delivery Gear dashboard (sources in ui/, ported from odg-ui, see ui/UPSTREAM.md).
   # Dependencies are installed exactly as locked and without running their scripts.
@@ -320,7 +316,7 @@ tasks:
   # Open Delivery Gear images, one task per image. Variables of each (as of docker-build/multi-arch):
   #   <NAME>_IMG   image reference(s), space-separated for several tags; the tag of the first is the
   #                image version (ODG_IMG, TRIVY_SCANNER_IMG, GRYPE_SCANNER_IMG, LICENSE_SCANNER_IMG,
-  #                BLACKDUCK_SCANNER_IMG, BDBA_SCANNER_IMG, CLAMAV_SCANNER_IMG, ODG_APISERVER_IMG; defaults
+  #                BLACKDUCK_SCANNER_IMG, BDBA_SCANNER_IMG, CLAMAV_SCANNER_IMG; defaults
   #                in `env` above)
   #   PLATFORMS    default linux/arm64,linux/amd64
   #   LOAD=true    load the image into the local daemon; this takes one image, so with several
@@ -430,20 +426,6 @@ tasks:
         LOAD_HOST_PLATFORM: "true"
         # The Debian-based ClamAV image without signatures: the one with both platforms.
         TOOL_IMAGE: 'clamav/clamav:${CLAMAV_VERSION}_base-debian'
-        LOAD: '{{.LOAD | default ""}}'
-        PUSH: '{{.PUSH | default ""}}'
-        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
-
-  docker-build/odg-apiserver:
-    desc: "Build the Open Delivery Gear aggregated API server image ODG_APISERVER_IMG (variables as docker-build/odg)"
-    cmd:
-      task: docker-build/image
-      vars:
-        DOCKERFILE: odg-apiserver.Dockerfile
-        IMG: '{{.ODG_APISERVER_IMG}}'
-        TITLE: ocm-odg-apiserver
-        DESCRIPTION: Open Delivery Gear aggregated API server
-        LOAD_HOST_PLATFORM: "true"
         LOAD: '{{.LOAD | default ""}}'
         PUSH: '{{.PUSH | default ""}}'
         OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
@@ -619,7 +601,7 @@ tasks:
 
 
   helm/package:
-    desc: "Package the Helm chart with the specified version. IMAGE_REPOSITORY, VERSION and IMAGE_DIGEST name and pin the controller image. ODG_IMAGE_DIGESTS pins the eight Open Delivery Gear images to <VERSION>@<digest>: '<image>=<digest>' pairs separated by spaces, for odg, odg-trivy-scanner, odg-grype-scanner, odg-license-scanner, odg-blackduck-scanner, odg-bdba-scanner, odg-clamav-scanner and odg-apiserver, all eight or none; ODG_IMAGE_REPOSITORY_PREFIX names where they are (<prefix>/<image>). The pins go into values.yaml and, through helm/defaults, into the defaults of the templates."
+    desc: "Package the Helm chart with the specified version. IMAGE_REPOSITORY, VERSION and IMAGE_DIGEST name and pin the controller image. ODG_IMAGE_DIGESTS pins the seven Open Delivery Gear images to <VERSION>@<digest>: '<image>=<digest>' pairs separated by spaces, for odg, odg-trivy-scanner, odg-grype-scanner, odg-license-scanner, odg-blackduck-scanner, odg-bdba-scanner and odg-clamav-scanner, all seven or none; ODG_IMAGE_REPOSITORY_PREFIX names where they are (<prefix>/<image>). The pins go into values.yaml and, through helm/defaults, into the defaults of the templates."
     deps: [yq]
     vars:
       # The Open Delivery Gear images and where the values name each: <image>=<path of its image values>.
@@ -631,7 +613,6 @@ tasks:
         odg-blackduck-scanner=.odg.scanners.blackduck.image
         odg-bdba-scanner=.odg.scanners.bdba.image
         odg-clamav-scanner=.odg.scanners.clamav.image
-        odg-apiserver=.odg.apiserver.image
     cmds:
       - mkdir -p dist
       # Checked before anything is written. A chart that pins some of the images of a
@@ -718,25 +699,29 @@ tasks:
     cmd: 'helm uninstall ocm-k8s-toolkit --namespace ocm-k8s-toolkit-system --ignore-not-found'
 
   # Open Delivery Gear on kind: one command builds the images and brings up a cluster with
-  # the controller, the service, its scanners and the aggregated API, then scans a demo
-  # component. Run from the repository root (`task bindings/go/kubernetes/controller:odg/kind/up`):
-  # the demo builds the ocm CLI through the root Taskfile.
+  # the controller, the service and its scanners, and with reports-server for the reports
+  # the controller publishes, then scans a demo component. Run from the repository root
+  # (`task bindings/go/kubernetes/controller:odg/kind/up`): the demo builds the ocm CLI
+  # through the root Taskfile.
   # The names are fixed and shared with the files under hack/odg: cluster `ocm-odg` (context
   # `kind-ocm-odg`), registry container `ocm-odg-registry` (localhost:5557 on the host).
   odg/kind/up:
-    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there, and restarts only what runs an image that changed. BUILDX=<buildx command> as for docker-build; AUTH=true turns authentication on (see odg/kind/install); ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
+    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry, reports-server and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there, and restarts only what runs an image that changed. BUILDX=<buildx command> as for docker-build; AUTH=true turns authentication on (see odg/kind/install); ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
     vars:
       AUTH: '{{.AUTH | default "false"}}'
       ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT | default "45m"}}'
     cmds:
-      # One after the other: six builds at once need more memory than a small Docker VM
+      # One after the other: five builds at once need more memory than a small Docker VM
       # has beside a running cluster.
-      - for: [docker-build, docker-build/odg, docker-build/trivy-scanner, docker-build/grype-scanner, docker-build/license-scanner, docker-build/odg-apiserver]
+      - for: [docker-build, docker-build/odg, docker-build/trivy-scanner, docker-build/grype-scanner, docker-build/license-scanner]
         task: '{{.ITEM}}'
         vars:
           LOAD: "true"
       - 'KIND_NODE_IMAGE_VERSION={{.KIND_NODE_IMAGE_VERSION}} REGISTRY_IMAGE_VERSION={{.REGISTRY_IMAGE_VERSION}} bash hack/odg/setup.sh'
-      - 'bash hack/odg/load-images.sh ocm-odg ocm-k8s-toolkit-system {{.CONTROLLER_IMG}} {{.ODG_IMG}} {{.TRIVY_SCANNER_IMG}} {{.GRYPE_SCANNER_IMG}} {{.LICENSE_SCANNER_IMG}} {{.ODG_APISERVER_IMG}}'
+      - 'bash hack/odg/load-images.sh ocm-odg ocm-k8s-toolkit-system {{.CONTROLLER_IMG}} {{.ODG_IMG}} {{.TRIVY_SCANNER_IMG}} {{.GRYPE_SCANNER_IMG}} {{.LICENSE_SCANNER_IMG}}'
+      # What serves the OpenReports API comes before the chart: the chart ships nothing for
+      # it, and the controller publishes into whatever the cluster serves it with.
+      - task: odg/kind/reports-server
       # The database and the Secret with its login come first: the schema migration is a
       # pre-install hook of the release.
       - 'kubectl --context kind-ocm-odg apply -f hack/odg/postgres.yaml'
@@ -764,7 +749,10 @@ tasks:
           KUBE_CONTEXT: kind-ocm-odg
           WAIT: "false"
       - 'kubectl --context kind-ocm-odg rollout status deployment --namespace ocm-k8s-toolkit-system --selector app.kubernetes.io/instance=ocm-k8s-toolkit --timeout {{.ROLLOUT_TIMEOUT}}'
-      - 'kubectl --context kind-ocm-odg wait --for=condition=Available apiservice/v1alpha1.scan.delivery.ocm.software --timeout 2m'
+
+  odg/kind/reports-server:
+    desc: "Install the OpenReports custom resource definitions and reports-server (REPORTS_SERVER_VERSION of the root .env, hack/odg/reports-server-values.yaml) in the 'ocm-odg' cluster: the aggregated API server that stores the reports the controller publishes in a database of its own, so that none of them is in etcd. Safe to run again."
+    cmd: 'REPORTS_SERVER_VERSION={{.REPORTS_SERVER_VERSION}} bash hack/odg/reports-server.sh ocm-odg'
 
   # What the release with hack/odg/values-auth.yaml finds in the cluster. The objects stay
   # when authentication is turned off again; nothing reads them then.
@@ -778,7 +766,7 @@ tasks:
       - 'YQ="{{.YQ}}" bash hack/odg/auth-secret.sh ocm-odg ocm-k8s-toolkit-system'
 
   odg/kind/demo:
-    desc: "Publish the demo component (hack/odg/component-constructor.yaml) to the registry of the 'ocm-odg' cluster, apply its Repository, Component and ScanPolicy (hack/odg/demo.yaml) and wait until the ScanPolicy is ready, that is, scanned by every scanner. READY_TIMEOUT (15m) bounds the wait."
+    desc: "Publish the demo component (hack/odg/component-constructor.yaml) to the registry of the 'ocm-odg' cluster, apply its Repository, Component and ScanPolicy (hack/odg/demo.yaml), wait until the ScanPolicy is ready, that is, scanned by every scanner, and its findings are published, and show the reports. READY_TIMEOUT (15m) bounds the wait."
     vars:
       READY_TIMEOUT: '{{.READY_TIMEOUT | default "15m"}}'
     cmds:
@@ -786,7 +774,11 @@ tasks:
       - '"{{.PROJECT_ROOT}}/bindings/go/cli/tmp/bin/ocm" add component-version --repository oci::localhost:5557 --constructor hack/odg/component-constructor.yaml --config hack/odg/ocmconfig.yaml --blob-cache-directory "{{.TASKFILE_DIR}}/tmp/odg/blob-cache"'
       - 'kubectl --context kind-ocm-odg apply -f hack/odg/demo.yaml'
       - 'kubectl --context kind-ocm-odg wait --for=condition=Ready scanpolicy/odg-demo --namespace default --timeout {{.READY_TIMEOUT}}'
+      # The reports follow the summary of the scans: with the poll after it changed.
+      - 'kubectl --context kind-ocm-odg wait --for=condition=ReportsPublished scanpolicy/odg-demo --namespace default --timeout 5m'
       - 'kubectl --context kind-ocm-odg get scanpolicy --all-namespaces'
+      - 'kubectl --context kind-ocm-odg get reports --all-namespaces'
+      - 'kubectl --context kind-ocm-odg get clusterreports'
 
   odg/kind/port-forward:
     desc: "Forward localhost:8082 to the Open Delivery Gear service of the 'ocm-odg' cluster: the dashboard at http://localhost:8082, the API below /api/v2. Runs until interrupted."

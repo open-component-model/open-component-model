@@ -1,17 +1,21 @@
-// Package scanpolicy mirrors ScanPolicy objects into the Open Delivery Gear service and
-// copies what the service found back into their status.
+// Package scanpolicy mirrors ScanPolicy objects into the Open Delivery Gear service,
+// copies what the service found back into their status and publishes the findings in
+// the cluster as OpenReports objects.
 //
 // The controller is a client of the /api/v2 contract and nothing more. It keeps no state
 // of its own: what to scan is the object in the cluster, what was found is in the
-// service, and the status is a copy of counts and worst severities. Removing the object,
-// the custom resource definition or the controller leaves the service and its data as
-// they are; deleting an object only ends the scheduling of its scan policy.
+// service, the status is a copy of counts and worst severities, and the reports are a
+// copy of the open findings. Removing the object, the custom resource definition or the
+// controller leaves the service and its data as they are; deleting an object only ends
+// the scheduling of its scan policy, and takes the reports it owns with it.
 //
 // A [Reconciler] puts the policy whenever the object or what it references changes. A
 // [Poller] asks the service which summaries changed and wakes the reconciler for those,
 // so that no object is requeued on a timer. What the poller listed of a policy is handed
 // to the reconciliation it wakes: a policy the service already stores as the object
-// wants it is not put again.
+// wants it is not put again. A [Reports], when the controller has one, writes the
+// reports: those of a ScanPolicy in the reconciliation that sees a new summary
+// revision, the one about the scanners with every poll.
 //
 // # What a ScanPolicy shows
 //
@@ -37,7 +41,17 @@
 //     is taken by another tenant or by another cluster with the same cluster id (409),
 //     or the id is longer than the service accepts. Not retried: the object is
 //     reconciled again when it, or what it references, changes.
-//   - DeletionFailed: the object is being deleted and the service could not be told.
+//   - DeletionFailed: the object is being deleted and the service could not be told, or
+//     its reports could not be deleted.
+//
+// The condition ReportsPublished says whether the findings are in the cluster as
+// reports, as of the summary revision status.reportsRevision. Ready does not depend on
+// it. Its reasons when it is false:
+//
+//   - OpenReportsNotInstalled: the cluster does not serve openreports.io/v1alpha1. The
+//     reports are published when it does; nothing is retried until then.
+//   - PublishFailed: the findings could not be read from the service, or the reports
+//     not be written. Retried with backoff.
 //
 // # Which policies belong to this cluster
 //
@@ -122,6 +136,10 @@ type Reconciler struct {
 	// wants it is not put again. That is what keeps a start of the controller, which
 	// reconciles every object, from putting every policy.
 	Poller *Poller
+	// Reports, when set, publishes what the service found for a ScanPolicy as
+	// OpenReports objects in its namespace. Without it no reports are written, and the
+	// ones that are there stay as they are.
+	Reports *Reports
 
 	// timeout bounds one request to the service; 0 is requestTimeout.
 	timeout time.Duration
@@ -219,12 +237,16 @@ func ClusterUID(ctx context.Context, reader client.Reader) (string, error) {
 	return string(namespace.GetUID()), nil
 }
 
-// The namespace kube-system is read for its UID alone (see ClusterUID).
+// The namespace kube-system is read for its UID alone (see ClusterUID). The reports
+// are those of the OpenReports API, which the cluster serves from custom resource
+// definitions or from an aggregated server; they are read from the cluster itself and
+// never watched.
 //
 // +kubebuilder:rbac:groups=delivery.ocm.software,resources=scanpolicies,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=delivery.ocm.software,resources=scanpolicies/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=delivery.ocm.software,resources=scanpolicies/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces,resourceNames=kube-system,verbs=get
+// +kubebuilder:rbac:groups=openreports.io,resources=reports;clusterreports,verbs=get;list;watch;create;update;patch;delete
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
@@ -268,6 +290,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 			setNotReady(policy, v1alpha1.DeletionFailedReason, err.Error())
 
 			return ctrl.Result{}, err
+		}
+		// The reports go with the object. That they could not be deleted holds the
+		// object like a service that cannot be told: what serves reports and is away
+		// holds the deletion of the namespace anyway.
+		if r.Reports != nil {
+			deleted, err := r.Reports.remove(ctx, policy)
+			if err != nil {
+				err = fmt.Errorf("failed to delete the reports of scan policy %s: %w", id, err)
+				setNotReady(policy, v1alpha1.DeletionFailedReason, err.Error())
+
+				return ctrl.Result{}, err
+			}
+			if deleted > 0 {
+				logger.Info("deleted the reports of the scan policy", "policy", id, "reports", deleted)
+			}
 		}
 		r.forget(id)
 		controllerutil.RemoveFinalizer(policy, v1alpha1.ScanPolicyFinalizer)
@@ -350,6 +387,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 
 	// There is no requeue: when the summary changes, the poller says so.
 	applyPolicy(policy, remote)
+
+	// The reports follow the summary. That they could not be written says nothing
+	// about the scans: the error has the reconciliation repeated, and Ready stays what
+	// the summary says.
+	if err := r.publishReports(ctx, policy, remote); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	return ctrl.Result{}, nil
 }

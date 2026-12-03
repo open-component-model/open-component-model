@@ -29,8 +29,8 @@ subjects:
 #
 #   kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system create token odg-admin --audience odg
 #
-# The controller manager and the aggregated API server need nothing here: the chart mounts
-# a token of that audience into both and tells them where it is.
+# The controller manager needs nothing here: the chart mounts a token of that audience into
+# it and tells it where it is.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

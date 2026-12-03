@@ -38,12 +38,12 @@ const principalHeader = "X-Bench-Principal"
 // by default, so the clients wait for a connection as they would there.
 //
 // As an administrator of every tenant (the plan's workload names no principal; the
-// aggregated API server and the controller read with a binding for every tenant):
+// controller reads with a binding for every tenant of its cluster):
 //
 //   - queryFindings: a page of 500 findings of the scan policy that selects half of the
-//     artifacts in both versions, as the aggregated API server reads them;
+//     artifacts in both versions;
 //   - listResourceReports: a page of 500 reports of the tenant that policy belongs to,
-//     as `kubectl get resourcereports -n` reads them through the aggregated API server;
+//     as the controller reads them when it publishes the reports of a policy;
 //   - listScanPolicies: the policies of the cluster that changed since the last
 //     revision the poller of the controller has seen: none;
 //   - listScanPoliciesChanged: the same poll after a restart of the controller: every

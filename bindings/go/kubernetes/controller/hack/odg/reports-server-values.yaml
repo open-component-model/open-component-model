@@ -1,0 +1,39 @@
+# Helm values of reports-server (https://github.com/kyverno/reports-server) in the Open
+# Delivery Gear kind workflow (hack/odg/reports-server.sh). Development only: a throwaway
+# database with the login of the chart's defaults.
+
+# The OpenReports custom resource definitions, from the chart reports-server depends on.
+# reports-server serves the group in their place; they are installed so that the cluster
+# looks to every tool like one that has OpenReports.
+openreports:
+  enabled: true
+
+# reports-server serves three API groups. Only openreports.io is wanted here: the other
+# two are Kyverno's (wgpolicyk8s.io PolicyReports and its ephemeral reports), which nothing
+# in this cluster writes, and an APIService that is registered without need is one more
+# thing the availability of the cluster's API discovery depends on.
+apiServicesManagement:
+  installApiServices:
+    enabled: false
+    installEphemeralReportsService: false
+    installOpenreportsService: true
+
+# Its own PostgreSQL, the default of the chart: reports-server needs a database, and the
+# database of the Open Delivery Gear service is none of its business. Its data is gone with
+# its pod, like that of the service's development database.
+postgresql:
+  enabled: true
+  primary:
+    persistence:
+      enabled: false
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {memory: 512Mi}
+
+# One node, one replica: a disruption budget would only stand in the way of a drain.
+pdb:
+  enabled: false
+
+resources:
+  requests: {cpu: 20m, memory: 64Mi}
+  limits: {memory: 256Mi}

@@ -208,8 +208,8 @@ prometheus:
 ## findings and their triage. Disabled by default. Enabled, the chart runs
 ##   - the service (API, UI, scheduler) and the dispatcher, two Deployments of one image;
 ##   - a scanner service per enabled scanner;
-##   - the aggregated API server, the read-only kubectl view (scan.delivery.ocm.software);
-## and makes the controller manager a client of the service, so that ScanPolicy objects are mirrored into it.
+## and makes the controller manager a client of the service: ScanPolicy objects are mirrored into it, and
+## what it finds is published in the cluster as OpenReports objects (openreports.io), see odg.openReports.
 ## The chart deploys no database: the service needs PostgreSQL.
 ## Every process is configured by OCM configuration only. What is a secret (the database login, session
 ## keys, OIDC client secrets, tokens) never goes into these values: it is a credentials.config entry in a
@@ -272,10 +272,6 @@ odg:
   ##             - subjects: [{type: oidc-sub, name: "system:serviceaccount:<namespace>:<fullname>-controller-manager"}]
   ##               roles: [writer]
   ##               tenants: ["<clusterID>/.*"]
-  ##             # the aggregated API server reads for kubectl; the empty tenant is what shows operations
-  ##             - subjects: [{type: oidc-sub, name: "system:serviceaccount:<namespace>:<fullname>-odg-apiserver"}]
-  ##               roles: [reader]
-  ##               tenants: ["<clusterID>/.*", ""]
   ##             # only for scanners that push reports (POST /api/v2/scan-reports); none of this chart does
   ##             - subjects: [{type: oidc-sub, name: "system:serviceaccount:<namespace>:<scanner service account>"}]
   ##               roles: [scanner]
@@ -302,12 +298,12 @@ odg:
     name: ""
     # -- Key of the Secret that holds the OCM configuration file
     key: ".ocmconfig"
-  # -- Audience of the service account tokens the controller manager and the aggregated API server present to the service. With authentication on, the chart mounts a token of this audience into both (a projected volume, renewed by the kubelet) and writes the `ODG/v1` credential that names it into their configuration. It must not be an audience of the kube-apiserver (by default the issuer URL of the cluster): the service must never hold a token the kube-apiserver accepts. Name it in `audiences` of the provider that stands for this cluster in `odg.config.auth.oidc`, and nothing else there. Empty: no token is mounted, and each client needs an `ODG/v1` credential in the Secret of its `ocmConfigSecretRef`
+  # -- Audience of the service account token the controller manager presents to the service. With authentication on, the chart mounts a token of this audience into the manager (a projected volume, renewed by the kubelet) and writes the `ODG/v1` credential that names it into its configuration. It must not be an audience of the kube-apiserver (by default the issuer URL of the cluster): the service must never hold a token the kube-apiserver accepts. Name it in `audiences` of the provider that stands for this cluster in `odg.config.auth.oidc`, and nothing else there. Empty: no token is mounted, and the manager needs an `ODG/v1` credential in the Secret of `manager.ocmConfigSecretRef`
   clientAudience: odg
   service:
     # -- Port of the Service of the API, UI and legacy routes
     port: 80
-  # -- Name of an existing `kubernetes.io/tls` Secret the service serves HTTPS with. Empty: plain HTTP (and cleartext HTTP/2) inside the cluster. With it the manager and the aggregated API server call `https://`, and must be told to trust the certificate with an `http.config.ocm.software` entry
+  # -- Name of an existing `kubernetes.io/tls` Secret the service serves HTTPS with. Empty: plain HTTP (and cleartext HTTP/2) inside the cluster. With it the manager calls `https://`, and must be told to trust the certificate with an `http.config.ocm.software` entry
   tlsSecretName: ""
   migrationJob:
     # -- Run `odg migrate` as a pre-install and pre-upgrade hook, so that a failed schema migration fails the release before a pod is replaced. Disabled, the first service process that starts migrates
@@ -340,28 +336,17 @@ odg:
     operationStuckSeconds: 86400
     # -- ODGChangeFeedStale: time since the change feed of a scanner was last read
     changeFeedStaleSeconds: 900
-  ## The aggregated API server: `kubectl get resourcereports|scantasks|scanners|operations`, read-only.
-  ## Kubernetes RBAC decides who reads; upstream it reads with its own identity: a service account
-  ## token of the audience odg.clientAudience.
-  apiserver:
-    # -- Deploy the aggregated API server and register the APIService `v1alpha1.scan.delivery.ocm.software`. Without `certManager.enable` the APIService skips TLS verification. An APIService that is unavailable degrades API discovery of the cluster and blocks namespace deletion: run two replicas outside development
+  ## OpenReports: how the findings reach the cluster. The controller manager writes what the service
+  ## found for the resources of a ScanPolicy as `openreports.io/v1alpha1` Report objects into the
+  ## namespace of the ScanPolicy (owned by it), and the health of the scanners as the ClusterReport
+  ## `odg-scanners`. The chart ships neither the OpenReports CRDs nor reports-server: both are
+  ## cluster-wide and may be there for other tools already. Without the API the manager keeps mirroring
+  ## the scan policies and says so on each of them (condition ReportsPublished).
+  openReports:
+    # -- Publish findings as OpenReports objects. The cluster must serve `openreports.io/v1alpha1`: the OpenReports CRDs, or reports-server (recommended beyond small clusters: every open finding is one result, and with the plain CRDs they are stored in etcd)
     enabled: true
-    image:
-      # -- Image repository of the aggregated API server
-      repository: ghcr.io/open-component-model/kubernetes/odg-apiserver
-      # -- Image tag of the aggregated API server
-      tag: latest
-      # -- Image pull policy of the aggregated API server
-      pullPolicy: IfNotPresent
-    # -- Replicas of the aggregated API server. More than one adds a PodDisruptionBudget
-    replicas: 2 # @schema minimum:1
-    # -- Resource limits and requests of the aggregated API server
-    resources: {}
-    ocmConfigSecretRef:
-      # -- Name of an existing Secret with further OCM configuration for the aggregated API server, passed as a second `--ocm-config`. Empty: none. With `odg.clientAudience` empty and the service authenticating, it holds the token the server presents: a `credentials.config` entry for the identity `{type: ODG/v1, hostname, port}` of the service with `bearerToken` or `bearerTokenFile`
-      name: ""
-      # -- Key of that Secret
-      key: ".ocmconfig"
+    # -- Largest number of results in one Report (1 to 1000). A resource with more open findings gets several Report objects
+    maxResultsPerReport: 500 # @schema minimum:1;maximum:1000
   ## Scanner services. Each is a Deployment and a Service of its own, rendered by one template, and is made
   ## known to the service by an entry in its scan.config that the chart generates unless odg.scan.scanners
   ## names the scanner. In a generated entry, `concurrency` (scans in flight per dispatcher) is
