@@ -22,6 +22,10 @@ copied, because the local blob holds only the chart `.tgz`. A chart from an
 `oci://` repository is converted to OCI via `ConvertHelmToOCI` and stored as an
 OCI artifact in the local blob.
 
+To download the copied chart, use `ocm download resource` with
+`--extraction-policy disable`: the local blob is already the chart archive.
+`--transformer helm` works only for charts stored as OCI artifacts.
+
 An HTTP(S) chart whose recorded digest uses a normalisation other than
 `genericBlobDigest/v1` fails the transfer. The `.tgz` copy would carry a digest
 that does not match its content.

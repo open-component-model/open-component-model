@@ -198,6 +198,7 @@ configurations:
     match: >-
       target.type == "OCIRepository"
       && resource.access.isType("Helm")
+      && has(resource.access.helmRepository)
       && resource.access.helmRepository.startsWith("oci://")
     imageReference: |-
 %s

@@ -102,7 +102,7 @@ transfer component-version ctf::./my-archive//ocm.software/mycomponent ghcr.io/m
 # Transfer only the latest version
 transfer component-version ctf::./my-archive//ocm.software/mycomponent ghcr.io/my-org/ocm --latest
 
-# Upload OCI images, Helm charts and OCI-manifest local blobs as separate OCI artifacts and copy
+# Upload OCI images, oci:// Helm charts and OCI-manifest local blobs as separate OCI artifacts and copy
 # every other resource as a local blob. With ./.ocmconfig in the working directory (merged with
 # your other OCM configuration files) containing:
 #   type: generic.config.ocm.software/v1

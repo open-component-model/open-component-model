@@ -109,6 +109,9 @@ component version and not pullable with the Helm CLI.
 The OCI uploader does not upload an HTTP(S) Helm chart. With `--copy-resources`,
 the chart is copied as its `.tgz` into a local blob and keeps its digest, so
 signatures stay valid. It is not pullable with the Helm CLI either.
+To download the copied chart, use `ocm download resource` with
+`--extraction-policy disable`: the local blob is already the chart archive.
+`--transformer helm` works only for charts stored as OCI artifacts.
 
 Inspect the component descriptor to find the resulting reference:
 

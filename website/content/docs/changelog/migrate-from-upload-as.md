@@ -105,11 +105,14 @@ expression. Without an explicit `match`, the OCI uploader uses this default:
 ```yaml
 match: >-
   target.type == "OCIRepository"
-  && (resource.access.isType("OCIImage")
+  && (resource.access.isType(["OCIImage", "relativeOciReference"])
     || (resource.access.isType("Helm")
+      && has(resource.access.helmRepository)
       && resource.access.helmRepository.startsWith("oci://"))
     || (resource.access.isType("LocalBlob")
-      && has(resource.access.mediaType) && isOCIManifest(resource.access.mediaType)
+      && has(resource.access.mediaType)
+      && (isOCIManifest(resource.access.mediaType)
+        || isArtifactSetMediaType(resource.access.mediaType))
       && has(resource.access.referenceName)))
 ```
 
