@@ -11,6 +11,10 @@ minimumReleaseAge: 5 days
 minimumReleaseAgeBehaviour: timestamp-required # Renovate's default: hold back unknown release times
 dashboard:
   enabled: true
+git:
+  # The retired Renovate app still owns commits on leftover renovate/ branches (#4330, #4332,
+  # #4335); without this they count as foreign and the next update there is skipped.
+  ignoredAuthors: ['125909804+ocmbot[bot]@users.noreply.github.com']
 rules:
   # Renovate preset parity, only the rules that match dependencies here.
   - managers: [npm] # @types/node follows the Node.js release lines
@@ -25,6 +29,8 @@ rules:
   - paths: [bindings/go/kubernetes/controller/chart/**]
     group: Kubernetes Controller chart
     schedule: ['* * * * 0'] # branches may be created on Sundays
+  - paths: [bindings/go/kubernetes/controller/chart/test-values.yaml] # e2e loads the image it just
+    ignore: true # built into kind as `latest`; a digest makes the kubelet pull the released one (#4372)
   - datasources: [docker] # Garden Linux FIPS base image: only the multi-arch
     names: [ghcr.io/gardenlinux/gardenlinux/fips] # <major>.<patch> tags, not amd64-*/arm64-*
     allow: /^\d+\.\d+$/
