@@ -781,10 +781,10 @@ This differs from Sigstore, which uses separate `SigstoreSigner/v1alpha1` and `S
 
 ### Identity Attributes
 
-| Attribute   | Required | Description                                                                                                                |
-|-------------|----------|----------------------------------------------------------------------------------------------------------------------------|
-| `type`      | Yes      | Must be `Notation/v1`                                                                                                      |
-| `signature` | No       | Logical signature name (e.g. `default`). Must match the `--signature` flag used with `ocm sign cv`. Defaults to `default`. |
+| Attribute     | Required   | Description                                                                                                                                                                                                                             |
+|---------------|------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `type`        | Yes        | Must be `Notation/v1`                                                                                                                                                                                                                   |
+| `signature`   | No         | Logical signature name (e.g. `default`), matching the `--signature` flag of `ocm sign cv`. Omitting it matches **every** signature name, including `prod`; set `signature: default` to scope an entry to the default signature only.    |
 
 ### Credential Properties
 

@@ -517,10 +517,12 @@ consumers:
 
 {{< schema-renderer url="/schemas/bindings/go/credentials/notation/v1/NotationCredentials.schema.json" >}}
 
-Signing requires `privateKeyPEM`/`privateKeyPEMFile` and `certificateChainPEM`/`certificateChainPEMFile` (the signer
-leaf plus any intermediates, embedded into the signature envelope). Verification requires
-`trustedCACertificatesPEM`/`trustedCACertificatesPEMFile` (the CA certificate the signer chain must terminate at); there
-is no system-root fallback. For every field, the inline PEM form takes precedence over the file form when both are set.
+Signing requires `privateKeyPEM`/`privateKeyPEMFile` and `certificateChainPEM`/`certificateChainPEMFile`. The chain must
+be ordered leaf first and **end in a self-signed root**: the Notary Project rejects a chain whose last certificate is
+not self-signed, so a CA-issued leaf needs its intermediates *and* the root, while a self-signed signing certificate is
+a complete chain on its own. Verification requires `trustedCACertificatesPEM`/`trustedCACertificatesPEMFile` (the CA
+certificate the signer chain must terminate at); there is no system-root fallback. For every field, the inline PEM form
+takes precedence over the file form when both are set.
 
 ### Example
 
@@ -563,8 +565,10 @@ consumers:
 ### Used With
 
 [`Notation/v1`]({{< relref "credential-consumer-identities.md#notationv1" >}}) consumer identities (Notary Project
-signing and verification). The signing certificate must carry the Code Signing extended key usage; see
-[Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}) for generating it.
+signing and verification). The signing certificate must carry a key usage extension with `digitalSignature`. An
+extended key usage of `codeSigning` is recommended: a certificate without any EKU is accepted, but one carrying
+`serverAuth`, `clientAuth`, `emailProtection`, `timeStamping`, or `OCSPSigning` is rejected. See
+[Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}) for generating one.
 
 ---
 

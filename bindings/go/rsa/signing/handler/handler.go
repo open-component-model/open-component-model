@@ -23,13 +23,13 @@ import (
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	rsacredentials "ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/credentials"
 	rsasignature "ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/pem"
-	"ocm.software/open-component-model/bindings/go/rsa/signing/handler/internal/rfc2253"
 	"ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
 	rsacredentialspec "ocm.software/open-component-model/bindings/go/rsa/spec/credentials"
 	rsacredentialsv1 "ocm.software/open-component-model/bindings/go/rsa/spec/credentials/v1"
 	identityv1 "ocm.software/open-component-model/bindings/go/rsa/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
+	"ocm.software/open-component-model/bindings/go/signing/rfc2253"
 )
 
 // Common errors for callers to test.

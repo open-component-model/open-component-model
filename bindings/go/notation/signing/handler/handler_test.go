@@ -144,6 +144,24 @@ func Test_Notation_Handler(t *testing.T) {
 		})
 	}
 
+	t.Run("issuer", func(t *testing.T) {
+		r := require.New(t)
+		si := sign(t, &v1alpha1.SignConfig{})
+		r.Equal(signer.cert.Subject.String(), si.Issuer)
+
+		verify := func(issuer string) error {
+			sig := si
+			sig.Issuer = issuer
+			return h.Verify(ctx, descruntime.Signature{Name: "default", Digest: d, Signature: sig},
+				&v1alpha1.VerifyConfig{},
+				&notationcredsv1.NotationCredentials{Type: notationcredsv1.VersionedType, TrustedCACertificatesPEM: signer.caPEM()})
+		}
+
+		r.NoError(verify(""))
+		r.NoError(verify(si.Issuer))
+		r.Error(verify("CN=someone-else,O=Notary,ST=WA,C=US"))
+	})
+
 	t.Run("trusted identity pinning", func(t *testing.T) {
 		r := require.New(t)
 		si := sign(t, &v1alpha1.SignConfig{})

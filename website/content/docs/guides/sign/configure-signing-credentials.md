@@ -198,7 +198,7 @@ credentials:
 {{< /tab >}}
 {{< tab "Notation" >}}
 
-Notation signing uses a different identity type (`Notation/v1`) and X.509 certificate chains. The signer certificate must carry the `codeSigning` extended key usage (EKU) — the Notary Project requires it — so generate the key pair and self-signed certificate with the `openssl` command from [Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}) first.
+Notation signing uses a different identity type (`Notation/v1`) and X.509 certificate chains. The signer certificate needs a `digitalSignature` key usage and should carry the `codeSigning` extended key usage (EKU), and the chain must end in a self-signed root — so generate the key pair and self-signed certificate with the `openssl` command from [Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}) first.
 
 Use the typed `NotationCredentials/v1` credential type:
 

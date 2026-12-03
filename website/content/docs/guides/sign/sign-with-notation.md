@@ -99,7 +99,7 @@ This creates a `transport-archive` directory containing your component version.
 
 ### Generate a signing key and certificate
 
-Notation requires the signing certificate to carry the **Code Signing** extended key usage and the **digitalSignature** key usage. Generate a self-signed certificate that satisfies these requirements — it acts as both the signer leaf and the trust anchor:
+Notation requires the signing certificate to carry a `digitalSignature` key usage, and the certificate chain to end in a self-signed root. A `codeSigning` extended key usage is recommended — certificates carrying `serverAuth`, `clientAuth`, `emailProtection`, `timeStamping`, or `OCSPSigning` are rejected. Generate a self-signed certificate that satisfies these requirements — it acts as both the signer leaf and the trust anchor:
 
 ```bash
 cat > csr.cnf << 'EOF'
@@ -200,6 +200,7 @@ digest:
 name: default
 signature:
   algorithm: Notation/v1alpha1
+  issuer: CN=acme.org,O=Acme,ST=Bavaria,C=DE
   mediaType: application/jose+json
   value: eyJwYXlsb2FkIjoiZXlKMFlYSm5aWFJCY25ScFptRmpkQ0k2...
 
@@ -207,6 +208,9 @@ time=2026-05-20T15:32:55.725+02:00 level=INFO msg="signed successfully" name=def
 ```
 
 </details>
+
+The `issuer` field records the signing certificate's subject. It is not covered by the signature — verification only
+checks that it matches the certificate the envelope was verified against — so it is a label, not a trust anchor.
 
 The `value` field is the base64-encoded Notation signature envelope. It embeds the signature bytes and your certificate chain; nothing needs to be fetched at verify time.
 

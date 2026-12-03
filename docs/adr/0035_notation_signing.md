@@ -86,7 +86,7 @@ sequenceDiagram
 
 * Signer selection: `.ocmconfig` `signing.config.ocm.software/v1alpha1` with `signer.type: NotationSigningConfiguration/v1alpha1` (and `verifier.type: NotationVerificationConfiguration/v1alpha1`). Registration via `RegisterInternalComponentSignatureHandler` auto-registers both config types so dispatch works by default.
 * Credentials: `NotationCredentials/v1` resolved against the consumer identity `Notation/v1` (`signature: <name>`).
-* Wire format: `signature.algorithm = "Notation/v1alpha1"`; `signature.mediaType` ∈ {`application/jose+json`, `application/cose`}; `signature.value` = base64 of the Notary Project signature envelope.
+* Wire format: `signature.algorithm = "Notation/v1alpha1"`; `signature.mediaType` ∈ {`application/jose+json`, `application/cose`}; `signature.value` = base64 of the Notary Project signature envelope; `signature.issuer` = the signing certificate's subject DN, recorded on sign and, when present, matched against the verified leaf on verify with the same covering semantics as the RSA/PEM handler.
 
 ## Pros and Cons of the Options
 
