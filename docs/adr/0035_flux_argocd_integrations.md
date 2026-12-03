@@ -191,8 +191,11 @@ added by reference or transferred there by OCM. Other Flux sources (`GitReposito
   * The descriptor digest of a `Helm/v1` chart can cover the chart archive instead. OCM then resolves the
     chart's version tag to a manifest, downloads the chart by that manifest digest, and checks the archive
     against the descriptor. The source is pinned to that manifest digest.
-  * A `Helm/v1` chart without a digest in the descriptor is pinned to the manifest its tag resolves to at
-    reconcile time. The descriptor does not cover its content.
+  * A resource without a digest in the descriptor has nothing to be verified against. The integrations handle
+    it, and a descriptor that is not safely digestible, as the `Resource` controller does. Today a `Helm/v1`
+    chart is then pinned to the manifest its tag resolves to at reconcile time, although the descriptor does
+    not cover its content. Whether `verificationPolicy: Always` should reject it instead is decided for all
+    controllers in [ocm-project#1460](https://github.com/open-component-model/ocm-project/issues/1460).
   * With `verificationPolicy: Never`, OCM resolves and verifies nothing. A `Helm/v1` chart whose descriptor
     has no manifest digest is then pulled by its version tag, which can move. This is an integrity opt-out:
     `SourceVerified=False` with reason `NotPinned` and an Event; `Ready` is not affected.
