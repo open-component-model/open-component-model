@@ -51,7 +51,7 @@ OCM component versions deliver and keeps the findings and their triage:
 |---|---|
 | `<fullname>-odg` | The service: REST API, user interface, legacy routes and the scheduler |
 | `<fullname>-odg-dispatcher` | The workers that take scan tasks from the queue, download content and send it to scanners |
-| `<fullname>-odg-<name>-scanner` | One scanner service per enabled scanner (`trivy` by default; `grype`, `license`, `blackduck`, and those of `odg.scanners.extra`) |
+| `<fullname>-odg-<name>-scanner` | One scanner service per enabled scanner (`trivy` by default; `grype`, `license`, `blackduck`, `bdba`, and those of `odg.scanners.extra`) |
 | `<fullname>-odg-apiserver` | The aggregated API server: `kubectl get resourcereports`, `scantasks`, `scanners`, `operations` (read-only) |
 | `<fullname>-odg-migrate` | A hook Job that migrates the database schema before an install or upgrade replaces pods |
 
@@ -141,6 +141,9 @@ value of the chart.
    must find one credential for the service.
 7. **For Black Duck** (`odg.scanners.blackduck.enabled`): `config.url` and a Secret, named by
    its `ocmConfigSecretRef`, with the credential `{type: BlackDuck/v1, scheme: https, hostname: <host of the URL>}`
+   and the property `apiToken`.
+8. **For BDBA** (`odg.scanners.bdba.enabled`): `config.url`, `config.group` and a Secret, named by
+   its `ocmConfigSecretRef`, with the credential `{type: BDBA/v1, hostname: <host of the URL>}`
    and the property `apiToken`.
 
 ### The cluster as an identity provider
@@ -380,6 +383,16 @@ Kubernetes: `>=1.26.0-0`
 | odg.replicas | int | `1` | Replicas of the service Deployment (roles `api` and `scheduler`). More than one needs `odg.config.auth.sessionKeys`. Every process opens up to `odg.config.database.maxConns` (16) database connections |
 | odg.resources | object | `{}` | Resource limits and requests of the service |
 | odg.scan | object | `{}` | Body of the `scan.config.ocm.software` entry: `scanners`, `resolveConcurrency`, `resolveInterval`, `hostRateLimit`, `leaseDuration`, `maxAttempts`. For every scanner enabled under `odg.scanners` that `scanners` does not name, the chart adds the entry itself |
+| odg.scanners.bdba.config | object | `{}` | Body of the `bdba.scanner.config.ocm.software` entry: `url` (required when enabled, the base URL of the BDBA server), `group` (required when enabled, the integer id of the BDBA group, at least 1), `maxConcurrentScans` (2), `scanTimeout` (25m), `pollInterval` (30s), `rateLimit: {requestsPerSecond, burst}` (5, 10), `automatedCommentPatterns` (regular expressions) |
+| odg.scanners.bdba.enabled | bool | `false` | Deploy the BDBA (Black Duck Binary Analysis) scanner service. Requires `config.url`, `config.group` and `ocmConfigSecretRef.name` |
+| odg.scanners.bdba.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy of the BDBA scanner service |
+| odg.scanners.bdba.image.repository | string | `"ghcr.io/open-component-model/kubernetes/odg-bdba-scanner"` | Image repository of the BDBA scanner service |
+| odg.scanners.bdba.image.tag | string | `"latest"` | Image tag of the BDBA scanner service |
+| odg.scanners.bdba.ocmConfigSecretRef.key | string | `".ocmconfig"` | Key of that Secret |
+| odg.scanners.bdba.ocmConfigSecretRef.name | string | `""` | Name of an existing Secret with the OCM configuration that holds the API token: a `credentials.config` entry for the identity `{type: BDBA/v1, hostname}` (optionally `scheme`, `port`, `path`) of `config.url` with the property `apiToken`. Required when enabled |
+| odg.scanners.bdba.replicas | int | `1` | Replicas of the BDBA scanner service |
+| odg.scanners.bdba.resources | object | `{}` | Resource limits and requests of the BDBA scanner service |
+| odg.scanners.bdba.sbomFrom | string | `""` | Leave empty. BDBA analyses content and has nothing to analyse in another scanner's SBOMs: with a scanner named here it is never sent content, and every artifact it has not analysed before is skipped |
 | odg.scanners.blackduck.config | object | `{"maxConcurrentScans":4}` | Body of the `blackduck.scanner.config.ocm.software` entry: `url` (required, the base URL of the Black Duck server), `projectName` (odg), `maxConcurrentScans`, `scanTimeout` (25m), `pollInterval`, `feedOverlap`, `rateLimit`, `automatedCommentPatterns`, `systemUsers` |
 | odg.scanners.blackduck.enabled | bool | `false` | Deploy the Black Duck scanner service. Requires `config.url` and `ocmConfigSecretRef.name` |
 | odg.scanners.blackduck.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy of the Black Duck scanner service |
@@ -510,7 +523,7 @@ they are (`<prefix>/<image>`):
 task helm/package VERSION=1.0.0 APP_VERSION=1.0.0 \
   IMAGE_REPOSITORY=ghcr.io/open-component-model/kubernetes/controller IMAGE_DIGEST=sha256:... \
   ODG_IMAGE_REPOSITORY_PREFIX=ghcr.io/open-component-model/kubernetes \
-  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-apiserver=sha256:..."
+  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-bdba-scanner=sha256:... odg-apiserver=sha256:..."
 ```
 
 The pins are written into `values.yaml`, and `files/odg-defaults.yaml` is generated again from

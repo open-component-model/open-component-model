@@ -100,7 +100,7 @@ func TestPolicyHashIsTheHashOfItsJSONForm(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &document))
 	assert.Len(t, document, 2)
 	assert.Len(t, document["findings"], 3)
-	assert.Len(t, document["external_assessments"], 1)
+	assert.Len(t, document["external_assessments"], 2, "the built-in sources: bdba and blackduck")
 }
 
 func TestPolicyHashIsStable(t *testing.T) {
@@ -276,7 +276,7 @@ func TestParsePolicy(t *testing.T) {
 // Both change when a built-in default changes. That is a new policy for everybody who
 // runs with the defaults: it is proposed at the next start and has to be put in force.
 // Change them here only together with such a decision.
-const defaultPolicyHash = "e747d12bc278e322ed5e78bfe7e133ad870c619a679857013b409a1ed991e49a"
+const defaultPolicyHash = "30fb6071eb32d7002c8fffbda0b3316f23545be061bda6c1812caa951c2a4bf3"
 
 func goldenDefaultPolicy(t *testing.T) []byte {
 	t.Helper()

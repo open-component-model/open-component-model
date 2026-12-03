@@ -576,6 +576,52 @@
                 "scanners": {
                     "type": "object",
                     "properties": {
+                        "bdba": {
+                            "type": "object",
+                            "properties": {
+                                "config": {
+                                    "type": "object"
+                                },
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "image": {
+                                    "type": "object",
+                                    "properties": {
+                                        "pullPolicy": {
+                                            "type": "string"
+                                        },
+                                        "repository": {
+                                            "type": "string"
+                                        },
+                                        "tag": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "ocmConfigSecretRef": {
+                                    "type": "object",
+                                    "properties": {
+                                        "key": {
+                                            "type": "string"
+                                        },
+                                        "name": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "replicas": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "resources": {
+                                    "type": "object"
+                                },
+                                "sbomFrom": {
+                                    "type": "string"
+                                }
+                            }
+                        },
                         "blackduck": {
                             "type": "object",
                             "properties": {

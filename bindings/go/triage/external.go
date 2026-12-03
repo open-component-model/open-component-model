@@ -110,15 +110,58 @@ type ExternalAssessment struct {
 	UpdatedAt time.Time
 }
 
-// DefaultExternalSources returns the built-in external sources. NewPolicy adds each of
-// them to a new policy unless it is given an entry of its own for that source. A policy
-// that was stored (ParsePolicy) has the sources it was stored with and no others.
+// DefaultExternalSources returns the built-in external sources, ordered by source.
+// NewPolicy adds each of them to a new policy unless it is given an entry of its own
+// for that source. A policy that was stored (ParsePolicy) has the sources it was stored
+// with and no others.
 //
-// There is one, for Black Duck: a remediation status that says the artifact is not
-// affected or the issue is fixed is accepted when a person set it. Suppressions and
-// everything Black Duck sets on its own are recorded and change nothing.
+// There are two. Both accept what says that the artifact is not affected or that the
+// issue is fixed when a person set it; everything the source sets on its own is
+// recorded and changes nothing.
+//
+//   - Black Duck: the remediation status of a vulnerability. Suppressions are recorded
+//     and change nothing.
+//   - BDBA: what BDBA says about a vulnerability it was triaged for; a vulnerability
+//     nobody triaged has the status "". The status is the state of the analysis BDBA
+//     exports for the vulnerability, one of the states CycloneDX knows: "not_affected"
+//     and "false_positive" are not affected, "resolved" and "resolved_with_pedigree"
+//     are fixed, "exploitable" and "in_triage" are open. Where BDBA exports no
+//     analysis, the status is the reason of the triage, in the two-letter literals of
+//     its REST API. BDBA knows no status of its own there: a triage says that the
+//     vulnerability does not count for the product, and its reason says why. Not
+//     affected are "NA" (not affected), "FP" (false positive), "FD" (feature
+//     disabled), "MI" (mitigated) and "OT" (other: the reason the triages of the
+//     former Open Delivery Gear carry, read as it was then); fixed are "PA" (patched)
+//     and "VP" (vendor patched); "IG" (ignored) and "WF" (won't fix) are suppressions,
+//     and "CO" (comment) decides nothing.
 func DefaultExternalSources() []ExternalSource {
 	return []ExternalSource{{
+		Source: "bdba",
+		Statuses: map[string]ExternalMeaning{
+			"":   ExternalOpen,
+			"CO": ExternalOpen,
+			"NA": ExternalNotAffected,
+			"FP": ExternalNotAffected,
+			"FD": ExternalNotAffected,
+			"MI": ExternalNotAffected,
+			"OT": ExternalNotAffected,
+			"PA": ExternalFixed,
+			"VP": ExternalFixed,
+			"IG": ExternalSuppressed,
+			"WF": ExternalSuppressed,
+
+			"exploitable":            ExternalOpen,
+			"in_triage":              ExternalOpen,
+			"not_affected":           ExternalNotAffected,
+			"false_positive":         ExternalNotAffected,
+			"resolved":               ExternalFixed,
+			"resolved_with_pedigree": ExternalFixed,
+		},
+		Accept: []ExternalAccept{
+			{Meaning: ExternalFixed, Automated: false},
+			{Meaning: ExternalNotAffected, Automated: false},
+		},
+	}, {
 		Source: "blackduck",
 		Statuses: map[string]ExternalMeaning{
 			"NEW":                  ExternalOpen,

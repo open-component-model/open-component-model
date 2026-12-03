@@ -154,6 +154,49 @@ tests:
           path: metadata.name
           value: ocm-k8s-toolkit-odg-license-scanner-metrics-monitor
 
+  - it: scrapes the BDBA scanner when it is enabled
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      prometheus.enable: true
+      odg.apiserver.enabled: false
+      odg.scanners.bdba.enabled: true
+      odg.scanners.bdba.config.url: https://bdba.example.com
+      odg.scanners.bdba.config.group: 42
+      odg.scanners.bdba.ocmConfigSecretRef.name: bdba-token
+    template: monitoring/odg-metrics.yaml
+    asserts:
+      # The service, the dispatcher (with its Service), Trivy and BDBA.
+      - hasDocuments:
+          count: 5
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/component"]
+          value: odg-bdba-scanner
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-bdba-scanner-metrics-monitor
+      - equal:
+          path: spec.endpoints
+          value:
+            - path: /metrics
+              port: http
+        documentSelector:
+          path: metadata.name
+          value: ocm-k8s-toolkit-odg-bdba-scanner-metrics-monitor
+
+  - it: scrapes no BDBA scanner without prometheus.enable
+    values:
+      - ../odg/values/enabled.yaml
+    set:
+      odg.scanners.bdba.enabled: true
+      odg.scanners.bdba.config.url: https://bdba.example.com
+      odg.scanners.bdba.config.group: 42
+      odg.scanners.bdba.ocmConfigSecretRef.name: bdba-token
+    template: monitoring/odg-metrics.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
   - it: scrapes the service over https when it serves a certificate
     values:
       - ../odg/values/enabled.yaml

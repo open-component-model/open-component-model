@@ -60,6 +60,10 @@
     <title>OCM GPOS SRG supplement: Open Delivery Gear Black Duck scanner image</title>
     <set-value idref="xccdf_software.ocm_value_executables">^/blackduck-scanner$</set-value>
   </Profile>
+  <Profile id="xccdf_software.ocm_profile_odg-bdba-scanner" extends="xccdf_software.ocm_profile_supplement">
+    <title>OCM GPOS SRG supplement: Open Delivery Gear BDBA scanner image</title>
+    <set-value idref="xccdf_software.ocm_value_executables">^/bdba-scanner$</set-value>
+  </Profile>
   <Profile id="xccdf_software.ocm_profile_odg-apiserver" extends="xccdf_software.ocm_profile_supplement">
     <title>OCM GPOS SRG supplement: Open Delivery Gear aggregated API server image</title>
     <set-value idref="xccdf_software.ocm_value_executables">^/odg-apiserver$</set-value>

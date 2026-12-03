@@ -15,6 +15,7 @@ templates:
   - odg/grype-scanner.yaml
   - odg/license-scanner.yaml
   - odg/blackduck-scanner.yaml
+  - odg/bdba-scanner.yaml
   - odg/extra-scanners.yaml
   - odg/migrate-job.yaml
   - odg/import-legacy-job.yaml
@@ -137,6 +138,9 @@ tests:
         template: odg/blackduck-scanner.yaml
       - hasDocuments:
           count: 0
+        template: odg/bdba-scanner.yaml
+      - hasDocuments:
+          count: 0
         template: odg/extra-scanners.yaml
       - equal:
           path: spec.template.spec.containers[0].image
@@ -255,4 +259,29 @@ tests:
       - matchRegex:
           path: data["service.yaml"]
           pattern: "  - concurrency: 4\\n    endpoint: http://ocm-k8s-toolkit-odg-blackduck-scanner:8080\\n    name: blackduck\\n    resyncInterval: 24h\\n    sbomFrom: trivy\\n    timeout: 30m\\n"
+        template: odg/configmap.yaml
+
+  - it: renders the default image of the BDBA scanner when only what it must have is set
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.bdba.image: null
+      odg.scanners.bdba.replicas: null
+      odg.scanners.bdba.sbomFrom: null
+      odg.scanners.bdba.resources: null
+      odg.scanners.bdba.enabled: true
+      odg.scanners.bdba.config.url: https://bdba.example.com
+      odg.scanners.bdba.config.group: 42
+      odg.scanners.bdba.ocmConfigSecretRef.name: bdba-token
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-bdba-scanner:latest
+        template: odg/bdba-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-bdba-scanner:8080\\n    name: bdba\\n    resyncInterval: 24h\\n    timeout: 30m\\n"
         template: odg/configmap.yaml

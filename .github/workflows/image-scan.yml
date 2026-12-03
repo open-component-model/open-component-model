@@ -63,6 +63,7 @@ jobs:
           - odg-grype-scanner
           - odg-license-scanner
           - odg-blackduck-scanner
+          - odg-bdba-scanner
           - odg-apiserver
         arch: [arm64, amd64]
         # containerfile: its digest-pinned "certs" stage is the expected source
@@ -107,6 +108,10 @@ jobs:
             artifact: ${{ inputs.controller_artifact }}
             oci_tar: odg-blackduck-scanner.tar
             containerfile: bindings/go/kubernetes/controller/blackduck-scanner.Dockerfile
+          - image: odg-bdba-scanner
+            artifact: ${{ inputs.controller_artifact }}
+            oci_tar: odg-bdba-scanner.tar
+            containerfile: bindings/go/kubernetes/controller/bdba-scanner.Dockerfile
           - image: odg-apiserver
             artifact: ${{ inputs.controller_artifact }}
             oci_tar: odg-apiserver.tar
@@ -551,7 +556,8 @@ jobs:
             cli-amd64 cli-arm64 cli-slim-amd64 cli-slim-arm64 controller-amd64 controller-arm64
             odg-amd64 odg-arm64 odg-trivy-scanner-amd64 odg-trivy-scanner-arm64
             odg-grype-scanner-amd64 odg-grype-scanner-arm64 odg-license-scanner-amd64 odg-license-scanner-arm64
-            odg-blackduck-scanner-amd64 odg-blackduck-scanner-arm64 odg-apiserver-amd64 odg-apiserver-arm64
+            odg-blackduck-scanner-amd64 odg-blackduck-scanner-arm64 odg-bdba-scanner-amd64 odg-bdba-scanner-arm64
+            odg-apiserver-amd64 odg-apiserver-arm64
           OUTPUT: tmp/reports/bsi-it-grundschutz.json
         with:
           script: |

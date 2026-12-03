@@ -54,7 +54,12 @@ type vulnerability struct {
 		ID string `json:"id"`
 	} `json:"references"`
 	Analysis struct {
-		State string `json:"state"`
+		State         string   `json:"state"`
+		Justification string   `json:"justification"`
+		Response      []string `json:"response"`
+		Detail        string   `json:"detail"`
+		FirstIssued   string   `json:"firstIssued"`
+		LastUpdated   string   `json:"lastUpdated"`
 	} `json:"analysis"`
 	Affects []struct {
 		Ref string `json:"ref"`
@@ -66,6 +71,9 @@ type vulnerability struct {
 type reported struct {
 	finding scan.VulnerabilityFinding
 	refs    []string
+	// analysis is the analysis of the vulnerability; it is read only for
+	// ParseVulnerabilitiesWithAnalysis.
+	analysis *Analysis
 }
 
 // ParseVulnerabilities reads a CycloneDX JSON document and returns one finding per
@@ -89,6 +97,25 @@ type reported struct {
 // those with neither a score nor a severity, and those that name no affected component.
 // A vulnerability without an id is an error.
 func ParseVulnerabilities(r io.Reader) (findings []scan.VulnerabilityFinding, skipped int, err error) {
+	return parseVulnerabilities(r, parseOptions{})
+}
+
+// parseOptions are what the readers of vulnerabilities differ in. The zero value is
+// ParseVulnerabilities.
+type parseOptions struct {
+	// analyses, when set, receives the analysis of every finding, in the order of the
+	// findings and nil for a vulnerability without one. Vulnerabilities whose analysis
+	// says not_affected are findings then.
+	analyses *[]*Analysis
+	// versionless accepts an affected component without a version.
+	versionless bool
+	// unrated makes a vulnerability with neither a score nor a severity a finding.
+	unrated bool
+}
+
+// parseVulnerabilities is ParseVulnerabilities, and with options
+// ParseVulnerabilitiesWithAnalysis: the two differ in nothing but what the options say.
+func parseVulnerabilities(r io.Reader, o parseOptions) (findings []scan.VulnerabilityFinding, skipped int, err error) {
 	var (
 		packages = map[string]pkg{}
 		root     component
@@ -143,7 +170,7 @@ func ParseVulnerabilities(r io.Reader) (findings []scan.VulnerabilityFinding, sk
 				if err := json.UnmarshalDecode(dec, &v); err != nil {
 					return err
 				}
-				rep, skip, err := reduce(&v)
+				rep, skip, err := reduce(&v, o)
 				if err != nil {
 					return err
 				}
@@ -195,7 +222,7 @@ func ParseVulnerabilities(r io.Reader) (findings []scan.VulnerabilityFinding, sk
 				return nil, 0, fmt.Errorf("cyclonedx vulnerability %s affects %q, which is no component of the document", rep.finding.CVE, ref)
 			case p.name == "":
 				return nil, 0, fmt.Errorf("cyclonedx vulnerability %s affects component %q, which has no name", rep.finding.CVE, ref)
-			case p.version == "":
+			case p.version == "" && !o.versionless:
 				return nil, 0, fmt.Errorf("cyclonedx vulnerability %s affects component %q, which has no version", rep.finding.CVE, ref)
 			}
 
@@ -214,6 +241,9 @@ func ParseVulnerabilities(r io.Reader) (findings []scan.VulnerabilityFinding, sk
 			f.PackageVersion = p.version
 			f.PURL = p.purl
 			findings = append(findings, f)
+			if o.analyses != nil {
+				*o.analyses = append(*o.analyses, rep.analysis.clone())
+			}
 		}
 	}
 	return findings, skipped, nil
@@ -265,11 +295,11 @@ func index(packages map[string]pkg, c component) {
 // reduce turns a vulnerability into a finding without package and the references of the
 // components it affects. skip reports a vulnerability that is affecting but cannot become
 // a finding; it then has no references.
-func reduce(v *vulnerability) (rep reported, skip bool, err error) {
+func reduce(v *vulnerability, o parseOptions) (rep reported, skip bool, err error) {
 	if v.ID == "" {
 		return reported{}, false, errors.New("vulnerability without id")
 	}
-	if v.Analysis.State == "not_affected" {
+	if v.Analysis.State == "not_affected" && o.analyses == nil {
 		return reported{}, false, nil
 	}
 
@@ -304,14 +334,18 @@ func reduce(v *vulnerability) (rep reported, skip bool, err error) {
 			break
 		}
 	}
-	if from == nil {
+	switch {
+	case from != nil:
+		f.Severity = strings.ToUpper(f.Severity)
+		f.RatingSource = from.Source.Name
+		if f.RatingSource == "" {
+			f.RatingSource = v.Source.Name
+		}
+	case o.unrated:
+		f.RatingSource = v.Source.Name
+	default:
 		// Neither a score nor a severity: nothing the finding could be categorised by.
 		return reported{}, true, nil
-	}
-	f.Severity = strings.ToUpper(f.Severity)
-	f.RatingSource = from.Source.Name
-	if f.RatingSource == "" {
-		f.RatingSource = v.Source.Name
 	}
 
 	if len(v.Affects) == 0 {
@@ -343,7 +377,11 @@ func reduce(v *vulnerability) (rep reported, skip bool, err error) {
 		}
 	}
 
-	return reported{finding: f, refs: refs}, false, nil
+	rep = reported{finding: f, refs: refs}
+	if o.analyses != nil {
+		rep.analysis = analysisOf(v)
+	}
+	return rep, false, nil
 }
 
 // pick returns the rating the score is taken from, nil when no rating has a CVSS score.

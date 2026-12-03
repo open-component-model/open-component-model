@@ -215,6 +215,56 @@ tests:
       - failedTemplate:
           errorPattern: odg.scanners.blackduck.ocmConfigSecretRef.name is required when odg.scanners.blackduck.enabled=true
 
+  - it: needs the URL of the BDBA server
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.bdba.enabled: true
+      odg.scanners.bdba.config.group: 42
+      odg.scanners.bdba.ocmConfigSecretRef.name: bdba-token
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.scanners.bdba.config.url is required when odg.scanners.bdba.enabled=true
+
+  - it: needs the group of the BDBA server
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.bdba.enabled: true
+      odg.scanners.bdba.config.url: https://bdba.example.com
+      odg.scanners.bdba.ocmConfigSecretRef.name: bdba-token
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.scanners.bdba.config.group is required when odg.scanners.bdba.enabled=true
+
+  - it: needs the Secret with the BDBA token
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.bdba.enabled: true
+      odg.scanners.bdba.config.url: https://bdba.example.com
+      odg.scanners.bdba.config.group: 42
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: odg.scanners.bdba.ocmConfigSecretRef.name is required when odg.scanners.bdba.enabled=true
+
+  - it: refuses a third-party scanner with the name bdba
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.extra:
+        - name: bdba
+          image:
+            repository: registry.example/bdba-scanner
+            tag: v1
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'odg.scanners.extra\[0\]: the name "bdba" is taken'
+
   - it: refuses a third-party scanner with the name of a scanner of the chart
     values:
       - values/enabled.yaml

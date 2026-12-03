@@ -2,7 +2,7 @@
 The scanner services of Open Delivery Gear. Every scanner is rendered by the one
 template "ocm-k8s-toolkit.odg.scanner" from a description that
 "ocm-k8s-toolkit.odg.scanners" makes of the values: the scanners this chart knows
-(Trivy, Grype, the licence scanner, Black Duck) and those of odg.scanners.extra.
+(Trivy, Grype, the licence scanner, Black Duck, BDBA) and those of odg.scanners.extra.
 Adding a scanner touches nothing else: the service is told about it by an entry in
 its scan.config, which is generated from the same description.
 */}}
@@ -37,16 +37,20 @@ would be answered 429 and go back to the queue for half a minute each time.
 What the chart knows about its scanners beyond their values. A request to Grype
 covers two runs per platform, so its timeout is that of two full runs (scanTimeout,
 10m each) plus the transfer; Black Duck bounds a request itself after 25m
-(scanTimeout), and its remediation states only arrive with a resync.
+(scanTimeout), and its remediation states only arrive with a resync. The same holds
+for BDBA: its timeout stays above the 25m of its scanTimeout, and what people decide
+in BDBA arrives with a resync. maxConcurrentScans is what the scanner admits when its
+config does not say: the default of the binary, for a scanner whose values set none.
 */}}
 {{- $known := dict
     "trivy" (dict "cacheDir" "/var/cache/trivy" "timeout" "15m")
     "grype" (dict "cacheDir" "/var/cache/grype" "timeout" "30m")
     "license" (dict "timeout" "15m")
-    "blackduck" (dict "timeout" "30m" "resyncInterval" "24h") }}
+    "blackduck" (dict "timeout" "30m" "resyncInterval" "24h")
+    "bdba" (dict "timeout" "30m" "resyncInterval" "24h" "maxConcurrentScans" 2) }}
 {{- $scanners := list }}
 {{- $names := list }}
-{{- range $name := list "trivy" "grype" "license" "blackduck" }}
+{{- range $name := list "trivy" "grype" "license" "blackduck" "bdba" }}
 {{- $values := get $odg.scanners $name }}
 {{- if $values.enabled }}
 {{- $about := get $known $name }}
@@ -84,11 +88,22 @@ covers two runs per platform, so its timeout is that of two full runs (scanTimeo
 {{- fail "odg.scanners.blackduck.ocmConfigSecretRef.name is required when odg.scanners.blackduck.enabled=true: the Secret with the credentials.config entry that holds the apiToken for the consumer identity BlackDuck/v1 of the server" }}
 {{- end }}
 {{- end }}
+{{- if eq $name "bdba" }}
+{{- if not (get $config "url") }}
+{{- fail "odg.scanners.bdba.config.url is required when odg.scanners.bdba.enabled=true: the base URL of the BDBA server" }}
+{{- end }}
+{{- if not (get $config "group") }}
+{{- fail "odg.scanners.bdba.config.group is required when odg.scanners.bdba.enabled=true: the id of the BDBA group the scans are uploaded to, an integer of at least 1" }}
+{{- end }}
+{{- if not $secretRef.name }}
+{{- fail "odg.scanners.bdba.ocmConfigSecretRef.name is required when odg.scanners.bdba.enabled=true: the Secret with the credentials.config entry that holds the apiToken for the consumer identity BDBA/v1 of the server" }}
+{{- end }}
+{{- end }}
 
 {{- $_ := set $scanner "configEntries" (list $config (include "ocm-k8s-toolkit.odg.telemetryEntry" (dict "serviceName" (printf "odg-%s-scanner" $name) "odg" $odg) | fromYaml)) }}
 
 {{- $entry := dict "name" $name "endpoint" (printf "http://%s:%d" $fullname $port)
-    "concurrency" (max 1 (div (mul $replicas (int (get $config "maxConcurrentScans"))) $dispatchers))
+    "concurrency" (max 1 (div (mul $replicas (int (get $config "maxConcurrentScans" | default (get $about "maxConcurrentScans")))) $dispatchers))
     "timeout" $about.timeout }}
 {{- with get $values "sbomFrom" }}
 {{- $_ := set $entry "sbomFrom" . }}
@@ -108,7 +123,7 @@ covers two runs per platform, so its timeout is that of two full runs (scanTimeo
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $name) }}
 {{- fail (printf "odg.scanners.extra[%d]: invalid scanner name %q: must be a DNS-1123 label (lower case letters, digits and '-', at most 63 characters)" $index $name) }}
 {{- end }}
-{{- if or (has $name $names) (has $name (list "trivy" "grype" "license" "blackduck")) }}
+{{- if or (has $name $names) (has $name (list "trivy" "grype" "license" "blackduck" "bdba")) }}
 {{- fail (printf "odg.scanners.extra[%d]: the name %q is taken: by another entry or by a scanner of this chart (odg.scanners.%s)" $index $name $name) }}
 {{- end }}
 {{- $image := get $values "image" | default dict }}
@@ -132,7 +147,7 @@ covers two runs per platform, so its timeout is that of two full runs (scanTimeo
 {{/*
 The objects of the scanner of this chart with the given name, when it is enabled.
 Takes a dict with:
-  - .name: trivy, grype, license or blackduck
+  - .name: trivy, grype, license, blackduck or bdba
   - .context: the root context
 */}}
 {{- define "ocm-k8s-toolkit.odg.builtinScanner" -}}

@@ -52,7 +52,7 @@ OCM component versions deliver and keeps the findings and their triage:
 |---|---|
 | `<fullname>-odg` | The service: REST API, user interface, legacy routes and the scheduler |
 | `<fullname>-odg-dispatcher` | The workers that take scan tasks from the queue, download content and send it to scanners |
-| `<fullname>-odg-<name>-scanner` | One scanner service per enabled scanner (`trivy` by default; `grype`, `license`, `blackduck`, and those of `odg.scanners.extra`) |
+| `<fullname>-odg-<name>-scanner` | One scanner service per enabled scanner (`trivy` by default; `grype`, `license`, `blackduck`, `bdba`, and those of `odg.scanners.extra`) |
 | `<fullname>-odg-apiserver` | The aggregated API server: `kubectl get resourcereports`, `scantasks`, `scanners`, `operations` (read-only) |
 | `<fullname>-odg-migrate` | A hook Job that migrates the database schema before an install or upgrade replaces pods |
 
@@ -142,6 +142,9 @@ value of the chart.
    must find one credential for the service.
 7. **For Black Duck** (`odg.scanners.blackduck.enabled`): `config.url` and a Secret, named by
    its `ocmConfigSecretRef`, with the credential `{type: BlackDuck/v1, scheme: https, hostname: <host of the URL>}`
+   and the property `apiToken`.
+8. **For BDBA** (`odg.scanners.bdba.enabled`): `config.url`, `config.group` and a Secret, named by
+   its `ocmConfigSecretRef`, with the credential `{type: BDBA/v1, hostname: <host of the URL>}`
    and the property `apiToken`.
 
 ### The cluster as an identity provider
@@ -355,7 +358,7 @@ they are (`<prefix>/<image>`):
 task helm/package VERSION=1.0.0 APP_VERSION=1.0.0 \
   IMAGE_REPOSITORY=ghcr.io/open-component-model/kubernetes/controller IMAGE_DIGEST=sha256:... \
   ODG_IMAGE_REPOSITORY_PREFIX=ghcr.io/open-component-model/kubernetes \
-  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-apiserver=sha256:..."
+  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-bdba-scanner=sha256:... odg-apiserver=sha256:..."
 ```
 
 The pins are written into `values.yaml`, and `files/odg-defaults.yaml` is generated again from

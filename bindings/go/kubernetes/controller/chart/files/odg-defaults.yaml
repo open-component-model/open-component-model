@@ -108,4 +108,17 @@ scanners:
       name: ""
       key: ".ocmconfig"
     resources: {}
+  bdba:
+    enabled: false
+    image:
+      repository: ghcr.io/open-component-model/kubernetes/odg-bdba-scanner
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicas: 1
+    config: {}
+    sbomFrom: ""
+    ocmConfigSecretRef:
+      name: ""
+      key: ".ocmconfig"
+    resources: {}
   extra: []

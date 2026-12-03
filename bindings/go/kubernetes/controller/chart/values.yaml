@@ -464,5 +464,35 @@ odg:
         key: ".ocmconfig"
       # -- Resource limits and requests of the Black Duck scanner service
       resources: {}
+    ## BDBA (Black Duck Binary Analysis): uploads content to a BDBA server, which analyses the binaries
+    ## themselves, and reports its findings (vulnerabilities and licences) and triages. It is sent content,
+    ## once per artifact; later it is asked again with its own stored inventory and reads BDBA again.
+    ## Policies it scans for need the mode `binary` (the default): BDBA cannot analyse an SBOM, and the
+    ## scan of an artifact it is only given SBOMs of is skipped.
+    ## Generated entry: concurrency from maxConcurrentScans (2 unless `config` sets it), timeout 30m
+    ## (above the scanner's scanTimeout of 25m), resyncInterval 24h.
+    bdba:
+      # -- Deploy the BDBA (Black Duck Binary Analysis) scanner service. Requires `config.url`, `config.group` and `ocmConfigSecretRef.name`
+      enabled: false
+      image:
+        # -- Image repository of the BDBA scanner service
+        repository: ghcr.io/open-component-model/kubernetes/odg-bdba-scanner
+        # -- Image tag of the BDBA scanner service
+        tag: latest
+        # -- Image pull policy of the BDBA scanner service
+        pullPolicy: IfNotPresent
+      # -- Replicas of the BDBA scanner service
+      replicas: 1 # @schema minimum:1
+      # -- Body of the `bdba.scanner.config.ocm.software` entry: `url` (required when enabled, the base URL of the BDBA server), `group` (required when enabled, the integer id of the BDBA group, at least 1), `maxConcurrentScans` (2), `scanTimeout` (25m), `pollInterval` (30s), `rateLimit: {requestsPerSecond, burst}` (5, 10), `automatedCommentPatterns` (regular expressions)
+      config: {}
+      # -- Leave empty. BDBA analyses content and has nothing to analyse in another scanner's SBOMs: with a scanner named here it is never sent content, and every artifact it has not analysed before is skipped
+      sbomFrom: ""
+      ocmConfigSecretRef:
+        # -- Name of an existing Secret with the OCM configuration that holds the API token: a `credentials.config` entry for the identity `{type: BDBA/v1, hostname}` (optionally `scheme`, `port`, `path`) of `config.url` with the property `apiToken`. Required when enabled
+        name: ""
+        # -- Key of that Secret
+        key: ".ocmconfig"
+      # -- Resource limits and requests of the BDBA scanner service
+      resources: {}
     # -- Further scanners: anything that implements the scanner contract (`scan/service/openapi.yaml`). Each entry: `name` (DNS label, the datasource of its findings), `image: {repository, tag, pullPolicy}`, `replicas` (1), `port` (8080), `config` (OCM configuration entries, mounted at `/etc/ocm/config.yaml` and passed as `--ocm-config`; empty: no arguments), `scan` (fields of its `scan.config` entry except `name` and `endpoint`: `concurrency`, `timeout`, `sbomFrom`, `resyncInterval`), `resources`. Ready when it answers `GET /v1/capabilities`
     extra: []
