@@ -24,9 +24,10 @@ func New() *cobra.Command {
 		Args:       cobra.MatchAll(cobra.ExactArgs(1), repositoryReferenceAsFirstPositional),
 		Long: `Get the component names of an OCM repository.
 
-This lists the component names of a repository with one catalog request (for an OCI registry) or one index
-read (for a CTF archive). It lists no versions and fetches no component descriptors, so it is the fastest
-way to answer "which components are in this repository".
+This lists the component names of a repository from the registry catalog (for an OCI registry) or from the
+index (for a CTF archive). The catalog scan is usually one or two requests; a registry that pages its catalog
+can need more. It lists no versions and fetches no component descriptors, so it is the fastest way to answer
+"which components are in this repository".
 
 The argument is a repository reference, for example a registry (with an optional sub-path) or a CTF archive.
 A component reference (repo//component) is rejected: use "ocm get cv <reference>" instead.

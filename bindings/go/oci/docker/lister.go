@@ -94,9 +94,12 @@ const (
 // and the owner-first order some registries (such as ghcr.io) use, because all
 // matches share the leading owner and prefix. ListComponents starts the scan
 // at the prefix and stops once it has passed the block, so it does not scan the
-// whole catalog of a large registry. If the block turns out not to be
-// contiguous, early stopping is turned off and the whole catalog is scanned so
-// no component is dropped.
+// whole catalog of a large registry. If a page shows that the block is not
+// contiguous (a match after a non-match), early stopping is turned off and the
+// rest of the catalog is scanned. This detection works only within the pages
+// read: when a page ends after the block, the scan stops, and a match on a
+// later page is not seen. A registry order that splits the block across pages
+// is therefore not supported.
 //
 // When no match is seen within the first scanPageLimit pages, ListComponents
 // stops with ErrCatalogScanLimit instead of scanning an entire large registry.

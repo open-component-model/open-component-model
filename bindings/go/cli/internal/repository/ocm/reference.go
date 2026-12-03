@@ -3,6 +3,7 @@ package ocm
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -29,6 +30,11 @@ func ParseComponentOrRepository(input string) (Reference, error) {
 	ref, compErr := compref.Parse(input, compref.IgnoreSemverCompatibility())
 	if compErr == nil {
 		return Reference{Component: ref}, nil
+	}
+	// A "//" with no component after it is most likely a mistake (for example an
+	// unset shell variable). Do not widen it to the whole repository.
+	if strings.HasSuffix(input, "//") {
+		return Reference{}, fmt.Errorf("argument %q has no component after \"//\": %w", input, compErr)
 	}
 	repo, repoErr := compref.ParseRepository(input)
 	if repoErr != nil {

@@ -103,7 +103,7 @@ ocm transfer cv ghcr.io/source-org/ocm ghcr.io/target-org/ocm
 
 A repository can contain components that you cannot read. For example, you do not have pull permission, or the descriptor uses a schema that the CLI does not support. The two commands handle this differently:
 
-- `ocm get cv` skips these components and shows a `skipped N of M` summary. It fails only if it cannot read any component.
+- `ocm get cv` skips these components and shows a `skipped N of M` summary. It fails only if it cannot read any component. The default table reads only the version tags, so it skips a component that it cannot list. It does not see an unsupported descriptor schema. The descriptor formats (`-o yaml`, `-o json`, `-o tree`) also skip a component whose descriptors cannot be read.
 - `ocm transfer cv` fails before it copies anything. A mirror with missing components is worse than no mirror.
 
 If you forget the `//`, the catalog scan finds no match. The error then tells you the reference that you probably mean:
