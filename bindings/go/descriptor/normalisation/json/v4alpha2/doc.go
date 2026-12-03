@@ -11,8 +11,8 @@
 //     reference labels); legacy jsonNormalisation/v3, cc-utils and
 //     jsonNormalisation/v1 all sign it. Keeping it makes v4alpha2 byte-identical
 //     to v3 except for null-valued entries, so v3 signatures over versioned
-//     labels verify. A label is still signed only when it sets signing: true
-//     (opt-in is unchanged).
+//     labels verify. A label outside componentReferences is still signed only
+//     when it sets signing: true (opt-in is unchanged).
 //
 // Reference labels stay unfiltered, exactly as v3 emitted them (v3's reference
 // rule was keyed "references" while the JSON key is "componentReferences", so it

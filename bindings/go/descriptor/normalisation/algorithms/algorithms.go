@@ -32,8 +32,9 @@ const (
 	// Default is the normalisation for new digests: new signatures and
 	// component reference digests minted by the constructor.
 	Default = v4alpha3.Algorithm
-	// LegacyV3 is the deprecated jsonNormalisation/v3 algorithm, read as
-	// v4alpha2 (see Resolve).
+	// LegacyV3 is the deprecated jsonNormalisation/v3 algorithm. New digests
+	// requested with it are computed and recorded as v4alpha2 (see Resolve).
+	// Recorded LegacyV3 digests are verified as described below.
 	//
 	// It maps to v4alpha2, not to Default (v4alpha3). v4alpha2 is the faithful
 	// v3 re-implementation: it keeps label.version and emits reference labels
@@ -58,8 +59,9 @@ var (
 	ErrDigestMismatch = errors.New("digest mismatch")
 )
 
-// Resolve returns the registered normalisation algorithm an algorithm name is
+// Resolve returns the registered normalisation algorithm a new digest is
 // computed with, and whether the name was an alias. Only LegacyV3 is an alias.
+// Do not use it to verify a recorded digest: use Verify.
 func Resolve(normalisationAlgorithm string) (string, bool) {
 	if normalisationAlgorithm == LegacyV3 {
 		return v4alpha2.Algorithm, true
