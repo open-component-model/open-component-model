@@ -25,7 +25,7 @@ import (
 const Name = "clamav"
 
 // FindingTypeMalware is the type of the findings of the scanner.
-const FindingTypeMalware scan.FindingType = "finding/malware"
+const FindingTypeMalware = scan.FindingTypeMalware
 
 // The severities of the findings of the scanner: the ids of the categorisations Open
 // Delivery Gear's malware configuration has for them.

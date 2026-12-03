@@ -4,7 +4,10 @@
 
 # The OpenReports custom resource definitions, from the chart reports-server depends on.
 # reports-server serves the group in their place; they are installed so that the cluster
-# looks to every tool like one that has OpenReports.
+# looks to every tool like one that has OpenReports. They are also what serves the group
+# while reports-server is stopped: it hands the APIService back when it ends, and reports
+# that are written then are stored in etcd, until it returns and takes them into its
+# database. The controller manager publishes into whichever of the two is served.
 openreports:
   enabled: true
 

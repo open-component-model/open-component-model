@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	openreportsv1alpha1 "github.com/openreports/reports-api/apis/openreports.io/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -61,6 +62,8 @@ var (
 	openReportsCRDs string
 	// cluster counts the requests for report objects the controllers under test make.
 	cluster = &clusterCalls{}
+	// suiteReports is the Reports of the manager the suite runs for all specs.
+	suiteReports *Reports
 )
 
 func TestControllers(t *testing.T) {
@@ -184,7 +187,8 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 	ctx, cancel := context.WithCancel(suiteCtx)
 
 	// Reports are read and written through clients that count, and read from the cluster
-	// itself, as in the manager binary.
+	// itself, as in the manager binary. The same clients, and the discovery, fail on
+	// demand: as a cluster does whose server for the reports is away.
 	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
 	Expect(err).ToNot(HaveOccurred())
 	reports, err := NewReports(ReportsOptions{
@@ -192,10 +196,13 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 		Reader:              countingReader{Reader: mgr.GetAPIReader(), calls: cluster},
 		Writer:              countingWriter{Writer: mgr.GetClient(), calls: cluster},
 		Objects:             mgr.GetClient(),
-		Discovery:           discoveryClient,
+		Discovery:           failingDiscovery{ServerResourcesInterface: discoveryClient, calls: cluster},
 		MaxResultsPerReport: testMaxResults,
 	})
 	Expect(err).ToNot(HaveOccurred())
+	if suiteReports == nil {
+		suiteReports = reports
+	}
 
 	poller, err := NewPoller(api, testCluster, testPollInterval,
 		WithClusterUID(clusterUID), WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()), WithReports(reports))
@@ -228,15 +235,19 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 	}
 }
 
-// clusterCalls counts requests for report objects by what they do.
+// clusterCalls counts requests for report objects by what they do, and makes them fail
+// on demand.
 type clusterCalls struct {
 	mu sync.Mutex
 	n  calls
+	// failing is the error every request fails with; nil: none does.
+	failing error
 }
 
-// calls are numbers of requests.
+// calls are numbers of requests. Marks are the patches that mark a report with the
+// revision it is published for and change nothing else of it.
 type calls struct {
-	Lists, Gets, Creates, Updates, Deletes int
+	Lists, Gets, Creates, Updates, Deletes, Marks int
 }
 
 func (c *clusterCalls) count(change func(n *calls)) {
@@ -258,11 +269,27 @@ func (c *clusterCalls) since(before calls) calls {
 	return calls{
 		Lists: now.Lists - before.Lists, Gets: now.Gets - before.Gets,
 		Creates: now.Creates - before.Creates, Updates: now.Updates - before.Updates, Deletes: now.Deletes - before.Deletes,
+		Marks: now.Marks - before.Marks,
 	}
 }
 
-// countingReader counts the reads of Report objects. The ClusterReport about the
-// scanners is read with every poll and is not counted.
+// fail makes every request for report objects, and the discovery of their API, fail
+// with the error from now on; nil ends that.
+func (c *clusterCalls) fail(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failing = err
+}
+
+// failure is the error requests fail with at present.
+func (c *clusterCalls) failure() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failing
+}
+
+// countingReader counts the reads of Report objects, also those it makes fail. The
+// ClusterReport about the scanners is read with every poll and is not counted.
 type countingReader struct {
 	client.Reader
 	calls *clusterCalls
@@ -272,15 +299,21 @@ func (r countingReader) Get(ctx context.Context, key client.ObjectKey, obj clien
 	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
 		r.calls.count(func(n *calls) { n.Gets++ })
 	}
+	if err := r.calls.failure(); err != nil {
+		return err
+	}
 	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
 func (r countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	r.calls.count(func(n *calls) { n.Lists++ })
+	if err := r.calls.failure(); err != nil {
+		return err
+	}
 	return r.Reader.List(ctx, list, opts...)
 }
 
-// countingWriter counts the writes of Report objects.
+// countingWriter counts the writes of Report objects, also those it makes fail.
 type countingWriter struct {
 	client.Writer
 	calls *clusterCalls
@@ -290,12 +323,18 @@ func (w countingWriter) Create(ctx context.Context, obj client.Object, opts ...c
 	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
 		w.calls.count(func(n *calls) { n.Creates++ })
 	}
+	if err := w.calls.failure(); err != nil {
+		return err
+	}
 	return w.Writer.Create(ctx, obj, opts...)
 }
 
 func (w countingWriter) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
 	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
 		w.calls.count(func(n *calls) { n.Updates++ })
+	}
+	if err := w.calls.failure(); err != nil {
+		return err
 	}
 	return w.Writer.Update(ctx, obj, opts...)
 }
@@ -304,5 +343,30 @@ func (w countingWriter) Delete(ctx context.Context, obj client.Object, opts ...c
 	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
 		w.calls.count(func(n *calls) { n.Deletes++ })
 	}
+	if err := w.calls.failure(); err != nil {
+		return err
+	}
 	return w.Writer.Delete(ctx, obj, opts...)
+}
+
+func (w countingWriter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	w.calls.count(func(n *calls) { n.Marks++ })
+	if err := w.calls.failure(); err != nil {
+		return err
+	}
+	return w.Writer.Patch(ctx, obj, patch, opts...)
+}
+
+// failingDiscovery is the discovery of the cluster, failing with the requests for
+// report objects.
+type failingDiscovery struct {
+	discovery.ServerResourcesInterface
+	calls *clusterCalls
+}
+
+func (d failingDiscovery) ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error) {
+	if err := d.calls.failure(); err != nil {
+		return nil, err
+	}
+	return d.ServerResourcesInterface.ServerResourcesForGroupVersion(groupVersion)
 }

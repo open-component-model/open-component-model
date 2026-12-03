@@ -426,6 +426,24 @@ says so on every `ScanPolicy`: the condition `ReportsPublished` is `False` with 
 `PublishFailed` is a publication that failed and is retried; `Ready` never depends on the
 reports. `odg.openReports.enabled: false` turns publishing off; reports that are there stay.
 
+A `ScanPolicy` that is deleted takes its reports with it. The manager deletes them itself
+before it lets the object go: an aggregated server such as reports-server is not known to
+the garbage collector of the cluster. While the cluster serves the API and does not answer
+for it (the pods behind its APIService are away and the APIService still names them), such
+a `ScanPolicy` therefore stays, with the reason `DeletionFailed`, until the server is back
+or its APIService is removed; a cluster in that state does not finish the deletion of a
+namespace either. A cluster that does not serve the API holds no `ScanPolicy`.
+
+The reports a cluster serves can change under the manager. reports-server hands the API
+back when it is stopped: to the OpenReports CRDs if the cluster has them as well, which
+then serve what is in etcd, and to nobody otherwise. When it returns it serves its database
+again, into which it moves the `Report` objects that were written into etcd meanwhile (seen
+with reports-server 0.1.7; a `ClusterReport` stays in etcd, out of sight). The manager
+notices that the reports are others than it wrote (the `ClusterReport` `odg-scanners` is
+gone or another object), publishes the reports of every `ScanPolicy` again where they
+differ, and deletes the reports of a `ScanPolicy` that no longer exists; it also looks for
+such reports when it starts and once an hour.
+
 Who may read the reports of a namespace is decided with the roles of the OpenReports API: the
 roles of this chart grant `reports` to the controller manager only. Reports are written when
 the summary of a scan policy changes, which the manager finds out by asking the service every

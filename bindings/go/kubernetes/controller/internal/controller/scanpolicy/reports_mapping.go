@@ -25,7 +25,10 @@ import (
 // Every resource the scan policy of a ScanPolicy selects has one Report or more in the
 // namespace of the ScanPolicy, named <ScanPolicy>-<resource id>-<chunk> and owned by
 // the ScanPolicy. Its scope is the Component or Resource object the ScanPolicy refers
-// to; which resource of which component version it is about is in its annotations.
+// to; which resource of which component version it is about is in its annotations. So
+// is what the controller keeps its books with: the digest of the report, the number of
+// results it holds, and on chunk 0 the revision of the resource its reports were
+// published for.
 //
 // Every open finding of the resource is one result:
 //
@@ -43,7 +46,7 @@ import (
 //	timestamp   the day the finding was discovered
 //	properties  id (of the finding), severity and effective_severity (the ids of the
 //	            categorisations), due_date, digest, platforms, rescoring_id,
-//	            triage_policy, tenant
+//	            justification (see justification), triage_policy, tenant
 //
 // What could not be found out is a result as well, with the result error: the last
 // scan of a scanner that failed, a scan task that failed for good, and a resource
@@ -75,6 +78,13 @@ const (
 
 	// annotationDigest holds the digest of a report as it was written (see digest).
 	annotationDigest = "reports.delivery.ocm.software/digest"
+	// annotationResults holds the number of results of a report. It is what a
+	// publication counts the results of a resource by whose reports it does not read.
+	annotationResults = "reports.delivery.ocm.software/results"
+	// annotationRevision marks chunk 0 of a resource with the revision of the resource
+	// its reports were published for (see resourceRevision). A resource that has the
+	// same revision now did not change, and its findings are not read.
+	annotationRevision = "reports.delivery.ocm.software/revision"
 	// The annotations that say what a report is about.
 	annotationComponent        = "reports.delivery.ocm.software/component"
 	annotationComponentVersion = "reports.delivery.ocm.software/component-version"
@@ -188,6 +198,18 @@ func subject(finding *odgv2.Finding) (policy, rule, message string) {
 	return policy, rule, message
 }
 
+// justification returns why the finding was triaged as it is: the justification of the
+// decision that set its effective severity, "" when there is none to tell. A result
+// has it as the property "justification", and has no such property without one.
+//
+// The contract tells none yet: a finding names the rescoring that decides (rescoring_id)
+// and nothing of what it says. odgv2.Finding.Justification is to replace this, with
+// this function returning string(finding.Justification) and nothing else changing: the
+// justification a rescoring or an accepted external assessment gives, empty for none.
+func justification(_ *odgv2.Finding) string {
+	return ""
+}
+
 // findingResult maps an open finding of a resource to a result.
 func findingResult(finding *odgv2.Finding) openreportsv1alpha1.ReportResult {
 	policy, rule, message := subject(finding)
@@ -213,6 +235,9 @@ func findingResult(finding *odgv2.Finding) openreportsv1alpha1.ReportResult {
 	}
 	if finding.RescoringID != nil && *finding.RescoringID != "" {
 		properties["rescoring_id"] = *finding.RescoringID
+	}
+	if reason := justification(finding); reason != "" {
+		properties["justification"] = reason
 	}
 	return openreportsv1alpha1.ReportResult{
 		Source:      finding.Datasource,
@@ -327,15 +352,16 @@ func passed(report *odgv2.ResourceReport, results []openreportsv1alpha1.ReportRe
 	return count
 }
 
-// reportFrame returns the report with the given chunk of a resource of a ScanPolicy,
-// without results: everything a chunk says that does not depend on which results it
-// holds, except what chunk 0 counts as passed.
-func reportFrame(policy *v1alpha1.ScanPolicy, report *odgv2.ResourceReport, chunk, limit int) *openreportsv1alpha1.Report {
+// reportFrame returns the report with the given chunk of a resource of a ScanPolicy
+// that holds the given number of results, without them: everything a chunk says that
+// does not depend on which results it holds, except what chunk 0 counts as passed.
+func reportFrame(policy *v1alpha1.ScanPolicy, report *odgv2.ResourceReport, chunk, results, limit int) *openreportsv1alpha1.Report {
 	resource := &report.Resource.Resource
 	annotations := map[string]string{
 		annotationComponent:    resource.ComponentName,
 		annotationResource:     resource.Name,
 		annotationResourceType: resource.Type,
+		annotationResults:      strconv.Itoa(results),
 	}
 	if resource.ComponentVersion != "" {
 		annotations[annotationComponentVersion] = resource.ComponentVersion

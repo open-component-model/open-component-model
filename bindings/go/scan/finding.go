@@ -16,6 +16,11 @@ const FindingTypeVulnerability FindingType = "finding/vulnerability"
 // Its data is {"package_name", "package_version", "license": {"name"}}.
 const FindingTypeLicense FindingType = "finding/license"
 
+// FindingTypeMalware is the type of a finding that says a file is malware. Its data is
+// {"finding": {"filename", "content_digest", "malware", "context"}, "octets_count",
+// "severity"}.
+const FindingTypeMalware FindingType = "finding/malware"
+
 // VulnerabilityFinding is one vulnerability of one package, as a scanner reported it.
 //
 // The JSON form of a VulnerabilityFinding is the data object of a finding of type

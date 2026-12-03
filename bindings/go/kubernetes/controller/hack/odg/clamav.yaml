@@ -1,0 +1,39 @@
+# What `task odg/kind/up CLAMAV=true` adds to hack/odg/values.yaml: the ClamAV scanner, and
+# a triage configuration for the malware it reports. Not a values file by itself:
+# hack/odg/values-clamav.sh puts the finding configurations of values.yaml in front of the
+# one here, because Helm replaces a list by the list of a later values file.
+#
+# Off by default in the workflow: every scan is one clamscan process that holds the
+# signatures in about 1 GiB of memory, and the scanner downloads them (about 120 MiB)
+# before it is ready.
+odg:
+  scanners:
+    clamav:
+      enabled: true
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+      # As for Trivy and Grype: a restarted scanner finds its signatures in the volume.
+      cache:
+        persistence:
+          enabled: true
+  triage:
+    findings:
+      # Without a configuration for the type, malware findings are stored and never
+      # assessed, and no policy would have its resources scanned by ClamAV. What ClamAV
+      # has a signature for is to be dealt with at once, and so is a file it could not
+      # scan; a finding can be triaged as a false positive.
+      - type: finding/malware
+        categorisations:
+          - id: false-positive
+            display_name: False-Positive
+            value: 0
+            rescoring: manual
+          - id: scanner-limitation
+            display_name: Scanner-Limitation
+            value: 16
+            allowed_processing_time: 0
+          - id: found
+            display_name: Found
+            value: 16
+            allowed_processing_time: 0
+            rescoring: manual

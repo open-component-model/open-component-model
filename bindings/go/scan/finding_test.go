@@ -88,4 +88,5 @@ func TestVulnerabilityFinding_JSON(t *testing.T) {
 func TestFindingTypes(t *testing.T) {
 	require.Equal(t, "finding/vulnerability", string(scan.FindingTypeVulnerability))
 	require.Equal(t, "finding/license", string(scan.FindingTypeLicense))
+	require.Equal(t, "finding/malware", string(scan.FindingTypeMalware))
 }

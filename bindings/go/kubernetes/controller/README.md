@@ -117,7 +117,8 @@ findings are published; it then lists the reports.
 | `kubectl --context kind-ocm-odg get scanpolicy,reports -A` | The policies and the OpenReports `Report` objects with their findings, one or more per scanned resource (`-o wide` names the `Component` a report is about; `-l reports.delivery.ocm.software/policy=odg-demo` selects those of one policy) |
 | `kubectl --context kind-ocm-odg get clusterreport odg-scanners -o yaml` | The scanners of the service: `pass` while a scanner answers, `fail` with the reason while it does not. The scan queue and long-running work are in the dashboard and the API |
 | `kubectl --context kind-ocm-odg apply -f bindings/go/kubernetes/controller/hack/odg/demo-second-tenant.yaml` | A second tenant: the same component, selected by a `ScanPolicy` of namespace `team-b`. The image is not scanned again; the tenant gets its own report and assessments |
-| `task bindings/go/kubernetes/controller:odg/kind/install AUTH=true` | Turn authentication on (below); without `AUTH` the task turns it off again. Neither builds anything |
+| `task bindings/go/kubernetes/controller:odg/kind/install AUTH=true` | Turn authentication on (below); without `AUTH` the task turns it off again. It builds nothing, and puts the triage policy of the values in force when that is another one than before |
+| `task bindings/go/kubernetes/controller:odg/kind/up CLAMAV=true` | Also build, load and enable the ClamAV scanner (below) |
 | `task bindings/go/kubernetes/controller:odg/kind/down` | Delete the cluster and the registry container |
 
 **Metrics.** Every process serves `/metrics` on its own port. The counter of executed scans,
@@ -128,6 +129,16 @@ not by the service the port-forward above reaches.
 kubectl --context kind-ocm-odg -n ocm-k8s-toolkit-system port-forward deploy/ocm-k8s-toolkit-odg-dispatcher 8083:8082 &
 curl -s localhost:8083/metrics | grep scans_total
 ```
+
+**ClamAV.** `CLAMAV=true` (on `odg/kind/up`, which builds and loads the image, or on
+`odg/kind/install`) adds the ClamAV scanner and a triage configuration for the malware it
+reports (`hack/odg/clamav.yaml`). It is off by default: every scan is one `clamscan` process
+that holds the signatures in about 1 GiB of memory, and the scanner downloads them (about
+120 MiB) before it is ready. In a cluster that is running already, the task first puts the
+triage policy with the malware configuration in force; the scan policies that are there
+are scanned by ClamAV once it has told the service what it reports (about half a minute),
+at the latest when they are next resolved (their `interval`, 10 minutes in the demo). The
+demo image has no malware: its report gains one `pass` for the scanner and no result.
 
 **Authentication.** With `AUTH=true` (on `odg/kind/up` or `odg/kind/install`) the chart is
 installed with `hack/odg/values-auth.yaml` on top: the service authenticates every request, and

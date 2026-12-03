@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"hash"
 	"maps"
+	"math/bits"
 	"slices"
 	"strings"
 
@@ -83,13 +84,16 @@ func assign(previous map[int][]string, wanted []string, limit int) map[int][]str
 // changed, or do not.
 type digest [sha256.Size]byte
 
-// add adds other to d.
+// add adds other to d: two numbers of 256 bits, most significant byte first, added in
+// words of 64 bits from the least significant one up. What the sum has beyond 256 bits
+// is dropped.
 func (d *digest) add(other digest) {
-	carry := uint16(0)
-	for i := len(d) - 1; i >= 0; i-- {
-		sum := uint16(d[i]) + uint16(other[i]) + carry
-		d[i] = byte(sum)
-		carry = sum >> 8
+	const word = 8
+	var carry uint64
+	for i := len(d) - word; i >= 0; i -= word {
+		var sum uint64
+		sum, carry = bits.Add64(binary.BigEndian.Uint64(d[i:]), binary.BigEndian.Uint64(other[i:]), carry)
+		binary.BigEndian.PutUint64(d[i:], sum)
 	}
 }
 
@@ -108,7 +112,8 @@ func parseDigest(text string) (d digest, ok bool) {
 }
 
 // hasher writes values into a hash so that no two different sequences of values are
-// written as the same bytes: every value is preceded by its length.
+// written as the same bytes: a text is preceded by its length, and a number is written
+// in a form that says where it ends.
 type hasher struct {
 	hash.Hash
 }
@@ -134,10 +139,9 @@ func (h hasher) pairs(values map[string]string) {
 }
 
 func (h hasher) number(values ...int64) {
-	var encoded [8]byte
+	var encoded [binary.MaxVarintLen64]byte
 	for _, value := range values {
-		binary.BigEndian.PutUint64(encoded[:], uint64(value))
-		h.Write(encoded[:])
+		h.Write(encoded[:binary.PutVarint(encoded[:], value)])
 	}
 }
 
@@ -175,16 +179,18 @@ func reportDigest(report *openreportsv1alpha1.Report) digest {
 }
 
 // frameDigest is the digest of what a report says beside its results: its name, labels
-// and annotations (without the annotation that holds the digest), its owners, its
-// source and scope, the limit it was written with, and the results it counts as passed,
-// which are no results of their own. The counts of the other outcomes follow from the
-// results.
+// and annotations, its owners, its source and scope, the limit it was written with, and
+// the results it counts as passed, which are no results of their own. The counts of the
+// other outcomes follow from the results. Two annotations are left out, the controller's
+// own notes about a report: its digest, and the revision it was published for, which
+// changes when the report does not.
 func frameDigest(report *openreportsv1alpha1.Report) digest {
 	h := newHasher()
 	h.text("report", report.Namespace, report.Name, report.Source)
 	h.pairs(report.Labels)
 	annotations := maps.Clone(report.Annotations)
 	delete(annotations, annotationDigest)
+	delete(annotations, annotationRevision)
 	h.pairs(annotations)
 	h.number(int64(len(report.OwnerReferences)))
 	for _, owner := range report.OwnerReferences {
@@ -213,7 +219,10 @@ func sortResults(results []openreportsv1alpha1.ReportResult) {
 			return order
 		}
 		for _, pair := range [][2]string{
-			{a.Source, b.Source}, {a.Category, b.Category}, {a.Policy, b.Policy}, {a.Rule, b.Rule},
+			{a.Source, b.Source},
+			{a.Category, b.Category},
+			{a.Policy, b.Policy},
+			{a.Rule, b.Rule},
 			{a.Properties[propertyID], b.Properties[propertyID]},
 		} {
 			if order := strings.Compare(pair[0], pair[1]); order != 0 {

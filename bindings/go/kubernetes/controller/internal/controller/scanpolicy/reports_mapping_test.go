@@ -177,7 +177,8 @@ func TestFindingResult(t *testing.T) {
 		f.Resource.Digest = ""
 		got := findingResult(&f)
 		r.NotContains(got.Properties, "digest")
-		r.Equal("", got.Properties["tenant"])
+		r.Empty(got.Properties["tenant"])
+		r.NotContains(got.Properties, "justification", "the service tells none yet")
 	})
 }
 
@@ -315,7 +316,7 @@ func TestReportFrame(t *testing.T) {
 
 	t.Run("names, labels, owner and scope", func(t *testing.T) {
 		r := require.New(t)
-		frame := reportFrame(policy, &report, 2, 500)
+		frame := reportFrame(policy, &report, 2, 137, 500)
 		r.Equal(&openreportsv1alpha1.Report{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: "team-a",
@@ -332,6 +333,7 @@ func TestReportFrame(t *testing.T) {
 					"reports.delivery.ocm.software/resource":          "image",
 					"reports.delivery.ocm.software/resource-version":  "1.2.3",
 					"reports.delivery.ocm.software/resource-type":     "ociImage",
+					"reports.delivery.ocm.software/results":           "137",
 				},
 				OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: "delivery.ocm.software/v1alpha1", Kind: "ScanPolicy", Name: "app-scan", UID: "0c7b3f8e-policy",
@@ -349,13 +351,13 @@ func TestReportFrame(t *testing.T) {
 		single.Spec.ComponentRef, single.Spec.ResourceRef = nil, &corev1.LocalObjectReference{Name: "image"}
 		require.Equal(t,
 			&corev1.ObjectReference{APIVersion: "delivery.ocm.software/v1alpha1", Kind: "Resource", Namespace: "team-a", Name: "image"},
-			reportFrame(single, &report, 0, 500).Scope)
+			reportFrame(single, &report, 0, 0, 500).Scope)
 	})
 
 	t.Run("a resource without versions has no annotation for them", func(t *testing.T) {
 		bare := report
 		bare.Resource.Resource.ComponentVersion, bare.Resource.Resource.Version = "", ""
-		annotations := reportFrame(policy, &bare, 0, 500).Annotations
+		annotations := reportFrame(policy, &bare, 0, 0, 500).Annotations
 		require.NotContains(t, annotations, annotationComponentVersion)
 		require.NotContains(t, annotations, annotationResourceVersion)
 	})

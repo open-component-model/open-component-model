@@ -42,7 +42,17 @@
 //     or the id is longer than the service accepts. Not retried: the object is
 //     reconciled again when it, or what it references, changes.
 //   - DeletionFailed: the object is being deleted and the service could not be told, or
-//     its reports could not be deleted.
+//     its reports could not be deleted. Retried with backoff; the object stays until
+//     both worked.
+//
+// The reports of an object that is being deleted hold it only in a cluster that serves
+// openreports.io/v1alpha1 and does not answer for it: the server behind its APIService
+// is away, or does not let the controller delete. The way out is the cluster's own, the
+// one that also lets it finish the deletion of a namespace again: bring the server
+// back, or remove the APIService. A cluster that does not serve the API, or no longer
+// does, holds no object. The reports an object left behind that way are deleted when
+// the cluster serves them again (see Reports), as are those of an object that was
+// deleted while the cluster served the reports of another store.
 //
 // The condition ReportsPublished says whether the findings are in the cluster as
 // reports, as of the summary revision status.reportsRevision. Ready does not depend on
@@ -51,7 +61,8 @@
 //   - OpenReportsNotInstalled: the cluster does not serve openreports.io/v1alpha1. The
 //     reports are published when it does; nothing is retried until then.
 //   - PublishFailed: the findings could not be read from the service, or the reports
-//     not be written. Retried with backoff.
+//     not be written. Retried with backoff, and at once when the cluster answers for
+//     the API again after it did not.
 //
 // # Which policies belong to this cluster
 //
@@ -292,8 +303,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 			return ctrl.Result{}, err
 		}
 		// The reports go with the object. That they could not be deleted holds the
-		// object like a service that cannot be told: what serves reports and is away
-		// holds the deletion of the namespace anyway.
+		// object like a service that cannot be told, and only in a cluster that serves
+		// their API and does not answer for it (see Reports.remove): what serves
+		// reports and is away holds the deletion of the namespace anyway.
 		if r.Reports != nil {
 			deleted, err := r.Reports.remove(ctx, policy)
 			if err != nil {

@@ -426,6 +426,27 @@ tasks:
         LOAD_HOST_PLATFORM: "true"
         # The Debian-based ClamAV image without signatures: the one with both platforms.
         TOOL_IMAGE: 'clamav/clamav:${CLAMAV_VERSION}_base-debian'
+        # The image is not Apache-2.0 alone: it redistributes ClamAV and the shared
+        # libraries ClamAV is linked against (clamav-scanner.Dockerfile; their notices are
+        # under /usr/share/doc of the image). One term per licence of what is shipped:
+        #   Apache-2.0                 clamav-scanner, OpenSSL (libssl, libcrypto)
+        #   GPL-2.0-only               ClamAV (clamscan, freshclam, libclamav, libfreshclam)
+        #   LGPL-2.1-only              libclammspack (libmspack, bundled by ClamAV)
+        #   LGPL-2.1-or-later          glibc with its loader and gconv modules, GnuTLS, librtmp, libtasn1
+        #   LGPL-2.0-or-later          libkeyutils
+        #   LGPL-3.0-or-later OR GPL-2.0-or-later   GMP, Nettle (libnettle, libhogweed), libidn2, libunistring
+        #   GPL-3.0-or-later WITH GCC-exception-3.1 libgcc_s
+        #   MIT                        brotli, libffi, json-c, nghttp2, nghttp3, libpsl, libxml2, com_err
+        #   BSD-2-Clause               MIT Kerberos (libkrb5, libk5crypto, libgssapi_krb5, libkrb5support)
+        #   BSD-3-Clause               p11-kit, PCRE2, libssh2
+        #   BSD-3-Clause-Attribution   Cyrus SASL
+        #   BSD-3-Clause OR GPL-2.0-only            Zstandard
+        #   bzip2-1.0.6, curl, OLDAP-2.8, 0BSD, Zlib   bzip2, libcurl, OpenLDAP (libldap, liblber), liblzma, zlib
+        LICENSES: >-
+          Apache-2.0 AND GPL-2.0-only AND LGPL-2.1-only AND LGPL-2.1-or-later AND LGPL-2.0-or-later
+          AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND GPL-3.0-or-later WITH GCC-exception-3.1
+          AND MIT AND BSD-2-Clause AND BSD-3-Clause AND BSD-3-Clause-Attribution
+          AND (BSD-3-Clause OR GPL-2.0-only) AND bzip2-1.0.6 AND curl AND OLDAP-2.8 AND 0BSD AND Zlib
         LOAD: '{{.LOAD | default ""}}'
         PUSH: '{{.PUSH | default ""}}'
         OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
@@ -488,12 +509,14 @@ tasks:
 
       # OCI annotations; the version is the tag of the first IMG.
       # Single-platform builds have no image index to annotate.
+      # LICENSES: the SPDX licence expression of an image that carries software under
+      # other licences than this repository's; empty for the default of the script.
       first_img="$(echo {{.IMG}} | cut -d' ' -f1)"
       levels=manifest
       [[ "$platforms" == *,* ]] && levels=manifest,index
       out="$('{{.PROJECT_ROOT}}/.github/scripts/oci-annotations.sh' \
         '{{.TASKFILE_DIR}}/{{.DOCKERFILE}}' "" "${first_img##*:}" "{{.TITLE}}" \
-        "{{.DESCRIPTION}}" "$levels")" || exit 1
+        "{{.DESCRIPTION}}" "$levels" "{{.LICENSES | default ""}}")" || exit 1
       while IFS= read -r a; do args+=("$a"); done <<< "$out"
 
       # If LOAD is set, load single-arch image into local daemon
@@ -706,9 +729,10 @@ tasks:
   # The names are fixed and shared with the files under hack/odg: cluster `ocm-odg` (context
   # `kind-ocm-odg`), registry container `ocm-odg-registry` (localhost:5557 on the host).
   odg/kind/up:
-    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry, reports-server and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there, and restarts only what runs an image that changed. BUILDX=<buildx command> as for docker-build; AUTH=true turns authentication on (see odg/kind/install); ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
+    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry, reports-server and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there, and restarts only what runs an image that changed. BUILDX=<buildx command> as for docker-build; AUTH=true turns authentication on and CLAMAV=true adds the ClamAV scanner (see odg/kind/install); ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
     vars:
       AUTH: '{{.AUTH | default "false"}}'
+      CLAMAV: '{{.CLAMAV | default "false"}}'
       ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT | default "45m"}}'
     cmds:
       # One after the other: five builds at once need more memory than a small Docker VM
@@ -717,8 +741,11 @@ tasks:
         task: '{{.ITEM}}'
         vars:
           LOAD: "true"
+      - task: odg/kind/clamav-image
+        vars:
+          CLAMAV: '{{.CLAMAV}}'
       - 'KIND_NODE_IMAGE_VERSION={{.KIND_NODE_IMAGE_VERSION}} REGISTRY_IMAGE_VERSION={{.REGISTRY_IMAGE_VERSION}} bash hack/odg/setup.sh'
-      - 'bash hack/odg/load-images.sh ocm-odg ocm-k8s-toolkit-system {{.CONTROLLER_IMG}} {{.ODG_IMG}} {{.TRIVY_SCANNER_IMG}} {{.GRYPE_SCANNER_IMG}} {{.LICENSE_SCANNER_IMG}}'
+      - 'bash hack/odg/load-images.sh ocm-odg ocm-k8s-toolkit-system {{.CONTROLLER_IMG}} {{.ODG_IMG}} {{.TRIVY_SCANNER_IMG}} {{.GRYPE_SCANNER_IMG}} {{.LICENSE_SCANNER_IMG}}{{if eq .CLAMAV "true"}} {{.CLAMAV_SCANNER_IMG}}{{end}}'
       # What serves the OpenReports API comes before the chart: the chart ships nothing for
       # it, and the controller publishes into whatever the cluster serves it with.
       - task: odg/kind/reports-server
@@ -729,25 +756,36 @@ tasks:
       - task: odg/kind/install
         vars:
           AUTH: '{{.AUTH}}'
+          CLAMAV: '{{.CLAMAV}}'
           ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT}}'
       - task: odg/kind/demo
 
   odg/kind/install:
-    desc: "Install or upgrade the chart in the 'ocm-odg' cluster with hack/odg/values.yaml and wait for its workloads. Without AUTH authentication is off: every request is the administrator. AUTH=true adds hack/odg/values-auth.yaml: the service authenticates every request, with the cluster as its identity provider (service-account tokens; hack/odg/auth.yaml and a Secret with a session key made on the spot). Run it alone to switch a running cluster between the two. ROLLOUT_TIMEOUT as for odg/kind/up."
+    desc: "Install or upgrade the chart in the 'ocm-odg' cluster with hack/odg/values.yaml, wait for its workloads and put the triage policy of the values in force. Without AUTH authentication is off: every request is the administrator. AUTH=true adds hack/odg/values-auth.yaml: the service authenticates every request, with the cluster as its identity provider (service-account tokens; hack/odg/auth.yaml and a Secret with a session key made on the spot). CLAMAV=true adds the ClamAV scanner and a triage configuration for malware (hack/odg/clamav.yaml; its image is built and loaded by odg/kind/up CLAMAV=true): off by default, because every scan holds the signatures in about 1 GiB of memory. Run it alone to switch a running cluster; a variable that is not given is off. ROLLOUT_TIMEOUT as for odg/kind/up."
     vars:
       AUTH: '{{.AUTH | default "false"}}'
+      CLAMAV: '{{.CLAMAV | default "false"}}'
       ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT | default "45m"}}'
     cmds:
       - task: odg/kind/auth-prerequisites
         vars:
           AUTH: '{{.AUTH}}'
+      - task: odg/kind/clamav-values
+        vars:
+          CLAMAV: '{{.CLAMAV}}'
       # No --wait: Helm would wait in silence. The rollouts are watched below, which names
       # the workload that is not ready yet.
       - task: helm/install
         vars:
-          VALUES: 'hack/odg/values.yaml{{if eq .AUTH "true"}},hack/odg/values-auth.yaml{{end}}'
+          VALUES: 'hack/odg/values.yaml{{if eq .AUTH "true"}},hack/odg/values-auth.yaml{{end}}{{if eq .CLAMAV "true"}},tmp/odg/values-clamav.yaml{{end}}'
           KUBE_CONTEXT: kind-ocm-odg
           WAIT: "false"
+      # The service first: the triage policy its values propose is put in force before the
+      # scanners are ready, so that the policies are planned with it when a scanner that
+      # was added reports what it finds. Only the first start on an empty database
+      # activates a proposal by itself.
+      - 'kubectl --context kind-ocm-odg rollout status deployment/ocm-k8s-toolkit-odg --namespace ocm-k8s-toolkit-system --timeout {{.ROLLOUT_TIMEOUT}}'
+      - 'bash hack/odg/activate-triage-policy.sh ocm-odg ocm-k8s-toolkit-system'
       - 'kubectl --context kind-ocm-odg rollout status deployment --namespace ocm-k8s-toolkit-system --selector app.kubernetes.io/instance=ocm-k8s-toolkit --timeout {{.ROLLOUT_TIMEOUT}}'
 
   odg/kind/reports-server:
@@ -764,6 +802,26 @@ tasks:
       - task: yq
       - 'kubectl --context kind-ocm-odg apply -f hack/odg/auth.yaml'
       - 'YQ="{{.YQ}}" bash hack/odg/auth-secret.sh ocm-odg ocm-k8s-toolkit-system'
+
+  # The image of the ClamAV scanner, only for a run with CLAMAV=true.
+  odg/kind/clamav-image:
+    internal: true
+    status:
+      - '[ "{{.CLAMAV}}" != "true" ]'
+    cmds:
+      - task: docker-build/clamav-scanner
+        vars:
+          LOAD: "true"
+
+  # The values of a run with CLAMAV=true, put together from hack/odg/values.yaml and
+  # hack/odg/clamav.yaml (see hack/odg/values-clamav.sh for why).
+  odg/kind/clamav-values:
+    internal: true
+    status:
+      - '[ "{{.CLAMAV}}" != "true" ]'
+    cmds:
+      - task: yq
+      - 'mkdir -p tmp/odg && YQ="{{.YQ}}" bash hack/odg/values-clamav.sh > tmp/odg/values-clamav.yaml'
 
   odg/kind/demo:
     desc: "Publish the demo component (hack/odg/component-constructor.yaml) to the registry of the 'ocm-odg' cluster, apply its Repository, Component and ScanPolicy (hack/odg/demo.yaml), wait until the ScanPolicy is ready, that is, scanned by every scanner, and its findings are published, and show the reports. READY_TIMEOUT (15m) bounds the wait."

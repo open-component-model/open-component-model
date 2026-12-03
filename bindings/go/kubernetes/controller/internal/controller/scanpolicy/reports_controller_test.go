@@ -123,11 +123,11 @@ var _ = Describe("ScanPolicy reports", func() {
 			WithTimeout(waitBound).WithContext(ctx).Should(BeNumerically(">=", before+polls))
 	}
 
-	// versions returns the resource version of every report.
-	versions := func(reports map[string]openreportsv1alpha1.Report) map[string]string {
+	// digests returns the digest of every report: what it says.
+	digests := func(reports map[string]openreportsv1alpha1.Report) map[string]string {
 		out := make(map[string]string, len(reports))
 		for name, report := range reports {
-			out[name] = report.ResourceVersion
+			out[name] = report.Annotations[annotationDigest]
 		}
 		return out
 	}
@@ -195,12 +195,18 @@ var _ = Describe("ScanPolicy reports", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
 		Expect(policy.ResourceVersion).To(Equal(version))
 
-		By("writing no report when the summary changed and the findings did not")
+		By("writing no report when the summary changed and the findings did not, only the revision it is published for")
+		Expect(report.Annotations).To(HaveKeyWithValue(annotationRevision, strconv.FormatInt(revision, 10)))
+		Expect(report.Annotations).To(HaveKeyWithValue(annotationResults, "3"))
 		revision = service.change(id, func(*odgv2.ScanPolicy) {})
 		publishedAt(ctx, policy, revision, "3 result(s) of 1 resource(s) in 1 report(s)")
-		Expect(cluster.since(clusterBefore)).To(Equal(calls{Lists: 1}),
-			"the reports are listed without their results, and neither read nor written")
-		Expect(versions(reportsOf(ctx, policy))).To(Equal(versions(reports)))
+		Expect(cluster.since(clusterBefore)).To(Equal(calls{Lists: 1, Marks: 1}),
+			"the reports are listed without their results, and neither read nor written: one is marked")
+		again := reportsOf(ctx, policy)
+		Expect(digests(again)).To(Equal(digests(reports)))
+		Expect(again["app-scan-7-0"].Results).To(Equal(report.Results))
+		Expect(again["app-scan-7-0"].UID).To(Equal(report.UID))
+		Expect(again["app-scan-7-0"].Annotations).To(HaveKeyWithValue(annotationRevision, strconv.FormatInt(revision, 10)))
 	})
 
 	It("keeps a resource with more results than a report holds in chunks, and writes the one chunk that changed", func(ctx SpecContext) {
@@ -252,11 +258,11 @@ var _ = Describe("ScanPolicy reports", func() {
 			}
 			return out
 		}
-		// rewritten returns the names of the reports whose resource version changed.
+		// rewritten returns the names of the reports that say something else than before.
 		rewritten := func(before, after map[string]openreportsv1alpha1.Report) []string {
 			var names []string
 			for name, report := range after {
-				if was, ok := before[name]; !ok || was.ResourceVersion != report.ResourceVersion {
+				if was, ok := before[name]; !ok || was.Annotations[annotationDigest] != report.Annotations[annotationDigest] {
 					names = append(names, name)
 				}
 			}
@@ -281,8 +287,8 @@ var _ = Describe("ScanPolicy reports", func() {
 			service.setFindings(7, append(findings, vulnerability(tenant, total+1, "CRITICAL", 8))...)
 		})
 		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
-		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}),
-			"the three chunks are read for what is in which, and the one with room is written")
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1, Marks: 1}),
+			"the three chunks are read for what is in which, the one with room is written, and chunk 0 marked with the revision")
 		second := reportsOf(ctx, policy)
 		Expect(rewritten(first, second)).To(ConsistOf("big-7-2"))
 		Expect(sizes(second)).To(Equal(map[string]int{"big-7-0": 500, "big-7-1": 500, "big-7-2": 201}))
@@ -306,7 +312,7 @@ var _ = Describe("ScanPolicy reports", func() {
 		remaining = append(remaining, vulnerability(tenant, total+1, "CRITICAL", 8))
 		read, wrote = measure("1200 result(s) of 1 resource(s) in 3 report(s)", func() { service.setFindings(7, remaining...) })
 		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
-		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1, Marks: 1}))
 		third := reportsOf(ctx, policy)
 		Expect(rewritten(second, third)).To(ConsistOf("big-7-1"))
 		Expect(sizes(third)).To(Equal(map[string]int{"big-7-0": 500, "big-7-1": 499, "big-7-2": 201}))
@@ -322,7 +328,7 @@ var _ = Describe("ScanPolicy reports", func() {
 		Expect(accepted).NotTo(BeZero())
 		read, wrote = measure("1200 result(s) of 1 resource(s) in 3 report(s)", func() { service.changeFinding(7, accepted, triaged) })
 		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
-		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}), "chunk 0 is written, and marked with that write")
 		fourth := reportsOf(ctx, policy)
 		Expect(rewritten(third, fourth)).To(ConsistOf("big-7-0"))
 		Expect(fourth["big-7-0"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 1, Fail: 499, Skip: 1}))
@@ -337,7 +343,8 @@ var _ = Describe("ScanPolicy reports", func() {
 			service.setFindings(7, append(remaining, vulnerability(tenant, total+2, "LOW", 1))...)
 			service.changeFinding(7, accepted, triaged)
 		})
-		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1}))
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 3, Updates: 1, Marks: 1}))
 		fifth := reportsOf(ctx, policy)
 		Expect(rewritten(fourth, fifth)).To(ConsistOf("big-7-1"))
 		Expect(chunkOf(fifth, total+2)).To(Equal("big-7-1"))
@@ -345,7 +352,8 @@ var _ = Describe("ScanPolicy reports", func() {
 		By("reading no report when the summary changed and the findings did not")
 		read, wrote = measure("1201 result(s) of 1 resource(s) in 3 report(s)", func() {})
 		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
-		Expect(wrote).To(Equal(calls{Lists: 1}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Marks: 1}))
+		Expect(rewritten(fifth, reportsOf(ctx, policy))).To(BeEmpty())
 	})
 
 	It("reports what could not be found out, and deletes the reports of a resource that is no longer selected", func(ctx SpecContext) {
@@ -391,7 +399,8 @@ var _ = Describe("ScanPolicy reports", func() {
 		service.setReports(id, clean)
 		revision = service.change(id, expanded(scanned))
 		publishedAt(ctx, policy, revision, "0 result(s) of 1 resource(s) in 1 report(s)")
-		Expect(cluster.since(before)).To(Equal(calls{Lists: 1, Deletes: 2}))
+		Expect(cluster.since(before)).To(Equal(calls{Lists: 1, Deletes: 2, Marks: 1}),
+			"the report of the resource that stays says the same, and is marked with the new revision")
 		Expect(reportsOf(ctx, policy)).To(And(HaveLen(1), HaveKey("states-23-0")))
 
 		By("deleting the reports with the ScanPolicy, which they name as their owner")
@@ -437,6 +446,98 @@ var _ = Describe("ScanPolicy reports", func() {
 		service.failFindings(false)
 		publishedAt(ctx, policy, revision, "1 result(s) of 1 resource(s) in 1 report(s)")
 		Expect(reportsOf(ctx, policy)).To(HaveKey("flaky-31-0"))
+	})
+
+	It("says that the reports could not be published while the cluster does not answer for them, and keeps a ScanPolicy that is being deleted until it does", func(ctx SpecContext) {
+		policy, id := newPolicy(ctx, "held")
+		publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+		service.setReports(id, resourceReport(tenant, 51, "image", "trivy"))
+		service.setFindings(51, vulnerability(tenant, 1, "HIGH", 4))
+		revision := service.change(id, expanded(scanned))
+		publishedAt(ctx, policy, revision, "1 result(s) of 1 resource(s) in 1 report(s)")
+
+		By("saying so, staying Ready and leaving the reports as they are")
+		// What a kube-apiserver answers for an API whose server it cannot reach.
+		cluster.fail(apierrors.NewServiceUnavailable("the server is currently unable to handle the request"))
+		DeferCleanup(func() { cluster.fail(nil) })
+		service.setFindings(51, vulnerability(tenant, 1, "HIGH", 4), vulnerability(tenant, 2, "LOW", 1))
+		changed := service.change(id, expanded(scanned))
+		notPublished(ctx, policy, v1alpha1.PublishFailedReason,
+			"failed to list the reports of the scan policy: the server is currently unable to handle the request")
+		Expect(conditions.IsReady(policy)).To(BeTrue(), "Ready says how the scans went, not whether the reports are written")
+		Expect(policy.Status.SummaryRevision).To(Equal(changed))
+		Expect(policy.Status.ReportsRevision).To(Equal(revision), "the reports are those of the revision before")
+
+		By("keeping the object that is being deleted, with its scan policy deleted in the service")
+		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+		Eventually(func(g Gomega, ctx context.Context) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+			ready := conditions.FindCondition(policy, v1alpha1.ReadyCondition)
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.Reason).To(Equal(v1alpha1.DeletionFailedReason), ready.Message)
+			g.Expect(ready.Message).To(ContainSubstring("failed to delete the reports of scan policy " + id))
+		}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+		stored, ok := service.stored(id)
+		Expect(ok).To(BeTrue())
+		Expect(stored.DeletedAt).NotTo(BeNil(), "the service no longer schedules the policy, whatever becomes of the reports")
+		settle(ctx)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed(), "the object is kept")
+		Expect(reportsOf(ctx, policy)).To(HaveKey("held-51-0"))
+
+		By("deleting the reports and letting the object go when the cluster answers again")
+		namespaceName, policyName := policy.Namespace, policy.Name
+		cluster.fail(nil)
+		Eventually(func(ctx context.Context) bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy))
+		}).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+		left := &openreportsv1alpha1.ReportList{}
+		Expect(k8sClient.List(ctx, left, client.InNamespace(namespaceName), client.MatchingLabels{labelPolicy: policyName})).To(Succeed())
+		Expect(left.Items).To(BeEmpty())
+	})
+
+	It("publishes the reports again when the cluster serves others or lost them, and deletes those of a ScanPolicy that is gone", func(ctx SpecContext) {
+		policy, id := newPolicy(ctx, "moved")
+		publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+		service.setReports(id, resourceReport(tenant, 61, "image", "trivy"))
+		service.setFindings(61, vulnerability(tenant, 1, "HIGH", 4))
+		revision := service.change(id, expanded(scanned))
+		publishedAt(ctx, policy, revision, "1 result(s) of 1 resource(s) in 1 report(s)")
+		before := reportsOf(ctx, policy)["moved-61-0"]
+
+		// What a ScanPolicy leaves behind that was deleted while the cluster did not
+		// serve its reports: a report of the controller whose ScanPolicy is not there.
+		orphan := &openreportsv1alpha1.Report{ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace.Name, Name: "ghost-1-0",
+			Labels: map[string]string{labelManagedBy: managedBy, labelPolicy: "ghost", labelResourceID: "1", labelChunk: "0"},
+		}}
+		Expect(k8sClient.Create(ctx, orphan)).To(Succeed())
+
+		By("losing the reports of the cluster, as when another store serves them: the object still says that they are published")
+		Expect(k8sClient.Delete(ctx, &before)).To(Succeed())
+		scanners := &openreportsv1alpha1.ClusterReport{ObjectMeta: metav1.ObjectMeta{Name: scannersReport}}
+		Expect(k8sClient.Delete(ctx, scanners)).To(Succeed())
+
+		Eventually(func(g Gomega, ctx context.Context) {
+			after, ok := reportsOf(ctx, policy)["moved-61-0"]
+			g.Expect(ok).To(BeTrue(), "the report is written again, although the summary has the revision it was published for")
+			g.Expect(after.Annotations[annotationDigest]).To(Equal(before.Annotations[annotationDigest]))
+			g.Expect(after.UID).NotTo(Equal(before.UID))
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(orphan), &openreportsv1alpha1.Report{}))).To(BeTrue(),
+				"the report of the ScanPolicy that is gone is deleted")
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: scannersReport}, &openreportsv1alpha1.ClusterReport{})).To(Succeed())
+		}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		Expect(policy.Status.ReportsRevision).To(Equal(revision))
+
+		// Every ScanPolicy of the suite is compared with its reports once. The specs
+		// after this one start when that is over: when nothing is read any more.
+		Eventually(func() bool { return suiteReports.isDoubted(client.ObjectKeyFromObject(policy)) }).
+			WithTimeout(waitBound).WithContext(ctx).Should(BeFalse())
+		Eventually(func(ctx context.Context) bool {
+			reading := service.reads()
+			settle(ctx)
+			return service.reads() == reading
+		}).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
 	})
 
 	It("keeps a ClusterReport about the scanners, written when one of them changes", func(ctx SpecContext) {
@@ -516,6 +617,16 @@ var _ = Describe("ScanPolicy reports", func() {
 		It("says so on the ScanPolicy, mirrors it all the same and retries nothing", func(ctx SpecContext) {
 			policy, id = newPolicy(ctx, "later")
 			publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+			// A second ScanPolicy for the same Component, with a report in the cluster.
+			leaving := &v1alpha1.ScanPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace.Name, Name: "leaving"},
+				Spec:       v1alpha1.ScanPolicySpec{ComponentRef: &corev1.LocalObjectReference{Name: "app"}},
+			}
+			Expect(k8sClient.Create(ctx, leaving)).To(Succeed())
+			leavingID := odgv2.PolicyID(testCluster, namespace.Name, leaving.Name)
+			Eventually(func() int { return len(service.putsOf(leavingID)) }).WithTimeout(waitBound).WithContext(ctx).Should(BeNumerically(">=", 1))
+			service.setReports(leavingID, resourceReport(tenant, 42, "image", "trivy"))
+			publishedAt(ctx, leaving, service.change(leavingID, expanded(scanned)), "0 result(s) of 1 resource(s) in 1 report(s)")
 
 			By("removing the custom resource definitions")
 			Expect(envtest.UninstallCRDs(restConfig, installed)).To(Succeed())
@@ -541,6 +652,15 @@ var _ = Describe("ScanPolicy reports", func() {
 			revision = service.change(id, expanded(scanned))
 			test.WaitForReadyObject(ctx, k8sClient, policy, map[string]any{"Status.SummaryRevision": revision})
 			Expect(condition(ctx, policy).Reason).To(Equal(v1alpha1.OpenReportsNotInstalledReason))
+
+			By("letting a ScanPolicy go that is deleted: a cluster without the API has no reports to delete")
+			Expect(k8sClient.Delete(ctx, leaving)).To(Succeed())
+			Eventually(func(ctx context.Context) bool {
+				return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(leaving), leaving))
+			}).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+			stored, ok := service.stored(leavingID)
+			Expect(ok).To(BeTrue())
+			Expect(stored.DeletedAt).NotTo(BeNil())
 		})
 
 		It("publishes the reports when the API appears, without a restart", func(ctx SpecContext) {

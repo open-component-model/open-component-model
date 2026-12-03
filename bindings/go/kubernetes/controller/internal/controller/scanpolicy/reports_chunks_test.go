@@ -203,6 +203,16 @@ func TestDigest(t *testing.T) {
 		one[len(one)-1] = 1
 		ones.add(one)
 		r.Equal(digest{}, ones, "the sum is a number of 256 bits")
+
+		// A carry out of the least significant word arrives in the next one.
+		low := digest{}
+		for i := len(low) - 8; i < len(low); i++ {
+			low[i] = 0xff
+		}
+		low.add(one)
+		carried := digest{}
+		carried[len(carried)-9] = 1
+		r.Equal(carried, low)
 	})
 
 	t.Run("is written and read as text", func(t *testing.T) {
