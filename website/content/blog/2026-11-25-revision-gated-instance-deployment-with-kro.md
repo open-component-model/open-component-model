@@ -312,7 +312,7 @@ How do I figure out what revision `3.0.0` resulted in? The deployer labels the R
 and kro reports the last revision it issued:
 
 ```console
-$ kubectl get rgd simple -o custom-columns='RGD:.metadata.name,COMPONENTVERSION:.metadata.labels.app\.kubernetes\.io/version,LATESTREVISION:.status.lastIssuedRevision,STRATEGY:.spec.rollout.strategy'
+$ kubectl get rgd simple -o custom-columns='RGD:.metadata.name,COMPONENTVERSION:.metadata.labels.component\.delivery\.ocm\.software/version,LATESTREVISION:.status.lastIssuedRevision,STRATEGY:.spec.rollout.strategy'
 RGD      COMPONENTVERSION   LATESTREVISION   STRATEGY
 simple   3.0.0              3                Manual
 ```
