@@ -1271,11 +1271,12 @@ func vaultPluginOptions(plugin CredentialPlugin) credentials.Options {
 	}
 }
 
-// TestResolvePluginEdgeTargetWithoutEntryUsesFirstMatch checks that a plugin edge whose
-// target has no consumer entry of its own receives the same credentials as a direct
-// lookup of the target: here the hostname-only Vault entry, which matches the
-// port-scoped target through well-known-port inference.
-func TestResolvePluginEdgeTargetWithoutEntryUsesFirstMatch(t *testing.T) {
+// TestResolvePluginEdgeTargetWithoutEntryGetsNoCredentials checks that a plugin edge
+// follows its target vertex and does not search for a matching entry. The port-scoped
+// target has no consumer entry of its own, so the plugin receives no credentials, even
+// though a direct lookup of the target selects the hostname-only Vault entry through
+// well-known-port inference.
+func TestResolvePluginEdgeTargetWithoutEntryGetsNoCredentials(t *testing.T) {
 	r := require.New(t)
 	plugin, credsType, refType := vaultTokenPlugin()
 	target := runtime.Identity{runtime.IdentityAttributeType: refType.String(), runtime.IdentityAttributeHostname: "vault.example.com", runtime.IdentityAttributePort: "443"}
@@ -1298,7 +1299,7 @@ func TestResolvePluginEdgeTargetWithoutEntryUsesFirstMatch(t *testing.T) {
 
 	resolved, err := graph.Resolve(t.Context(), runtime.Identity{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"})
 	r.NoError(err)
-	r.Equal("hostname-token", resolved.(*v1.DirectCredentials).Properties["seen"])
+	r.Empty(resolved.(*v1.DirectCredentials).Properties["seen"])
 }
 
 // TestResolveDoesNotOverwriteConfiguredCredentials checks that resolving an identity
@@ -1368,27 +1369,4 @@ func TestResolvePluginResultIsNotReusedForOtherIdentities(t *testing.T) {
 		r.NoError(err)
 		r.Equal(lookup.String(), resolved.(*v1.DirectCredentials).Properties["for"])
 	}
-}
-
-// TestResolvePluginEdgeFallbackSkipsAncestors checks that resolving a plugin edge target
-// without its own entry terminates when the only other matching entry is the consumer
-// that owns the edge. A lookup of the target would select that consumer again and follow
-// the same edge without end; the target is resolved by itself instead, which gives the
-// plugin no credentials.
-func TestResolvePluginEdgeFallbackSkipsAncestors(t *testing.T) {
-	const yaml = `
-type: credentials.config.ocm.software
-consumers:
-  - identity:
-      type: RecursionTest
-    credentials:
-      - type: RecursionTest
-        path: "team/*"
-`
-	graph, err := GetGraph(t, yaml)
-	require.NoError(t, err)
-
-	// The RecursionTest plugin cannot resolve without credentials, as on the merge base.
-	_, err = graph.Resolve(t.Context(), runtime.Identity{"type": "RecursionTest"})
-	require.ErrorIs(t, err, credentials.ErrUnknown)
 }

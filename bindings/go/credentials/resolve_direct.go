@@ -18,27 +18,20 @@ func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity)
 	if err != nil {
 		return nil, err
 	}
-	return g.resolveVertex(ctx, vertex, identity, map[string]struct{}{})
+	return g.resolveVertex(ctx, vertex, identity)
 }
 
 // resolveVertex resolves credentials for identity from the given vertex. Plugin edges
 // are followed by vertex ID: the edge already names its target, and matching the child
-// identity again could select a different, earlier consumer entry. Only if the target
-// cannot supply credentials itself (no consumer entry configures it), its identity is
-// resolved like a direct lookup, so both paths return the same credentials. That lookup
-// skips the vertices on the current resolution path (path), because selecting one of
-// them would follow the same edge again without end. If no other entry matches, the
-// target itself is resolved.
-func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], identity runtime.Identity, path map[string]struct{}) (runtime.Typed, error) {
+// identity again could select a different, earlier consumer entry. A target without a
+// consumer entry of its own has no credentials, so its plugin receives none.
+func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], identity runtime.Identity) (runtime.Typed, error) {
 	// Check for cancellation to exit early
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	default:
 	}
-
-	path[vertex.ID] = struct{}{}
-	defer delete(path, vertex.ID)
 
 	// Leaf node: return the configured credentials directly.
 	if creds, configured := g.getCredentials(vertex.ID); configured {
@@ -69,19 +62,7 @@ func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], i
 		if !ok {
 			return nil, fmt.Errorf("no credentials for node %q available: child node %q has no identity", vertex.ID, edgeID)
 		}
-		var (
-			childCredentials runtime.Typed
-			err              error
-		)
-		if g.vertexCanSupplyCredentials(childVertex) {
-			childCredentials, err = g.resolveVertex(ctx, childVertex, childID, path)
-		} else {
-			target, matchErr := g.matchAnyNodeExcluding(childID, path)
-			if matchErr != nil {
-				target = childVertex
-			}
-			childCredentials, err = g.resolveVertex(ctx, target, childID, path)
-		}
+		childCredentials, err := g.resolveVertex(ctx, childVertex, childID)
 		if err != nil {
 			return nil, err
 		}

@@ -151,105 +151,35 @@ func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error
 	return g.dag.AddEdge(from, to, attributes...)
 }
 
-// matchAnyNode returns the vertex whose identity matches the provided identity, using
-// the Identity.Match method. If more than one vertex matches, the first matching consumer
-// entry in the merged credential config wins; see matchRank.beats for the full order.
-// This wildcard search is the reason there can be undiscovered cycles at runtime.
+// matchAnyNode returns the vertex of the first consumer entry in the merged credential
+// config whose identity matches the provided identity, using the Identity.Match method.
+// Merging prepends the configs that load later, so their entries come first. Vertices
+// without a config position, such as the targets of plugin edges, are never selected.
+// If more than one identity of the same entry matches, the smallest ID wins; all
+// identities of an entry have the same credentials.
 func (g *syncedDag) matchAnyNode(identity runtime.Identity) (*dag.Vertex[string], error) {
-	return g.matchAnyNodeExcluding(identity, nil)
-}
-
-// matchAnyNodeExcluding is matchAnyNode without the vertices whose IDs are in exclude.
-func (g *syncedDag) matchAnyNodeExcluding(identity runtime.Identity, exclude map[string]struct{}) (*dag.Vertex[string], error) {
 	g.dagMu.RLock()
 	defer g.dagMu.RUnlock()
 
 	var best *dag.Vertex[string]
-	var bestRank matchRank
+	bestOrder := 0
 	for _, vertex := range g.dag.Vertices {
-		if _, excluded := exclude[vertex.ID]; excluded {
-			continue
-		}
-		existing, ok := vertex.Attributes[attributeIdentity].(runtime.Identity)
+		order, ok := vertex.Attributes[attributeOrder].(int)
 		if !ok {
 			continue
 		}
-		if !identity.Match(existing) {
+		existing, ok := vertex.Attributes[attributeIdentity].(runtime.Identity)
+		if !ok || !identity.Match(existing) {
 			continue
 		}
-		rank := g.rankMatch(vertex)
-		if best == nil || rank.beats(bestRank) {
-			best, bestRank = vertex, rank
+		if best == nil || order < bestOrder || (order == bestOrder && vertex.ID < best.ID) {
+			best, bestOrder = vertex, order
 		}
 	}
-	if best != nil {
-		return best, nil
+	if best == nil {
+		return nil, fmt.Errorf("failed to match any node: %w", ErrNoDirectCredentials)
 	}
-	return nil, fmt.Errorf("failed to match any node: %w", ErrNoDirectCredentials)
-}
-
-// vertexCanSupplyCredentials is canSupplyCredentials for callers that do not hold the
-// DAG lock.
-func (g *syncedDag) vertexCanSupplyCredentials(v *dag.Vertex[string]) bool {
-	g.dagMu.RLock()
-	defer g.dagMu.RUnlock()
-	return g.canSupplyCredentials(v)
-}
-
-// canSupplyCredentials reports whether a vertex can produce credentials on its own:
-// either it has credentials attached directly, or it has at least one non-cyclic edge
-// to a child that resolution can follow. A dependency-only vertex (added solely because
-// another entry references it) has neither.
-func (g *syncedDag) canSupplyCredentials(v *dag.Vertex[string]) bool {
-	if _, ok := v.Attributes[attributeCredentials].(runtime.Typed); ok {
-		return true
-	}
-	for _, edgeAttributes := range v.Edges {
-		if edgeAttributes["kind"] != "cyclic-only" {
-			return true
-		}
-	}
-	return false
-}
-
-// matchRank holds the properties that select one vertex among overlapping matches.
-type matchRank struct {
-	supplies bool
-	order    int
-	hasOrder bool
-	id       string
-}
-
-func (g *syncedDag) rankMatch(v *dag.Vertex[string]) matchRank {
-	order, hasOrder := v.Attributes[attributeOrder].(int)
-	return matchRank{
-		supplies: g.canSupplyCredentials(v),
-		order:    order,
-		hasOrder: hasOrder,
-		id:       v.ID,
-	}
-}
-
-// beats reports whether r should replace the current best match b:
-//  1. A vertex that can supply credentials beats a dependency-only vertex, so a
-//     credential-less vertex cannot hide a matching consumer.
-//  2. A vertex from a consumer entry beats a vertex without a config position (for
-//     example a credential plugin identity).
-//  3. The earlier consumer entry in the merged config wins. Merging prepends the
-//     configs that load later, so their entries come first.
-//  4. The lexicographically smaller ID wins, for vertices without a config position and
-//     for identities of the same consumer entry.
-func (r matchRank) beats(b matchRank) bool {
-	if r.supplies != b.supplies {
-		return r.supplies
-	}
-	if r.hasOrder != b.hasOrder {
-		return r.hasOrder
-	}
-	if r.hasOrder && r.order != b.order {
-		return r.order < b.order
-	}
-	return r.id < b.id
+	return best, nil
 }
 
 // addIdentity ensures that a given identity is represented as a vertex in the graph.
