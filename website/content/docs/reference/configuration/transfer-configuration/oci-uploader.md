@@ -48,9 +48,10 @@ The OCI uploader selects, on OCI registry targets only:
 | `relativeOciReference` (both spellings) | always                                                                 | `resource.access.reference` verbatim (a registry-relative repository path, tag/digest preserved). E.g. `ocm/value:v2.0` → `ocm/value:v2.0`.                         |
 | anything else (Wget, S3, GitHub, …)     | never                                                                  | —                                                                                                                                                                   |
 
-The default `match` skips an HTTP(S) Helm chart, so a later uploader handles it.
-The local blob uploader copies it as its `.tgz` and keeps its digest, so
-signatures stay valid.
+The default `match` skips an HTTP(S) Helm chart. If a later local blob
+uploader selects it, for example with `--copy-resources`, the chart is copied
+as its `.tgz` and keeps its digest, so signatures stay valid. If no uploader
+selects it, the chart stays by reference.
 
 This is exactly the scope of the deprecated `--upload-as ociArtifact`. An explicit
 `match` may select only resources the OCI uploader can upload: OCI images,

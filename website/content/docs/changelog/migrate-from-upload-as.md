@@ -298,7 +298,7 @@ The following table shows what the default `match` selects:
 | Source access type | Selected when | Name used in the default `imageReference` |
 | --- | --- | --- |
 | `OCIImage` (all aliases) | OCI registry target | `resource.access.toOCI().repository` + tag. E.g. `ghcr.io/org/image:v1` → `org/image:v1` (registry and digest dropped). |
-| `Helm` | OCI registry target | `oci://` charts: Helm repository URL path + chart name, tagged with version. E.g. chart `podinfo:6.5.0` from `oci://ghcr.io/stefanprodan/charts` → `stefanprodan/charts/podinfo:6.5.0`. An HTTP(S) chart becomes a local blob. |
+| `Helm` | OCI registry target and an `oci://` repository | `oci://` charts: Helm repository URL path + chart name, tagged with version. E.g. chart `podinfo:6.5.0` from `oci://ghcr.io/stefanprodan/charts` → `stefanprodan/charts/podinfo:6.5.0`. An HTTP(S) chart is not selected. A local blob uploader can copy it as a local blob. |
 | `LocalBlob` | OCI registry target, OCI manifest media type, and a `referenceName` | `resource.access.referenceName` verbatim. E.g. `stefanprodan/podinfo:6.5.0` → `stefanprodan/podinfo:6.5.0`; `ghcr.io/org/image:v1` → `ghcr.io/org/image:v1`. |
 | anything else (Wget, S3, GitHub, …) | never | — |
 
@@ -429,9 +429,11 @@ evaluates during the transfer to `ghcr.io/target-org/ocm/stefanprodan/podinfo:6.
 For a Helm chart from an `oci://` repository, you will see `GetHelmChart`,
 `ConvertHelmToOCI`, and then `AddOCIArtifact/v1alpha1` whose
 `spec.resource.access.imageReference` evaluates to
-`ghcr.io/target-org/ocm/stefanprodan/charts/podinfo:6.5.0`. For an HTTP(S)
-chart, you will see `GetHelmChart` and then an add step that stores the chart
-`.tgz` as a local blob.
+`ghcr.io/target-org/ocm/stefanprodan/charts/podinfo:6.5.0`. The OCI uploader
+does not select an HTTP(S) chart. If a local blob uploader selects it, for
+example with `--copy-resources`, you will see `GetHelmChart` and then an add
+step that stores the chart `.tgz` as a local blob. If no uploader selects it,
+the chart stays by reference and the dry-run shows no step for it.
 
 With a relocation template and a CTF target, the dry-run shows the unevaluated
 CEL expression with the `resource` identifier expanded:

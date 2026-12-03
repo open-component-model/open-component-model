@@ -102,8 +102,9 @@ The OCI uploader's default selection also covers `Helm` chart resources
 [Add Helm Chart Resources]({{< relref "docs/guides/pack/add-helm-chart-resources.md" >}})
 for authoring one). A chart from an `oci://` repository is converted to an OCI
 artifact and, with the uploader applied, uploaded as a separate image in the
-target registry. Without the uploader the chart stays embedded as a local blob,
-coupled to the component version and not pullable with the Helm CLI.
+target registry. Without the uploader the chart stays by reference. With
+`--copy-resources` it is embedded as a local blob instead, coupled to the
+component version and not pullable with the Helm CLI.
 
 The OCI uploader does not upload an HTTP(S) Helm chart. With `--copy-resources`,
 the chart is copied as its `.tgz` into a local blob and keeps its digest, so
