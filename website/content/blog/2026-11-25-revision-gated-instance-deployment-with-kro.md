@@ -399,7 +399,7 @@ spec:
 
 ## Known Limitations
 
-At the time of this post, the pull request merged into kro is the first half of this change set.
+At the time of this post, the pull request has not yet been merged into kro and is the first half of this change set.
 It does not contain the following two functionalities from the KREP:
 
 ### Dealing with breaking changes
