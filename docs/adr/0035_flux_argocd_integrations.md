@@ -7,14 +7,16 @@
 Technical Story: OCM needs a simple entry point for delivery. This ADR defines OCM-backed `HelmRelease`,
 `Kustomization`, and `Application` resources with their engine's native fields and an inline OCM source.
 One controller resolves and verifies the component version, localizes its images, and renders the native
-Flux or Argo CD objects. The GitOps engine remains responsible for deploying workloads.
+Flux or Argo CD objects. The GitOps engine remains responsible for deploying workloads. Part of
+[ocm-project#1349](https://github.com/open-component-model/ocm-project/issues/1349).
 
 ## Context and Problem Statement
 
 Deploying a Helm chart or kustomization from an OCM component today needs an orchestration layer (a
-Kro `ResourceGraphDefinition` or a Crossplane Composition) that wires `Resource`, `OCIRepository`, and
-`HelmRelease`/`Kustomization` objects plus localization and configuration. A definition is reused by
-small instances, but someone has to write one per chart or component shape: the
+Kro `ResourceGraphDefinition` or a Crossplane Composition) that wires `Resource` objects to Flux's
+`OCIRepository` and `HelmRelease`/`Kustomization`, or to an Argo CD `Application`, plus localization and
+configuration. A definition is reused by small instances, but someone has to write one per chart or component
+shape: the
 [`helm-configuration-localization`](../../bindings/go/kubernetes/controller/examples/helm-configuration-localization/rgd.yaml)
 example needs about 120 lines for one chart and one image, and every further image adds a `Resource` and a
 hand-written mapping onto the chart's values paths. The platform also has to run Kro or Crossplane.
@@ -33,7 +35,7 @@ hand-written mapping onto the chart's values paths. The platform also has to run
 
 ## Considered Options
 
-1. **Status quo**: `Repository`, `Component`, and `Resource`, wired to Flux by a Kro or Crossplane
+1. **Status quo**: `Repository`, `Component`, and `Resource`, wired to Flux or Argo CD by a Kro or Crossplane
    definition (optionally shipped in the component and deployed through a `NamespacedDeployer`).
 2. **CEL-chained single CR**: one resource whose spec chains CEL functions that create child CRs.
 3. **Typed engine-neutral CR**: one versioned spec exposing a curated subset of Flux and Argo CD fields.
@@ -204,6 +206,12 @@ after transfer and writes it where the deployment sets the image:
 * Helm charts set images in their values, at paths and under keys that differ from chart to chart. For Helm,
   `ocm add cv --localize-hints` also records at build time where each chart sets each image (`helmValues`),
   and the controller writes to exactly those places. It never reads the chart.
+
+Localizing at deploy time, not during transfer, follows [ADR 0026](0026_localization_at_transfer.md), which
+rejected rewriting charts ([ADR 0004](0004_localization_at_transfer_time.md)) and wrapper charts. The options
+above differ in who says which image goes where: the user by hand (options 1 and 2) or labels in the component
+(options 4 and 5). Letting the controller find the places by reading the chart at deploy time was dropped:
+every reconcile would download and parse the chart, and the result would not be signed.
 
 #### The localization label
 
@@ -476,6 +484,20 @@ comparison, and the expected digest in `status.sync.revision` (or a resolved OCI
 tag opt-out). A queued operation or incomplete operation state blocks readiness. Argo does not expose
 `observedGeneration`, so a stale comparison or revision cannot be accepted simply because the Application
 is healthy. Without auto-sync, the OCM object waits for native manual sync rather than initiating it.
+
+### Consequences
+
+* The integrations are an additional, simpler entry point. `Repository`, `Component`, and `Resource` and their
+  wiring through Kro or Crossplane remain supported for what the integrations do not cover: sources other than
+  OCI, several resources in one deployment, and custom wiring.
+* The controller module depends on the Flux API modules and on the Argo CD module
+  (`github.com/argoproj/argo-cd/v3`, which is not an API-only module), and follows their releases.
+* A cluster needs the CRDs of each enabled engine: Flux 2.10 or newer, Argo CD 3.6.3 or newer. The controller
+  needs RBAC to manage the native objects in the namespaces of its CRs.
+* `ocm add cv` gains `--localize-hints`, which reads charts and may fetch them at build time. Components must
+  be built with it, or carry hand-written labels, for their images to be localized.
+* This ADR describes the target behavior. The sections above name fields, conditions, and reasons as currently
+  designed; the implementation may refine them, and the controller documentation is then the reference.
 
 ## Pros and Cons of the Options
 
