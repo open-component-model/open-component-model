@@ -121,4 +121,18 @@ scanners:
       name: ""
       key: ".ocmconfig"
     resources: {}
+  clamav:
+    enabled: false
+    image:
+      repository: ghcr.io/open-component-model/kubernetes/odg-clamav-scanner
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicas: 1
+    config:
+      maxConcurrentScans: 2
+    resources: {}
+    cache:
+      persistence:
+        enabled: false
+        size: 2Gi
   extra: []

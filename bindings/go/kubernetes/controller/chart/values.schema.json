@@ -673,6 +673,59 @@
                                 }
                             }
                         },
+                        "clamav": {
+                            "type": "object",
+                            "properties": {
+                                "cache": {
+                                    "type": "object",
+                                    "properties": {
+                                        "persistence": {
+                                            "type": "object",
+                                            "properties": {
+                                                "enabled": {
+                                                    "type": "boolean"
+                                                },
+                                                "size": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "config": {
+                                    "type": "object",
+                                    "properties": {
+                                        "maxConcurrentScans": {
+                                            "type": "integer"
+                                        }
+                                    }
+                                },
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "image": {
+                                    "type": "object",
+                                    "properties": {
+                                        "pullPolicy": {
+                                            "type": "string"
+                                        },
+                                        "repository": {
+                                            "type": "string"
+                                        },
+                                        "tag": {
+                                            "type": "string"
+                                        }
+                                    }
+                                },
+                                "replicas": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "resources": {
+                                    "type": "object"
+                                }
+                            }
+                        },
                         "extra": {
                             "type": "array"
                         },

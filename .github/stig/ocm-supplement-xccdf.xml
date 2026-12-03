@@ -64,6 +64,17 @@
     <title>OCM GPOS SRG supplement: Open Delivery Gear BDBA scanner image</title>
     <set-value idref="xccdf_software.ocm_value_executables">^/bdba-scanner$</set-value>
   </Profile>
+  <!-- The one image that is not static: clamscan and freshclam are linked
+       dynamically, and ClamAV verifies its signature database with a certificate
+       of its own. Two rules are replaced by the ones for such an image. -->
+  <Profile id="xccdf_software.ocm_profile_odg-clamav-scanner" extends="xccdf_software.ocm_profile_supplement">
+    <title>OCM GPOS SRG supplement: Open Delivery Gear ClamAV scanner image</title>
+    <select idref="xccdf_software.ocm_rule_ca_bundle" selected="false"/>
+    <select idref="xccdf_software.ocm_rule_no_shared_libraries" selected="false"/>
+    <select idref="xccdf_software.ocm_rule_ca_bundle_and_clamav_certificate" selected="true"/>
+    <select idref="xccdf_software.ocm_rule_shared_libraries_protected" selected="true"/>
+    <set-value idref="xccdf_software.ocm_value_executables">^/(clamav-scanner|usr/local/bin/(clamscan|freshclam)|usr/lib/ld\.so)$</set-value>
+  </Profile>
   <Profile id="xccdf_software.ocm_profile_odg-apiserver" extends="xccdf_software.ocm_profile_supplement">
     <title>OCM GPOS SRG supplement: Open Delivery Gear aggregated API server image</title>
     <set-value idref="xccdf_software.ocm_value_executables">^/odg-apiserver$</set-value>
@@ -115,6 +126,28 @@
     <rationale>Covers SV-203616, SV-203617 (protect audit information) and SV-203664 (error messages only to authorized users), which the Chainguard profile checks through /var/log permissions.</rationale>
     <check system="http://oval.mitre.org/XMLSchema/oval-definitions-5">
       <check-content-ref href="ocm-supplement-oval.xml" name="oval:software.ocm:def:4"/>
+    </check>
+  </Rule>
+
+  <!-- Selected by the profile of the ClamAV scanner image only. -->
+  <Rule id="xccdf_software.ocm_rule_ca_bundle_and_clamav_certificate" selected="false" severity="medium">
+    <title>Only approved trust anchors are installed (image with ClamAV)</title>
+    <description>The only certificate files are /etc/ssl/certs/ca-certificates.crt and /etc/clamav/certs/clamav.crt, the certificate of the ClamAV project with which ClamAV verifies the signatures of its signature database. image-scan.yml checks that the CA bundle is byte-identical to the CA bundle of the digest-pinned Garden Linux FIPS base image; the ClamAV certificate comes from the digest-pinned ClamAV image.</description>
+    <reference href="https://public.cyber.mil/stigs/">SV-263659</reference>
+    <rationale>Covers SV-263659 for the image that carries ClamAV, in the place of ocm_rule_ca_bundle.</rationale>
+    <check system="http://oval.mitre.org/XMLSchema/oval-definitions-5">
+      <check-content-ref href="ocm-supplement-oval.xml" name="oval:software.ocm:def:7"/>
+    </check>
+  </Rule>
+
+  <Rule id="xccdf_software.ocm_rule_shared_libraries_protected" selected="false" severity="medium">
+    <title>Shared libraries cannot be modified (image with ClamAV)</title>
+    <description>Every shared library and the dynamic loader are owned by root and its group and are not writable by the group or by others; the image runs as a non-root user. No shared library is executable, and the only dynamic loader is the one declared as an executable of the image.</description>
+    <reference href="https://public.cyber.mil/stigs/">SV-203675</reference>
+    <rationale>Covers SV-203675 (library permissions) for the image whose ClamAV executables are linked dynamically, in the place of ocm_rule_no_shared_libraries.</rationale>
+    <check system="http://oval.mitre.org/XMLSchema/oval-definitions-5">
+      <check-export value-id="xccdf_software.ocm_value_executables" export-name="oval:software.ocm:var:1"/>
+      <check-content-ref href="ocm-supplement-oval.xml" name="oval:software.ocm:def:6"/>
     </check>
   </Rule>
 </Benchmark>

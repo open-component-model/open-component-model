@@ -1,0 +1,1 @@
+{{- include "ocm-k8s-toolkit.odg.builtinScanner" (dict "name" "clamav" "context" .) }}

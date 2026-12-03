@@ -64,15 +64,17 @@ jobs:
           - odg-license-scanner
           - odg-blackduck-scanner
           - odg-bdba-scanner
+          - odg-clamav-scanner
           - odg-apiserver
         arch: [arm64, amd64]
         # containerfile: its digest-pinned "certs" stage is the expected source
         # of the image's CA bundle.
         # non_fips_executables: space-separated paths of third-party executables
         # in the image that are not OCM builds and not linked against the Go
-        # Cryptographic Module (the upstream Trivy and Grype releases). The
-        # provenance step warns about each instead of failing; every other
-        # check, and the provenance check of the image's own binary, runs.
+        # Cryptographic Module (the upstream Trivy and Grype releases; the
+        # upstream ClamAV executables and the dynamic loader they are started
+        # by). The provenance step warns about each instead of failing; every
+        # other check, and the provenance check of the image's own binary, runs.
         include:
           - image: cli
             artifact: ${{ inputs.cli_artifact }}
@@ -112,6 +114,11 @@ jobs:
             artifact: ${{ inputs.controller_artifact }}
             oci_tar: odg-bdba-scanner.tar
             containerfile: bindings/go/kubernetes/controller/bdba-scanner.Dockerfile
+          - image: odg-clamav-scanner
+            artifact: ${{ inputs.controller_artifact }}
+            oci_tar: odg-clamav-scanner.tar
+            containerfile: bindings/go/kubernetes/controller/clamav-scanner.Dockerfile
+            non_fips_executables: /usr/local/bin/clamscan /usr/local/bin/freshclam /usr/lib/ld.so
           - image: odg-apiserver
             artifact: ${{ inputs.controller_artifact }}
             oci_tar: odg-apiserver.tar
@@ -557,7 +564,7 @@ jobs:
             odg-amd64 odg-arm64 odg-trivy-scanner-amd64 odg-trivy-scanner-arm64
             odg-grype-scanner-amd64 odg-grype-scanner-arm64 odg-license-scanner-amd64 odg-license-scanner-arm64
             odg-blackduck-scanner-amd64 odg-blackduck-scanner-arm64 odg-bdba-scanner-amd64 odg-bdba-scanner-arm64
-            odg-apiserver-amd64 odg-apiserver-arm64
+            odg-clamav-scanner-amd64 odg-clamav-scanner-arm64 odg-apiserver-amd64 odg-apiserver-arm64
           OUTPUT: tmp/reports/bsi-it-grundschutz.json
         with:
           script: |

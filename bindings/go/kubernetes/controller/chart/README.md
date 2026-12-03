@@ -51,7 +51,7 @@ OCM component versions deliver and keeps the findings and their triage:
 |---|---|
 | `<fullname>-odg` | The service: REST API, user interface, legacy routes and the scheduler |
 | `<fullname>-odg-dispatcher` | The workers that take scan tasks from the queue, download content and send it to scanners |
-| `<fullname>-odg-<name>-scanner` | One scanner service per enabled scanner (`trivy` by default; `grype`, `license`, `blackduck`, `bdba`, and those of `odg.scanners.extra`) |
+| `<fullname>-odg-<name>-scanner` | One scanner service per enabled scanner (`trivy` by default; `grype`, `license`, `blackduck`, `bdba`, `clamav`, and those of `odg.scanners.extra`) |
 | `<fullname>-odg-apiserver` | The aggregated API server: `kubectl get resourcereports`, `scantasks`, `scanners`, `operations` (read-only) |
 | `<fullname>-odg-migrate` | A hook Job that migrates the database schema before an install or upgrade replaces pods |
 
@@ -239,6 +239,42 @@ replicas of the scanner (or its `config.maxConcurrentScans`, if its pods have th
 
 Trivy and Grype are ready only once their vulnerability databases are downloaded, which takes
 minutes on a first start; `cache.persistence.enabled` keeps the databases across restarts.
+The same holds for ClamAV and its signature database (about 120 MiB, seconds to download).
+
+#### Malware scanning (ClamAV)
+
+`odg.scanners.clamav.enabled` adds a scanner that runs ClamAV on the files of every layer of
+every platform of an image, and on archives and files. A file that a later layer removes is
+still scanned: it is shipped with the image. Things to know before turning it on:
+
+- **Nothing is reported under the built-in triage policy.** The findings are of the type
+  `finding/malware`, which the built-in policy does not configure. A scanner is asked only for
+  the types the policy in force configures, unless a scan policy names it; what it finds then is
+  stored and still not reported. Add the type to `odg.triage.findings` (the list replaces the
+  built-in one as a whole, so repeat what is to stay) and activate the policy:
+
+  ```yaml
+  - type: finding/malware
+    categorisations:
+      - {id: false-positive, display_name: False-Positive, value: 0, rescoring: manual}
+      - {id: scanner-limitation, display_name: Scanner-Limitation, value: 16, allowed_processing_time: 0}
+      - {id: found, display_name: Found, value: 16, allowed_processing_time: 0, rescoring: manual}
+  ```
+
+  `found` is a file ClamAV has a signature for. `scanner-limitation` is a file that was not
+  scanned to its end and is therefore not known to be clean: it exceeds one of the limits of
+  `odg.scanners.clamav.config`, or it is a RAR archive.
+- **RAR archives are not unpacked.** ClamAV unpacks them with a module under the UnRAR licence,
+  which the image does not carry. Every RAR archive among the scanned files is reported as
+  `scanner-limitation` and counted in the details of the scan (`rar_archives_not_unpacked`); a
+  RAR archive inside of another archive is not seen.
+- **Newer signatures start no scans.** A scan needs the content, so artifacts are scanned again
+  once a week (`resyncInterval` of the generated entry) or at the `rescanInterval` of their
+  policy, with the signatures of that moment; the details of a scan name them.
+- **Memory.** Every scan is one `clamscan` process with the signatures in about 1 GiB of memory.
+- **Network.** The pod downloads signatures from `database.clamav.net` unless
+  `config.dbMirror` names a private mirror. It is not ready without signatures, nor with
+  signatures older than `config.dbMaxAge` (a week).
 
 ### Monitoring
 
@@ -404,6 +440,15 @@ Kubernetes: `>=1.26.0-0`
 | odg.scanners.blackduck.replicas | int | `1` | Replicas of the Black Duck scanner service |
 | odg.scanners.blackduck.resources | object | `{}` | Resource limits and requests of the Black Duck scanner service |
 | odg.scanners.blackduck.sbomFrom | string | `"trivy"` | Scanner whose stored SBOMs are imported into Black Duck. It must be enabled or configured |
+| odg.scanners.clamav.cache.persistence.enabled | bool | `false` | Keep the signature database in a PersistentVolumeClaim. Requires `replicas: 1`. Disabled: an `emptyDir` with `size` as its limit |
+| odg.scanners.clamav.cache.persistence.size | string | `"2Gi"` | Size of the cache volume. During a refresh it holds two generations of the signature database and what freshclam downloads (a generation is about 120 MiB as downloaded and grows with updates) |
+| odg.scanners.clamav.config | object | `{"maxConcurrentScans":2}` | Body of the `clamav.scanner.config.ocm.software` entry: `maxConcurrentScans` (every scan is one clamscan process that holds the signatures in about 1 GiB of memory, and so does the check of a new database), `scanTimeout` (30m, for all platforms of an artifact), `dbMirror` (host or URL of a private mirror), `dbRefreshInterval` (6h), `dbDownloadTimeout` (30m), `dbMaxAge` (168h: not ready with older signatures), and the limits beyond which a file is reported as not scanned: `maxFileSize` (2147483647 bytes, the most ClamAV scans), `maxScanSize` (20 GiB), `maxRecursion` (50), `maxFiles` (1000000), `maxFileScanTime` (30m). `cacheDir` is set by the chart. Needs outbound access to `database.clamav.net` (and the name service, which freshclam asks for the current versions) or a `dbMirror` |
+| odg.scanners.clamav.enabled | bool | `false` | Deploy the ClamAV scanner service. Malware findings are reported only when the triage policy has a `finding/malware` configuration |
+| odg.scanners.clamav.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy of the ClamAV scanner service |
+| odg.scanners.clamav.image.repository | string | `"ghcr.io/open-component-model/kubernetes/odg-clamav-scanner"` | Image repository of the ClamAV scanner service |
+| odg.scanners.clamav.image.tag | string | `"latest"` | Image tag of the ClamAV scanner service |
+| odg.scanners.clamav.replicas | int | `1` | Replicas of the ClamAV scanner service. Each has a signature database of its own |
+| odg.scanners.clamav.resources | object | `{}` | Resource limits and requests of the ClamAV scanner service. A memory limit has to leave room for `maxConcurrentScans` + 1 times the signature database (about 1 GiB each) |
 | odg.scanners.extra | list | `[]` | Further scanners: anything that implements the scanner contract (`scan/service/openapi.yaml`). Each entry: `name` (DNS label, the datasource of its findings), `image: {repository, tag, pullPolicy}`, `replicas` (1), `port` (8080), `config` (OCM configuration entries, mounted at `/etc/ocm/config.yaml` and passed as `--ocm-config`; empty: no arguments), `scan` (fields of its `scan.config` entry except `name` and `endpoint`: `concurrency`, `timeout`, `sbomFrom`, `resyncInterval`), `resources`. Ready when it answers `GET /v1/capabilities` |
 | odg.scanners.grype.cache.persistence.enabled | bool | `false` | Keep the vulnerability database in a PersistentVolumeClaim. Requires `replicas: 1`. Disabled: an `emptyDir` with `size` as its limit |
 | odg.scanners.grype.cache.persistence.size | string | `"10Gi"` | Size of the cache volume. During a database swap it holds the old database, the download and the new one (about 7.2 GiB) |
@@ -524,7 +569,7 @@ they are (`<prefix>/<image>`):
 task helm/package VERSION=1.0.0 APP_VERSION=1.0.0 \
   IMAGE_REPOSITORY=ghcr.io/open-component-model/kubernetes/controller IMAGE_DIGEST=sha256:... \
   ODG_IMAGE_REPOSITORY_PREFIX=ghcr.io/open-component-model/kubernetes \
-  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-bdba-scanner=sha256:... odg-apiserver=sha256:..."
+  ODG_IMAGE_DIGESTS="odg=sha256:... odg-trivy-scanner=sha256:... odg-grype-scanner=sha256:... odg-license-scanner=sha256:... odg-blackduck-scanner=sha256:... odg-bdba-scanner=sha256:... odg-clamav-scanner=sha256:... odg-apiserver=sha256:..."
 ```
 
 The pins are written into `values.yaml`, and `files/odg-defaults.yaml` is generated again from

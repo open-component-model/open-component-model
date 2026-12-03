@@ -460,17 +460,17 @@ jobs:
         run: |
           gh attestation verify "oci://$CONTROLLER_IMAGE@${IMAGE_DIGEST}" --repo "$GH_REPO"
 
-      # The seven Open Delivery Gear images of the RC become the images of the release:
+      # The eight Open Delivery Gear images of the RC become the images of the release:
       # promote_and_release_final gives them the release tags and the final chart names
       # them by these digests. Each has to carry the attestation of the build, like the
-      # controller image, and none of the seven may be missing.
+      # controller image, and none of the eight may be missing.
       - name: Verify Open Delivery Gear image attestations
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ODG_IMAGE_DIGESTS: ${{ needs.build_and_test.outputs.controller_odg_image_digests }}
         run: |
           set -euo pipefail
-          for image in odg odg-trivy-scanner odg-grype-scanner odg-license-scanner odg-blackduck-scanner odg-bdba-scanner odg-apiserver; do
+          for image in odg odg-trivy-scanner odg-grype-scanner odg-license-scanner odg-blackduck-scanner odg-bdba-scanner odg-clamav-scanner odg-apiserver; do
             digest=""
             for pair in ${ODG_IMAGE_DIGESTS}; do
               if [ "${pair%%=*}" = "${image}" ]; then digest="${pair#*=}"; fi
@@ -666,12 +666,12 @@ jobs:
           # Normalize version-dependent fields so RC and final become byte-comparable.
           #   - Chart.yaml: drop version + appVersion (always differ between RC and final).
           #   - values.yaml: strip the tag portion before "@" in the tag of every image the
-          #     chart runs (the manager and the seven Open Delivery Gear images), leaving the
+          #     chart runs (the manager and the eight Open Delivery Gear images), leaving the
           #     @<digest> intact. Contract: the chart MUST pin each of them by digest
           #     (image:tag@sha256:...) for this normalization to be meaningful: a tag-only
           #     pin (no @<digest>) would be cleared as a whole and could mask real drift
           #     between RC and final, so it fails the step.
-          images='.manager.image .odg.image .odg.scanners.trivy.image .odg.scanners.grype.image .odg.scanners.license.image .odg.scanners.blackduck.image .odg.scanners.bdba.image .odg.apiserver.image'
+          images='.manager.image .odg.image .odg.scanners.trivy.image .odg.scanners.grype.image .odg.scanners.license.image .odg.scanners.blackduck.image .odg.scanners.bdba.image .odg.scanners.clamav.image .odg.apiserver.image'
           for dir in "$work/rc" "$work/final"; do
             yq -i 'del(.version, .appVersion)' "$dir/Chart.yaml"
             for image in $images; do

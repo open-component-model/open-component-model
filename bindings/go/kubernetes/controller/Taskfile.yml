@@ -9,6 +9,7 @@ env:
   LICENSE_SCANNER_IMG: '{{ env "LICENSE_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-license-scanner:latest" }}'
   BLACKDUCK_SCANNER_IMG: '{{ env "BLACKDUCK_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-blackduck-scanner:latest" }}'
   BDBA_SCANNER_IMG: '{{ env "BDBA_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-bdba-scanner:latest" }}'
+  CLAMAV_SCANNER_IMG: '{{ env "CLAMAV_SCANNER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-clamav-scanner:latest" }}'
   ODG_APISERVER_IMG: '{{ env "ODG_APISERVER_IMG" | default "ghcr.io/open-component-model/kubernetes/odg-apiserver:latest" }}'
 
 vars:
@@ -191,6 +192,7 @@ tasks:
       - build/license-scanner
       - build/blackduck-scanner
       - build/bdba-scanner
+      - build/clamav-scanner
       - build/odg-apiserver
     cmd: 'go build -o bin/manager {{.TASKFILE_DIR}}/cmd'
 
@@ -218,6 +220,10 @@ tasks:
   build/bdba-scanner:
     desc: "Build the BDBA scanner service binary"
     cmd: 'go build -o bin/bdba-scanner {{.TASKFILE_DIR}}/cmd/bdba-scanner'
+
+  build/clamav-scanner:
+    desc: "Build the ClamAV scanner service binary"
+    cmd: 'go build -o bin/clamav-scanner {{.TASKFILE_DIR}}/cmd/clamav-scanner'
 
   build/odg-apiserver:
     desc: "Build the aggregated API server binary of Open Delivery Gear"
@@ -314,7 +320,8 @@ tasks:
   # Open Delivery Gear images, one task per image. Variables of each (as of docker-build/multi-arch):
   #   <NAME>_IMG   image reference(s), space-separated for several tags; the tag of the first is the
   #                image version (ODG_IMG, TRIVY_SCANNER_IMG, GRYPE_SCANNER_IMG, LICENSE_SCANNER_IMG,
-  #                BLACKDUCK_SCANNER_IMG, BDBA_SCANNER_IMG, ODG_APISERVER_IMG; defaults in `env` above)
+  #                BLACKDUCK_SCANNER_IMG, BDBA_SCANNER_IMG, CLAMAV_SCANNER_IMG, ODG_APISERVER_IMG; defaults
+  #                in `env` above)
   #   PLATFORMS    default linux/arm64,linux/amd64
   #   LOAD=true    load the image into the local daemon; this takes one image, so with several
   #                PLATFORMS the image is built for the host architecture only
@@ -407,6 +414,22 @@ tasks:
         TITLE: ocm-odg-bdba-scanner
         DESCRIPTION: Open Delivery Gear BDBA scanner service
         LOAD_HOST_PLATFORM: "true"
+        LOAD: '{{.LOAD | default ""}}'
+        PUSH: '{{.PUSH | default ""}}'
+        OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
+
+  docker-build/clamav-scanner:
+    desc: "Build the Open Delivery Gear ClamAV scanner image CLAMAV_SCANNER_IMG with the ClamAV release of CLAMAV_VERSION (variables as docker-build/odg)"
+    cmd:
+      task: docker-build/image
+      vars:
+        DOCKERFILE: clamav-scanner.Dockerfile
+        IMG: '{{.CLAMAV_SCANNER_IMG}}'
+        TITLE: ocm-odg-clamav-scanner
+        DESCRIPTION: Open Delivery Gear ClamAV scanner service
+        LOAD_HOST_PLATFORM: "true"
+        # The Debian-based ClamAV image without signatures: the one with both platforms.
+        TOOL_IMAGE: 'clamav/clamav:${CLAMAV_VERSION}_base-debian'
         LOAD: '{{.LOAD | default ""}}'
         PUSH: '{{.PUSH | default ""}}'
         OCI_OUTPUT: '{{.OCI_OUTPUT | default ""}}'
@@ -596,7 +619,7 @@ tasks:
 
 
   helm/package:
-    desc: "Package the Helm chart with the specified version. IMAGE_REPOSITORY, VERSION and IMAGE_DIGEST name and pin the controller image. ODG_IMAGE_DIGESTS pins the seven Open Delivery Gear images to <VERSION>@<digest>: '<image>=<digest>' pairs separated by spaces, for odg, odg-trivy-scanner, odg-grype-scanner, odg-license-scanner, odg-blackduck-scanner, odg-bdba-scanner and odg-apiserver, all seven or none; ODG_IMAGE_REPOSITORY_PREFIX names where they are (<prefix>/<image>). The pins go into values.yaml and, through helm/defaults, into the defaults of the templates."
+    desc: "Package the Helm chart with the specified version. IMAGE_REPOSITORY, VERSION and IMAGE_DIGEST name and pin the controller image. ODG_IMAGE_DIGESTS pins the eight Open Delivery Gear images to <VERSION>@<digest>: '<image>=<digest>' pairs separated by spaces, for odg, odg-trivy-scanner, odg-grype-scanner, odg-license-scanner, odg-blackduck-scanner, odg-bdba-scanner, odg-clamav-scanner and odg-apiserver, all eight or none; ODG_IMAGE_REPOSITORY_PREFIX names where they are (<prefix>/<image>). The pins go into values.yaml and, through helm/defaults, into the defaults of the templates."
     deps: [yq]
     vars:
       # The Open Delivery Gear images and where the values name each: <image>=<path of its image values>.
@@ -607,12 +630,13 @@ tasks:
         odg-license-scanner=.odg.scanners.license.image
         odg-blackduck-scanner=.odg.scanners.blackduck.image
         odg-bdba-scanner=.odg.scanners.bdba.image
+        odg-clamav-scanner=.odg.scanners.clamav.image
         odg-apiserver=.odg.apiserver.image
     cmds:
       - mkdir -p dist
       # Checked before anything is written. A chart that pins some of the images of a
       # release and floats the others would run a mix: a digest is required for each of
-      # the six, and VERSION with them.
+      # them, and VERSION with them.
       - |
         {{ if .ODG_IMAGE_DIGESTS }}
         set -eu

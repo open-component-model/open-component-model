@@ -6,6 +6,7 @@ templates:
   - odg/license-scanner.yaml
   - odg/blackduck-scanner.yaml
   - odg/bdba-scanner.yaml
+  - odg/clamav-scanner.yaml
   - odg/extra-scanners.yaml
 release:
   name: ocm-k8s-toolkit
@@ -43,6 +44,9 @@ tests:
       - hasDocuments:
           count: 0
         template: odg/bdba-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/clamav-scanner.yaml
       - hasDocuments:
           count: 0
         template: odg/extra-scanners.yaml
@@ -964,3 +968,181 @@ tests:
           path: data["service.yaml"]
           pattern: "  - endpoint: http://ocm-k8s-toolkit-odg-acme-scanner:8080\\n    name: acme\\n  - endpoint: http://ocm-k8s-toolkit-odg-zeta-scanner:8080\\n    name: zeta\\n"
         template: odg/configmap.yaml
+
+  - it: renders nothing for ClamAV while it is disabled, whatever else is set for it
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.clamav.config.dbMirror: https://mirror.example.org/clamav
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: odg/clamav-scanner.yaml
+      - notMatchRegex:
+          path: data["service.yaml"]
+          pattern: "name: clamav"
+        template: odg/configmap.yaml
+
+  - it: runs ClamAV with a cache for its signatures, sends it content and tells the service to scan again weekly
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.clamav.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: odg/clamav-scanner.yaml
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - cacheDir: /var/cache/clamav
+              maxConcurrentScans: 2
+              server:
+                bindAddress: :8080
+              type: clamav.scanner.config.ocm.software/v1alpha1
+            - serviceName: odg-clamav-scanner
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /clamav-scanner
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-clamav-scanner:latest
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --ocm-config=/etc/ocm/config.yaml
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # Not ready without signatures: the probe asks the scanner, which knows.
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /readyz
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /var/cache/clamav
+            name: cache
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      # Two generations of the signature database and a download.
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            emptyDir:
+              sizeLimit: 2Gi
+            name: cache
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.ports[0].port
+          value: 8080
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Service
+      # No sbomFrom: ClamAV reads files. Newer signatures start no scans, so the
+      # service is told to scan every artifact again once a week; the timeout is
+      # above the 30m after which the scanner ends a scan itself.
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "    name: trivy\\n    timeout: 15m\\n  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-clamav-scanner:8080\\n    name: clamav\\n    resyncInterval: 168h\\n    timeout: 45m\\n  type: scan.config"
+        template: odg/configmap.yaml
+
+  - it: passes the ClamAV configuration of the values through and shares what its replicas admit
+    values:
+      - values/enabled.yaml
+    set:
+      odg.dispatcher.replicas: 2
+      odg.scanners.clamav.enabled: true
+      odg.scanners.clamav.replicas: 3
+      odg.scanners.clamav.config:
+        maxConcurrentScans: 4
+        dbMirror: freshclam.mirror.svc.cluster.local:8080
+        dbMaxAge: 72h
+        maxFileSize: 1073741824
+        maxRecursion: 20
+    asserts:
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            configurations:
+            - cacheDir: /var/cache/clamav
+              dbMaxAge: 72h
+              dbMirror: freshclam.mirror.svc.cluster.local:8080
+              maxConcurrentScans: 4
+              maxFileSize: 1073741824
+              maxRecursion: 20
+              server:
+                bindAddress: :8080
+              type: clamav.scanner.config.ocm.software/v1alpha1
+            - serviceName: odg-clamav-scanner
+              type: telemetry.config.ocm.software/v1alpha1
+            type: generic.config.ocm.software/v1
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      # 3 replicas x 4 scans, shared by 2 dispatchers.
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 6\\n    endpoint: http://ocm-k8s-toolkit-odg-clamav-scanner:8080\\n    name: clamav\\n    resyncInterval: 168h\\n    timeout: 45m\\n"
+        template: odg/configmap.yaml
+
+  - it: keeps the signatures of ClamAV in a volume claim when asked to, for one replica only
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.clamav.enabled: true
+      odg.scanners.clamav.cache.persistence.enabled: true
+      odg.scanners.clamav.cache.persistence.size: 5Gi
+    asserts:
+      - hasDocuments:
+          count: 4
+        template: odg/clamav-scanner.yaml
+      - equal:
+          path: spec.resources.requests.storage
+          value: 5Gi
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: PersistentVolumeClaim
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment

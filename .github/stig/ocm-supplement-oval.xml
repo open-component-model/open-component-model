@@ -58,6 +58,27 @@
         <criterion test_ref="oval:software.ocm:tst:14" comment="no log files"/>
       </criteria>
     </definition>
+    <!-- For an image that is not static: the Open Delivery Gear ClamAV scanner
+         image, whose clamscan and freshclam are linked dynamically. -->
+    <definition class="compliance" id="oval:software.ocm:def:6" version="1">
+      <metadata>
+        <title>Shared libraries are protected</title>
+        <description>Every shared library and dynamic loader is owned by root and its group, and is not writable by its group or by others; none is executable but a dynamic loader declared as an executable of the image.</description>
+      </metadata>
+      <criteria operator="AND">
+        <criterion test_ref="oval:software.ocm:tst:15" comment="no shared library that is not root's or that others can write"/>
+        <criterion test_ref="oval:software.ocm:tst:16" comment="no executable shared library or dynamic loader other than the allowed executables"/>
+      </criteria>
+    </definition>
+    <definition class="compliance" id="oval:software.ocm:def:7" version="1">
+      <metadata>
+        <title>Only the CA bundle and the ClamAV signature certificate are installed</title>
+        <description>No certificate files other than /etc/ssl/certs/ca-certificates.crt and /etc/clamav/certs/clamav.crt exist. image-scan.yml compares the bundle with the pinned base image's.</description>
+      </metadata>
+      <criteria>
+        <criterion test_ref="oval:software.ocm:tst:17" comment="no other certificate files"/>
+      </criteria>
+    </definition>
   </definitions>
 
   <tests>
@@ -93,6 +114,15 @@
     </unix:file_test>
     <unix:file_test id="oval:software.ocm:tst:14" version="1" check="all" check_existence="none_exist" comment="log files">
       <unix:object object_ref="oval:software.ocm:obj:14"/>
+    </unix:file_test>
+    <unix:file_test id="oval:software.ocm:tst:15" version="1" check="all" check_existence="none_exist" comment="shared libraries that are not root's or that others can write">
+      <unix:object object_ref="oval:software.ocm:obj:15"/>
+    </unix:file_test>
+    <unix:file_test id="oval:software.ocm:tst:16" version="1" check="all" check_existence="none_exist" comment="executable shared libraries other than the allowed executables">
+      <unix:object object_ref="oval:software.ocm:obj:16"/>
+    </unix:file_test>
+    <unix:file_test id="oval:software.ocm:tst:17" version="1" check="all" check_existence="none_exist" comment="certificate files other than the CA bundle and the ClamAV signature certificate">
+      <unix:object object_ref="oval:software.ocm:obj:17"/>
     </unix:file_test>
   </tests>
 
@@ -161,6 +191,28 @@
       <unix:path>/</unix:path>
       <unix:filename operation="pattern match">\.log$</unix:filename>
     </unix:file_object>
+    <unix:file_object id="oval:software.ocm:obj:15" version="1" comment="shared libraries and dynamic loaders that are not root's or that others can write">
+      <unix:behaviors recurse_direction="down"/>
+      <unix:path>/</unix:path>
+      <unix:filename operation="pattern match">\.so(\.[0-9]+)*$|^ld-(linux|musl)</unix:filename>
+      <filter action="include">oval:software.ocm:ste:14</filter>
+      <filter action="include">oval:software.ocm:ste:15</filter>
+    </unix:file_object>
+    <unix:file_object id="oval:software.ocm:obj:16" version="1" comment="executable shared libraries and dynamic loaders other than the allowed executables">
+      <unix:behaviors recurse_direction="down"/>
+      <unix:path>/</unix:path>
+      <unix:filename operation="pattern match">\.so(\.[0-9]+)*$|^ld-(linux|musl)</unix:filename>
+      <filter action="include">oval:software.ocm:ste:14</filter>
+      <filter action="include">oval:software.ocm:ste:7</filter>
+      <filter action="exclude">oval:software.ocm:ste:8</filter>
+    </unix:file_object>
+    <unix:file_object id="oval:software.ocm:obj:17" version="1" comment="certificate files other than the CA bundle and the ClamAV signature certificate">
+      <unix:behaviors recurse_direction="down"/>
+      <unix:path>/</unix:path>
+      <unix:filename operation="pattern match">\.(pem|crt|cer)$</unix:filename>
+      <filter action="exclude">oval:software.ocm:ste:2</filter>
+      <filter action="exclude">oval:software.ocm:ste:16</filter>
+    </unix:file_object>
   </objects>
 
   <states>
@@ -195,6 +247,15 @@
     </unix:file_state>
     <unix:file_state id="oval:software.ocm:ste:14" version="1" comment="regular file">
       <unix:type>regular</unix:type>
+    </unix:file_state>
+    <unix:file_state id="oval:software.ocm:ste:15" version="1" operator="OR" comment="not owned by root and its group, or writable by the group or by others">
+      <unix:group_id datatype="int" operation="not equal">0</unix:group_id>
+      <unix:user_id datatype="int" operation="not equal">0</unix:user_id>
+      <unix:gwrite datatype="boolean">true</unix:gwrite>
+      <unix:owrite datatype="boolean">true</unix:owrite>
+    </unix:file_state>
+    <unix:file_state id="oval:software.ocm:ste:16" version="1" comment="the certificate ClamAV verifies the signatures of its database with">
+      <unix:filepath>/etc/clamav/certs/clamav.crt</unix:filepath>
     </unix:file_state>
   </states>
 

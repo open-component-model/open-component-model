@@ -231,6 +231,25 @@
       ],
     },
     {
+      // ClamAV likewise: CLAMAV_VERSION in the root .env and the clamav/clamav
+      // image in clamav-scanner.Dockerfile; `task docker-build/clamav-scanner`
+      // fails if they diverge.
+      groupName: 'ClamAV',
+      groupSlug: 'clamav',
+      matchPackageNames: [
+        'clamav/clamav',
+      ],
+    },
+    {
+      // The Dockerfile takes the Debian-based image without signatures,
+      // <version>_base-debian: the only one built for arm64 as well. Only tags
+      // of that form are versions of it; the .env pin follows the plain
+      // <version> tags of the same releases.
+      matchManagers: ['dockerfile'],
+      matchPackageNames: ['clamav/clamav'],
+      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)_base-debian$',
+    },
+    {
       // Keep the helm CLI pin (azure/setup-helm `version:` in the workflows,
       // tracked as github-releases helm/helm) and the helm.sh/helm/v4 Go module
       // moving together so CI's helm binary never drifts from the library.

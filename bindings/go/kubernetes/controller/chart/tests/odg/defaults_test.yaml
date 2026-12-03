@@ -16,6 +16,7 @@ templates:
   - odg/license-scanner.yaml
   - odg/blackduck-scanner.yaml
   - odg/bdba-scanner.yaml
+  - odg/clamav-scanner.yaml
   - odg/extra-scanners.yaml
   - odg/migrate-job.yaml
   - odg/import-legacy-job.yaml
@@ -139,6 +140,9 @@ tests:
       - hasDocuments:
           count: 0
         template: odg/bdba-scanner.yaml
+      - hasDocuments:
+          count: 0
+        template: odg/clamav-scanner.yaml
       - hasDocuments:
           count: 0
         template: odg/extra-scanners.yaml
@@ -284,4 +288,37 @@ tests:
       - matchRegex:
           path: data["service.yaml"]
           pattern: "  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-bdba-scanner:8080\\n    name: bdba\\n    resyncInterval: 24h\\n    timeout: 30m\\n"
+        template: odg/configmap.yaml
+
+  - it: renders the defaults of the ClamAV scanner when only its switch is set
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.clamav.image: null
+      odg.scanners.clamav.replicas: null
+      odg.scanners.clamav.config: null
+      odg.scanners.clamav.resources: null
+      odg.scanners.clamav.cache: null
+      odg.scanners.clamav.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/open-component-model/kubernetes/odg-clamav-scanner:latest
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            emptyDir:
+              sizeLimit: 2Gi
+            name: cache
+        template: odg/clamav-scanner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - matchRegex:
+          path: data["service.yaml"]
+          pattern: "  - concurrency: 2\\n    endpoint: http://ocm-k8s-toolkit-odg-clamav-scanner:8080\\n    name: clamav\\n    resyncInterval: 168h\\n    timeout: 45m\\n"
         template: odg/configmap.yaml

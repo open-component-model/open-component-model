@@ -1,0 +1,33 @@
+
+-------------------------------------------------------------------------------
+
+/tmp/t/a/line
+break.com: Eicar-Test-Signature FOUND
+/tmp/t/a/line
+break.com: Eicar-Test-Signature FOUND
+/tmp/t/a/line
+break.com: Eicar-Signature FOUND
+/tmp/t/a/nested.tgz: Eicar-Test-Signature FOUND
+/tmp/t/a/nested.tgz: Eicar-Test-Signature FOUND
+/tmp/t/a/nested.tgz: Eicar-Signature FOUND
+/tmp/t/a/nested.tgz: Eicar-Signature FOUND
+/tmp/t/a/big.bin: Heuristics.Limits.Exceeded.MaxFileSize FOUND
+/tmp/t/a/sample.com: Eicar-Test-Signature FOUND
+/tmp/t/a/sample.com: Eicar-Test-Signature FOUND
+/tmp/t/a/sample.com: Eicar-Signature FOUND
+/tmp/t/a/odd: name FOUND: Eicar-Test-Signature FOUND
+/tmp/t/a/odd: name FOUND: Eicar-Test-Signature FOUND
+/tmp/t/a/odd: name FOUND: Eicar-Signature FOUND
+
+----------- SCAN SUMMARY -----------
+Known viruses: 3628218
+Engine version: 1.5.5
+Scanned directories: 1
+Scanned files: 5
+Infected files: 4
+Total errors: 1
+Data scanned: 10.89 KiB
+Data read: 2.86 MiB (ratio 0.00:1)
+Time: 6.923 sec (0 m 6 s)
+Start Date: 2026:12:03 08:18:44
+End Date:   2026:12:03 08:18:51

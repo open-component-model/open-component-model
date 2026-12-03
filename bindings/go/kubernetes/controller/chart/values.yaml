@@ -507,5 +507,41 @@ odg:
         key: ".ocmconfig"
       # -- Resource limits and requests of the BDBA scanner service
       resources: {}
+    ## ClamAV: malware, in the files of every layer of every platform of an image, and in archives and
+    ## files. It is sent content only. Generated entry: timeout 45m (above the scanner's scanTimeout of
+    ## 30m), resyncInterval 168h: newer signatures start no scans, every artifact is scanned again once a
+    ## week (or at the `rescanInterval` of its policy).
+    ## Its findings are of the type `finding/malware` with the severity `found` (a signature matches) or
+    ## `scanner-limitation` (the file was not scanned to its end). The built-in triage policy has no
+    ## configuration for that type: the findings are stored and nothing is reported until the policy in
+    ## force (`odg.triage.findings`, which replaces the built-in list as a whole) has an entry of
+    ## `type: finding/malware` with categorisations of the ids `found` and `scanner-limitation` (and one
+    ## of value 0, such as `false-positive`, to rescore to).
+    ## The image carries no RAR support (the UnRAR licence of ClamAV's module for it is not redistributed):
+    ## RAR archives are not unpacked. Each one among the scanned files is reported as not scanned, as a
+    ## `scanner-limitation` finding and in the details of the scan; one inside of another archive is not seen.
+    clamav:
+      # -- Deploy the ClamAV scanner service. Malware findings are reported only when the triage policy has a `finding/malware` configuration
+      enabled: false
+      image:
+        # -- Image repository of the ClamAV scanner service
+        repository: ghcr.io/open-component-model/kubernetes/odg-clamav-scanner
+        # -- Image tag of the ClamAV scanner service
+        tag: latest
+        # -- Image pull policy of the ClamAV scanner service
+        pullPolicy: IfNotPresent
+      # -- Replicas of the ClamAV scanner service. Each has a signature database of its own
+      replicas: 1 # @schema minimum:1
+      # -- Body of the `clamav.scanner.config.ocm.software` entry: `maxConcurrentScans` (every scan is one clamscan process that holds the signatures in about 1 GiB of memory, and so does the check of a new database), `scanTimeout` (30m, for all platforms of an artifact), `dbMirror` (host or URL of a private mirror), `dbRefreshInterval` (6h), `dbDownloadTimeout` (30m), `dbMaxAge` (168h: not ready with older signatures), and the limits beyond which a file is reported as not scanned: `maxFileSize` (2147483647 bytes, the most ClamAV scans), `maxScanSize` (20 GiB), `maxRecursion` (50), `maxFiles` (1000000), `maxFileScanTime` (30m). `cacheDir` is set by the chart. Needs outbound access to `database.clamav.net` (and the name service, which freshclam asks for the current versions) or a `dbMirror`
+      config:
+        maxConcurrentScans: 2
+      # -- Resource limits and requests of the ClamAV scanner service. A memory limit has to leave room for `maxConcurrentScans` + 1 times the signature database (about 1 GiB each)
+      resources: {}
+      cache:
+        persistence:
+          # -- Keep the signature database in a PersistentVolumeClaim. Requires `replicas: 1`. Disabled: an `emptyDir` with `size` as its limit
+          enabled: false
+          # -- Size of the cache volume. During a refresh it holds two generations of the signature database and what freshclam downloads (a generation is about 120 MiB as downloaded and grows with updates)
+          size: 2Gi
     # -- Further scanners: anything that implements the scanner contract (`scan/service/openapi.yaml`). Each entry: `name` (DNS label, the datasource of its findings), `image: {repository, tag, pullPolicy}`, `replicas` (1), `port` (8080), `config` (OCM configuration entries, mounted at `/etc/ocm/config.yaml` and passed as `--ocm-config`; empty: no arguments), `scan` (fields of its `scan.config` entry except `name` and `endpoint`: `concurrency`, `timeout`, `sbomFrom`, `resyncInterval`), `resources`. Ready when it answers `GET /v1/capabilities`
     extra: []

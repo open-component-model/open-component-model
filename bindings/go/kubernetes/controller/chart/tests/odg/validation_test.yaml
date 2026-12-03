@@ -265,6 +265,20 @@ tests:
       - failedTemplate:
           errorPattern: 'odg.scanners.extra\[0\]: the name "bdba" is taken'
 
+  - it: refuses a third-party scanner with the name clamav
+    values:
+      - values/enabled.yaml
+    set:
+      odg.scanners.extra:
+        - name: clamav
+          image:
+            repository: registry.example/clamav-scanner
+            tag: v1
+    template: odg/configmap.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'odg.scanners.extra\[0\]: the name "clamav" is taken'
+
   - it: refuses a third-party scanner with the name of a scanner of the chart
     values:
       - values/enabled.yaml

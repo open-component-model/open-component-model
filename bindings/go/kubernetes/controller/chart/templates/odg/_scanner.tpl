@@ -2,7 +2,7 @@
 The scanner services of Open Delivery Gear. Every scanner is rendered by the one
 template "ocm-k8s-toolkit.odg.scanner" from a description that
 "ocm-k8s-toolkit.odg.scanners" makes of the values: the scanners this chart knows
-(Trivy, Grype, the licence scanner, Black Duck, BDBA) and those of odg.scanners.extra.
+(Trivy, Grype, the licence scanner, Black Duck, BDBA, ClamAV) and those of odg.scanners.extra.
 Adding a scanner touches nothing else: the service is told about it by an entry in
 its scan.config, which is generated from the same description.
 */}}
@@ -41,16 +41,22 @@ covers two runs per platform, so its timeout is that of two full runs (scanTimeo
 for BDBA: its timeout stays above the 25m of its scanTimeout, and what people decide
 in BDBA arrives with a resync. maxConcurrentScans is what the scanner admits when its
 config does not say: the default of the binary, for a scanner whose values set none.
+A request to ClamAV is one run of clamscan over every platform of the artifact, which
+the scanner bounds itself after 30m (scanTimeout): its timeout leaves room for the
+transfer and for unpacking the layers. Newer signatures start no scans (the content
+would have to be downloaded again each time): every artifact is scanned again at the
+resync interval, a week.
 */}}
 {{- $known := dict
     "trivy" (dict "cacheDir" "/var/cache/trivy" "timeout" "15m")
     "grype" (dict "cacheDir" "/var/cache/grype" "timeout" "30m")
     "license" (dict "timeout" "15m")
     "blackduck" (dict "timeout" "30m" "resyncInterval" "24h")
-    "bdba" (dict "timeout" "30m" "resyncInterval" "24h" "maxConcurrentScans" 2) }}
+    "bdba" (dict "timeout" "30m" "resyncInterval" "24h" "maxConcurrentScans" 2)
+    "clamav" (dict "cacheDir" "/var/cache/clamav" "timeout" "45m" "resyncInterval" "168h" "maxConcurrentScans" 2) }}
 {{- $scanners := list }}
 {{- $names := list }}
-{{- range $name := list "trivy" "grype" "license" "blackduck" "bdba" }}
+{{- range $name := list "trivy" "grype" "license" "blackduck" "bdba" "clamav" }}
 {{- $values := get $odg.scanners $name }}
 {{- if $values.enabled }}
 {{- $about := get $known $name }}
@@ -123,7 +129,7 @@ config does not say: the default of the binary, for a scanner whose values set n
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $name) }}
 {{- fail (printf "odg.scanners.extra[%d]: invalid scanner name %q: must be a DNS-1123 label (lower case letters, digits and '-', at most 63 characters)" $index $name) }}
 {{- end }}
-{{- if or (has $name $names) (has $name (list "trivy" "grype" "license" "blackduck" "bdba")) }}
+{{- if or (has $name $names) (has $name (list "trivy" "grype" "license" "blackduck" "bdba" "clamav")) }}
 {{- fail (printf "odg.scanners.extra[%d]: the name %q is taken: by another entry or by a scanner of this chart (odg.scanners.%s)" $index $name $name) }}
 {{- end }}
 {{- $image := get $values "image" | default dict }}
@@ -147,7 +153,7 @@ config does not say: the default of the binary, for a scanner whose values set n
 {{/*
 The objects of the scanner of this chart with the given name, when it is enabled.
 Takes a dict with:
-  - .name: trivy, grype, license, blackduck or bdba
+  - .name: trivy, grype, license, blackduck, bdba or clamav
   - .context: the root context
 */}}
 {{- define "ocm-k8s-toolkit.odg.builtinScanner" -}}
