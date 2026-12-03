@@ -8,6 +8,7 @@ import (
 
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/registry"
 
 	"ocm.software/open-component-model/bindings/go/oci/internal/lister"
 	"ocm.software/open-component-model/bindings/go/oci/internal/validate"
@@ -55,25 +56,22 @@ func ReferrerAnnotationVersionResolver(component string) lister.ReferrerVersionR
 // legacy and current OCI manifest formats.
 //
 // The resolver will:
-//   - Parse the provided reference
-//   - Resolve the tag to a descriptor
-//   - Validate the descriptor's media type
-//   - Return the tag if valid, or an error if invalid
+//   - Fetch the manifest or index the tag points to
+//   - Validate the descriptor's media type and the OCM component version annotation
+//   - Return the version if valid, or an error if invalid
+//
+// When the store can fetch by reference (registry.ReferenceFetcher, as a remote
+// repository can), the descriptor and the content come from a single GET by tag.
+// Otherwise the tag is resolved first and the content fetched in a second call.
+// Tags are mutable, so a resolve by tag always reaches the registry; the single
+// GET therefore halves the requests per tag.
 func ReferenceTagVersionResolver(component string, store interface {
 	content.Resolver
 	content.Fetcher
 },
 ) lister.TagVersionResolver {
 	tagResolver := func(ctx context.Context, tag string) (string, error) {
-		// This resolve call's descriptor is a virtual descriptor. It will never have the annotation
-		// we are looking for, and that's why we do a second Fetch inside the switch to get the actual descriptor that
-		// does contain the annotation we are looking for.
-		desc, err := store.Resolve(ctx, tag)
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve tag %q: %w", tag, err)
-		}
-
-		version, err := validate.ComponentVersionDescriptor(ctx, store, desc, component, tag)
+		version, err := resolveTagVersion(ctx, store, component, tag)
 		if err != nil {
 			if errors.Is(err, validate.ErrInvalidComponentVersion) {
 				return "", errors.Join(err, lister.ErrSkip)
@@ -83,4 +81,26 @@ func ReferenceTagVersionResolver(component string, store interface {
 		return version, nil
 	}
 	return tagResolver
+}
+
+func resolveTagVersion(ctx context.Context, store interface {
+	content.Resolver
+	content.Fetcher
+}, component, tag string,
+) (string, error) {
+	if fetcher, ok := store.(registry.ReferenceFetcher); ok {
+		desc, data, err := fetcher.FetchReference(ctx, tag)
+		if err != nil {
+			return "", fmt.Errorf("failed to fetch tag %q: %w", tag, err)
+		}
+		return validate.ComponentVersionContent(desc, data, component, tag)
+	}
+
+	// The descriptor from Resolve does not carry the manifest annotations, so
+	// the validation fetches the content in a second call.
+	desc, err := store.Resolve(ctx, tag)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve tag %q: %w", tag, err)
+	}
+	return validate.ComponentVersionDescriptor(ctx, store, desc, component, tag)
 }
