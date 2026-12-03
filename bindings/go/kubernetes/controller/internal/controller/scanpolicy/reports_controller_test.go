@@ -3,7 +3,9 @@ package scanpolicy
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
+	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -14,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -22,6 +25,16 @@ import (
 	conditions "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 )
+
+// resourceBlock is the first of the block of resource ids that was handed out last to a
+// spec that needs resources of its own (see nextResources).
+var resourceBlock int64 = 1000
+
+// nextResources returns the first of a hundred resource ids no other spec uses.
+func nextResources() int64 {
+	resourceBlock += 100
+	return resourceBlock
+}
 
 var _ = Describe("ScanPolicy reports", func() {
 	var (
@@ -647,6 +660,340 @@ var _ = Describe("ScanPolicy reports", func() {
 			settle(ctx)
 			return service.reads() == reading
 		}).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+	})
+
+	// What became of the reports is not what the ScanPolicy says: its note that they
+	// are published outlives them. These specs lose reports in every way a cluster
+	// does, and count what it costs the policy of twenty resources to find that out
+	// and to mend it.
+	Context("when reports are gone that the ScanPolicy says are published", func() {
+		// Twenty resources: nineteen with three findings each and the fifth with 600,
+		// which are two pages of findings and two reports.
+		const (
+			resources = 20
+			results   = "657 result(s) of 20 resource(s) in 21 report(s)"
+		)
+		var (
+			policy   *v1alpha1.ScanPolicy
+			id       string
+			ids      []int64
+			revision int64
+			key      client.ObjectKey
+		)
+		// The condition as the specs name it.
+		const (
+			saysPublished  = "True Published"
+			saysUnverified = "Unknown Unverified"
+		)
+
+		BeforeEach(func(ctx SpecContext) {
+			policy, id = newPolicy(ctx, "kept")
+			key = client.ObjectKeyFromObject(policy)
+			publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+
+			first := nextResources()
+			ids = make([]int64, 0, resources)
+			reported := make([]odgv2.ResourceReport, 0, resources)
+			for n := range int64(resources) {
+				resourceID := first + n
+				count := 3
+				if n == 4 {
+					count = 600
+				}
+				findings := make([]odgv2.Finding, 0, count)
+				for i := range count {
+					findings = append(findings, vulnerability(tenant, resourceID*1000+int64(i), "HIGH", 4))
+				}
+				report := resourceReport(tenant, resourceID, fmt.Sprintf("image-%d", n), "trivy")
+				report.Open = count
+				reported = append(reported, report)
+				service.setFindings(resourceID, findings...)
+				ids = append(ids, resourceID)
+			}
+			service.setReports(id, reported...)
+			revision = service.change(id, expanded(odgv2.PolicySummary{Resources: resources, Artifacts: 1, Scanned: resources}))
+			publishedAt(ctx, policy, revision, results)
+			Expect(reportsOf(ctx, policy)).To(HaveLen(resources + 1))
+		})
+
+		// spent is what something cost for the one policy.
+		type spent struct {
+			// Service are the pages of resource reports and of findings read for it.
+			Service reads
+			// Puts are the puts of the policy.
+			Puts int
+			// Cluster are the requests for the reports of its namespace.
+			Cluster calls
+			// All are the lists of the reports of all namespaces: the inspections.
+			All int
+		}
+		// meter returns what tells how much was spent since it was called.
+		meter := func() func() spent {
+			readBefore, putsBefore := service.readsOf(id, ids...), len(service.putsOf(id))
+			inBefore, allBefore := cluster.in(namespace.Name), cluster.in("")
+			return func() spent {
+				read := service.readsOf(id, ids...)
+				return spent{
+					Service: reads{ReportPages: read.ReportPages - readBefore.ReportPages, FindingPages: read.FindingPages - readBefore.FindingPages},
+					Puts:    len(service.putsOf(id)) - putsBefore,
+					Cluster: cluster.in(namespace.Name).minus(inBefore),
+					All:     cluster.in("").minus(allBefore).Lists,
+				}
+			}
+		}
+		// said returns what tells what the condition ReportsPublished of the policy
+		// said from now on: its status and reason, every time they changed.
+		said := func(ctx context.Context) func() []string {
+			GinkgoHelper()
+			watching, err := client.NewWithWatch(restConfig, client.Options{Scheme: scheme.Scheme})
+			Expect(err).NotTo(HaveOccurred())
+			changes, err := watching.Watch(ctx, &v1alpha1.ScanPolicyList{},
+				client.InNamespace(policy.Namespace), client.MatchingFields{"metadata.name": policy.Name})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(changes.Stop)
+			var (
+				mu  sync.Mutex
+				log []string
+			)
+			go func() {
+				for change := range changes.ResultChan() {
+					object, ok := change.Object.(*v1alpha1.ScanPolicy)
+					if !ok {
+						continue
+					}
+					published := conditions.FindCondition(object, v1alpha1.ReportsPublishedCondition)
+					if published == nil {
+						continue
+					}
+					says := string(published.Status) + " " + published.Reason
+					mu.Lock()
+					if len(log) == 0 || log[len(log)-1] != says {
+						log = append(log, says)
+					}
+					mu.Unlock()
+				}
+			}()
+			return func() []string {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Clone(log)
+			}
+		}
+		// lose deletes reports of the policy behind the back of the controller.
+		lose := func(ctx context.Context, names ...string) {
+			GinkgoHelper()
+			for _, name := range names {
+				Expect(k8sClient.Delete(ctx, &openreportsv1alpha1.Report{ObjectMeta: metav1.ObjectMeta{Namespace: policy.Namespace, Name: name}})).To(Succeed())
+			}
+		}
+		// empty leaves the cluster without reports, as a store does that lost them: those
+		// of the policy and the one about the scanners.
+		empty := func(ctx context.Context) {
+			GinkgoHelper()
+			lose(ctx, slices.Collect(func(yield func(string) bool) {
+				for name := range reportsOf(ctx, policy) {
+					if !yield(name) {
+						return
+					}
+				}
+			})...)
+			scanners := &openreportsv1alpha1.ClusterReport{ObjectMeta: metav1.ObjectMeta{Name: scannersReport}}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, scanners))).To(Succeed())
+			Expect(condition(ctx, policy).Reason).To(Equal(v1alpha1.PublishedReason), "the object says so, about reports that are gone")
+		}
+		// back waits until the reports of the policy are those of before again, and the
+		// object says so for the same revision.
+		back := func(ctx context.Context, before map[string]openreportsv1alpha1.Report) {
+			GinkgoHelper()
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(digests(reportsOf(ctx, policy))).To(Equal(digests(before)),
+					"the reports are written again, although the summary has the revision they were published for")
+			}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+			publishedAt(ctx, policy, revision, results)
+			Eventually(func() bool { return suiteReports.isCompared(key) }).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+		}
+		// untouched expects the reports to be the objects of before, never written.
+		untouched := func(ctx context.Context, before map[string]openreportsv1alpha1.Report) {
+			GinkgoHelper()
+			after := reportsOf(ctx, policy)
+			Expect(after).To(HaveLen(len(before)))
+			for name, report := range before {
+				Expect(after[name].UID).To(Equal(report.UID), name)
+				Expect(after[name].ResourceVersion).To(Equal(report.ResourceVersion), name)
+			}
+		}
+		// away makes the cluster not answer for the reports, as a kube-apiserver does
+		// that cannot reach their server, and waits until a poll found that out.
+		away := func(ctx context.Context) {
+			GinkgoHelper()
+			cluster.fail(errAway)
+			Eventually(func() bool {
+				suiteReports.mu.Lock()
+				defer suiteReports.mu.Unlock()
+				return suiteReports.away
+			}).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+		}
+
+		It("compares them when the controller starts, and writes nothing while they are in place", func(ctx SpecContext) {
+			before := reportsOf(ctx, policy)
+			version := policy.ResourceVersion
+			log := said(ctx)
+			var cost func() spent
+			restartManager(func() { cost = meter() })
+
+			Eventually(func() bool { return suiteReports.isCompared(key) }).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+			quiet(ctx)
+			Expect(cost()).To(Equal(spent{Service: reads{ReportPages: 1}, Cluster: calls{Lists: 1}, All: 1}),
+				"one page of resource reports and one list of the metadata of the reports of the policy; no finding, no put, no write. "+
+					"The list of the reports of all namespaces is the inspection of the start, one for all policies")
+			untouched(ctx, before)
+			Expect(k8sClient.Get(ctx, key, policy)).To(Succeed())
+			Expect(policy.ResourceVersion).To(Equal(version), "the object is not written either")
+			Expect(log()).To(Equal([]string{saysPublished}))
+		})
+
+		It("publishes them again when the controller starts on a store that came back empty", func(ctx SpecContext) {
+			before := reportsOf(ctx, policy)
+			log := said(ctx)
+			var cost func() spent
+			// What a node that is stopped and started again does to a cluster whose
+			// server for the reports keeps them nowhere that lasts: the store comes back
+			// empty, and the manager as a process that never read or wrote a report.
+			restartManager(func() {
+				empty(ctx)
+				cost = meter()
+			})
+
+			back(ctx, before)
+			quiet(ctx)
+			Expect(cost()).To(Equal(spent{Service: reads{ReportPages: 1, FindingPages: 2}, Cluster: calls{Lists: 1, Creates: resources + 1}, All: 1}))
+			Eventually(log).WithTimeout(waitBound).WithContext(ctx).Should(Equal([]string{saysPublished, saysUnverified, saysPublished}),
+				"the object stops saying Published when its reports are found to be gone, before the first is written again")
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: scannersReport}, &openreportsv1alpha1.ClusterReport{})).To(Succeed())
+		})
+
+		It("publishes them again when the store comes back empty under a controller that runs", func(ctx SpecContext) {
+			before := reportsOf(ctx, policy)
+			log, cost := said(ctx), meter()
+			empty(ctx)
+
+			back(ctx, before)
+			quiet(ctx)
+			Expect(cost()).To(Equal(spent{Service: reads{ReportPages: 1, FindingPages: 2}, Puts: 1, Cluster: calls{Lists: 1, Creates: resources + 1}, All: 1}),
+				"the report about the scanners is gone: every result is compared, and the reports of objects that are gone are looked for. "+
+					"The object is woken without a poll that listed its policy, which is put for that")
+			Eventually(log).WithTimeout(waitBound).WithContext(ctx).Should(Equal([]string{saysPublished, saysUnverified, saysPublished}))
+		})
+
+		It("publishes a report again that somebody deleted, with the inspection after it", func(ctx SpecContext) {
+			before := reportsOf(ctx, policy)
+			log, cost := said(ctx), meter()
+
+			By("missing the only report of a resource")
+			lose(ctx, reportName(policy.Name, ids[9], 0))
+			settle(ctx)
+			Expect(reportsOf(ctx, policy)).To(HaveLen(resources), "no poll looks for it: the inspection does, every reportsCheckInterval")
+			Expect(cost()).To(Equal(spent{}))
+			Expect(condition(ctx, policy).Reason).To(Equal(v1alpha1.PublishedReason))
+			suiteReports.inspectNow()
+			back(ctx, before)
+			Expect(cost()).To(Equal(spent{Service: reads{ReportPages: 1, FindingPages: 1}, Puts: 1, Cluster: calls{Lists: 1, Creates: 1}, All: 1}),
+				"the inspection is one list for all policies; the policy that lost a report is reconciled, "+
+					"and reads the findings of the one resource whose report is gone")
+
+			By("missing a report beyond chunk 0")
+			cost = meter()
+			lose(ctx, reportName(policy.Name, ids[4], 1))
+			suiteReports.inspectNow()
+			back(ctx, before)
+			Expect(cost()).To(Equal(spent{Service: reads{ReportPages: 1, FindingPages: 2}, Puts: 1, Cluster: calls{Lists: 1, Gets: 1, Creates: 1}, All: 1}),
+				"chunk 0 names two reports and one is there: the 600 findings of the resource are read, chunk 0 for what it holds, and chunk 1 is written")
+
+			By("missing nothing while every report is in place")
+			cost = meter()
+			suiteReports.inspectNow()
+			Eventually(func() int { return cost().All }).WithTimeout(waitBound).WithContext(ctx).Should(Equal(1))
+			settle(ctx)
+			Expect(cost()).To(Equal(spent{All: 1}))
+			Eventually(log).WithTimeout(waitBound).WithContext(ctx).Should(Equal(
+				[]string{saysPublished, saysUnverified, saysPublished, saysUnverified, saysPublished}))
+		})
+
+		It("compares them when the cluster answers for them again, and publishes those that did not come back", func(ctx SpecContext) {
+			before := reportsOf(ctx, policy)
+			version := policy.ResourceVersion
+			log := said(ctx)
+			DeferCleanup(func() { cluster.fail(nil) })
+
+			By("finding every report in place after the server of the reports was away")
+			away(ctx)
+			cost := meter()
+			cluster.fail(nil)
+			Eventually(func() int { return cost().Cluster.Lists }).WithTimeout(waitBound).WithContext(ctx).Should(Equal(1),
+				"what the object says is not believed across an outage: the reports are listed")
+			Eventually(func() bool { return suiteReports.isCompared(key) }).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+			quiet(ctx)
+			Expect(cost()).To(Equal(spent{Service: reads{ReportPages: 1}, Puts: 1, Cluster: calls{Lists: 1}}))
+			untouched(ctx, before)
+			Expect(k8sClient.Get(ctx, key, policy)).To(Succeed())
+			Expect(policy.ResourceVersion).To(Equal(version), "the object is not written either")
+			Expect(log()).To(Equal([]string{saysPublished}))
+
+			By("publishing the report again that the server came back without")
+			away(ctx)
+			lose(ctx, reportName(policy.Name, ids[0], 0))
+			cost = meter()
+			cluster.fail(nil)
+			back(ctx, before)
+			quiet(ctx)
+			Expect(cost()).To(Equal(spent{Service: reads{ReportPages: 1, FindingPages: 1}, Puts: 1, Cluster: calls{Lists: 1, Creates: 1}}))
+			Eventually(log).WithTimeout(waitBound).WithContext(ctx).Should(Equal([]string{saysPublished, saysUnverified, saysPublished}))
+		})
+
+		It("says that it is not known while they are due to be compared and the service cannot be asked", func(ctx SpecContext) {
+			before := reportsOf(ctx, policy)
+			log := said(ctx)
+			// The service lists nothing and stores nothing: the controller that starts
+			// learns nothing about the policy.
+			service.setUnavailable(true)
+			service.fail(id, odgv2.ErrorCodeInternal, "the database is away")
+			DeferCleanup(func() {
+				service.setUnavailable(false)
+				service.heal(id)
+			})
+			var cost func() spent
+			restartManager(func() { cost = meter() })
+
+			Eventually(func(g Gomega, ctx context.Context) {
+				g.Expect(k8sClient.Get(ctx, key, policy)).To(Succeed())
+				published := conditions.FindCondition(policy, v1alpha1.ReportsPublishedCondition)
+				g.Expect(published).NotTo(BeNil())
+				g.Expect(published.Status).To(Equal(metav1.ConditionUnknown), published.Message)
+				g.Expect(published.Reason).To(Equal(v1alpha1.ReportsUnverifiedReason))
+				g.Expect(published.Message).To(ContainSubstring(
+					fmt.Sprintf("it is not known whether the reports in the cluster are still the ones that were published for summary revision %d", revision)))
+				g.Expect(published.ObservedGeneration).To(Equal(policy.Generation))
+			}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+			Expect(conditions.FindCondition(policy, v1alpha1.ReadyCondition).Reason).To(Equal(v1alpha1.ScanServiceFailedReason))
+			Expect(policy.Status.ReportsRevision).To(Equal(revision), "what the reports were published for is kept: that is what is compared")
+			version := policy.ResourceVersion
+			settle(ctx)
+			Expect(k8sClient.Get(ctx, key, policy)).To(Succeed())
+			Expect(policy.ResourceVersion).To(Equal(version), "said once, not with every attempt")
+			Expect(cost().Cluster).To(Equal(calls{}), "no report is asked for before the service says which there are to be")
+
+			By("comparing them once the service answers, by their marks, and saying Published again")
+			service.setUnavailable(false)
+			service.heal(id)
+			publishedAt(ctx, policy, revision, results)
+			Eventually(func() bool { return suiteReports.isCompared(key) }).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+			quiet(ctx)
+			total := cost()
+			Expect(total.Service).To(Equal(reads{ReportPages: 1}))
+			Expect(total.Cluster).To(Equal(calls{Lists: 1}))
+			untouched(ctx, before)
+			Eventually(log).WithTimeout(waitBound).WithContext(ctx).Should(Equal([]string{saysPublished, saysUnverified, saysPublished}))
+		})
 	})
 
 	It("keeps a ClusterReport about the scanners, written when one of them changes", func(ctx SpecContext) {

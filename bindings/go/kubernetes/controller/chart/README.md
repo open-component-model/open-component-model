@@ -424,12 +424,40 @@ are cluster-wide and may be there for another tool already:
   stores them in a database of its own. **Use it for anything but a small cluster**: every
   open finding is a result of 0.3 to 1 kB, a report can reach several hundred kB, and with the
   CRDs all of it is in etcd and in the memory of everything that watches reports.
+  **Give its database persistent storage.** reports-server keeps the reports nowhere else, and
+  creates its tables only when it starts. The PostgreSQL chart it bundles (reports-server
+  0.1.7) persists by default; with `postgresql.primary.persistence.enabled: false` it mounts
+  no volume at the data directory at all, so that every restart of the PostgreSQL container,
+  also the one a restarted node brings, leaves an empty database: all reports are gone, and
+  if reports-server did not restart with it, every request for a report fails until it is
+  restarted (`relation "reports" does not exist` in its log). The manager publishes the
+  reports again as described below, but nobody can read them in between.
 
 Until the cluster serves the API, the manager mirrors scan policies as it does otherwise and
 says so on every `ScanPolicy`: the condition `ReportsPublished` is `False` with the reason
 `OpenReportsNotInstalled`. It starts publishing when the API appears, without a restart.
 `PublishFailed` is a publication that failed and is retried; `Ready` never depends on the
 reports. `odg.openReports.enabled: false` turns publishing off; reports that are there stay.
+
+**Reports that are gone are published again**, without a change of a finding. That a
+`ScanPolicy` says `Published` is a note of the manager and outlives the reports: a store
+can lose them, and anybody who may can delete one. The manager therefore believes the note
+only together with what it has seen itself:
+
+| What happened | When the reports are back |
+|---|---|
+| The manager started (also on a store that came back empty meanwhile) | with the first reconciliation of every `ScanPolicy`, seconds after the start |
+| The cluster answers for the API again after it did not | with the poll that finds it answering (the manager asks every 30 seconds) |
+| The store was emptied or exchanged under the running manager (the `ClusterReport` `odg-scanners` is gone or another object) | with the poll that finds that |
+| Somebody deleted a report | within 10 minutes and one poll: every 10 minutes the manager lists the metadata of all its reports once and counts them against what it published |
+
+Each of these compares the reports of a `ScanPolicy` with the resources of its scan policy:
+one list of the metadata of its reports and one request to the service, no finding read and
+nothing written while every report is in place, and only the resources whose reports are
+missing are read and written otherwise. While the manager knows that reports are missing,
+from the moment it finds out until they are written again, and while reports are due for
+that comparison and the service cannot be asked, `ReportsPublished` is `Unknown` with the
+reason `Unverified` instead of `Published`.
 
 A `ScanPolicy` that is deleted takes its reports with it. The manager deletes them itself
 before it lets the object go: an aggregated server such as reports-server is not known to
@@ -447,13 +475,12 @@ with reports-server 0.1.7; a `ClusterReport` stays in etcd, out of sight). The m
 notices that the reports are others than it wrote (the `ClusterReport` `odg-scanners` is
 gone or another object), publishes the reports of every `ScanPolicy` again where they
 differ, and deletes the reports of a `ScanPolicy` that no longer exists; it also looks for
-such reports when it starts and once an hour.
+such reports when it starts and every 10 minutes.
 
 Who may read the reports of a namespace is decided with the roles of the OpenReports API: the
 roles of this chart grant `reports` to the controller manager only. Reports are written when
-the summary of a scan policy changes, which the manager finds out by asking the service every
-30 seconds; a rescoring that leaves every count and worst severity of a policy as it was
-shows with the next change that does not.
+a resource of a scan policy changed (a finding, its assessment, the state of a scan), which
+the manager finds out by asking the service every 30 seconds.
 
 Consumers of OpenReports read these like any other producer's reports, for example
 [Policy Reporter](https://kyverno.github.io/policy-reporter/) for a UI, metrics and

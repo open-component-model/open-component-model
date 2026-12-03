@@ -692,7 +692,7 @@ var _ = Describe("ScanPolicy Controller", func() {
 		Expect(service.deletesOf(own.ID)).To(BeZero(), "a running controller does not look for orphans again")
 
 		By("another controller starts, as after a restart or a change of the leader")
-		stop := startManager(&eventLog{})
+		_, stop := startManager(&eventLog{})
 		DeferCleanup(stop)
 
 		Eventually(func() bool {

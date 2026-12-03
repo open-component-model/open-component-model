@@ -56,13 +56,25 @@
 //
 // The condition ReportsPublished says whether the findings are in the cluster as
 // reports, as of the summary revision status.reportsRevision. Ready does not depend on
-// it. Its reasons when it is false:
+// it. It is true (Published) when a reconciliation published the reports or found them
+// in place, and stays so while nothing is known against it: reports that somebody
+// deleted are missed within reportsCheckInterval and one poll interval, and written
+// again (see Reports). Its reasons when it is false:
 //
 //   - OpenReportsNotInstalled: the cluster does not serve openreports.io/v1alpha1. The
 //     reports are published when it does; nothing is retried until then.
 //   - PublishFailed: the findings could not be read from the service, or the reports
 //     not be written. Retried with backoff, and at once when the cluster answers for
 //     the API again after it did not.
+//
+// It is unknown, with the reason Unverified, while the object would say Published
+// about reports that nobody can vouch for: reports that were found to be gone, or not
+// to be the ones that were published, from the moment that is found until they are
+// written again; and reports that are due to be compared (the controller started, the
+// cluster answered for the API again after it did not, or the reports changed their
+// store) when the reconciliation that was to compare them could not ask the service.
+// The comparison that follows makes it Published again, or PublishFailed. A comparison
+// that finds every report in place leaves the condition as it is, and writes nothing.
 //
 // # Which policies belong to this cluster
 //
@@ -267,8 +279,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	if err := r.Get(ctx, req.NamespacedName, policy); err != nil {
 		if apierrors.IsNotFound(err) {
 			// What the poller listed of the policy of an object that is gone is taken
-			// by no reconciliation.
+			// by no reconciliation, and its reports are nobody's to miss.
 			r.forget(id)
+			if r.Reports != nil {
+				r.Reports.forget(req.NamespacedName)
+			}
 
 			return ctrl.Result{}, nil
 		}
@@ -277,9 +292,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	// old is what the status is compared with and patched against when the
-	// reconciliation ends.
+	// reconciliation ends, and whenever the status is written before that.
 	old := policy.DeepCopy()
+	// reportsDecided says that the reconciliation got as far as the reports of the
+	// object, and said about them what is to be said.
+	reportsDecided := false
 	defer func() {
+		if !reportsDecided {
+			r.doubtReports(ctx, policy)
+		}
 		if patchErr := r.patchStatus(ctx, policy, old); patchErr != nil {
 			// A status that was not written is written by the next attempt, also the
 			// status of an error that would not be retried by itself: the error the
@@ -402,8 +423,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 
 	// The reports follow the summary. That they could not be written says nothing
 	// about the scans: the error has the reconciliation repeated, and Ready stays what
-	// the summary says.
-	if err := r.publishReports(ctx, policy, remote); err != nil {
+	// the summary says. What the object says by now is written at once when its reports
+	// turn out to be gone: the publication that brings them back can take its time.
+	reportsDecided = true
+	flush := func(ctx context.Context) error {
+		if err := r.patchStatus(ctx, policy, old); err != nil {
+			return err
+		}
+		old = policy.DeepCopy()
+		return nil
+	}
+	if err := r.publishReports(ctx, policy, remote, flush); err != nil {
 		return ctrl.Result{}, err
 	}
 

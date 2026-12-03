@@ -181,9 +181,10 @@ func reportDigest(report *openreportsv1alpha1.Report) digest {
 // frameDigest is the digest of what a report says beside its results: its name, labels
 // and annotations, its owners, its source and scope, the limit it was written with, and
 // the results it counts as passed, which are no results of their own. The counts of the
-// other outcomes follow from the results. Two annotations are left out, the controller's
-// own notes about a report: its digest, and the revision it was published for, which
-// changes when the report does not.
+// other outcomes follow from the results. Three annotations are left out, the
+// controller's own notes about a report: its digest, and the marks of chunk 0, which
+// change when the report does not: the revision it was published for and the number of
+// reports of its resource.
 func frameDigest(report *openreportsv1alpha1.Report) digest {
 	h := newHasher()
 	h.text("report", report.Namespace, report.Name, report.Source)
@@ -191,6 +192,7 @@ func frameDigest(report *openreportsv1alpha1.Report) digest {
 	annotations := maps.Clone(report.Annotations)
 	delete(annotations, annotationDigest)
 	delete(annotations, annotationRevision)
+	delete(annotations, annotationReports)
 	h.pairs(annotations)
 	h.number(int64(len(report.OwnerReferences)))
 	for _, owner := range report.OwnerReferences {

@@ -22,13 +22,18 @@ apiServicesManagement:
     installOpenreportsService: true
 
 # Its own PostgreSQL, the default of the chart: reports-server needs a database, and the
-# database of the Open Delivery Gear service is none of its business. Its data is gone with
-# its pod, like that of the service's development database.
+# database of the Open Delivery Gear service is none of its business. Its data is kept on a
+# volume of the cluster's default storage class, which is the chart's default as well.
+# With persistence off the chart mounts no volume at the data directory at all, not even
+# the emptyDir it declares: every restart of the PostgreSQL container, also the one a node
+# brings that is stopped and started again, then leaves an empty database without the
+# tables of reports-server, which creates them only when it starts itself. The volume is
+# gone with the cluster.
 postgresql:
   enabled: true
   primary:
     persistence:
-      enabled: false
+      enabled: true
     resources:
       requests: {cpu: 50m, memory: 128Mi}
       limits: {memory: 512Mi}

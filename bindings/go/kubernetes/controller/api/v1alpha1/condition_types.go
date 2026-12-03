@@ -141,4 +141,11 @@ const (
 	// PublishFailedReason is used when reading what the service found, or writing the reports, failed.
 	// It is retried.
 	PublishFailedReason = "PublishFailed"
+
+	// ReportsUnverifiedReason is used, with the status Unknown, while it is not known whether the
+	// reports in the cluster are still the ones that were published: they are found missing or
+	// changed and are being written again, or they are to be compared after the controller started,
+	// the cluster answered for the OpenReports API again or its reports changed their store, and
+	// could not be compared yet.
+	ReportsUnverifiedReason = "Unverified"
 )

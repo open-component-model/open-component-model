@@ -287,7 +287,8 @@ spec:
                   Stalled is true when the service refuses the scan policy for what it says: the
                   object is tried again when it, or what it references, changes.
                   ReportsPublished says whether the findings are published in the cluster as
-                  OpenReports objects (reasons Published, OpenReportsNotInstalled, PublishFailed);
+                  OpenReports objects (reasons Published, OpenReportsNotInstalled, PublishFailed,
+                  and Unverified with the status Unknown while reports that may be gone are compared);
                   it is absent when the controller is configured not to publish them, and Ready
                   does not depend on it.
                 items:

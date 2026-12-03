@@ -62,8 +62,10 @@ var (
 	openReportsCRDs string
 	// cluster counts the requests for report objects the controllers under test make.
 	cluster = &clusterCalls{}
-	// suiteReports is the Reports of the manager the suite runs for all specs.
+	// suiteReports is the Reports of the manager the suite runs at present.
 	suiteReports *Reports
+	// stopSuiteManager stops that manager.
+	stopSuiteManager func()
 )
 
 func TestControllers(t *testing.T) {
@@ -156,10 +158,10 @@ var _ = BeforeSuite(func() {
 	service, api = fake, serviceClient
 	events = &eventLog{}
 
-	stopManager := startManager(events)
+	suiteReports, stopSuiteManager = startManager(events)
 
 	DeferCleanup(func() {
-		stopManager()
+		stopSuiteManager()
 		// The service outlives everything that calls it.
 		stopService()
 		Expect(testEnv.Stop()).To(Succeed())
@@ -167,10 +169,10 @@ var _ = BeforeSuite(func() {
 })
 
 // startManager runs a manager with the controller and its poller, set up as the manager
-// binary sets them up, and returns what stops it. The suite runs one for all specs; a
-// spec that needs to see a controller start runs another one beside it, as after a
-// restart or a change of the leader.
-func startManager(recorder record.EventRecorder) (stop func()) {
+// binary sets them up, and returns its Reports and what stops it. The suite runs one
+// for all specs, one at a time (see restartManager); a spec that needs to see a second
+// controller start beside it, as after a change of the leader, runs another one.
+func startManager(recorder record.EventRecorder) (reports *Reports, stop func()) {
 	GinkgoHelper()
 	gracefulTimeout := 5 * time.Second
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
@@ -191,7 +193,7 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 	// demand: as a cluster does whose server for the reports is away.
 	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
 	Expect(err).ToNot(HaveOccurred())
-	reports, err := NewReports(ReportsOptions{
+	reports, err = NewReports(ReportsOptions{
 		API:                 api,
 		Reader:              countingReader{Reader: mgr.GetAPIReader(), calls: cluster},
 		Writer:              countingWriter{Writer: mgr.GetClient(), calls: cluster},
@@ -200,9 +202,6 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 		MaxResultsPerReport: testMaxResults,
 	})
 	Expect(err).ToNot(HaveOccurred())
-	if suiteReports == nil {
-		suiteReports = reports
-	}
 
 	poller, err := NewPoller(api, testCluster, testPollInterval,
 		WithClusterUID(clusterUID), WithOrphanSweep(mgr.GetClient(), mgr.GetAPIReader()), WithReports(reports))
@@ -229,10 +228,43 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 		Expect(mgr.Start(ctx)).To(Or(Succeed(), MatchError(ContainSubstring("grace period"))))
 	}()
 
-	return func() {
+	return reports, func() {
 		cancel()
 		<-done
 	}
+}
+
+// restartManager stops the manager of the suite, does what is to happen while none
+// runs, and starts another one: one that remembers nothing of the one before it, as the
+// manager of a pod that was restarted. The specs after it run with the new one.
+func restartManager(meanwhile func()) {
+	GinkgoHelper()
+	stopSuiteManager()
+	// Stopped for good, whatever becomes of what follows.
+	stopSuiteManager = func() {}
+	meanwhile()
+	suiteReports, stopSuiteManager = startManager(events)
+}
+
+// quiet waits until the controllers read nothing from the service and ask the cluster
+// for no report over a number of polls: until whatever a start of the manager, or doubt
+// about the reports of every ScanPolicy of the suite, set off is over.
+func quiet(ctx context.Context) {
+	GinkgoHelper()
+	Eventually(func(ctx context.Context) bool {
+		reading, asking, polled := service.reads(), cluster.now(), len(service.listed())
+		Eventually(func() int { return len(service.listed()) }).
+			WithTimeout(waitBound).WithContext(ctx).Should(BeNumerically(">=", polled+polls))
+		return service.reads() == reading && cluster.now() == asking
+	}).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+}
+
+// inspectNow has the Reports look through the reports of the cluster with the next
+// poll, as it does by itself every reportsCheckInterval.
+func (r *Reports) inspectNow() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inspectDue = true
 }
 
 // clusterCalls counts requests for report objects by what they do, and makes them fail
@@ -240,6 +272,9 @@ func startManager(recorder record.EventRecorder) (stop func()) {
 type clusterCalls struct {
 	mu sync.Mutex
 	n  calls
+	// by counts the same requests by the namespace they name; "" for a list of the
+	// reports of all namespaces.
+	by map[string]calls
 	// failing is the error every request fails with; nil: none does.
 	failing error
 }
@@ -250,10 +285,25 @@ type calls struct {
 	Lists, Gets, Creates, Updates, Deletes, Marks int
 }
 
-func (c *clusterCalls) count(change func(n *calls)) {
+// minus returns what was counted after before was taken.
+func (n calls) minus(before calls) calls {
+	return calls{
+		Lists: n.Lists - before.Lists, Gets: n.Gets - before.Gets,
+		Creates: n.Creates - before.Creates, Updates: n.Updates - before.Updates, Deletes: n.Deletes - before.Deletes,
+		Marks: n.Marks - before.Marks,
+	}
+}
+
+func (c *clusterCalls) count(namespace string, change func(n *calls)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	change(&c.n)
+	if c.by == nil {
+		c.by = map[string]calls{}
+	}
+	in := c.by[namespace]
+	change(&in)
+	c.by[namespace] = in
 }
 
 // now returns the numbers so far.
@@ -263,14 +313,17 @@ func (c *clusterCalls) now() calls {
 	return c.n
 }
 
+// in returns the numbers so far of the requests that name the namespace: those for
+// the reports of one ScanPolicy. "" is the lists of the reports of all namespaces.
+func (c *clusterCalls) in(namespace string) calls {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.by[namespace]
+}
+
 // since returns what was counted after before was taken.
 func (c *clusterCalls) since(before calls) calls {
-	now := c.now()
-	return calls{
-		Lists: now.Lists - before.Lists, Gets: now.Gets - before.Gets,
-		Creates: now.Creates - before.Creates, Updates: now.Updates - before.Updates, Deletes: now.Deletes - before.Deletes,
-		Marks: now.Marks - before.Marks,
-	}
+	return c.now().minus(before)
 }
 
 // fail makes every request for report objects, and the discovery of their API, fail
@@ -297,7 +350,7 @@ type countingReader struct {
 
 func (r countingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
-		r.calls.count(func(n *calls) { n.Gets++ })
+		r.calls.count(key.Namespace, func(n *calls) { n.Gets++ })
 	}
 	if err := r.calls.failure(); err != nil {
 		return err
@@ -306,7 +359,9 @@ func (r countingReader) Get(ctx context.Context, key client.ObjectKey, obj clien
 }
 
 func (r countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	r.calls.count(func(n *calls) { n.Lists++ })
+	options := &client.ListOptions{}
+	options.ApplyOptions(opts)
+	r.calls.count(options.Namespace, func(n *calls) { n.Lists++ })
 	if err := r.calls.failure(); err != nil {
 		return err
 	}
@@ -321,7 +376,7 @@ type countingWriter struct {
 
 func (w countingWriter) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
-		w.calls.count(func(n *calls) { n.Creates++ })
+		w.calls.count(obj.GetNamespace(), func(n *calls) { n.Creates++ })
 	}
 	if err := w.calls.failure(); err != nil {
 		return err
@@ -331,7 +386,7 @@ func (w countingWriter) Create(ctx context.Context, obj client.Object, opts ...c
 
 func (w countingWriter) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
 	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
-		w.calls.count(func(n *calls) { n.Updates++ })
+		w.calls.count(obj.GetNamespace(), func(n *calls) { n.Updates++ })
 	}
 	if err := w.calls.failure(); err != nil {
 		return err
@@ -341,7 +396,7 @@ func (w countingWriter) Update(ctx context.Context, obj client.Object, opts ...c
 
 func (w countingWriter) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	if _, ok := obj.(*openreportsv1alpha1.Report); ok {
-		w.calls.count(func(n *calls) { n.Deletes++ })
+		w.calls.count(obj.GetNamespace(), func(n *calls) { n.Deletes++ })
 	}
 	if err := w.calls.failure(); err != nil {
 		return err
@@ -350,7 +405,7 @@ func (w countingWriter) Delete(ctx context.Context, obj client.Object, opts ...c
 }
 
 func (w countingWriter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	w.calls.count(func(n *calls) { n.Marks++ })
+	w.calls.count(obj.GetNamespace(), func(n *calls) { n.Marks++ })
 	if err := w.calls.failure(); err != nil {
 		return err
 	}

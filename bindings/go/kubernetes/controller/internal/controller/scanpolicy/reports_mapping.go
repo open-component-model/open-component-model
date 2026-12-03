@@ -84,9 +84,13 @@ const (
 	// publication counts the results of a resource by whose reports it does not read.
 	annotationResults = "reports.delivery.ocm.software/results"
 	// annotationRevision marks chunk 0 of a resource with the revision of the resource
-	// its reports were published for (see resourceRevision). A resource that has the
+	// its reports were published for (see resourceChanged). A resource that has the
 	// same revision now did not change, and its findings are not read.
 	annotationRevision = "reports.delivery.ocm.software/revision"
+	// annotationReports marks chunk 0 of a resource with the number of reports the
+	// resource was published in. A resource that has another number of them in the
+	// cluster lost one, and is published again (see resourceChanged).
+	annotationReports = "reports.delivery.ocm.software/reports"
 	// The annotations that say what a report is about.
 	annotationComponent        = "reports.delivery.ocm.software/component"
 	annotationComponentVersion = "reports.delivery.ocm.software/component-version"

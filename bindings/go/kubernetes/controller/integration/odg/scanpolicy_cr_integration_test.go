@@ -374,7 +374,7 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		// the summary of the policy.
 		const decisions = 500
 		drive := rtStoreDriver{db}
-		from, listed := len(env.seen()), env.requests.polled()
+		from, listed, started := len(env.seen()), env.requests.polled(), time.Now()
 		// The decisions of the step before, all of them revoked.
 		earlier := rtCount(t, db, `SELECT count(*) FROM rescorings`)
 		for range decisions / 2 {
@@ -395,11 +395,15 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 
 		// The object is written when the controller asked the service what changed and
 		// was told of the policy: at most once per question, however much changed between
-		// two of them, and never once per decision.
-		writes, asked := len(env.seen())-from, env.requests.polled()-listed
-		t.Logf("%d decisions: the object was written %d times, the controller asked the service %d times", decisions, writes, asked)
+		// two of them. And the controller asks at its interval, however many decisions
+		// are made meanwhile: how often the object is written follows from how long the
+		// decisions took, never from how many they were. (How long they take is the
+		// database's affair: a fixed number of writes would measure the machine.)
+		writes, asked, took := len(env.seen())-from, env.requests.polled()-listed, time.Since(started)
+		t.Logf("%d decisions in %s: the object was written %d times, the controller asked the service %d times",
+			decisions, took.Round(time.Millisecond), writes, asked)
 		assert.LessOrEqual(t, writes, asked, "the object was written more often than the controller asked for changes")
-		assert.Less(t, writes, decisions/5, "the object was written about once per decision")
+		assert.LessOrEqual(t, asked, int(took/crPollInterval)+2, "the controller asked more often than at its interval: once per decision?")
 		assert.Equal(t, policy.Status.SummaryRevision, env.policy(id).SummaryRevision, "the status is that of the last summary")
 	})
 

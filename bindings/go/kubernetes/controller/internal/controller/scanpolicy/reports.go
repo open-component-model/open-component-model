@@ -40,10 +40,13 @@ const (
 	// OpenReports API" is taken for granted by a reconciliation. The poller asks at
 	// every poll.
 	apiRecheckInterval = time.Minute
-	// orphanSweepInterval is how often the reports of ScanPolicy objects that are gone
-	// are looked for without a reason to (see sweepOrphans): a store that comes back
-	// with reports of objects that were deleted meanwhile gives no sign of it.
-	orphanSweepInterval = time.Hour
+	// reportsCheckInterval is how often the reports of the cluster are looked through
+	// without a reason to (see inspect), and with it the bound on how long a report
+	// stays missing that somebody deleted: at most this long and one poll interval,
+	// plus the reconciliation that writes it again. It is also how long the reports
+	// of a ScanPolicy that is gone can stay, in a store that came back with them.
+	// Every time, the metadata of all reports of the controller is listed once.
+	reportsCheckInterval = 10 * time.Minute
 )
 
 // errNotServed is the error of a publication in a cluster that does not serve the
@@ -99,8 +102,37 @@ var errNotServed = errors.New("the cluster does not serve " + openreportsv1alpha
 // last, the reports are in another store. Every ScanPolicy is then reconciled and its
 // reports are compared with what they are to say, whatever the object says about
 // them. That is also when the reports of ScanPolicy objects that no longer exist are
-// deleted (see sweepOrphans): a ScanPolicy that was deleted while the cluster did not
+// deleted (see inspect): a ScanPolicy that was deleted while the cluster did not
 // serve the API, or served another store, left its reports behind.
+//
+// # Reports that are gone
+//
+// What a ScanPolicy says about its reports (the condition ReportsPublished and
+// status.reportsRevision) is a note of what a reconciliation did, and outlives the
+// reports: a store can lose them without a sign, a restore can bring back older ones,
+// anybody who may can delete one. The note is therefore believed only together with
+// what this process has seen for itself:
+//
+//   - A Reports believes the note of a ScanPolicy once it has compared the reports of
+//     the object with the resources of its scan policy, and remembers how many reports
+//     and results that left (see confirm). A new process has compared nothing: the
+//     first reconciliation of every object does, when the controller starts.
+//   - What it remembers is void for every object when the cluster answers for the API
+//     again after it did not, when the API appears, and when the reports changed their
+//     store; and for one object when the reports that are there are not as many as
+//     it left, which is looked for every reportsCheckInterval (see inspect). The
+//     object is reconciled then.
+//
+// The comparison costs one list of the metadata of the reports of the object and one
+// page of resource reports per 500 resources, and reads no finding while nothing is
+// missing: a resource is taken to be published as long as its chunk 0 is there, is
+// marked with the revision the resource has, and names as many reports as the resource
+// has in the cluster (see resourceChanged). Only when the store changed, or the API
+// appeared, is every result compared.
+//
+// While a ScanPolicy says Published about reports that are found not to be there, or
+// that could not be compared when they had to be, it is made to say Unknown instead
+// (see Reconciler.publishReports).
 type Reports struct {
 	api       odgv2.ClientWithResponsesInterface
 	reader    client.Reader
@@ -128,13 +160,20 @@ type Reports struct {
 	// doubted are the ScanPolicy objects whose reports are still to be compared with
 	// what they are to say, although the object may say that they are published.
 	doubted map[client.ObjectKey]struct{}
-	// orphans says that the reports of ScanPolicy objects that are gone are still to
-	// be looked for: from the start, and again whenever doubt is raised. sweptAt is
-	// when they were looked for last.
-	orphans bool
-	sweptAt time.Time
+	// left is what the reports of a ScanPolicy were found or made to be by this
+	// process, for the objects whose note about their reports is believed (see
+	// confirm): how many there are, and how many results they say they hold.
+	left map[client.ObjectKey]tally
+	// pending are the ScanPolicy objects that are still to be reconciled one by one:
+	// their reports are not what was left.
+	pending map[client.ObjectKey]struct{}
+	// inspectDue says that the reports of the cluster are to be looked through with
+	// the next poll (see inspect): from the start, and again whenever doubt is raised.
+	// inspectedAt is when they were looked through last.
+	inspectDue  bool
+	inspectedAt time.Time
 	// canary is the UID of the ClusterReport about the scanners as it was read or
-	// written last, "" while there is none.
+	// written last, "" before there was one.
 	canary types.UID
 }
 
@@ -171,17 +210,26 @@ func NewReports(o ReportsOptions) (*Reports, error) {
 		return nil, fmt.Errorf("invalid number of results per report %d: must be at least 1", o.MaxResultsPerReport)
 	}
 	return &Reports{
-		api:       o.API,
-		reader:    o.Reader,
-		writer:    o.Writer,
-		objects:   o.Objects,
-		discovery: o.Discovery,
-		limit:     o.MaxResultsPerReport,
-		timeout:   requestTimeout,
-		now:       time.Now,
-		doubted:   map[client.ObjectKey]struct{}{},
-		orphans:   true,
+		api:        o.API,
+		reader:     o.Reader,
+		writer:     o.Writer,
+		objects:    o.Objects,
+		discovery:  o.Discovery,
+		limit:      o.MaxResultsPerReport,
+		timeout:    requestTimeout,
+		now:        time.Now,
+		doubted:    map[client.ObjectKey]struct{}{},
+		left:       map[client.ObjectKey]tally{},
+		pending:    map[client.ObjectKey]struct{}{},
+		inspectDue: true,
 	}, nil
+}
+
+// tally counts the reports of a ScanPolicy that are in the cluster, and the results
+// they say they hold (annotationResults). unsure says that one of them does not say.
+type tally struct {
+	reports, results int
+	unsure           bool
 }
 
 // published is what a publication left in the cluster, and what it did for it: the
@@ -189,6 +237,11 @@ func NewReports(o ReportsOptions) (*Reports, error) {
 type published struct {
 	resources, reports, results int
 	written, deleted, marked    int
+}
+
+// tally is what the publication left, as an inspection counts it.
+func (p *published) tally() tally {
+	return tally{reports: p.reports, results: p.results}
 }
 
 func (p *published) add(other published) {
@@ -212,12 +265,32 @@ type chunkMeta = metav1.PartialObjectMetadata
 // be trusted to be those of a complete publication for the ScanPolicy as it is now:
 // without trusted, every resource is read and its reports are compared with what they
 // are to say. The error matches errNotServed in a cluster that does not serve the API.
-func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id string, trusted bool) (published, error) {
+//
+// differs, when given, is called once, before the first resource whose reports are
+// missing or not those of its revision is published and before the first report is
+// deleted: for a caller that has to say so before the reports are what they are to be.
+// A publication that finds every report in place does not call it. Its error ends the
+// publication.
+func (r *Reports) publish(
+	ctx context.Context,
+	policy *v1alpha1.ScanPolicy,
+	id string,
+	trusted bool,
+	differs func(ctx context.Context) error,
+) (published, error) {
 	var done published
 	if served, err := r.isServed(ctx); err != nil {
 		return done, err
 	} else if !served {
 		return done, errNotServed
+	}
+	told := differs == nil
+	tell := func() error {
+		if told {
+			return nil
+		}
+		told = true
+		return differs(ctx)
 	}
 
 	existing, strays, err := r.existing(ctx, policy)
@@ -248,6 +321,11 @@ func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id s
 			}
 			changed = append(changed, report)
 		}
+		if len(changed) > 0 {
+			if err := tell(); err != nil {
+				return done, err
+			}
+		}
 		for batch := range batches(changed) {
 			findings, err := r.findings(ctx, batch)
 			if err != nil {
@@ -274,6 +352,11 @@ func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id s
 			strays = append(strays, chunk)
 		}
 	}
+	if len(strays) > 0 {
+		if err := tell(); err != nil {
+			return done, err
+		}
+	}
 	for _, stray := range strays {
 		if err := r.delete(ctx, stray.GetNamespace(), stray.GetName()); err != nil {
 			return done, err
@@ -296,9 +379,18 @@ func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id s
 // write for the resource; the resource changed when that mark is another one than the
 // revision it has now, or when there is none. A service that tells no revision tells
 // nothing to go by: the resource is read.
+//
+// The same mark is what tells that reports of the resource are gone, whoever removed
+// them: chunk 0 is not there, or it names another number of reports than the resource
+// has in the cluster (annotationReports). Such a resource is read and its reports are
+// written again, whatever its revision.
 func resourceChanged(report *odgv2.ResourceReport, chunks map[int]*chunkMeta) bool {
 	first, published := chunks[0]
-	return !published || report.Revision == "" || first.GetAnnotations()[annotationRevision] != report.Revision
+	if !published || report.Revision == "" {
+		return true
+	}
+	marks := first.GetAnnotations()
+	return marks[annotationRevision] != report.Revision || marks[annotationReports] != strconv.Itoa(len(chunks))
 }
 
 // resultsOf adds up the results the reports of a resource hold, as their annotations
@@ -427,7 +519,7 @@ func (r *Reports) publishResource(
 		}
 		if same && written == sum {
 			done.reports = len(existing)
-			marked, err := r.remember(ctx, existing[0], report.Revision)
+			marked, err := r.remember(ctx, existing[0], report.Revision, len(existing))
 			if marked {
 				done.marked++
 			}
@@ -471,6 +563,7 @@ func (r *Reports) publishResource(
 		desired.Annotations[annotationDigest] = reportDigest(desired).String()
 		if chunk == 0 {
 			desired.Annotations[annotationRevision] = report.Revision
+			desired.Annotations[annotationReports] = strconv.Itoa(len(chunks))
 		}
 		done.reports++
 
@@ -497,8 +590,8 @@ func (r *Reports) publishResource(
 	}
 
 	// Chunk 0 comes last, after the chunks that are no longer needed are gone: it is
-	// marked with the revision the reports are published for, and a publication that
-	// ends half way must not leave that mark behind.
+	// marked with the revision the reports are published for and with their number, and
+	// a publication that ends half way must not leave those marks behind.
 	for _, chunk := range slices.Sorted(maps.Keys(chunks)) {
 		if chunk == 0 {
 			continue
@@ -520,7 +613,7 @@ func (r *Reports) publishResource(
 	if err != nil || unchanged == nil {
 		return done, err
 	}
-	marked, err := r.remember(ctx, unchanged, report.Revision)
+	marked, err := r.remember(ctx, unchanged, report.Revision, len(chunks))
 	if marked {
 		done.marked++
 	}
@@ -528,11 +621,12 @@ func (r *Reports) publishResource(
 }
 
 // remember marks chunk 0 of a resource, first, with the revision the reports of the
-// resource are published for, unless it is marked so already, and returns whether it
-// wrote the mark. Nothing else of the report is sent or changed: the mark is no part of
-// what a report says (see frameDigest).
-func (r *Reports) remember(ctx context.Context, first metav1.Object, revision string) (bool, error) {
-	if first.GetAnnotations()[annotationRevision] == revision {
+// resource are published for and with the number of those reports, unless it is marked
+// so already, and returns whether it wrote the marks. Nothing else of the report is
+// sent or changed: the marks are no part of what a report says (see frameDigest).
+func (r *Reports) remember(ctx context.Context, first metav1.Object, revision string, reports int) (bool, error) {
+	marks := map[string]string{annotationRevision: revision, annotationReports: strconv.Itoa(reports)}
+	if has := first.GetAnnotations(); has[annotationRevision] == marks[annotationRevision] && has[annotationReports] == marks[annotationReports] {
 		return false, nil
 	}
 	marked := &chunkMeta{}
@@ -540,7 +634,7 @@ func (r *Reports) remember(ctx context.Context, first metav1.Object, revision st
 	marked.SetNamespace(first.GetNamespace())
 	marked.SetName(first.GetName())
 	unmarked := client.MergeFrom(marked.DeepCopy())
-	marked.SetAnnotations(map[string]string{annotationRevision: revision})
+	marked.SetAnnotations(marks)
 	if err := r.bounded(ctx, func(ctx context.Context) error { return r.writer.Patch(ctx, marked, unmarked) }); err != nil {
 		return false, fmt.Errorf("failed to mark report %s with the revision it is published for: %w", first.GetName(), err)
 	}
@@ -589,7 +683,7 @@ func (r *Reports) remove(ctx context.Context, policy *v1alpha1.ScanPolicy) (int,
 	deleted, err := r.removeReports(ctx, policy)
 	if err == nil {
 		// The object goes: nothing of it is left to be compared.
-		r.confirm(client.ObjectKeyFromObject(policy))
+		r.forget(client.ObjectKeyFromObject(policy))
 	}
 	return deleted, err
 }
@@ -621,18 +715,24 @@ func (r *Reports) removeReports(ctx context.Context, policy *v1alpha1.ScanPolicy
 	return len(strays), nil
 }
 
-// sweepOrphans deletes the reports of ScanPolicy objects that no longer exist, and
-// returns how many it deleted.
+// inspect looks through the reports of the cluster that carry the labels of the
+// controller, listed without their results, for what no reconciliation would find.
 //
-// A ScanPolicy takes its reports with it (see remove), unless the cluster did not serve
-// the API when it was deleted, or served it from another store than the one the reports
-// are in: an aggregated server that was stopped, and brings them back when it returns.
-// Nothing else would delete them: they would say for good what a policy found that is
-// gone. The reports of the cluster that carry the labels of the controller are listed,
-// without their results, and those whose ScanPolicy is not there are deleted.
-func (r *Reports) sweepOrphans(ctx context.Context) (int, error) {
+// Reports of ScanPolicy objects that no longer exist: they are deleted, and counted in
+// deleted. A ScanPolicy takes its reports with it (see remove), unless the cluster did
+// not serve the API when it was deleted, or served it from another store than the one
+// the reports are in: an aggregated server that was stopped, and brings them back when
+// it returns. Nothing else would delete them: they would say for good what a policy
+// found that is gone.
+//
+// Reports that are gone: found counts, for every ScanPolicy that has reports, how many
+// there are and how many results they say they hold. A ScanPolicy whose reports were
+// compared by this process left a known number of both (see confirm), and nothing but
+// a publication changes them: another number means that somebody deleted a report, or
+// wrote one (see inspected).
+func (r *Reports) inspect(ctx context.Context) (found map[client.ObjectKey]tally, deleted int, err error) {
 	exists := map[client.ObjectKey]bool{}
-	deleted := 0
+	found = map[client.ObjectKey]tally{}
 	token := ""
 	for {
 		list := &metav1.PartialObjectMetadataList{}
@@ -644,7 +744,7 @@ func (r *Reports) sweepOrphans(ctx context.Context) (int, error) {
 				client.Limit(reportsPageSize),
 				client.Continue(token))
 		}); err != nil {
-			return deleted, fmt.Errorf("failed to list the reports of the cluster: %w", err)
+			return nil, deleted, fmt.Errorf("failed to list the reports of the cluster: %w", err)
 		}
 		for i := range list.Items {
 			report := &list.Items[i]
@@ -653,21 +753,29 @@ func (r *Reports) sweepOrphans(ctx context.Context) (int, error) {
 			if !known {
 				err := r.objects.Get(ctx, owner, &v1alpha1.ScanPolicy{})
 				if client.IgnoreNotFound(err) != nil {
-					return deleted, fmt.Errorf("failed to look up scan policy object %s: %w", owner, err)
+					return nil, deleted, fmt.Errorf("failed to look up scan policy object %s: %w", owner, err)
 				}
 				there = err == nil
 				exists[owner] = there
 			}
 			if there {
+				count := found[owner]
+				count.reports++
+				if held, counted := resultCount(report); counted {
+					count.results += held
+				} else {
+					count.unsure = true
+				}
+				found[owner] = count
 				continue
 			}
 			if err := r.delete(ctx, report.GetNamespace(), report.GetName()); err != nil {
-				return deleted, err
+				return nil, deleted, err
 			}
 			deleted++
 		}
 		if token = list.GetContinue(); token == "" {
-			return deleted, nil
+			return found, deleted, nil
 		}
 	}
 }
@@ -740,8 +848,14 @@ func (r *Reports) listScanners(ctx context.Context) ([]odgv2.Scanner, error) {
 
 // publishScanners makes the ClusterReport about the scanners say what the service says
 // about them now. It is written only when it would say something else. moved says that
-// the report that is there is not the one that was read or written last: it is gone, or
-// another object, as it is when the cluster serves the reports from another store.
+// the report that is there is not the one that was read or written last: it is another
+// object, or it was gone and could be written, as it is when the cluster serves the
+// reports from another store or from one that was emptied.
+//
+// A report that is not found and cannot be written either says nothing of the kind:
+// reports-server answers "not found" for every report while its database is away or
+// has lost its tables, and its reports may all be there when the database is back. The
+// report that was seen last then stays the one to compare the next with.
 // The errors are those of the cluster.
 func (r *Reports) publishScanners(ctx context.Context, scanners []odgv2.Scanner) (moved bool, err error) {
 	stored := &openreportsv1alpha1.ClusterReport{}
@@ -754,8 +868,9 @@ func (r *Reports) publishScanners(ctx context.Context, scanners []odgv2.Scanner)
 		}
 		exists = false
 	}
-	// An object that is not there has no UID.
-	moved = r.sawCanary(stored.GetUID())
+	if exists {
+		moved = r.sawCanary(stored.GetUID())
+	}
 
 	results := scannerResults(scanners, stored.Results, r.now())
 	desired := &openreportsv1alpha1.ClusterReport{
@@ -785,13 +900,16 @@ func (r *Reports) publishScanners(ctx context.Context, scanners []odgv2.Scanner)
 	if err != nil {
 		return moved, fmt.Errorf("failed to write cluster report %s: %w", scannersReport, err)
 	}
-	// The answer to a write is the object as the cluster keeps it.
-	r.sawCanary(desired.GetUID())
+	// The answer to a write is the object as the cluster keeps it: the one that was
+	// there, or a new one in place of one that is gone.
+	if r.sawCanary(desired.GetUID()) {
+		moved = true
+	}
 	return moved, nil
 }
 
-// sawCanary notes the UID the ClusterReport about the scanners has now, "" for none,
-// and returns whether there was another one before.
+// sawCanary notes the UID the ClusterReport about the scanners has now, and returns
+// whether it had another one before.
 func (r *Reports) sawCanary(uid types.UID) (moved bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -802,18 +920,18 @@ func (r *Reports) sawCanary(uid types.UID) (moved bool) {
 
 // tick is what the Poller has Reports do after every poll: ask again whether the
 // cluster serves the API while it does not, keep the ClusterReport of the scanners,
-// have every ScanPolicy reconciled when the reports may no longer be what the objects
-// say, and delete the reports of objects that are gone. wake has the ScanPolicy with
-// the given key reconciled. Nothing of it fails the poller: an error is logged and the
-// next poll tries again.
+// have the ScanPolicy objects reconciled whose reports may no longer be what they say,
+// and look through the reports of the cluster when that is due (see inspect). wake has
+// the ScanPolicy with the given key reconciled. Nothing of it fails the poller: an
+// error is logged and the next poll tries again.
 //
 // The ClusterReport is read with every poll, which is also how a poll finds out two
 // things about the cluster. That it does not answer for an API it serves: the server
 // behind an APIService is away. A publication or a deletion that fails for that is
 // repeated with a backoff of minutes; the wake-up has it repeated with the poll that
-// finds the server back. And that the reports are in another store than before (see
-// publishScanners): the reports of every ScanPolicy are then compared with what they
-// are to say.
+// finds the server back, and has the reports compared that it may be back without.
+// And that the reports are in another store than before (see publishScanners): every
+// result of every ScanPolicy is then compared with what it is to say.
 func (r *Reports) tick(ctx context.Context, wake func(ctx context.Context, key client.ObjectKey) error) {
 	logger := log.FromContext(ctx).WithName("scanpolicy-reports")
 	appeared, served, err := r.check(ctx)
@@ -834,6 +952,10 @@ func (r *Reports) tick(ctx context.Context, wake func(ctx context.Context, key c
 	switch {
 	case err == nil:
 		moved, err := r.publishScanners(ctx, scanners)
+		if moved && ctx.Err() == nil {
+			logger.Info("the cluster serves other reports than before, or lost them: comparing the reports of every ScanPolicy with what they are to say")
+			r.raiseDoubt()
+		}
 		switch {
 		case err == nil:
 			r.answered(ctx)
@@ -846,10 +968,6 @@ func (r *Reports) tick(ctx context.Context, wake func(ctx context.Context, key c
 			r.unanswered(ctx, err)
 			return
 		}
-		if moved {
-			logger.Info("the cluster serves other reports than before, or lost them: comparing the reports of every ScanPolicy with what they are to say")
-			r.raiseDoubt()
-		}
 	case ctx.Err() != nil:
 		return
 	default:
@@ -858,15 +976,18 @@ func (r *Reports) tick(ctx context.Context, wake func(ctx context.Context, key c
 		logger.Error(err, "failed to publish the report of the scanners")
 	}
 
-	if r.orphansDue() {
-		switch deleted, err := r.sweepOrphans(ctx); {
+	if believed, due := r.inspectionDue(); due {
+		switch found, deleted, err := r.inspect(ctx); {
 		case err != nil && ctx.Err() == nil:
-			// Looked for again with the next poll.
-			logger.Error(err, "failed to delete the reports of ScanPolicy objects that are gone", "deleted", deleted)
+			// Looked through again with the next poll.
+			logger.Error(err, "failed to look through the reports of the cluster", "deleted", deleted)
 		case err == nil:
-			r.orphansSwept()
 			if deleted > 0 {
 				logger.Info("deleted the reports of ScanPolicy objects that are gone", "reports", deleted)
+			}
+			if missing := r.inspected(believed, found); len(missing) > 0 {
+				logger.Info("reports are gone from the cluster, or are not the ones that were published: publishing them again",
+					"scanPolicies", len(missing), "first", missing[0].String())
 			}
 		}
 	}
@@ -887,17 +1008,20 @@ func (r *Reports) unanswered(ctx context.Context, err error) {
 }
 
 // answered records that the cluster answered for the API. After it did not, every
-// ScanPolicy is owed a reconciliation: what failed meanwhile is done now.
+// ScanPolicy is owed a reconciliation: what failed meanwhile is done now, and what the
+// objects say about their reports is believed again only when the reports were
+// compared: a server that was away may have come back without them.
 func (r *Reports) answered(ctx context.Context) {
 	r.mu.Lock()
 	back := r.away
 	if back {
 		r.away, r.owed = false, true
+		clear(r.left)
 	}
 	r.mu.Unlock()
 	if back {
 		log.FromContext(ctx).WithName("scanpolicy-reports").Info(
-			"the cluster answers for the OpenReports API again: reconciling every ScanPolicy")
+			"the cluster answers for the OpenReports API again: reconciling every ScanPolicy and comparing its reports")
 	}
 }
 
@@ -907,21 +1031,44 @@ func (r *Reports) answered(ctx context.Context) {
 func (r *Reports) raiseDoubt() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.owed, r.doubt, r.orphans = true, true, true
+	r.owed, r.doubt, r.inspectDue = true, true, true
+	clear(r.left)
 }
 
-// orphansDue reports whether the reports of ScanPolicy objects that are gone are to be
-// looked for now: when that is owed, and every orphanSweepInterval.
-func (r *Reports) orphansDue() bool {
+// inspectionDue reports whether the reports of the cluster are to be looked through
+// now: when that is owed, and every reportsCheckInterval. believed is what the
+// ScanPolicy objects are known to have left at this moment, before the reports are
+// listed.
+func (r *Reports) inspectionDue() (believed map[client.ObjectKey]tally, due bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.orphans || r.now().Sub(r.sweptAt) >= orphanSweepInterval
+	if !r.inspectDue && r.now().Sub(r.inspectedAt) < reportsCheckInterval {
+		return nil, false
+	}
+	return maps.Clone(r.left), true
 }
 
-func (r *Reports) orphansSwept() {
+// inspected records that the reports of the cluster were looked through, and compares
+// what was found with what the ScanPolicy objects were believed to have left when the
+// list began. An object whose reports are not as many, or do not say they hold as many
+// results, is no longer believed, and is to be reconciled: its keys are returned. An
+// object a publication ended for meanwhile is left alone: what that left is newer than
+// the list.
+func (r *Reports) inspected(believed, found map[client.ObjectKey]tally) []client.ObjectKey {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.orphans, r.sweptAt = false, r.now()
+	r.inspectDue, r.inspectedAt = false, r.now()
+	var missing []client.ObjectKey
+	for key, was := range believed {
+		if now, still := r.left[key]; !still || now != was || found[key] == was {
+			continue
+		}
+		delete(r.left, key)
+		r.pending[key] = struct{}{}
+		missing = append(missing, key)
+	}
+	slices.SortFunc(missing, func(a, b client.ObjectKey) int { return cmp.Compare(a.String(), b.String()) })
+	return missing
 }
 
 // isDoubted reports whether the reports of the ScanPolicy with the key are still to be
@@ -933,21 +1080,61 @@ func (r *Reports) isDoubted(key client.ObjectKey) bool {
 	return doubted
 }
 
+// isCompared reports whether this process has compared the reports of the ScanPolicy
+// with the key with what they are to say, and nothing since has made that void: only
+// then is what the object says about its reports believed without looking.
+func (r *Reports) isCompared(key client.ObjectKey) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, compared := r.left[key]
+	return compared
+}
+
+// begin records that a publication for the ScanPolicy with the key starts: what the
+// one before it left no longer holds, and what this one leaves is not known before it
+// ended well.
+func (r *Reports) begin(key client.ObjectKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.left, key)
+}
+
 // confirm records that the reports of the ScanPolicy with the key are what they are to
-// say, or that the object is gone.
-func (r *Reports) confirm(key client.ObjectKey) {
+// say, and what a publication left of them.
+func (r *Reports) confirm(key client.ObjectKey, left tally) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.doubted, key)
+	r.left[key] = left
 }
 
-// wakeOwed has every ScanPolicy reconciled when that is owed. What could not be done
-// stays owed to the next poll.
+// forget drops what is known of the reports of the ScanPolicy with the key: the object
+// is gone.
+func (r *Reports) forget(key client.ObjectKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.doubted, key)
+	delete(r.left, key)
+	delete(r.pending, key)
+}
+
+// wakeOwed has every ScanPolicy reconciled when that is owed, and otherwise those
+// whose reports an inspection found to be gone. What could not be done stays owed to
+// the next poll.
 func (r *Reports) wakeOwed(ctx context.Context, wake func(ctx context.Context, key client.ObjectKey) error) {
 	r.mu.Lock()
 	owed, doubt := r.owed, r.doubt
+	pending := slices.SortedFunc(maps.Keys(r.pending), func(a, b client.ObjectKey) int { return cmp.Compare(a.String(), b.String()) })
 	r.mu.Unlock()
 	if !owed {
+		for _, key := range pending {
+			if err := wake(ctx, key); err != nil {
+				return
+			}
+			r.mu.Lock()
+			delete(r.pending, key)
+			r.mu.Unlock()
+		}
 		return
 	}
 	list := &v1alpha1.ScanPolicyList{}
@@ -971,6 +1158,8 @@ func (r *Reports) wakeOwed(ctx context.Context, wake func(ctx context.Context, k
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.owed, r.doubt = false, false
+	// Every object was woken, those of pending among them.
+	clear(r.pending)
 }
 
 // isServed reports whether the cluster serves the API, from what is remembered: the
@@ -1066,33 +1255,58 @@ func (r *Reports) bounded(ctx context.Context, request func(ctx context.Context)
 // publishReports brings the reports of a ScanPolicy up to the summary of its scan
 // policy, as the service stores it, and says in the condition ReportsPublished how that
 // went. Nothing is read or written while the reports are those of the summary revision
-// and of the generation of the object: a reconciliation that finds nothing new costs
-// nothing. Without a Reports the object carries no such condition.
+// and of the generation of the object, and this process has seen them to be (see
+// Reports.isCompared): a reconciliation that finds nothing new costs nothing. Without
+// a Reports the object carries no such condition.
+//
+// An object that says Published for the summary revision the policy has now, about
+// reports that turn out to be gone or to be others, is made to say Unknown (reason
+// Unverified) before the first of them is written: flush writes the status as it is
+// then. A comparison that finds every report in place writes nothing, neither a report
+// nor the status.
 //
 // The error is that of a publication that is to be repeated. A cluster that does not
 // serve the API is none: the Poller has the object reconciled when it does.
-func (r *Reconciler) publishReports(ctx context.Context, policy *v1alpha1.ScanPolicy, remote *odgv2.ScanPolicy) error {
+func (r *Reconciler) publishReports(
+	ctx context.Context,
+	policy *v1alpha1.ScanPolicy,
+	remote *odgv2.ScanPolicy,
+	flush func(ctx context.Context) error,
+) error {
 	if r.Reports == nil {
 		status.RemoveCondition(policy, v1alpha1.ReportsPublishedCondition)
 		policy.Status.ReportsRevision = 0
 		return nil
 	}
 	// The reports that are in the cluster can be trusted to be those of a complete
-	// publication when the object says that they were published for what it says now,
-	// and nothing since has cast doubt on them (see Reports.tick). Then a publication
-	// leaves alone the resources whose reports are marked with the revision they have
-	// now, and there is none to make at all while the summary has the revision they
-	// were published for: the service gives the summary a new one whenever a resource
-	// of the policy has a new one.
+	// publication when the object says that they were published for what it says now
+	// (also when it says that this is to be verified), and nothing since has cast doubt
+	// on them (see Reports.tick). Then a publication leaves alone the resources whose
+	// reports are there and are marked with the revision they have now. There is none
+	// to make at all while the summary has the revision they were published for and
+	// this process has compared them: the service gives the summary a new one whenever
+	// a resource of the policy has a new one, and reports that are gone are looked for
+	// by the Reports.
 	key := client.ObjectKeyFromObject(policy)
 	condition := status.FindCondition(policy, v1alpha1.ReportsPublishedCondition)
-	trusted := condition != nil && condition.Status == metav1.ConditionTrue &&
-		condition.ObservedGeneration == policy.GetGeneration() && !r.Reports.isDoubted(key)
-	if trusted && policy.Status.ReportsRevision == remote.SummaryRevision {
+	claimed := condition != nil && condition.ObservedGeneration == policy.GetGeneration() &&
+		(condition.Status == metav1.ConditionTrue || condition.Reason == v1alpha1.ReportsUnverifiedReason)
+	trusted := claimed && !r.Reports.isDoubted(key)
+	current := policy.Status.ReportsRevision == remote.SummaryRevision
+	if trusted && current && r.Reports.isCompared(key) {
 		return nil
 	}
 
-	done, err := r.Reports.publish(ctx, policy, remote.ID, trusted)
+	var differs func(ctx context.Context) error
+	if claimed && current && condition.Status == metav1.ConditionTrue {
+		differs = func(ctx context.Context) error {
+			setReportsUnverified(policy, fmt.Sprintf("reports are gone from the cluster, or are not the ones that were published "+
+				"for summary revision %d: they are being published again", remote.SummaryRevision))
+			return flush(ctx)
+		}
+	}
+	r.Reports.begin(key)
+	done, err := r.Reports.publish(ctx, policy, remote.ID, trusted, differs)
 	switch {
 	case errors.Is(err, errNotServed):
 		setReportsPublished(policy, metav1.ConditionFalse, v1alpha1.OpenReportsNotInstalledReason, err.Error())
@@ -1106,7 +1320,7 @@ func (r *Reconciler) publishReports(ctx context.Context, policy *v1alpha1.ScanPo
 		return err
 	}
 
-	r.Reports.confirm(key)
+	r.Reports.confirm(key, done.tally())
 	policy.Status.ReportsRevision = remote.SummaryRevision
 	setReportsPublished(policy, metav1.ConditionTrue, v1alpha1.PublishedReason,
 		fmt.Sprintf("%d result(s) of %d resource(s) in %d report(s)", done.results, done.resources, done.reports))
@@ -1127,4 +1341,41 @@ func setReportsPublished(policy *v1alpha1.ScanPolicy, state metav1.ConditionStat
 		Reason:             reason,
 		Message:            truncate(message),
 	})
+}
+
+// setReportsUnverified makes the condition ReportsPublished say that it is not known
+// whether the reports in the cluster are the ones that were published. The generation
+// the condition was observed for stays: the publication it speaks of was made for it.
+func setReportsUnverified(policy *v1alpha1.ScanPolicy, message string) {
+	generation := policy.GetGeneration()
+	if condition := status.FindCondition(policy, v1alpha1.ReportsPublishedCondition); condition != nil {
+		generation = condition.ObservedGeneration
+	}
+	status.SetCondition(policy, metav1.Condition{
+		Type:               v1alpha1.ReportsPublishedCondition,
+		Status:             metav1.ConditionUnknown,
+		ObservedGeneration: generation,
+		Reason:             v1alpha1.ReportsUnverifiedReason,
+		Message:            truncate(message),
+	})
+}
+
+// doubtReports ends a reconciliation that did not get to the reports of the object:
+// the service could not be asked, or the object cannot be mirrored as it is. What the
+// object says about its reports stays, as long as it is believed (see
+// Reports.isCompared). An object that says Published about reports that are due to be
+// compared, after the controller started, the cluster answered for the API again or
+// the reports changed their store, is made to say Unknown (reason Unverified) until a
+// reconciliation has compared them.
+func (r *Reconciler) doubtReports(ctx context.Context, policy *v1alpha1.ScanPolicy) {
+	if r.Reports == nil || ctx.Err() != nil || !policy.GetDeletionTimestamp().IsZero() {
+		return
+	}
+	condition := status.FindCondition(policy, v1alpha1.ReportsPublishedCondition)
+	if condition == nil || condition.Status != metav1.ConditionTrue || r.Reports.isCompared(client.ObjectKeyFromObject(policy)) {
+		return
+	}
+	setReportsUnverified(policy, fmt.Sprintf("it is not known whether the reports in the cluster are still the ones that were published "+
+		"for summary revision %d: they are to be compared with what the service found, which this reconciliation did not get to "+
+		"(see the condition Ready)", policy.Status.ReportsRevision))
 }

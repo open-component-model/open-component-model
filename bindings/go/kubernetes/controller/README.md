@@ -103,7 +103,7 @@ restarts only what runs an image that changed.
 |---|---|
 | kind cluster `ocm-odg` (context `kind-ocm-odg`) | from `hack/odg/kind-cluster.yaml` |
 | registry container `ocm-odg-registry` | `localhost:5557` on the host, `ocm-odg-registry:5000` in the cluster |
-| the OpenReports CRDs and [reports-server](https://github.com/kyverno/reports-server) in namespace `reports-server` | `hack/odg/reports-server.sh` with `REPORTS_SERVER_VERSION` of the root `.env`: what serves the reports the controller publishes (`openreports.io`), with a PostgreSQL of its own, so that none of them is stored in etcd |
+| the OpenReports CRDs and [reports-server](https://github.com/kyverno/reports-server) in namespace `reports-server` | `hack/odg/reports-server.sh` with `REPORTS_SERVER_VERSION` of the root `.env`: what serves the reports the controller publishes (`openreports.io`), with a PostgreSQL of its own on a volume of the cluster, so that none of them is stored in etcd |
 | a development PostgreSQL | `hack/odg/postgres.yaml`; its data is gone with its pod |
 | the chart with `hack/odg/values.yaml` | controller manager, the service and its dispatcher, the Trivy, Grype and licence scanners; authentication off |
 | the demo | component `ocm.software/odg/demo:1.0.0` (one image) in the registry, and a `Repository`, `Component` and `ScanPolicy` named `odg-demo` in namespace `default` (`hack/odg/demo.yaml`) |
@@ -121,6 +121,35 @@ findings are published; it then lists the reports.
 | `task bindings/go/kubernetes/controller:odg/kind/up CLAMAV=true` | Also build, load and enable the ClamAV scanner (below) |
 | `task bindings/go/kubernetes/controller:odg/kind/install FETCH=true` | Let the Trivy scanner fetch images by reference (below); without `FETCH` the task sends it the content again |
 | `task bindings/go/kubernetes/controller:odg/kind/down` | Delete the cluster and the registry container |
+
+**Restarts and reports that are gone.** The reports outlive a restart of every pod and of
+the node (`docker stop ocm-odg-control-plane`, then `docker start`): the PostgreSQL of
+reports-server keeps its data on a volume (`postgresql.primary.persistence` in
+`hack/odg/reports-server-values.yaml`). That is on purpose. With persistence off, the
+PostgreSQL chart that reports-server 0.1.7 bundles mounts no volume at its data directory,
+not even the `emptyDir` it declares, and every restart of the PostgreSQL container leaves an
+empty database: no report and no table either. reports-server creates its tables only when
+it starts, so that after a restart of PostgreSQL alone every request for a report fails
+(`relation "reports" does not exist` in its log) until reports-server is restarted as well.
+
+When reports are gone all the same, the controller manager publishes them again, without a
+change of a finding: with its first reconciliations when it starts, with the first poll
+(30 seconds) after the cluster answers for the reports again or serves an emptied store, and
+within 10 minutes and one poll for a single report somebody deleted. From the moment the
+manager finds reports missing until they are written again, the `ScanPolicy` says
+`ReportsPublished` `Unknown`, reason `Unverified`, instead of `Published`. Try it with
+`kubectl --context kind-ocm-odg -n default delete report odg-demo-1-0`.
+
+A cluster that was created before the volume was added keeps a StatefulSet without one,
+which Helm cannot change in place. Delete it once, install again, and restart
+reports-server so that it creates its tables in the new database; the reports are published
+into it with the next poll:
+
+```bash
+kubectl --context kind-ocm-odg -n reports-server delete statefulset reports-server-postgresql
+task bindings/go/kubernetes/controller:odg/kind/reports-server
+kubectl --context kind-ocm-odg -n reports-server rollout restart deployment reports-server
+```
 
 **Metrics.** Every process serves `/metrics` on its own port. The counter of executed scans,
 `ocm_system_ocm_k8s_toolkit_scans_total`, is counted where scans are run: by the dispatcher,

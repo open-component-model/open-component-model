@@ -44,6 +44,10 @@ type reporting struct {
 	scannerLists int
 	// queried are the resource ids of the first page of every query for findings.
 	queried [][]int64
+	// reportPagesOf counts the pages of resource reports by the id of their policy.
+	reportPagesOf map[string]int
+	// findingPagesFor are the resource ids of every page of findings that was asked for.
+	findingPagesFor [][]int64
 }
 
 func newReporting() reporting {
@@ -83,6 +87,21 @@ func (f *fakeService) reads() reads {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return reads{ReportPages: f.reporting.reportPages, FindingPages: f.reporting.findingPages}
+}
+
+// readsOf is how often the fake was asked for what a publication for one policy reads:
+// for the resource reports of the policy with the id, and for findings of any of the
+// resources with the given ids, which are those of the policy.
+func (f *fakeService) readsOf(id string, resourceIDs ...int64) reads {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	asked := reads{ReportPages: f.reporting.reportPagesOf[id]}
+	for _, page := range f.reporting.findingPagesFor {
+		if slices.ContainsFunc(page, func(resourceID int64) bool { return slices.Contains(resourceIDs, resourceID) }) {
+			asked.FindingPages++
+		}
+	}
+	return asked
 }
 
 // queriedResources returns the resource ids findings were asked for, per query.
@@ -181,6 +200,10 @@ func (f *fakeService) ListResourceReports(w http.ResponseWriter, _ *http.Request
 		answer(w, http.StatusBadRequest, failure(odgv2.ErrorCodeInvalidArgument, "the fake lists the reports of one policy"))
 		return
 	}
+	if f.reporting.reportPagesOf == nil {
+		f.reporting.reportPagesOf = map[string]int{}
+	}
+	f.reporting.reportPagesOf[*params.PolicyID]++
 	reports := slices.Clone(f.reporting.reports[*params.PolicyID])
 	slices.SortFunc(reports, func(a, b odgv2.ResourceReport) int { return cmp.Compare(a.ResourceID, b.ResourceID) })
 	page, next, err := pageOf(reports, cmp.Or(deref(params.PageToken), ""), params.PageSize)
@@ -205,6 +228,7 @@ func (f *fakeService) QueryFindings(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reporting.findingPages++
+	f.reporting.findingPagesFor = append(f.reporting.findingPagesFor, slices.Clone(request.ResourceIds))
 	if request.PageToken == "" {
 		f.reporting.queried = append(f.reporting.queried, slices.Clone(request.ResourceIds))
 	}
