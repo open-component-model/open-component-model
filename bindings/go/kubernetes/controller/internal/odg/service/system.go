@@ -152,6 +152,17 @@ func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error)
 	return result, nil
 }
 
+// PushOnly returns the names of the scanners that only push reports, in the order of
+// the configuration: the entries without endpoint. Reports are accepted under these
+// names (Reports.Ingest, Reports.IngestSARIF); nothing is asked of them, so there is
+// nothing to say about them that List says about a scanner.
+func (s Scanners) PushOnly(_ context.Context, p auth.Principal) ([]string, error) {
+	if _, err := scopeOf(p, everyone); err != nil {
+		return nil, err
+	}
+	return s.scanners.PushOnly(), nil
+}
+
 // declaredScanners returns the scanners of the configuration with what each declared
 // last: what it answered this process, or, for one that has not answered it yet, what
 // is kept as its declaration by now (see Scanner).

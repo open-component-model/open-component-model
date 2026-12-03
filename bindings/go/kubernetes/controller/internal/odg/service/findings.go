@@ -403,6 +403,18 @@ func (c *core) summarise(ctx context.Context, resources []store.Resource) ([]Res
 		}
 		datasources[config.Type] = sources
 	}
+	// A scanner that only pushes declares no finding types. It reports a type nobody
+	// else reports (the type external tools push, in the built-in policy), and any type
+	// it has an open finding of in the resource.
+	pushOnly := c.scanners.PushOnly()
+	pushes := func(scanner string, findingType scan.FindingType, resourceID int64) bool {
+		if !slices.Contains(pushOnly, scanner) {
+			return false
+		}
+		return len(datasources[findingType]) == 0 || slices.ContainsFunc(byResource[resourceID], func(row store.SummaryRow) bool {
+			return row.Type == findingType && row.Datasource == scanner
+		})
+	}
 
 	summaries := make([]ResourceSummary, 0, len(resources))
 	for i := range resources {
@@ -413,11 +425,16 @@ func (c *core) summarise(ctx context.Context, resources []store.Resource) ([]Res
 			if !config.Matches(resource.Resource) {
 				continue
 			}
+			if len(datasources[config.Type]) == 0 && len(pushOnly) == 0 {
+				// Nobody is configured that could report the type: there is nothing to
+				// say about it, not even that it is unknown.
+				continue
+			}
 			entry := SummaryEntry{Type: config.Type, Categorisation: SummaryUnknown, Value: SummaryUnknownValue, ScanStatus: ScanStatusNoData}
 			scanned := false
 			if resource.ArtifactID != nil {
 				scanned = slices.ContainsFunc(succeeded[*resource.ArtifactID], func(scanner string) bool {
-					return slices.Contains(datasources[config.Type], scanner)
+					return slices.Contains(datasources[config.Type], scanner) || pushes(scanner, config.Type, resource.ID)
 				})
 			}
 			if scanned {

@@ -5,9 +5,9 @@ info:
   description: |
     The API of the Open Delivery Gear (ODG) service. The service owns the inventory of scanned
     resources, the scan queue, the findings, their triage and their history. Everything else
-    is a client of this contract: the UI, CI, scanners that push reports, the OCM Kubernetes
-    controller that mirrors `ScanPolicy` custom resources, and the aggregated API server
-    behind `kubectl`.
+    is a client of this contract: the UI, CI, scanners that push reports, and the OCM Kubernetes
+    controller, which mirrors `ScanPolicy` custom resources and publishes what it reads here
+    as OpenReports objects.
 
     ## Terms
 
@@ -126,8 +126,10 @@ info:
 
     ## Limits
 
-    * A request body is at most 4 MiB; the body of `ingestScanReport` is at most 256 MiB.
-      A larger body is answered 400.
+    * A request body is at most 4 MiB; the body of `ingestScanReport` is at most 256 MiB,
+      that of `ingestSARIF` at most 64 MiB and that of `importVEX` at most 16 MiB. A larger
+      body is answered 400.
+    * A VEX document that is imported (`importVEX`) has at most 10000 statements.
     * A request names at most 200 resources by selector (`resources`), at most 200
       component versions (`components`) and at most 1000 resources by id (`resource_ids`,
       and `resource_id` of `listEvents`). More are answered 400.
@@ -139,6 +141,9 @@ info:
     * A service process reads and commits at most 4 pushed scan reports at a time
       (`ingestScanReport`); a further one is answered 429 `busy` and is pushed again after
       the seconds `Retry-After` names.
+    * An export (`exportScanPolicy`) holds at most 50000 findings; a policy with more is
+      answered 400 and is exported resource by resource (`resource_id`). A service process
+      writes at most 2 exports at a time; a further one is answered 429 `busy`.
 
     ## Compatibility
 
@@ -150,9 +155,10 @@ info:
       this contract later is optional.
     * The enumerations of answers may gain values: `TaskCause`, `OperationKind`,
       `OperationState`, `ScanKind`, `ScanStatus`, `TaskKind`, `TaskState`,
-      `AssessmentState`, `ExternalMeaning` and `ErrorCode`. A client tolerates a value it
-      does not know (it shows it as it is, or treats it as "other") and does not fail.
-      Values a client sends are checked against the enumeration of the service it talks to.
+      `AssessmentState`, `ExternalMeaning`, `RescoringOrigin`, `VEXOutcome` and
+      `ErrorCode`. A client tolerates a value it does not know (it shows it as it is, or
+      treats it as "other") and does not fail. Values a client sends are checked against
+      the enumeration of the service it talks to.
     * Arrays and objects marked required are never `null`. An optional member that is
       absent means its default or "none"; the service leaves out optional members that are
       empty.
@@ -332,6 +338,175 @@ paths:
       x-odg-roles: [writer, admin]
       responses:
         "204": { description: The policy is deleted }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scan-policies/{id}/export:
+    parameters:
+      - $ref: '#/components/parameters/ScanPolicyID'
+    get:
+      operationId: exportScanPolicy
+      tags: [scan policies]
+      summary: Export the findings of a scan policy and their triage in a standard format
+      description: |
+        Writes the open findings of the resources a scan policy selects at present, each
+        with its assessment in that resource, as one document of a standard format:
+
+        * `cyclonedx`: a CycloneDX 1.6 BOM (`application/vnd.cyclonedx+json`) with one
+          component per resource, the packages that have findings nested in it, and
+          `vulnerabilities` with their `analysis` (state, justification, detail). It
+          carries vulnerabilities and licences; findings of other types have no place in a
+          BOM.
+        * `openvex`: an OpenVEX 0.2.0 document (`application/vex+json`) with one statement
+          per vulnerability, resource and state. It carries vulnerabilities only.
+        * `sarif`: a SARIF 2.1.0 log (`application/sarif+json`) with one run per scanner and
+          one result per finding and resource. It carries every finding type.
+
+        What a format has no member for is written as a property named
+        `ocm.software:odg:<name>` (OpenVEX, which allows none, has the same values in
+        `status_notes`). The header `ODG-Omitted-Findings` says how many findings the
+        format could not carry.
+
+        An export is of one scan policy, and so of the resources of one tenant: an
+        assessment belongs to a resource, the same finding of the same artifact can be
+        assessed differently in the resource of another policy or tenant, and a document
+        that mixed them would contradict itself. Two policies that select the same
+        artifact export it each with their own assessments. `resource_id` narrows the
+        export to one resource of the policy.
+
+        A resource that was never scanned successfully is part of the document as the
+        format has it: in CycloneDX a component with the properties `scan-status` and
+        `scan-reason`, in SARIF a notification of the run; OpenVEX has no place for it.
+        That is a resource that may not be linked to its artifact (`link_error`), one
+        whose scans failed or were skipped, and one that is not scanned yet.
+
+        The document says what is stored when it is written; findings that are resolved
+        are not part of it. It is not kept: the same request later may answer another
+        document.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: a pattern of the request must match the
+        tenant of the policy (404 otherwise). 404 as well for a policy that is deleted and
+        for a `resource_id` the policy does not select.
+
+        400 when the policy has more findings than an export holds (see Limits); 429
+        `busy` when the service process is writing as many exports as it writes at a time.
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - name: format
+          in: query
+          required: true
+          description: The format of the document
+          schema: { $ref: '#/components/schemas/ExportFormat' }
+        - name: resource_id
+          in: query
+          description: Only this resource of the policy
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The document
+          headers:
+            Content-Disposition:
+              description: Names the document as a file (`attachment; filename="<policy id>[.<resource id>].<cdx.json|openvex.json|sarif>"`)
+              schema: { type: string }
+            ODG-Omitted-Findings:
+              description: The number of findings the format has no place for
+              schema: { type: integer }
+          content:
+            application/vnd.cyclonedx+json:
+              schema: { $ref: '#/components/schemas/ExportedDocument' }
+            application/vex+json:
+              schema: { $ref: '#/components/schemas/ExportedDocument' }
+            application/sarif+json:
+              schema: { $ref: '#/components/schemas/ExportedDocument' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "429": { $ref: '#/components/responses/Busy' }
+        "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scan-policies/{id}/vex:
+    parameters:
+      - $ref: '#/components/parameters/ScanPolicyID'
+    post:
+      operationId: importVEX
+      tags: [scan policies]
+      summary: Import a VEX document as rescorings of the findings of a scan policy
+      description: |
+        Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+        `analysis` (which of the two is told from the content, whatever the content type),
+        and creates a rescoring for every vulnerability finding of the resources of the
+        policy that a statement decides:
+
+        * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+          `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+          the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+          its justification. A statement that says `affected` or `under_investigation`
+          creates nothing: it decides nothing a finding does not say already.
+        * A statement is applied to findings, never to names: a rescoring is created
+          where an open vulnerability finding of a resource of the policy has the
+          vulnerability of the statement (its id or an alias) in the package the
+          statement names (the package URL, with the version when the statement gives
+          one). A statement about a product that is an artifact is used for the
+          resources that are this artifact, by digest, and for no other; one about such
+          a product as a whole is about every package in it. The subject of the
+          rescoring is the one of the finding it was matched to.
+        * The rescorings belong to the tenant of the policy. `scope` says how far each
+          reaches, from the resource its finding was matched in: `single` (the default)
+          that version of that resource in that component version; `artefact` every
+          version of the resource; `component` every resource of the component;
+          `global` every resource of the tenant. Nothing of this is taken from the
+          document. Whoever may create a rescoring of the tenant by hand may import with
+          every scope: an imported rescoring is a rescoring like any other.
+        * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+          the matching rule `vex`, the origin `vex`, the principal of the request as its
+          author, and the instant of the statement as `created_at` (now when that lies
+          in the future or is unknown). It applies, is revoked and is written back to
+          the source of a finding like any rescoring.
+        * A rescoring that is in force already for the tenant, with the same subject,
+          scope, severity, justification and comment and the origin `vex`, is not
+          created again: importing a document twice creates nothing the second time.
+
+        The answer lists, for every statement of the document in its order, what became
+        of it. All rescorings of a request are created in one transaction, or none.
+
+        `resource_id` narrows the import to the findings of one resource of the policy.
+
+        Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+        of the policy (404 for a policy the principal does not see at all, 403 for one it
+        sees only as a reader). 404 as well for a policy that is deleted and for a
+        `resource_id` the policy does not select.
+
+        400 for a body that is no VEX document of these formats or breaks its format (the
+        message names the statement), for more statements than an import takes (see
+        Limits), and when the triage policy in force has no categorisation of value 0 for
+        vulnerabilities that a person may choose.
+      x-odg-roles: [writer, admin]
+      parameters:
+        - name: scope
+          in: query
+          description: How far the rescorings reach (default `single`)
+          schema: { $ref: '#/components/schemas/RescoringScope' }
+        - name: resource_id
+          in: query
+          description: Only the findings of this resource of the policy
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/vex+json:
+            schema: { $ref: '#/components/schemas/VEXDocument' }
+          application/vnd.cyclonedx+json:
+            schema: { $ref: '#/components/schemas/VEXDocument' }
+          application/json:
+            schema: { $ref: '#/components/schemas/VEXDocument' }
+      responses:
+        "200":
+          description: What became of the statements of the document
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VEXImportResult' }
         "400": { $ref: '#/components/responses/InvalidArgument' }
         "401": { $ref: '#/components/responses/Unauthenticated' }
         "403": { $ref: '#/components/responses/PermissionDenied' }
@@ -907,9 +1082,11 @@ paths:
 
         `scanner` must be the name of a scanner of the service configuration (400
         otherwise): the finding types that scanner declares are the ones the report speaks
-        for. A report with a finding the service cannot store (no type, data that is no
-        object or from which the key of the finding cannot be worked out) is answered 400,
-        and nothing of it is committed.
+        for. A scanner that only pushes (an entry without endpoint) declares none: its
+        reports speak for every finding of its datasource, of whatever type. A report with
+        a finding the service cannot store (no type, data that is no object or from which
+        the key of the finding cannot be worked out) is answered 400, and nothing of it is
+        committed.
 
         A report that is not `partial` says everything the scanner knows about the artifact:
         open findings of the scanner that it does not contain are resolved. A `partial`
@@ -939,6 +1116,74 @@ paths:
         "404": { $ref: '#/components/responses/NotFound' }
         "429": { $ref: '#/components/responses/Busy' }
         "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scan-reports/sarif:
+    post:
+      operationId: ingestSARIF
+      tags: [scans]
+      summary: Push the findings of an external tool as a SARIF log
+      description: |
+        Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+        report in the form of the scanner contract and commits that like a report pushed
+        with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+        datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+        holds: the roles, the artifact that must be known, `partial`, and that a report
+        that is not partial resolves the open findings of the datasource it does not
+        contain.
+
+        Every result of the log is one finding of type `finding/sarif`, except those that
+        say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+        message, locations, tool, properties, severity}`: `key` identifies it among the
+        findings of the log (the partial fingerprints of the result, else its
+        fingerprints, else its rule with its first location); `severity` is what the
+        triage policy categorises by, from the security severity of the result or its
+        rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+        else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+        `NONE`). A result that is suppressed in the log carries that as what its source
+        says about it (status `suppressed`). The findings are assessed when the triage
+        policy in force configures `finding/sarif`, which the built-in policy does.
+
+        `scanner` must be the name of a scanner of the service configuration that may
+        report findings of this type: an entry without endpoint, which names a tool that
+        only pushes and is never asked, or a scanner that declares the type (400
+        otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+        turned into, in the form of the scanner contract, not the log itself.
+
+        400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+        message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+        two share what the service process takes at a time.
+
+        Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+      x-odg-roles: [scanner, admin]
+      parameters:
+        - name: scanner
+          in: query
+          required: true
+          description: The name of the configured scanner the findings are recorded under; it is their datasource
+          schema: { type: string, minLength: 1 }
+        - name: digest
+          in: query
+          required: true
+          description: The digest of the artifact the log is about
+          schema: { type: string, minLength: 1 }
+        - name: partial
+          in: query
+          description: The log holds only some of the findings of the artifact (default false)
+          schema: { type: boolean, default: false }
+      requestBody:
+        required: true
+        content:
+          application/sarif+json:
+            schema: { $ref: '#/components/schemas/SARIFLog' }
+          application/json:
+            schema: { $ref: '#/components/schemas/SARIFLog' }
+      responses:
+        "202": { description: The findings of the log are committed }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "429": { $ref: '#/components/responses/Busy' }
+        "500": { $ref: '#/components/responses/Internal' }
   /api/v2/scanners:
     get:
       operationId: listScanners
@@ -949,6 +1194,11 @@ paths:
         declared when it was last asked for its capabilities and with the size of its lane
         of the queue. Health is what the answering replica of the service observed, and
         so are the capabilities of a scanner that answered it.
+
+        The scanners that only push reports (entries of the configuration without
+        endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
+        them and nothing is known about them but their name: they have no endpoint, no
+        version, no declared finding types, no health that was observed and no tasks.
 
         A scanner that has not answered the answering replica (the replica started while
         the scanner was down) is listed with `healthy: false` and with what it last
@@ -1275,9 +1525,9 @@ components:
       description: |
         A JWT of a configured OIDC provider, verified against the provider's keys and the
         configured audiences. The roles come from the role bindings whose subject pattern
-        matches the `sub` claim. This is how machine clients authenticate: the controller,
-        the aggregated API server, CI and scanners that push reports (a Kubernetes service
-        account token is such a JWT once the cluster's issuer is a configured provider).
+        matches the `sub` claim. This is how machine clients authenticate: the controller, CI
+        and scanners that push reports (a Kubernetes service account token is such a JWT
+        once the cluster's issuer is a configured provider).
     session:
       type: apiKey
       in: cookie
@@ -1490,6 +1740,36 @@ components:
         of a component. `single`: one version of one resource in one component version.
         Where several rescorings apply, the most specific scope decides, then the newest.
       enum: [global, component, artefact, single]
+    Justification:
+      type: string
+      description: |
+        Why what a finding is about does not affect the resource, in the status
+        justifications of VEX (OpenVEX, CSAF): `component_not_present` (the component the
+        finding names is not part of the artifact), `vulnerable_code_not_present` (the
+        component is, the vulnerable code is not), `vulnerable_code_not_in_execute_path`
+        (the code is there and never runs), `vulnerable_code_cannot_be_controlled_by_adversary`
+        (it runs, and an attacker cannot make it do what the vulnerability needs),
+        `inline_mitigations_already_exist` (built-in protections keep it from being
+        exploited).
+      enum:
+        - component_not_present
+        - vulnerable_code_not_present
+        - vulnerable_code_not_in_execute_path
+        - vulnerable_code_cannot_be_controlled_by_adversary
+        - inline_mitigations_already_exist
+    RescoringOrigin:
+      type: string
+      description: |
+        How a rescoring came in. `manual`: it was made as a rescoring, through this API or
+        the legacy routes, or taken over by the legacy import. `vex`: it was read from a VEX
+        document (`importVEX`).
+      enum: [manual, vex]
+    ExportFormat:
+      type: string
+      description: |
+        A format findings and their triage are exported in: `cyclonedx` (CycloneDX 1.6),
+        `openvex` (OpenVEX 0.2.0) or `sarif` (SARIF 2.1.0).
+      enum: [cyclonedx, openvex, sarif]
     AssessmentState:
       type: string
       description: |
@@ -2074,6 +2354,14 @@ components:
       additionalProperties: true
       x-go-type: jsontext.Value
       x-go-type-import: { path: encoding/json/jsontext }
+    ExportedDocument:
+      type: object
+      description: |
+        A document of a standard format (`exportScanPolicy`): a CycloneDX BOM, an OpenVEX
+        document or a SARIF log, as the standard of the format describes it
+      additionalProperties: true
+      x-go-type: jsontext.Value
+      x-go-type-import: { path: encoding/json/jsontext }
     ComponentVersion:
       type: object
       required: [name]
@@ -2301,6 +2589,13 @@ components:
           type: string
           nullable: true
           description: The id of the rescoring that decides the effective severity; null when none applies
+        justification:
+          allOf:
+            - $ref: '#/components/schemas/Justification'
+          description: |
+            The justification of the rescoring that decides (`rescoring_id`); absent when
+            none decides or it gives none
+          x-go-type-skip-optional-pointer: true
         external_assessment:
           type: object
           allOf:
@@ -2441,6 +2736,15 @@ components:
           type: string
           minLength: 1
           description: Why
+        justification:
+          allOf:
+            - $ref: '#/components/schemas/Justification'
+          description: |
+            Why the findings do not affect the resources the rescoring applies to. Accepted
+            only when `severity` is a categorisation of the finding type with the value 0
+            (400 otherwise): a finding that is still to be dealt with has no justification
+            for not being affected.
+          x-go-type-skip-optional-pointer: true
         allowed_processing_time_seconds:
           type: integer
           format: int64
@@ -2480,6 +2784,7 @@ components:
         - author
         - created_at
         - revoked_at
+        - origin
       properties:
         id:
           type: string
@@ -2500,6 +2805,12 @@ components:
         resource: { $ref: '#/components/schemas/RescoringResource' }
         severity: { type: string }
         comment: { type: string }
+        justification:
+          allOf:
+            - $ref: '#/components/schemas/Justification'
+          description: Why the findings do not affect the resources it applies to; absent when it gives none
+          x-go-type-skip-optional-pointer: true
+        origin: { $ref: '#/components/schemas/RescoringOrigin' }
         allowed_processing_time_seconds:
           type: integer
           format: int64
@@ -2900,6 +3211,7 @@ components:
       required:
         - name
         - endpoint
+        - push_only
         - healthy
         - version
         - db_updated_at
@@ -2919,10 +3231,20 @@ components:
           description: The name of the scanner; it is the datasource of its findings
         endpoint:
           type: string
-          description: The base URL of the scanner service
+          description: The base URL of the scanner service; empty for a scanner that only pushes
+        push_only:
+          type: boolean
+          description: |
+            The scanner only pushes reports (`ingestScanReport`, `ingestSARIF`): its entry
+            of the configuration has no endpoint. The service never asks it for a scan or
+            for what it can do, so every member that says what a scanner declared or how
+            it answered is empty, null or false for it, and its task counts are 0.
         healthy:
           type: boolean
-          description: The scanner answered when it was last asked for its capabilities
+          description: |
+            The scanner answered when it was last asked for its capabilities. For a
+            scanner that only pushes (`push_only`) nothing is asked and nothing can fail to
+            answer: it is `true` and says nothing more than that the entry exists.
         last_error:
           type: string
           description: Why it did not; absent when it answered
@@ -3005,6 +3327,99 @@ components:
           type: integer
           format: int64
           description: The number of scan tasks for the scanner in state `failed` (see `pending`)
+    SARIFLog:
+      type: object
+      description: A SARIF 2.1.0 log, as the standard describes it
+      additionalProperties: true
+      x-go-type: jsontext.Value
+      x-go-type-import: { path: encoding/json/jsontext }
+    VEXDocument:
+      type: object
+      description: |
+        A VEX document: OpenVEX 0.2.0, or a CycloneDX document with `vulnerabilities` and
+        their `analysis`
+      additionalProperties: true
+      x-go-type: jsontext.Value
+      x-go-type-import: { path: encoding/json/jsontext }
+    VEXOutcome:
+      type: string
+      description: |
+        What became of a statement of an imported VEX document. `applied`: it decides at
+        least one finding, and `rescorings` names the rescorings that say so, created by
+        this request or in force before it. `unmatched`: it would decide a finding
+        (`not_affected`, `fixed`), and no open finding of the resources is one it is about.
+        `skipped`: it creates nothing, and `reason` says why: its status decides nothing
+        (`affected`, `under_investigation`), or what it is about could not be read.
+      enum: [applied, unmatched, skipped]
+    VEXRescoring:
+      type: object
+      description: A rescoring a statement of an imported VEX document led to
+      required: [id, created, resource_ids]
+      properties:
+        id:
+          type: string
+          description: The id of the rescoring
+        created:
+          type: boolean
+          description: The request created it; false for one that was in force already and says the same
+        resource_ids:
+          type: array
+          description: The resources of the policy in which the statement was matched to a finding the rescoring is about, sorted
+          items: { type: integer, format: int64 }
+    VEXStatementResult:
+      type: object
+      required: [index, vulnerability, status, outcome, rescorings]
+      properties:
+        index:
+          type: integer
+          description: |
+            The position of the statement in the document, counted from 0. For a CycloneDX
+            document the statements are its vulnerabilities, in their order, one per
+            component of the document they affect in.
+        vulnerability:
+          type: string
+          description: The name of the vulnerability the statement is about
+        status:
+          type: string
+          description: The status of the statement in the terms of VEX (`not_affected`, `affected`, `fixed`, `under_investigation`)
+        outcome: { $ref: '#/components/schemas/VEXOutcome' }
+        reason:
+          type: string
+          description: |
+            Why the statement was skipped or matched nothing; for an applied statement,
+            what part of it could not be read, if any. Absent otherwise.
+          x-go-type-skip-optional-pointer: true
+        rescorings:
+          type: array
+          description: The rescorings the statement led to; empty unless `outcome` is `applied`
+          items: { $ref: '#/components/schemas/VEXRescoring' }
+    VEXImportResult:
+      type: object
+      required: [policy_id, tenant, scope, created, existing, statements]
+      properties:
+        policy_id:
+          type: string
+          description: The scan policy the document was imported for
+        tenant:
+          type: string
+          description: The tenant of that policy, which is the tenant of every rescoring of the import
+        scope: { $ref: '#/components/schemas/RescoringScope' }
+        document_id:
+          type: string
+          description: What the document calls itself (`@id` of an OpenVEX document, the serial number of a CycloneDX one); absent when it says nothing
+          x-go-type-skip-optional-pointer: true
+        created:
+          type: integer
+          minimum: 0
+          description: The number of rescorings the request created
+        existing:
+          type: integer
+          minimum: 0
+          description: The number of rescorings statements led to that were in force already
+        statements:
+          type: array
+          description: What became of every statement of the document, in its order
+          items: { $ref: '#/components/schemas/VEXStatementResult' }
     ScannerList:
       type: object
       required: [scanners]
@@ -3195,6 +3610,7 @@ components:
         - worst_severity
         - worst_severity_value
         - earliest_due_date
+        - revision
       properties:
         policy_id: { type: string }
         tenant:
@@ -3222,6 +3638,25 @@ components:
           format: date
           nullable: true
           description: The earliest due date among the open findings; null when none has one
+        revision:
+          type: string
+          description: |
+            An opaque text that is another one whenever something that can be read about
+            the resource is another: the artifact it is linked to or `link_error`, the
+            policies selecting it, its findings (their data, their platforms, what their
+            source says about them), the assessment of one of them in this resource (the
+            rescoring that decides and with it the justification, the effective severity,
+            the due date, the triage policy, also where neither `open` nor
+            `worst_severity` changes), per scanner the status of its last scan and the
+            platforms it covered, and the tasks in state `failed`. A client that keeps
+            what it read of a resource (`queryFindings` with its `resource_id`) reads it
+            again only when the revision differs.
+
+            What only says that time has passed is not part of it: `finished_at`,
+            `succeeded_at` and `db_updated_at` of a scan that reported what the scan before
+            it reported, `last_seen_at`, tasks that are pending, running or waiting, and
+            `source_writeback` of a finding. A scan that changes nothing leaves the
+            revision as it is. Revisions are compared for equality only.
     ResourceReportList:
       type: object
       required: [reports, next_page_token]

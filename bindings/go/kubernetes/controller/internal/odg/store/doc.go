@@ -249,9 +249,15 @@
 // aggregate nothing. The rows are not counted up and down: a transaction that wrote
 // assessments locks the rows of the usages concerned and adds them up again from the
 // assessments, before it commits. A row therefore always says what the committed
-// assessments say, whatever was assessed at the same time. A row is written only when
-// it has to say something else, and a row whose last open assessment ended is kept with
-// zero counts, which readers leave out: no summary row is deleted.
+// assessments say, whatever was assessed at the same time. A row whose last open
+// assessment ended is kept with zero counts, which readers leave out: no summary row is
+// deleted. Each row also counts the runs that wrote an assessment of its group
+// (revision), whatever became of the counts: a rescoring that changes neither a count
+// nor the worst severity is still another assessment for whoever reads the findings.
+// A resource report turns these counts, the last scan of each scanner that reported
+// something new and the count of changes to the findings of the artifact that no scan
+// made (artifacts.revision) into one revision ([PolicyResource.Revision]): a client
+// that has read the findings of a usage reads them again only when it differs.
 //
 // # Write-back
 //

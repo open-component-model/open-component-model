@@ -1,6 +1,7 @@
 {
   "name": "blackduck",
   "endpoint": "http://odg-blackduck-scanner:8080",
+  "push_only": false,
   "healthy": false,
   "last_error": "connection refused",
   "version": "2026.1.0",

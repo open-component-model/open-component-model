@@ -532,8 +532,9 @@ func validateConfigs(cfgs []FindingConfig) error {
 }
 
 // DefaultConfig returns the built-in finding configurations: the vulnerability
-// categorisations and the rescoring rule set odg-core ships as its defaults. Every call
-// returns a copy of its own.
+// categorisations and the rescoring rule set odg-core ships as its defaults, and the
+// categorisations of the findings external tools report as SARIF logs
+// ("finding/sarif"). Every call returns a copy of its own.
 func DefaultConfig() []FindingConfig {
 	cfgs, err := parseConfigs(defaultsYAML)
 	if err != nil {

@@ -7,7 +7,9 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/scan/sarif"
 	scanservice "ocm.software/open-component-model/bindings/go/scan/service"
+	"ocm.software/open-component-model/bindings/go/triage/exchange"
 )
 
 // Reports takes the scan reports scanners push without being asked.
@@ -55,9 +57,12 @@ func (s Reports) MayIngest(p auth.Principal) error {
 // scanner contract, and may only hold finding types the scanner declared when that is
 // known: what the scanner answered this process, and while it has not answered it
 // (the process started while the scanner was down), what is kept as its declaration
-// for all processes of the service. The artifact must be known. A report with a
-// finding the store cannot keep is refused as a whole. The report is kept as the
-// evidence of the scan, like the report of a scan the service asked for.
+// for all processes of the service. A scanner that only pushes (an entry of the
+// configuration without endpoint, scanners.Registry.PushOnly) is never asked and
+// declares nothing: its reports speak for every finding of its datasource, of whatever
+// type. The artifact must be known. A report with a finding the store cannot keep is
+// refused as a whole. The report is kept as the evidence of the scan, like the report
+// of a scan the service asked for.
 func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (store.CommitScanResult, error) {
 	var none store.CommitScanResult
 	if err := s.MayIngest(p); err != nil {
@@ -71,19 +76,27 @@ func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (
 	case in.Report == nil:
 		return none, invalidf("report is required")
 	}
-	status, ok := s.scanners.Status(in.Scanner)
-	if !ok {
+	var (
+		// declared stays nil for a scanner that declares nothing: every type then.
+		declared []scan.FindingType
+		version  string
+	)
+	status, asked := s.scanners.Status(in.Scanner)
+	switch {
+	case asked:
+		if !status.Known() {
+			// The scanner has not answered this process: what it declared to another one,
+			// or to an earlier one, is what its reports are held to.
+			if _, err := s.scanners.Recall(ctx); err != nil {
+				return none, err
+			}
+			status, _ = s.scanners.Status(in.Scanner)
+		}
+		declared, version = status.Capabilities.FindingTypes, status.Capabilities.Version
+	case s.scanners.IsPushOnly(in.Scanner):
+	default:
 		return none, invalidf("scanner %q is not configured: reports are accepted for the scanners of scan.config.ocm.software only", in.Scanner)
 	}
-	if !status.Known() {
-		// The scanner has not answered this process: what it declared to another one,
-		// or to an earlier one, is what its reports are held to.
-		if _, err := s.scanners.Recall(ctx); err != nil {
-			return none, err
-		}
-		status, _ = s.scanners.Status(in.Scanner)
-	}
-	declared := status.Capabilities.FindingTypes
 	if err := scanservice.ValidateReport(in.Report, nil, declared); err != nil {
 		return none, invalidf("report: %v", err)
 	}
@@ -99,7 +112,7 @@ func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (
 	result, err := s.store.CommitScan(ctx, store.CommitScanParams{
 		ArtifactID:     artifact.ID,
 		Scanner:        in.Scanner,
-		ScannerVersion: status.Capabilities.Version,
+		ScannerVersion: version,
 		Kind:           store.ScanKindPush,
 		Report:         in.Report,
 		FindingTypes:   declared,
@@ -116,4 +129,36 @@ func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (
 		return none, notFoundf("no artifact with digest %q is known", in.Digest)
 	}
 	return result, err
+}
+
+// SARIFInput is a SARIF log a tool wrote about an artifact.
+type SARIFInput struct {
+	// Scanner is the name of a configured scanner; it is the datasource of the findings.
+	Scanner string
+	// Digest is the digest of the artifact the log is about.
+	Digest string
+	// Partial says that the log holds only some of the findings of the artifact.
+	Partial bool
+	// Log is the log, as sarif.Read returned it.
+	Log *sarif.Log
+}
+
+// IngestSARIF commits the findings of a SARIF log like a pushed report (Ingest): the
+// log is turned into a report in the form of the scanner contract by the library that
+// knows the format (exchange.SARIFReport), with findings of the type
+// sarif.DefaultFindingType, and that report is what is committed and kept as the
+// evidence of the scan. The log itself is not kept.
+func (s Reports) IngestSARIF(ctx context.Context, p auth.Principal, in SARIFInput) (store.CommitScanResult, error) {
+	var none store.CommitScanResult
+	if err := s.MayIngest(p); err != nil {
+		return none, err
+	}
+	if in.Log == nil {
+		return none, invalidf("a SARIF log is required")
+	}
+	report, err := exchange.SARIFReport(in.Log, sarif.ReportOptions{})
+	if err != nil {
+		return none, invalidf("the SARIF log cannot be read as a scan report: %v", err)
+	}
+	return s.Ingest(ctx, p, IngestInput{Scanner: in.Scanner, Digest: in.Digest, Partial: in.Partial, Report: report})
 }

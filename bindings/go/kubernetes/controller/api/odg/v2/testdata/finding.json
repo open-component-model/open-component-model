@@ -24,6 +24,7 @@
   "discovered_at": "2026-11-01",
   "due_date": "2027-01-30",
   "rescoring_id": "00000000-0000-4000-8000-000000000001",
+  "justification": "vulnerable_code_not_present",
   "external_assessment": {
     "source": "blackduck",
     "status": "NOT_AFFECTED",

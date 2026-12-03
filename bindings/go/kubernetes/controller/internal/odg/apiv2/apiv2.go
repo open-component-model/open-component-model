@@ -49,6 +49,8 @@ type API struct {
 	services *service.Services
 	// reports holds one token per pushed report that is being read or committed.
 	reports chan struct{}
+	// exports holds one token per export that is being built or written.
+	exports chan struct{}
 }
 
 var _ odgv2.ServerInterface = (*API)(nil)
@@ -58,7 +60,11 @@ func NewAPI(o Options) (*API, error) {
 	if o.Services == nil {
 		return nil, errors.New("apiv2: the services are required")
 	}
-	return &API{services: o.Services, reports: make(chan struct{}, MaxConcurrentReports)}, nil
+	return &API{
+		services: o.Services,
+		reports:  make(chan struct{}, MaxConcurrentReports),
+		exports:  make(chan struct{}, MaxConcurrentExports),
+	}, nil
 }
 
 // Services returns the domain services of a service process: the ones the API of this

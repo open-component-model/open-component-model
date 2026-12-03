@@ -1058,7 +1058,6 @@ func (a *assessment) assess(p *pairRow, r *assessedResource, candidates *candida
 		if p.stored && p.existing.state != AssessmentResolved {
 			values := p.existing
 			values.state = AssessmentResolved
-			a.groups[summaryGroup{p.ResourceID, values.findingType, values.datasource}] = struct{}{}
 			writes.add(p.Pair, &values, a.cause, r.tenant)
 		}
 	}
@@ -1136,8 +1135,8 @@ func (a *assessment) assess(p *pairRow, r *assessedResource, candidates *candida
 	if values.externalApplied != (p.stored && p.existing.externalApplied) {
 		cause = AssessExternal
 	}
-	a.groups[summaryGroup{p.ResourceID, values.findingType, values.datasource}] = struct{}{}
 	if p.stored && (p.existing.findingType != values.findingType || p.existing.datasource != values.datasource) {
+		// The group the assessment leaves is not the one of the row that is written.
 		a.groups[summaryGroup{p.ResourceID, p.existing.findingType, p.existing.datasource}] = struct{}{}
 	}
 	writes.add(p.Pair, &values, cause, r.tenant)
@@ -1183,8 +1182,8 @@ WITH input AS MATERIALIZED (
 	      (EXCLUDED.type, EXCLUDED.datasource, EXCLUDED.state, EXCLUDED.severity, EXCLUDED.severity_value,
 	       EXCLUDED.effective_severity, EXCLUDED.effective_value, EXCLUDED.rescoring_id, EXCLUDED.discovered_at,
 	       EXCLUDED.due_date, EXCLUDED.triage_policy, EXCLUDED.external_applied)
-	RETURNING a.resource_id, a.finding_id, a.state, a.severity, a.severity_value, a.effective_severity, a.effective_value,
-	          a.rescoring_id, a.discovered_at, a.due_date, a.triage_policy, a.external_applied
+	RETURNING a.resource_id, a.finding_id, a.type, a.datasource, a.state, a.severity, a.severity_value, a.effective_severity,
+	          a.effective_value, a.rescoring_id, a.discovered_at, a.due_date, a.triage_policy, a.external_applied
 ), recorded AS (
 	INSERT INTO events (kind, actor, tenant, resource_id, finding_id, rescoring_id, data)
 	SELECT $16, $17, i.tenant, w.resource_id, w.finding_id, w.rescoring_id, jsonb_build_object(
@@ -1194,17 +1193,24 @@ WITH input AS MATERIALIZED (
 		'triage_policy', w.triage_policy, 'external_applied', w.external_applied, 'cause', i.cause)
 	FROM written w JOIN input i ON i.resource_id = w.resource_id AND i.finding_id = w.finding_id
 )
-SELECT resource_id FROM written`,
+SELECT resource_id, type, datasource FROM written`,
 		w.resourceID, w.findingID, w.findingType, w.datasource, w.state, w.severity, w.severityValue, w.effective,
 		w.effectiveValue, w.rescoringID, w.discovered, w.due, w.policy, w.externalApplied, w.cause,
 		EventAssessmentChanged, a.actor, w.tenant)
 	if err != nil {
 		return fmt.Errorf("writing assessments: %w", err)
 	}
-	var resourceID int64
-	_, err = pgx.ForEachRow(rows, []any{&resourceID}, func() error {
+	// The summaries that are brought up to date, and get a new revision, are those of
+	// the rows that were written: a pair another transaction wrote the same way
+	// meanwhile changes nothing here.
+	var (
+		resourceID              int64
+		findingType, datasource string
+	)
+	_, err = pgx.ForEachRow(rows, []any{&resourceID, &findingType, &datasource}, func() error {
 		a.result.Changed++
 		a.changed[resourceID] = struct{}{}
+		a.groups[summaryGroup{resourceID, findingType, datasource}] = struct{}{}
 		return nil
 	})
 	if err != nil {

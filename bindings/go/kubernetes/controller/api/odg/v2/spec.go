@@ -8,8 +8,8 @@ import _ "embed"
 //
 // Everything else in this package is generated from it with oapi-codegen (task
 // generate): the models, the [ServerInterface] the service implements and mounts with
-// [HandlerWithOptions], and the client ([ClientWithResponses]) the OCM controller and
-// the aggregated API server use. Schemas of the scanner contract (a resource, a scan
+// [HandlerWithOptions], and the client ([ClientWithResponses]) the OCM controller
+// uses. Schemas of the scanner contract (a resource, a scan
 // report) are not repeated: the document refers to
 // bindings/go/scan/service/openapi.yaml and the generated code to its package.
 //

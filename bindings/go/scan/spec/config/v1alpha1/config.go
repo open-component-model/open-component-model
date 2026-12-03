@@ -114,8 +114,11 @@ type Scanner struct {
 	// DNS-1123 label (lower case letters, digits and "-", at most 63 characters).
 	Name string `json:"name"`
 
-	// Endpoint is the http:// or https:// base URL of the scanner service.
-	Endpoint string `json:"endpoint"`
+	// Endpoint is the http:// or https:// base URL of the scanner service. Without one
+	// the entry names a scanner that only pushes: the name reports are accepted under
+	// from a tool the service never asks (see PushOnly). Such an entry has a name and
+	// nothing else.
+	Endpoint string `json:"endpoint,omitempty"`
 
 	// Concurrency is the number of scans in flight per dispatcher process. Default: 4.
 	// +ocm:jsonschema-gen:minimum=0
@@ -191,6 +194,10 @@ func (c *Config) validate(references bool) error {
 				errs = append(errs, fmt.Errorf("scanners[%d]: sbomFrom %q of scanner %q names a scanner that has an sbomFrom itself (%q): it must name a scanner that scans content",
 					i, s.SBOMFrom, s.Name, from.SBOMFrom))
 			}
+			if ok && from.PushOnly() {
+				errs = append(errs, fmt.Errorf("scanners[%d]: sbomFrom %q of scanner %q names a scanner without endpoint, which only pushes reports and stores no SBOMs to hand on",
+					i, s.SBOMFrom, s.Name))
+			}
 			if !ok {
 				errs = append(errs, fmt.Errorf("scanners[%d]: sbomFrom %q of scanner %q is not a configured scanner", i, s.SBOMFrom, s.Name))
 			}
@@ -223,7 +230,13 @@ func (s *Scanner) validate() error {
 		return fmt.Errorf("invalid scanner name %q: must be a DNS-1123 label (lower case letters, digits and '-', at most 63 characters)", s.Name)
 	}
 	var errs []error
-	if endpoint, err := url.Parse(s.Endpoint); err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+	if s.PushOnly() {
+		// Nothing is ever asked of it: what configures asking has no meaning.
+		if s.Concurrency != 0 || s.Timeout != nil || s.SBOMFrom != "" || s.ResyncInterval != nil || s.Writeback {
+			errs = append(errs, errors.New("a scanner without endpoint only pushes reports and is never asked: "+
+				"concurrency, timeout, sbomFrom, resyncInterval and writeback cannot be set for it"))
+		}
+	} else if endpoint, err := url.Parse(s.Endpoint); err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
 		errs = append(errs, fmt.Errorf("invalid endpoint %q: must be an http:// or https:// URL", s.Endpoint))
 	}
 	if s.Concurrency < 0 {
@@ -248,6 +261,14 @@ func positive(name string, d *typesv1.Duration) error {
 		return fmt.Errorf("invalid value for %s: %s, must be positive", name, time.Duration(*d))
 	}
 	return nil
+}
+
+// PushOnly reports whether the entry names a scanner that only pushes: it has no
+// endpoint. The service accepts the reports a tool pushes under that name, never asks
+// it for a scan or for what it can do, and counts it for nothing that is about scanners
+// it asks.
+func (s *Scanner) PushOnly() bool {
+	return s.Endpoint == ""
 }
 
 // Scanner returns the scanner with the given name.
@@ -352,6 +373,10 @@ func Merge(configs ...*Config) *Config {
 func (c *Config) applyDefaults() {
 	for i := range c.Scanners {
 		s := &c.Scanners[i]
+		if s.PushOnly() {
+			// Nothing is asked of it: it has nothing to default.
+			continue
+		}
 		if s.Concurrency == 0 {
 			s.Concurrency = DefaultScannerConcurrency
 		}

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -130,8 +131,12 @@ func WithPollTimeout(timeout time.Duration) Option {
 
 // Registry holds the scanners of a process. It is safe for concurrent use.
 type Registry struct {
-	entries  []*entry
-	byName   map[string]*entry
+	entries []*entry
+	byName  map[string]*entry
+	// pushOnly are the names of the scanners that only push reports (PushOnly), in the
+	// order of the configuration. They are no entries: nothing is asked of them, and
+	// nothing that is about the scanners the service asks knows them.
+	pushOnly []string
 	interval time.Duration
 	timeout  time.Duration
 
@@ -275,8 +280,12 @@ func New(cfg *scanv1alpha1.Config, hc *http.Client, opts ...Option) (*Registry, 
 	}
 	if cfg != nil {
 		for _, configured := range cfg.Scanners {
-			if _, ok := r.byName[configured.Name]; ok {
+			if _, ok := r.byName[configured.Name]; ok || slices.Contains(r.pushOnly, configured.Name) {
 				return nil, fmt.Errorf("scanners: duplicate scanner %q", configured.Name)
+			}
+			if configured.PushOnly() {
+				r.pushOnly = append(r.pushOnly, configured.Name)
+				continue
 			}
 			client, err := service.NewClient(configured.Endpoint, hc, service.WithUserAgent(UserAgent))
 			if err != nil {
@@ -463,6 +472,19 @@ func (r *Registry) Names() []string {
 		names = append(names, e.Name)
 	}
 	return names
+}
+
+// PushOnly returns the names of the scanners that only push reports: the entries of the
+// configuration without endpoint, in its order. The service accepts reports under these
+// names and asks nothing of them: they have no client, no status and no tasks, and
+// every other method of the registry is about the scanners with an endpoint alone.
+func (r *Registry) PushOnly() []string {
+	return slices.Clone(r.pushOnly)
+}
+
+// IsPushOnly reports whether name is one of PushOnly.
+func (r *Registry) IsPushOnly(name string) bool {
+	return slices.Contains(r.pushOnly, name)
 }
 
 // Get returns the named scanner.

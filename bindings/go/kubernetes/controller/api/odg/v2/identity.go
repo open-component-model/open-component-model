@@ -9,10 +9,8 @@ import (
 
 // The rules that tie the id of a scan policy to its tenant and to the custom resource
 // it mirrors live here, beside the contract that states them, and nowhere else: the
-// service checks a put with [ValidatePolicyIdentity], the OCM controller names the
-// policy of a ScanPolicy object with [PolicyID] and [Tenant], and the aggregated API
-// server reads the namespace and the name back with [NamespaceOfTenant] and
-// [PolicyName].
+// service checks a put with [ValidatePolicyIdentity], and the OCM controller names the
+// policy of a ScanPolicy object with [PolicyID] and [Tenant].
 
 // dnsLabel is a DNS label: lower-case letters, digits and '-', at most 63 characters,
 // beginning and ending with a letter or digit.
@@ -63,40 +61,6 @@ func PolicyID(clusterID, namespace, name string) string {
 // same question.
 func Tenant(clusterID, namespace string) string {
 	return clusterID + "/" + namespace
-}
-
-// SplitTenant returns the two parts of a tenant of the form "<cluster id>/<namespace>".
-// ok is false for every other tenant: the empty one, one of a single label, and what is
-// no tenant at all.
-func SplitTenant(tenant string) (clusterID, namespace string, ok bool) {
-	clusterID, namespace, found := strings.Cut(tenant, "/")
-	if !found || !ValidLabel(clusterID) || !ValidLabel(namespace) {
-		return "", "", false
-	}
-	return clusterID, namespace, true
-}
-
-// NamespaceOfTenant returns the namespace whose ScanPolicy objects a tenant holds in
-// the cluster with the given id; it is the inverse of [Tenant]. ok is false for a
-// tenant of another cluster and for one that is not of a namespace.
-func NamespaceOfTenant(clusterID, tenant string) (namespace string, ok bool) {
-	cluster, namespace, ok := SplitTenant(tenant)
-	if !ok || cluster != clusterID {
-		return "", false
-	}
-	return namespace, true
-}
-
-// PolicyName returns the name of the ScanPolicy object a scan policy with the given id
-// mirrors in a namespace of a cluster; it is the inverse of [PolicyID]. ok is false
-// when the id is not one of that namespace, or the rest of it is not the name of an
-// object (a DNS subdomain).
-func PolicyName(clusterID, namespace, id string) (name string, ok bool) {
-	name, ok = strings.CutPrefix(id, PolicyID(clusterID, namespace, ""))
-	if !ok || !subdomainForm.MatchString(name) || !ValidPolicyID(id) {
-		return "", false
-	}
-	return name, true
 }
 
 // ValidatePolicyIdentity checks that the id, the tenant and the origin of a scan policy

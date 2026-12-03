@@ -49,9 +49,14 @@ const (
 // triagePolicies is the prefix of the routes a writer may not call.
 const triagePolicies = "/api/v2/triage-policies/"
 
-// scanReports is the route reports are pushed to. A report writes what every tenant
-// shares, so that a writer, whose role is bound to tenants, may not call it either.
-const scanReports = "/api/v2/scan-reports"
+// scanReports is the route reports are pushed to, and scanReportsSARIF the one below it
+// that takes them as SARIF logs. A report writes what every tenant shares, so that a
+// writer, whose role is bound to tenants, may call neither: what begins with the first
+// is outside what a writer writes.
+const (
+	scanReports      = "/api/v2/scan-reports"
+	scanReportsSARIF = scanReports + "/sarif"
+)
 
 // uiPattern is the pattern the dashboard is mounted with: the catch-all for GET
 // requests nothing else serves. What it serves are static files.
@@ -147,7 +152,7 @@ func newRBAC() *rbac {
 			define(PermissionWriteAll, []string{outside(triagePolicies, scanReports)},
 				[]string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodPatch, http.MethodDelete}),
 			define(PermissionAdmin, []string{anything}, []string{anything}),
-			define(PermissionPushScanReports, []string{scanReports}, []string{http.MethodPost}),
+			define(PermissionPushScanReports, []string{scanReports, scanReportsSARIF}, []string{http.MethodPost}),
 			define(PermissionListScanners, []string{"/api/v2/scanners"}, []string{http.MethodGet}),
 		},
 		roles: []Role{

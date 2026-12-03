@@ -321,6 +321,19 @@ func (s *Store) InTx(ctx context.Context, fn func(tx *Tx) error) error {
 	})
 }
 
+// Snapshot runs fn in a read-only transaction that sees the database as it was when the
+// transaction began, whatever is committed while fn runs: what fn reads with several
+// statements, page after page, belongs together. It is for reads that become one
+// document. fn only reads: a method that writes fails in it. Nothing is run again.
+func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx) error) error {
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	return pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
+		return fn(&Tx{Queries: Queries{
+			db: tx, tx: true, policies: s.policies, stale: new(staleSummaries), former: new(formerArtifacts), retried: s.retried,
+		}})
+	})
+}
+
 // Page sizes of lists.
 const (
 	// DefaultPageSize is used when a Page names no size.

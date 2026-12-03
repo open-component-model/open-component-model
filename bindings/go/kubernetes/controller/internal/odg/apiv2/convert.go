@@ -204,6 +204,7 @@ func toFinding(f *service.Finding) odgv2.Finding {
 		LastSeenAt:             f.Finding.LastSeenAt,
 		ResolvedAt:             f.Finding.ResolvedAt,
 		Data:                   object(f.Finding.Data),
+		Justification:          odgv2.Justification(f.Justification),
 	}
 	if f.RescoringID != "" {
 		finding.RescoringID = &f.RescoringID
@@ -250,6 +251,8 @@ func toRescoring(r *store.Rescoring) odgv2.Rescoring {
 		},
 		Severity:      r.Severity,
 		Comment:       r.Comment,
+		Justification: odgv2.Justification(r.Justification),
+		Origin:        odgv2.RescoringOrigin(r.Origin),
 		DueDate:       optionalDay(r.DueDate),
 		MatchingRules: list(r.MatchingRules),
 		TriagePolicy:  r.TriagePolicy,
@@ -424,6 +427,7 @@ func toReport(r *store.PolicyResource) odgv2.ResourceReport {
 		Tasks:           make([]odgv2.ReportTask, len(r.Tasks)),
 		Open:            totals.Open,
 		EarliestDueDate: optionalDay(totals.EarliestDue),
+		Revision:        r.Revision,
 	}
 	report.WorstSeverity, report.WorstSeverityValue = service.WorstOpen(totals.Open, totals.WorstSeverity, totals.WorstValue)
 	for i := range r.Tasks {

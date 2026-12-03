@@ -232,6 +232,24 @@ func Test_Integration_APIOperations(t *testing.T) {
 			isolated: send("writer-a", http.MethodDelete, "/api/v2/scan-policies/"+apiPolicyB, "", http.StatusNotFound, nil),
 		},
 		{
+			id: "exportScanPolicy",
+			happy: get("reader-a", "/api/v2/scan-policies/"+apiPolicyA+"/export?format=openvex", http.StatusOK, func(body []byte) {
+				assert.Contains(t, string(body), "https://openvex.dev/ns/v0.2.0")
+			}),
+			invalid:  get("", "/api/v2/scan-policies/"+apiPolicyA+"/export?format=pdf", http.StatusBadRequest, nil),
+			missing:  get("", "/api/v2/scan-policies/a.x.nothing/export?format=sarif", http.StatusNotFound, nil),
+			isolated: get("reader-a", "/api/v2/scan-policies/"+apiPolicyB+"/export?format=sarif", http.StatusNotFound, nil),
+		},
+		{
+			id: "importVEX",
+			happy: send("writer-a", http.MethodPost, "/api/v2/scan-policies/"+apiPolicyA+"/vex", apiEmptyVEX, http.StatusOK, func(body []byte) {
+				assert.Equal(t, apiTenantA, apiDecoded[odgv2.VEXImportResult](t, body).Tenant)
+			}),
+			invalid:  send("", http.MethodPost, "/api/v2/scan-policies/"+apiPolicyA+"/vex", `{}`, http.StatusBadRequest, nil),
+			missing:  send("", http.MethodPost, "/api/v2/scan-policies/a.x.nothing/vex", apiEmptyVEX, http.StatusNotFound, nil),
+			isolated: send("writer-a", http.MethodPost, "/api/v2/scan-policies/"+apiPolicyB+"/vex", apiEmptyVEX, http.StatusNotFound, nil),
+		},
+		{
 			id: "listResources",
 			happy: get("", "/api/v2/resources", http.StatusOK, func(body []byte) {
 				assert.Len(t, apiDecoded[odgv2.ResourceList](t, body).Resources, 3)
@@ -439,6 +457,14 @@ func Test_Integration_APIOperations(t *testing.T) {
 			},
 		},
 		{
+			// The log holds nothing and is partial: it is taken, and changes nothing.
+			id:       "ingestSARIF",
+			happy:    send("scanner", http.MethodPost, "/api/v2/scan-reports/sarif?partial=true&scanner=trivy&digest="+apiDigest(1), apiEmptySARIF, http.StatusAccepted, nil),
+			invalid:  send("", http.MethodPost, "/api/v2/scan-reports/sarif?scanner=nobody&digest="+apiDigest(1), apiEmptySARIF, http.StatusBadRequest, nil),
+			missing:  send("", http.MethodPost, "/api/v2/scan-reports/sarif?scanner=trivy&digest="+apiDigest(77), apiEmptySARIF, http.StatusNotFound, nil),
+			isolated: send("writer-a", http.MethodPost, "/api/v2/scan-reports/sarif?scanner=trivy&digest="+apiDigest(1), apiEmptySARIF, http.StatusForbidden, nil),
+		},
+		{
 			id: "listScanners",
 			// The operation takes no argument, names no object, and is about no tenant:
 			// every role may list the scanners.
@@ -597,7 +623,7 @@ func Test_Integration_APIOperations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`(?m)^\s+operationId: (\w+)$`).FindAllSubmatch(odgv2.Spec, -1) {
 		contract = append(contract, string(match[1]))
 	}
-	require.Len(t, contract, 28)
+	require.Len(t, contract, 31)
 	slices.Sort(contract)
 	slices.Sort(walked)
 	assert.Equal(t, contract, walked)

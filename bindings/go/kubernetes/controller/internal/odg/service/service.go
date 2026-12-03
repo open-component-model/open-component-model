@@ -132,6 +132,7 @@ type Services struct {
 	Scanners        Scanners
 	Operations      Operations
 	ResourceReports ResourceReports
+	Exchange        Exchange
 }
 
 // New returns the services.
@@ -165,6 +166,7 @@ func New(o Options) (*Services, error) {
 		Scanners:        Scanners{c},
 		Operations:      Operations{c},
 		ResourceReports: ResourceReports{c},
+		Exchange:        Exchange{c},
 	}, nil
 }
 

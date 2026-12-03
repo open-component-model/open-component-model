@@ -254,7 +254,8 @@ func (a *API) IngestScanReport(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// ListScanners serves listScanners.
+// ListScanners serves listScanners: the scanners the service asks, then those that only
+// push.
 func (a *API) ListScanners(w http.ResponseWriter, r *http.Request) {
 	principal, ok := a.principal(w, r)
 	if !ok {
@@ -265,9 +266,18 @@ func (a *API) ListScanners(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	answer := odgv2.ScannerList{Scanners: make([]odgv2.Scanner, len(scanners))}
+	pushOnly, err := a.services.Scanners.PushOnly(r.Context(), principal)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	answer := odgv2.ScannerList{Scanners: make([]odgv2.Scanner, 0, len(scanners)+len(pushOnly))}
 	for i := range scanners {
-		answer.Scanners[i] = toScanner(&scanners[i])
+		answer.Scanners = append(answer.Scanners, toScanner(&scanners[i]))
+	}
+	for _, name := range pushOnly {
+		// Nothing is asked of it: there is a name, and nothing that could be wrong.
+		answer.Scanners = append(answer.Scanners, odgv2.Scanner{Name: name, PushOnly: true, Healthy: true, FindingTypes: []string{}})
 	}
 	writeJSON(w, http.StatusOK, answer)
 }

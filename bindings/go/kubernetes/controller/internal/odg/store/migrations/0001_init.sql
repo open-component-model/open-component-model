@@ -31,7 +31,8 @@ CREATE TABLE artifacts (                                 -- content; the scan un
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   digest TEXT NOT NULL UNIQUE,                           -- 'sha256:<hex>'; 'upload:<sha256 of the identity>' for digest-less legacy uploads and imports
   media_type TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  revision BIGINT NOT NULL DEFAULT 0                     -- counts the times findings of the artifact were changed by something else than a scan report (an upload, an explicit resolve); with artifact_scans.last_changed_scan_id it says whether the findings are what a reader saw (PolicyResource.Revision)
 );
 CREATE TABLE artifact_sboms (                            -- one document per artifact, source and platform
   artifact_id BIGINT NOT NULL REFERENCES artifacts(id),
@@ -324,6 +325,8 @@ CREATE TABLE rescorings (                                -- triage decisions; re
   artefact_kind TEXT,                                    -- scopes 'artefact' and 'single'; NULL = any kind
   severity TEXT NOT NULL,
   comment TEXT,
+  justification TEXT CHECK (justification IN ('component_not_present','vulnerable_code_not_present','vulnerable_code_not_in_execute_path','vulnerable_code_cannot_be_controlled_by_adversary','inline_mitigations_already_exist')),  -- triage.Justification: why the finding does not affect the usage, in the words of VEX; NULL when none is given. Only with a severity of value 0, which the service checks against the policy
+  origin TEXT NOT NULL DEFAULT 'manual' CHECK (origin IN ('manual','vex')),  -- how the decision came in: made as a rescoring (API, legacy routes, legacy import), or read from a VEX document
   allowed_processing_time_seconds BIGINT,
   due_date DATE,
   matching_rules TEXT[] NOT NULL DEFAULT '{}',
@@ -374,6 +377,7 @@ CREATE TABLE resource_summaries (                        -- open assessments per
   worst_severity TEXT NOT NULL DEFAULT '',               -- effective categorisation with the highest value among them; of several with that value the id that sorts first
   worst_value INT NOT NULL DEFAULT 0,
   earliest_due DATE,                                     -- earliest due date among them; NULL when none has one
+  revision BIGINT NOT NULL DEFAULT 0,                    -- counts the assessment runs that wrote an assessment of the group, whatever became of the counts: a reader that saw another number has seen other assessments (PolicyResource.Revision)
   PRIMARY KEY (resource_id, type, datasource)            -- SummaryRows (ListResources, ListPolicyResources, GetPolicyResource), PolicySummary; the rows an assessment run locks and rewrites
 );
 

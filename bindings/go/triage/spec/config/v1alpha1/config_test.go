@@ -75,8 +75,9 @@ func TestLookupConfigWithoutConfiguration(t *testing.T) {
 
 			cfgs, err := cfg.FindingConfigs()
 			require.NoError(t, err)
-			require.Len(t, cfgs, 1, "the built-in finding configurations")
+			require.Len(t, cfgs, 2, "the built-in finding configurations")
 			assert.Equal(t, scan.FindingTypeVulnerability, cfgs[0].Type)
+			assert.Equal(t, scan.FindingType("finding/sarif"), cfgs[1].Type)
 
 			external, err := cfg.ExternalAssessments()
 			require.NoError(t, err)

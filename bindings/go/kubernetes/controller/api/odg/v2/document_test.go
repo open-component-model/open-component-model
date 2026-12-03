@@ -53,6 +53,8 @@ func operations() []operation {
 		{"putScanPolicy", http.MethodPut, "/api/v2/scan-policies/{id}", writers},
 		{"getScanPolicy", http.MethodGet, "/api/v2/scan-policies/{id}", readers},
 		{"deleteScanPolicy", http.MethodDelete, "/api/v2/scan-policies/{id}", writers},
+		{"exportScanPolicy", http.MethodGet, "/api/v2/scan-policies/{id}/export", readers},
+		{"importVEX", http.MethodPost, "/api/v2/scan-policies/{id}/vex", writers},
 		{"listResources", http.MethodGet, "/api/v2/resources", readers},
 		{"getArtifactSbom", http.MethodGet, "/api/v2/artifacts/{digest}/sbom", readers},
 		{"queryFindings", http.MethodPost, "/api/v2/findings/query", readers},
@@ -69,6 +71,7 @@ func operations() []operation {
 		{"listScans", http.MethodGet, "/api/v2/scans", readers},
 		{"getScanEvidence", http.MethodGet, "/api/v2/scans/{id}/evidence", readers},
 		{"ingestScanReport", http.MethodPost, "/api/v2/scan-reports", []string{scanner, admin}},
+		{"ingestSARIF", http.MethodPost, "/api/v2/scan-reports/sarif", []string{scanner, admin}},
 		{"listScanners", http.MethodGet, "/api/v2/scanners", []string{reader, writer, admin, scanner}},
 		{"listTriagePolicies", http.MethodGet, "/api/v2/triage-policies", readers},
 		{"activateTriagePolicy", http.MethodPost, "/api/v2/triage-policies/{hash}/activate", []string{admin}},
@@ -270,11 +273,12 @@ func permitting(method, path string) []string {
 	if method == http.MethodGet || path == "/api/v2/findings/query" || path == "/api/v2/rescorings/proposals" {
 		roles = append(roles, reader)
 	}
-	if !strings.HasPrefix(path, "/api/v2/triage-policies/") && path != "/api/v2/scan-reports" {
+	pushes := path == "/api/v2/scan-reports" || path == "/api/v2/scan-reports/sarif"
+	if !strings.HasPrefix(path, "/api/v2/triage-policies/") && !pushes {
 		roles = append(roles, writer)
 	}
 	roles = append(roles, admin)
-	if (method == http.MethodPost && path == "/api/v2/scan-reports") || (method == http.MethodGet && path == "/api/v2/scanners") {
+	if (method == http.MethodPost && pushes) || (method == http.MethodGet && path == "/api/v2/scanners") {
 		roles = append(roles, scanner)
 	}
 	slices.Sort(roles)
@@ -447,7 +451,10 @@ func TestEnvelopes(t *testing.T) {
 
 	for _, op := range doc.described(t) {
 		t.Run(fmt.Sprint(op.op["operationId"]), func(t *testing.T) {
-			if body, ok := op.op["requestBody"]; ok {
+			// A document of a standard format is no envelope of this contract: it has the
+			// media types of its format and is passed on as raw JSON.
+			id := fmt.Sprint(op.op["operationId"])
+			if body, ok := op.op["requestBody"]; ok && id != "importVEX" && id != "ingestSARIF" {
 				require.Equal(t, true, object(t, body, "requestBody")["required"])
 				name := jsonSchema(t, body, "requestBody")
 				require.Truef(t, strings.HasSuffix(name, "Request"), "the request schema %s is named …Request", name)
@@ -467,6 +474,9 @@ func TestEnvelopes(t *testing.T) {
 				require.NotEmptyf(t, response["description"], "%s has a description", status)
 				if _, ok := response["content"]; !ok {
 					require.Containsf(t, []string{"202", "204"}, status, "%s has a body", status)
+					continue
+				}
+				if id == "exportScanPolicy" {
 					continue
 				}
 				name := jsonSchema(t, response, status)

@@ -53,5 +53,6 @@
   "open": 3,
   "worst_severity": "HIGH",
   "worst_severity_value": 4,
-  "earliest_due_date": "2026-12-31"
+  "earliest_due_date": "2026-12-31",
+  "revision": "5f1c3a2b9d0e4f6a7b8c9d0e1f2a3b4c"
 }

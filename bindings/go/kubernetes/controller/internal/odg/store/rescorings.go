@@ -19,6 +19,15 @@ import (
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
+// How a rescoring came in (Rescoring.Origin).
+const (
+	// RescoringManual is the origin of a decision that was made as a rescoring: through
+	// the API, the legacy routes or the legacy import.
+	RescoringManual = "manual"
+	// RescoringVEX is the origin of a decision that was read from a VEX document.
+	RescoringVEX = "vex"
+)
+
 // Rescoring is a stored triage decision. It is never deleted; a rescoring that no longer
 // counts is revoked.
 type Rescoring struct {
@@ -42,6 +51,8 @@ type Rescoring struct {
 	Evidence jsontext.Value
 	// TriagePolicy is the hash of the triage policy in force when it was made.
 	TriagePolicy string
+	// Origin says how the decision came in: RescoringManual or RescoringVEX.
+	Origin string
 	// AuthorID is the id of the user who made it, empty when there is none (imports).
 	AuthorID string
 	// Author describes the author, a JSON object the caller defines.
@@ -69,6 +80,12 @@ type NewRescoring struct {
 	ExtraIdentity map[string]string
 	Severity      string
 	Comment       string
+	// Justification says why the findings do not affect the usages, in the words of
+	// VEX; empty for none. That it goes with a severity of value 0 only is for the
+	// caller to check against the policy, like the severity itself.
+	Justification triage.Justification
+	// Origin says how the decision came in; empty is RescoringManual.
+	Origin string
 	// AllowedProcessingTime replaces the allowed processing time of the categorisation
 	// when it is set.
 	AllowedProcessingTime *time.Duration
@@ -93,8 +110,15 @@ type RescoringFilter struct {
 	// ServiceWide also lists the rescorings of the empty tenant when Visible names no
 	// tenant. They apply to every tenant, so whoever holds a reading role may read them,
 	// whether or not a tenant exists that the role covers.
-	ServiceWide  bool
+	ServiceWide bool
+	// Tenant selects the rescorings of exactly this tenant, as far as visible; nil does
+	// not restrict, a pointer to "" selects those that apply to every tenant.
+	Tenant       *string
 	FindingTypes []scan.FindingType
+	// SubjectIDs selects the rescorings that are about one of these ids (a
+	// vulnerability id or an alias, the name of a licence): those a finding with one of
+	// them can be decided by. Empty does not restrict.
+	SubjectIDs []string
 	// ComponentName selects the rescorings bound to that component.
 	ComponentName string
 	// IncludeRevoked also lists revoked rescorings.
@@ -115,8 +139,8 @@ const (
 	rescoringKey   = `rs.id::text, rs.tenant, rs.finding_type, rs.subject_key, rs.subject_ids, `
 	rescoringScope = `rs.scope, COALESCE(rs.component_name, ''), COALESCE(rs.resource_name, ''), COALESCE(rs.extra_identity_key, ''),
 	COALESCE(rs.resource_version, ''), COALESCE(rs.component_version, ''), COALESCE(rs.artefact_kind, ''),
-	rs.severity, COALESCE(rs.comment, ''), rs.allowed_processing_time_seconds, rs.due_date, rs.matching_rules,
-	rs.triage_policy, COALESCE(rs.author_id::text, ''), `
+	rs.severity, COALESCE(rs.comment, ''), COALESCE(rs.justification, ''), rs.origin, rs.allowed_processing_time_seconds, rs.due_date,
+	rs.matching_rules, rs.triage_policy, COALESCE(rs.author_id::text, ''), `
 	rescoringTimes = `rs.created_at, rs.revoked_at, COALESCE(rs.revoked_by::text, '')`
 
 	rescoringColumns = rescoringKey + `rs.subject, rs.evidence, rs.extra_identity, ` + rescoringScope + `rs.author, ` + rescoringTimes
@@ -133,7 +157,7 @@ func scanRescoring(row pgx.Row) (Rescoring, error) {
 	err := row.Scan(&r.ID, &r.Tenant, &r.FindingType, &subjectKey, &r.Subject.IDs, (*[]byte)(&r.Selector), (*[]byte)(&r.Evidence), &extra,
 		&r.Scope.Scope, &r.Scope.ComponentName, &r.Scope.ResourceName, &r.Scope.ExtraIdentityKey,
 		&r.Scope.ResourceVersion, &r.Scope.ComponentVersion, &r.Scope.Kind,
-		&r.Severity, &r.Comment, &seconds, &r.DueDate, &r.MatchingRules,
+		&r.Severity, &r.Comment, &r.Justification, &r.Origin, &seconds, &r.DueDate, &r.MatchingRules,
 		&r.TriagePolicy, &r.AuthorID, (*[]byte)(&r.Author), &r.CreatedAt, &r.RevokedAt, &r.RevokedBy)
 	if err != nil {
 		return Rescoring{}, err
@@ -168,6 +192,17 @@ func validUUID(s string) bool {
 func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescoring, error) {
 	if in.FindingType == "" || in.Severity == "" {
 		return nil, errors.New("creating a rescoring: finding type and severity are required")
+	}
+	if err := in.Justification.Validate(); err != nil {
+		return nil, fmt.Errorf("creating a rescoring: %w", err)
+	}
+	origin := in.Origin
+	switch origin {
+	case "":
+		origin = RescoringManual
+	case RescoringManual, RescoringVEX:
+	default:
+		return nil, fmt.Errorf("creating a rescoring: unknown origin %q", origin)
 	}
 	if err := in.Scope.Validate(); err != nil {
 		return nil, fmt.Errorf("creating a rescoring: %w", err)
@@ -241,9 +276,10 @@ func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescori
 		created, err = one(q.db.QueryRow(ctx, `
 INSERT INTO rescorings AS rs (tenant, finding_type, subject_key, subject_ids, subject, scope, component_name, resource_name,
 	extra_identity_key, resource_version, component_version, artefact_kind, severity, comment,
-	allowed_processing_time_seconds, due_date, matching_rules, triage_policy, author_id, author, created_at, extra_identity)
+	allowed_processing_time_seconds, due_date, matching_rules, triage_policy, author_id, author, created_at, extra_identity,
+	justification, origin)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULLIF($14, ''), $15, $16, $17, $18, NULLIF($19, '')::uuid, $20,
-	COALESCE($21, now()), $22)
+	COALESCE($21, now()), $22, NULLIF($23, ''), $24)
 RETURNING `+rescoringColumns,
 			in.Tenant, in.FindingType, subject.Keys[0], subject.IDs, selector, in.Scope.Scope,
 			bound(triage.ScopeComponent, in.Scope.ComponentName, false),
@@ -253,6 +289,7 @@ RETURNING `+rescoringColumns,
 			bound(triage.ScopeSingle, in.Scope.ComponentVersion, true),
 			bound(triage.ScopeArtefact, in.Scope.Kind, true),
 			in.Severity, in.Comment, seconds, due, rules, policy, in.AuthorID, jsonOr(in.Author, "{}"), createdAt, extraIdentity,
+			string(in.Justification), origin,
 		), scanRescoring)
 		if err != nil {
 			return err
@@ -344,6 +381,23 @@ func (q Queries) GetRescoring(ctx context.Context, id string) (*Rescoring, error
 	return found(one(q.db.QueryRow(ctx, `SELECT `+rescoringColumns+` FROM rescorings rs WHERE rs.id = $1::uuid`, id), scanRescoring))
 }
 
+// GetRescorings returns the rescorings with the given ids, revoked or not, ordered by
+// id, with what triage decides on and without selector, evidence and author. Ids that
+// name no rescoring are left out.
+func (q Queries) GetRescorings(ctx context.Context, ids []string) ([]Rescoring, error) {
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !validUUID(id) })
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.db.Query(ctx, `SELECT `+candidateColumns+` FROM rescorings rs
+		WHERE rs.id = ANY($1::text[]::uuid[]) ORDER BY rs.id`, ids)
+	rescorings, err := collect(rows, err, scanRescoring)
+	if err != nil {
+		return nil, fmt.Errorf("reading rescorings: %w", err)
+	}
+	return rescorings, nil
+}
+
 const pageRescorings = "rescorings"
 
 // ListRescorings returns one page of the rescorings matching the filter, newest first.
@@ -352,8 +406,14 @@ func (q Queries) ListRescorings(ctx context.Context, f RescoringFilter, page Pag
 	visible := c.arg(f.Visible.arg())
 	c.sql = append(c.sql, "("+visible+"::text[] IS NULL OR rs.tenant = ANY("+visible+"::text[])"+
 		" OR (rs.tenant = '' AND (cardinality("+visible+"::text[]) > 0 OR "+c.arg(f.ServiceWide)+"::boolean)))")
+	if f.Tenant != nil {
+		c.add("rs.tenant = ?", *f.Tenant)
+	}
 	if len(f.FindingTypes) > 0 {
 		c.add("rs.finding_type = ANY(?::text[])", f.FindingTypes)
+	}
+	if len(f.SubjectIDs) > 0 {
+		c.add("rs.subject_ids && ?::text[]", f.SubjectIDs)
 	}
 	if f.ComponentName != "" {
 		c.add("rs.component_name = ?", f.ComponentName)

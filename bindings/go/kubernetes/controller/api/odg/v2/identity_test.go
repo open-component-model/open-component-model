@@ -10,93 +10,12 @@ import (
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 )
 
-func TestPolicyIDAndTenantHaveAnInverse(t *testing.T) {
+func TestPolicyIDAndTenant(t *testing.T) {
 	id := odgv2.PolicyID("prod", "team-a", "web.scan")
 	tenant := odgv2.Tenant("prod", "team-a")
 	assert.Equal(t, "prod.team-a.web.scan", id)
 	assert.Equal(t, "prod/team-a", tenant)
-
-	cluster, namespace, ok := odgv2.SplitTenant(tenant)
-	require.True(t, ok)
-	assert.Equal(t, "prod", cluster)
-	assert.Equal(t, "team-a", namespace)
-
-	namespace, ok = odgv2.NamespaceOfTenant("prod", tenant)
-	require.True(t, ok)
-	assert.Equal(t, "team-a", namespace)
-
-	name, ok := odgv2.PolicyName("prod", "team-a", id)
-	require.True(t, ok)
-	assert.Equal(t, "web.scan", name)
-
 	require.NoError(t, odgv2.ValidatePolicyIdentity(id, tenant, odgv2.Origin{Cluster: "prod", Namespace: "team-a", Name: "web.scan"}))
-}
-
-func TestSplitTenant(t *testing.T) {
-	long := "prod/" + strings.Repeat("a", 64)
-	for tenant, want := range map[string]bool{
-		"prod/team-a": true,
-		"a/b":         true,
-		"":            false,
-		"prod":        false,
-		"prod/":       false,
-		"/team-a":     false,
-		"prod/a/b":    false,
-		"Prod/team-a": false,
-		"prod/team.a": false,
-		"prod/team_a": false,
-		"prod/-a":     false,
-		long:          false,
-	} {
-		_, _, ok := odgv2.SplitTenant(tenant)
-		assert.Equal(t, want, ok, "%q", tenant)
-	}
-}
-
-func TestNamespaceOfTenant(t *testing.T) {
-	tests := []struct {
-		name, cluster, tenant, want string
-		ok                          bool
-	}{
-		{name: "a namespace of the cluster", cluster: "prod", tenant: "prod/team-a", want: "team-a", ok: true},
-		{name: "another cluster", cluster: "prod", tenant: "test/team-a"},
-		{name: "a cluster whose id begins the same", cluster: "prod", tenant: "prod-eu/team-a"},
-		{name: "the tenant of the cluster itself", cluster: "prod", tenant: "prod"},
-		{name: "the empty tenant", cluster: "prod", tenant: ""},
-		{name: "more than a namespace", cluster: "prod", tenant: "prod/team-a/x"},
-		{name: "no namespace", cluster: "prod", tenant: "prod/"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			namespace, ok := odgv2.NamespaceOfTenant(tt.cluster, tt.tenant)
-			assert.Equal(t, tt.ok, ok)
-			assert.Equal(t, tt.want, namespace)
-		})
-	}
-}
-
-func TestPolicyName(t *testing.T) {
-	tests := []struct {
-		name, id, want string
-		ok             bool
-	}{
-		{name: "a label", id: "prod.team-a.web", want: "web", ok: true},
-		{name: "a subdomain", id: "prod.team-a.web.v2", want: "web.v2", ok: true},
-		{name: "another namespace", id: "prod.team-b.web"},
-		{name: "a namespace whose name begins the same", id: "prod.team-a-x.web"},
-		{name: "another cluster", id: "test.team-a.web"},
-		{name: "no name", id: "prod.team-a."},
-		{name: "only the prefix", id: "prod.team-a"},
-		{name: "a name that is no subdomain", id: "prod.team-a.web..v2"},
-		{name: "an upper-case name", id: "prod.team-a.Web"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			name, ok := odgv2.PolicyName("prod", "team-a", tt.id)
-			assert.Equal(t, tt.ok, ok)
-			assert.Equal(t, tt.want, name)
-		})
-	}
 }
 
 func TestValidForms(t *testing.T) {

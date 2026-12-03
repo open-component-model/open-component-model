@@ -90,7 +90,7 @@ func operations(t *testing.T) []string {
 			path = ""
 		}
 	}
-	require.Len(t, patterns, 28)
+	require.Len(t, patterns, 31)
 	return patterns
 }
 
@@ -103,6 +103,13 @@ func TestEveryOperationNeedsAPrincipal(t *testing.T) {
 		// Path parameters: a number where the contract wants one, a name elsewhere.
 		path = strings.NewReplacer("{id}/retry", "1/retry", "scan-tasks/{id}", "scan-tasks/1", "operations/{id}", "operations/1",
 			"scans/{id}", "scans/1", "{policy_id}/{resource_id}", "app/1", "{id}", "app", "{digest}", "sha256:00", "{hash}", "00").Replace(path)
+		// What the generated code wants of the query before a handler sees the request.
+		switch {
+		case strings.HasSuffix(path, "/export"):
+			path += "?format=sarif"
+		case strings.HasSuffix(path, "/scan-reports/sarif"):
+			path += "?scanner=codescan&digest=sha256:00"
+		}
 		status, body := request(t, handler, method, path, `{}`)
 		require.Equal(t, http.StatusUnauthorized, status, "%s: %s", pattern, body)
 		assert.Equal(t, odgv2.ErrorCodeUnauthenticated, failure(t, body).Code, pattern)
@@ -412,9 +419,9 @@ func TestRequiredArraysAndObjectsAreNeverNull(t *testing.T) {
 
 	rescoring := marshalled(t, toRescoring(&store.Rescoring{Rescoring: triage.Rescoring{
 		ID: "r", FindingType: scan.FindingTypeVulnerability, Scope: triage.RescoringScope{Scope: triage.ScopeGlobal}, Severity: "NONE", Comment: "c", CreatedAt: at,
-	}}))
+	}, Origin: store.RescoringManual}))
 	assert.JSONEq(t, `{"id":"r","tenant":"","finding_type":"finding/vulnerability","subject":{},"scope":"global","resource":{},"severity":"NONE","comment":"c",
-		"matching_rules":[],"triage_policy":"","evidence":{},"author":{},"created_at":"2026-11-30T12:00:00Z","revoked_at":null}`, rescoring)
+		"origin":"manual","matching_rules":[],"triage_policy":"","evidence":{},"author":{},"created_at":"2026-11-30T12:00:00Z","revoked_at":null}`, rescoring)
 
 	proposal := marshalled(t, toProposal(&service.Proposal{FindingType: scan.FindingTypeVulnerability, DiscoveredAt: at}))
 	assert.Contains(t, proposal, `"package_versions":[]`)
@@ -467,7 +474,7 @@ func TestWhatAScannerShows(t *testing.T) {
 		Scanner: scanners.Scanner{Name: "trivy", Endpoint: "http://trivy:8080"},
 		Status:  scanners.Status{LastError: "connection refused", CheckedAt: at},
 	}, State: store.ScannerState{CursorCheckedAt: &at}, Failed: 3})
-	assert.JSONEq(t, `{"name":"trivy","endpoint":"http://trivy:8080","healthy":false,"last_error":"connection refused","version":"","db_updated_at":null,
+	assert.JSONEq(t, `{"name":"trivy","endpoint":"http://trivy:8080","push_only":false,"healthy":false,"last_error":"connection refused","version":"","db_updated_at":null,
 		"finding_types":[],"change_feed":false,"writeback":false,"change_feed_checked_at":null,"checked_at":"2026-11-30T12:00:00Z","succeeded_at":null,
 		"pending":0,"running":0,"waiting":0,"failed":3}`, marshalled(t, never), "a scanner that never answered")
 

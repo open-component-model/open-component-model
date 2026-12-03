@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"time"
@@ -97,6 +100,29 @@ type PolicyResource struct {
 	// resolving its digest; a task that writes decisions back to a source is not one of
 	// them. Sorted by id.
 	Tasks []Task
+
+	// Revision is an opaque text that is another one whenever something a reader of the
+	// resource and its findings can see is another: the artifact the usage is or why it
+	// is none, the policies selecting it, its findings and what their source says about
+	// them, an assessment of one of them in this usage (the rescoring that decides, the
+	// effective severity, the due date, the policy it was made under), the outcome of
+	// the last scan of a scanner and the platforms it covered, and the tasks that
+	// failed for good. Two reads with the same revision saw the same.
+	//
+	// It leaves out what only says that time has passed: when a scan finished that
+	// reported what the scan before it reported, the vulnerability database it used,
+	// when the usage was seen last, tasks that are waiting or running, and the outcome
+	// of writing a decision back to a source. A re-match that changes nothing therefore
+	// leaves the revision as it is.
+	//
+	// No finding and no assessment is read for it. It is the hash of values the store
+	// keeps anyway or counts up where the change happens: the number of assessment runs
+	// that wrote an assessment of the usage (resource_summaries.revision), per scanner
+	// the last scan whose report said something else than the one before it
+	// (ArtifactScan.ChangedScanID) with its status and platforms, the number of times
+	// findings of the artifact were changed without a report (artifacts.revision), and
+	// the failed ones among the tasks.
+	Revision string
 }
 
 // ResourceFilter selects resources. An empty field does not restrict.
@@ -702,7 +728,14 @@ func (q Queries) track(ctx context.Context, resources []Resource) ([]TrackedReso
 
 const pagePolicyResources = "policy-resources"
 
-const policyResourceSelect = `SELECT pr.policy_id, p.tenant, p.origin, ` + resourceColumns + `
+// revisionCounters are the two counters of a usage that a PolicyResource.Revision is
+// made of and nothing else reads: how often findings of its artifact were changed
+// without a report, and how many assessment runs wrote an assessment of it. The second
+// adds up the handful of summary rows of the usage, none of which is ever deleted.
+const revisionCounters = `COALESCE(a.revision, 0),
+	(SELECT COALESCE(sum(s.revision), 0)::bigint FROM resource_summaries s WHERE s.resource_id = r.id)`
+
+const policyResourceSelect = `SELECT pr.policy_id, p.tenant, p.origin, ` + revisionCounters + `, ` + resourceColumns + `
 	FROM policy_resources pr
 	JOIN scan_policies p ON p.id = pr.policy_id
 	JOIN resources r ON r.id = pr.resource_id
@@ -713,15 +746,18 @@ type policyResourceRow struct {
 	policyID string
 	tenant   string
 	origin   PolicyOrigin
-	resource Resource
+	// artifactRevision and assessed are the revisionCounters.
+	artifactRevision int64
+	assessed         int64
+	resource         Resource
 }
 
 func scanPolicyResource(row pgx.Row) (policyResourceRow, error) {
 	var pr policyResourceRow
 	var origin []byte
-	// The resource columns follow the three of the reference: scan them through a row
-	// that puts the first three aside.
-	resource, err := scanResource(prefixedRow{row: row, prefix: []any{&pr.policyID, &pr.tenant, &origin}})
+	// The resource columns follow the five of the reference: scan them through a row
+	// that puts the first five aside.
+	resource, err := scanResource(prefixedRow{row: row, prefix: []any{&pr.policyID, &pr.tenant, &origin, &pr.artifactRevision, &pr.assessed}})
 	if err != nil {
 		return policyResourceRow{}, err
 	}
@@ -794,7 +830,7 @@ WITH page AS (
 	ORDER BY p.id, pr.resource_id
 	LIMIT `+size+`
 )
-SELECT page.policy_id, page.tenant, page.origin, `+resourceColumns+`
+SELECT page.policy_id, page.tenant, page.origin, `+revisionCounters+`, `+resourceColumns+`
 FROM page
 JOIN resources r ON r.id = page.resource_id
 LEFT JOIN artifacts a ON a.id = r.artifact_id
@@ -838,7 +874,7 @@ func (q Queries) GetPolicyResource(ctx context.Context, policyID string, resourc
 }
 
 // policyResources completes references with the tracked state and the tasks of their
-// resources.
+// resources, and with the revision that follows from them.
 func (q Queries) policyResources(ctx context.Context, refs []policyResourceRow) ([]PolicyResource, error) {
 	if len(refs) == 0 {
 		return nil, nil
@@ -886,8 +922,49 @@ func (q Queries) policyResources(ctx context.Context, refs []policyResourceRow) 
 			out[i].Tasks = append(slices.Clone(out[i].Tasks), byArtifact[*ref.resource.ArtifactID]...)
 			slices.SortFunc(out[i].Tasks, func(a, b Task) int { return int(a.ID - b.ID) })
 		}
+		out[i].Revision = out[i].revision(ref.artifactRevision, ref.assessed)
 	}
 	return out, nil
+}
+
+// revision returns the revision of the reference (PolicyResource.Revision) from what is
+// read of it and the two revisionCounters.
+func (r *PolicyResource) revision(artifactRevision, assessed int64) string {
+	h := sha256.New()
+	// Every text ends with a byte no text holds, so that no two different sets of values
+	// are written alike.
+	text := func(values ...string) {
+		for _, value := range values {
+			_, _ = io.WriteString(h, value)
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	number := func(values ...int64) {
+		for _, value := range values {
+			text(strconv.FormatInt(value, 10))
+		}
+	}
+	text("v1", r.Digest, r.LinkError)
+	number(artifactRevision, assessed, int64(len(r.Policies)))
+	text(r.Policies...)
+	number(int64(len(r.LastScans)))
+	for i := range r.LastScans {
+		s := &r.LastScans[i]
+		changed := int64(0)
+		if s.ChangedScanID != nil {
+			changed = *s.ChangedScanID
+		}
+		text(s.Scanner, s.Status)
+		number(changed, int64(len(s.Platforms)))
+		text(s.Platforms...)
+	}
+	for i := range r.Tasks {
+		if t := &r.Tasks[i]; t.State == TaskFailed {
+			number(t.ID)
+			text(string(t.Kind), t.Scanner, t.LastError)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // ListTenants returns every tenant something belongs to, sorted: the tenants of the scan

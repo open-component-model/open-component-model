@@ -276,7 +276,7 @@ func TestParsePolicy(t *testing.T) {
 // Both change when a built-in default changes. That is a new policy for everybody who
 // runs with the defaults: it is proposed at the next start and has to be put in force.
 // Change them here only together with such a decision.
-const defaultPolicyHash = "30fb6071eb32d7002c8fffbda0b3316f23545be061bda6c1812caa951c2a4bf3"
+const defaultPolicyHash = "815380980d0c1d80d910c490d8d6907be142105f8aaa5014b91ba59f3ef1697d"
 
 func goldenDefaultPolicy(t *testing.T) []byte {
 	t.Helper()

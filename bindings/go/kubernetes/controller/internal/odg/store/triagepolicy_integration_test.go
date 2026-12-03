@@ -65,7 +65,7 @@ func Test_Integration_TriagePolicies(t *testing.T) {
 		active, err = db.Store.ActiveTriagePolicy(ctx)
 		require.NoError(t, err)
 		assert.Equal(t, builtIn.Hash, active.Hash)
-		assert.Len(t, active.Findings, 1)
+		assert.Len(t, active.Findings, 2)
 
 		policies, err = db.Store.ListTriagePolicies(ctx)
 		require.NoError(t, err)

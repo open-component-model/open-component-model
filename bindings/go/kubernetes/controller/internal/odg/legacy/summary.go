@@ -207,23 +207,33 @@ func (a *API) complianceSummary(r *http.Request, in *request) (answer, error) {
 	return jsonAnswer(http.StatusOK, map[string]any{"complianceSummary": result})
 }
 
-// summarySources returns, per finding type of the policy, the datasource an entry names
-// when no finding does: the first configured scanner that reports the type, else the
-// datasource odg-core has for it.
+// summarySources returns, per finding type of the policy somebody is configured to
+// report, the datasource an entry names when no finding does: the first configured
+// scanner that reports the type, else the datasource odg-core has for it, else none
+// when scanners that only push are configured (they declare no types). A type nobody is
+// configured to report is not in the result, as it has no entry in the summary of a
+// resource (service.Findings.Summary).
 func (a *API) summarySources(r *http.Request, in *request, policy triage.Policy) (map[scan.FindingType]string, error) {
 	scanners, err := a.services.Scanners.List(r.Context(), in.principal)
+	if err != nil {
+		return nil, err
+	}
+	pushOnly, err := a.services.Scanners.PushOnly(r.Context(), in.principal)
 	if err != nil {
 		return nil, err
 	}
 	sources := make(map[scan.FindingType]string, len(policy.Findings))
 	for i := range policy.Findings {
 		findingType := policy.Findings[i].Type
-		sources[findingType] = legacyDatasource[findingType]
+		source := legacyDatasource[findingType]
 		for _, scanner := range scanners {
 			if slices.Contains(scanner.Status.Capabilities.FindingTypes, findingType) {
-				sources[findingType] = scanner.Name
+				source = scanner.Name
 				break
 			}
+		}
+		if source != "" || len(pushOnly) > 0 {
+			sources[findingType] = source
 		}
 	}
 	return sources, nil
@@ -235,11 +245,12 @@ func untracked(policy triage.Policy, artefact *scan.Resource, sources map[scan.F
 	var entries []summaryEntry
 	for i := range policy.Findings {
 		config := &policy.Findings[i]
-		if !config.Matches(*artefact) {
+		source, reported := sources[config.Type]
+		if !reported || !config.Matches(*artefact) {
 			continue
 		}
 		entries = append(entries, summaryEntry{
-			Type: string(config.Type), Source: sources[config.Type], Categorisation: service.SummaryUnknown,
+			Type: string(config.Type), Source: source, Categorisation: service.SummaryUnknown,
 			Value: service.SummaryUnknownValue, ScanStatus: service.ScanStatusNoData,
 		})
 	}

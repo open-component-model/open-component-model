@@ -337,11 +337,11 @@ func TestLoadRejects(t *testing.T) {
 	}
 }
 
-// TestDefaultConfigEqualsTheLegacyDefaults pins the built-in configuration to the
-// "gardener" entries of odg-core's src/odg/defaults.yaml for vulnerabilities.
+// TestDefaultConfigEqualsTheLegacyDefaults pins the built-in configuration for
+// vulnerabilities to the "gardener" entries of odg-core's src/odg/defaults.yaml.
 func TestDefaultConfigEqualsTheLegacyDefaults(t *testing.T) {
 	cfgs := triage.DefaultConfig()
-	require.Len(t, cfgs, 1)
+	require.Len(t, cfgs, 2, "vulnerabilities, and what external tools report as SARIF logs")
 	cfg := cfgs[0]
 	assert.Equal(t, scan.FindingTypeVulnerability, cfg.Type)
 	assert.Equal(t, triage.ScopeArtefact, cfg.DefaultScope)
@@ -415,6 +415,32 @@ func TestDefaultConfigEqualsTheLegacyDefaults(t *testing.T) {
 		}},
 	}
 	assert.Equal(t, wantRules, ruleSet.Rules)
+}
+
+// TestDefaultConfigAssessesSARIF pins the built-in configuration for the findings
+// external tools report as SARIF logs: every severity literal the reader of that format
+// gives a result is a categorisation, and a person may choose each.
+func TestDefaultConfigAssessesSARIF(t *testing.T) {
+	cfg := triage.DefaultConfig()[1]
+	require.Equal(t, scan.FindingType("finding/sarif"), cfg.Type)
+	values := map[string]int{}
+	for _, c := range cfg.Categorisations {
+		values[c.ID] = c.Value
+		assert.True(t, c.AllowsRescoring(triage.RescoringManual), c.ID)
+		assert.Equal(t, c.Value > 0, c.AllowedProcessingTime != triage.APT{}, "%s: a deadline for what is to be dealt with, and for nothing else", c.ID)
+	}
+	assert.Equal(t, map[string]int{"NONE": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 4, "CRITICAL": 8}, values)
+	none, ok := cfg.NoneCategorisation()
+	require.True(t, ok)
+	assert.Equal(t, "NONE", none.ID)
+
+	for literal, want := range values {
+		got, ok := cfg.Categorise(map[string]any{"key": "k", "severity": literal})
+		require.True(t, ok, literal)
+		assert.Equal(t, want, got.Value, literal)
+	}
+	_, ok = cfg.Categorise(map[string]any{"key": "k"})
+	assert.False(t, ok, "a finding without severity has no categorisation")
 }
 
 func TestDefaultConfigReturnsACopy(t *testing.T) {
@@ -606,7 +632,7 @@ func TestMarshalFeatures(t *testing.T) {
 
 	var written []map[string]any
 	require.NoError(t, json.Unmarshal(data, &written))
-	require.Len(t, written, 1)
+	require.Len(t, written, 2)
 	times := map[string]any{}
 	for _, c := range written[0]["categorisations"].([]any) {
 		times[c.(map[string]any)["id"].(string)] = c.(map[string]any)["allowed_processing_time"]

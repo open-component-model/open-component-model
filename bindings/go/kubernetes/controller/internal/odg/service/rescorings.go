@@ -47,6 +47,9 @@ type NewRescoring struct {
 	// Severity is the id of the categorisation the findings get.
 	Severity string
 	Comment  string
+	// Justification says why the findings do not affect the resources the rescoring
+	// applies to; empty for none. It goes with a severity of value 0 only.
+	Justification triage.Justification
 	// AllowedProcessingTime replaces the allowed processing time of the categorisation.
 	AllowedProcessingTime *time.Duration
 	// DueDate is the deadline whatever the discovery date.
@@ -181,6 +184,17 @@ func prepareRescoring(policy triage.Policy, in NewRescoring) (store.NewRescoring
 	if strings.TrimSpace(in.Comment) == "" {
 		return none, invalidf("comment is required")
 	}
+	if in.Justification != "" {
+		if err := in.Justification.Validate(); err != nil {
+			return none, invalidf("justification: %v", err)
+		}
+		// Why something does not affect a resource is said of what is decided not to
+		// affect it, and of nothing that is still to be dealt with.
+		if categorisation.Value != 0 {
+			return none, invalidf("justification %q goes with a severity of value 0 only: severity %q of %s has the value %d",
+				in.Justification, in.Severity, in.FindingType, categorisation.Value)
+		}
+	}
 	if in.AllowedProcessingTime != nil && *in.AllowedProcessingTime < 0 {
 		return none, invalidf("allowed_processing_time_seconds must not be negative")
 	}
@@ -216,6 +230,7 @@ func prepareRescoring(policy triage.Policy, in NewRescoring) (store.NewRescoring
 		Scope:                 scope,
 		Severity:              in.Severity,
 		Comment:               in.Comment,
+		Justification:         in.Justification,
 		AllowedProcessingTime: in.AllowedProcessingTime,
 		DueDate:               in.DueDate,
 		MatchingRules:         rules,

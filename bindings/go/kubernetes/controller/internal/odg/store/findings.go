@@ -355,7 +355,9 @@ SELECT id, 'resolved' FROM resolved`, args...)
 
 // forgetReports makes the next report for the artifacts and datasources of the findings
 // be compared finding by finding: the findings were changed by something else than a
-// report, so the hash of the last report no longer says what is stored. The caller
+// report, so the hash of the last report no longer says what is stored. For the same
+// reason it counts the revision of their artifacts up: no scan says that the findings
+// changed, and whoever read them is to know ([PolicyResource.Revision]). The caller
 // holds the locks of the artifacts.
 func (q Queries) forgetReports(ctx context.Context, findingIDs []int64) error {
 	if len(findingIDs) == 0 {
@@ -365,6 +367,12 @@ func (q Queries) forgetReports(ctx context.Context, findingIDs []int64) error {
 UPDATE artifact_scans s SET last_report_hash = NULL
 FROM (SELECT DISTINCT f.artifact_id, f.datasource FROM findings f WHERE f.id = ANY($1::bigint[])) t
 WHERE s.artifact_id = t.artifact_id AND s.scanner = t.datasource AND s.last_report_hash IS NOT NULL`, findingIDs)
+	if err != nil {
+		return err
+	}
+	_, err = q.db.Exec(ctx, `
+UPDATE artifacts a SET revision = a.revision + 1
+WHERE a.id IN (SELECT f.artifact_id FROM findings f WHERE f.id = ANY($1::bigint[]))`, findingIDs)
 	return err
 }
 
@@ -667,8 +675,11 @@ type Assessment struct {
 	EffectiveSeverity string
 	EffectiveValue    int
 	// RescoringID is the rescoring that decided, empty when none applies.
-	RescoringID  string
-	DiscoveredAt time.Time
+	RescoringID string
+	// Justification is why the finding does not affect the usage, as the rescoring that
+	// decided says it; empty when none decided or it gives none.
+	Justification triage.Justification
+	DiscoveredAt  time.Time
 	// DueDate is nil when there is no deadline.
 	DueDate *time.Time
 	// TriagePolicy is the hash of the policy the assessment was made under. For an open
@@ -743,6 +754,7 @@ func (f *AssessmentFilter) conditions(c *conditions) {
 const assessmentSelect = `SELECT pg.resource_id, r.tenant, r.component_name, r.component_version, r.kind, r.name, r.type, r.version, r.extra_identity,
 	COALESCE(ar.digest, ''), ` + findingColumns + `,
 	pg.state, pg.severity, pg.severity_value, pg.effective_severity, pg.effective_value, COALESCE(pg.rescoring_id::text, ''),
+	COALESCE((SELECT rs.justification FROM rescorings rs WHERE rs.id = pg.rescoring_id), ''),
 	pg.discovered_at, pg.due_date, pg.triage_policy, pg.external_applied, pg.updated_at,
 	x.status IS NOT NULL, COALESCE(x.status, ''), COALESCE(x.comment, ''), COALESCE(x.automated, false), x.source_updated_at,
 	COALESCE(x.observed_at, 'epoch'::timestamptz), COALESCE(x.raw, '{}'::jsonb)`
@@ -767,7 +779,7 @@ func scanAssessment(row pgx.Row) (Assessment, error) {
 	}
 	targets = append(targets, findingTargets(&a.Finding, &advisory)...)
 	targets = append(targets,
-		&a.State, &a.Severity, &a.SeverityValue, &a.EffectiveSeverity, &a.EffectiveValue, &a.RescoringID,
+		&a.State, &a.Severity, &a.SeverityValue, &a.EffectiveSeverity, &a.EffectiveValue, &a.RescoringID, &a.Justification,
 		&a.DiscoveredAt, &a.DueDate, &a.TriagePolicy, &a.ExternalApplied, &a.UpdatedAt,
 		&hasExternal, &external.Status, &external.Comment, &external.Automated, &external.SourceUpdatedAt,
 		&external.ObservedAt, (*[]byte)(&external.Raw))

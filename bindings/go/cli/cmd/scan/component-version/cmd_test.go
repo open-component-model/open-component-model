@@ -168,7 +168,7 @@ func TestScanFailOn(t *testing.T) {
 		scanner, cfg := serveTrivyStub(t)
 		_, err := runOCMScan(t, ref, "--config", cfg, "--fail-on", "SEVERE")
 		require.EqualError(t, err, `invalid --fail-on "SEVERE": not a categorisation of the triage policy; `+
-			`valid are finding/vulnerability: NONE, postpone, LOW, MEDIUM, HIGH, CRITICAL`)
+			`valid are finding/sarif: NONE, LOW, MEDIUM, HIGH, CRITICAL; finding/vulnerability: NONE, postpone, LOW, MEDIUM, HIGH, CRITICAL`)
 		require.Empty(t, scanner.scannedResourceNames(), "nothing is scanned")
 	})
 

@@ -77,6 +77,27 @@ func (e ErrorCode) Valid() bool {
 	}
 }
 
+// Defines values for ExportFormat.
+const (
+	ExportFormatCyclonedx ExportFormat = "cyclonedx"
+	ExportFormatOpenvex   ExportFormat = "openvex"
+	ExportFormatSarif     ExportFormat = "sarif"
+)
+
+// Valid indicates whether the value is a known member of the ExportFormat enum.
+func (e ExportFormat) Valid() bool {
+	switch e {
+	case ExportFormatCyclonedx:
+		return true
+	case ExportFormatOpenvex:
+		return true
+	case ExportFormatSarif:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ExternalMeaning.
 const (
 	ExternalMeaningFixed       ExternalMeaning = "fixed"
@@ -95,6 +116,33 @@ func (e ExternalMeaning) Valid() bool {
 	case ExternalMeaningOpen:
 		return true
 	case ExternalMeaningSuppressed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for Justification.
+const (
+	JustificationComponentNotPresent                         Justification = "component_not_present"
+	JustificationInlineMitigationsAlreadyExist               Justification = "inline_mitigations_already_exist"
+	JustificationVulnerableCodeCannotBeControlledByAdversary Justification = "vulnerable_code_cannot_be_controlled_by_adversary"
+	JustificationVulnerableCodeNotInExecutePath              Justification = "vulnerable_code_not_in_execute_path"
+	JustificationVulnerableCodeNotPresent                    Justification = "vulnerable_code_not_present"
+)
+
+// Valid indicates whether the value is a known member of the Justification enum.
+func (e Justification) Valid() bool {
+	switch e {
+	case JustificationComponentNotPresent:
+		return true
+	case JustificationInlineMitigationsAlreadyExist:
+		return true
+	case JustificationVulnerableCodeCannotBeControlledByAdversary:
+		return true
+	case JustificationVulnerableCodeNotInExecutePath:
+		return true
+	case JustificationVulnerableCodeNotPresent:
 		return true
 	default:
 		return false
@@ -167,6 +215,24 @@ func (e Priority) Valid() bool {
 	case PriorityLow:
 		return true
 	case PriorityMedium:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RescoringOrigin.
+const (
+	RescoringOriginManual RescoringOrigin = "manual"
+	RescoringOriginVex    RescoringOrigin = "vex"
+)
+
+// Valid indicates whether the value is a known member of the RescoringOrigin enum.
+func (e RescoringOrigin) Valid() bool {
+	switch e {
+	case RescoringOriginManual:
+		return true
+	case RescoringOriginVex:
 		return true
 	default:
 		return false
@@ -413,6 +479,27 @@ func (e TaskState) Valid() bool {
 	}
 }
 
+// Defines values for VEXOutcome.
+const (
+	VEXOutcomeApplied   VEXOutcome = "applied"
+	VEXOutcomeSkipped   VEXOutcome = "skipped"
+	VEXOutcomeUnmatched VEXOutcome = "unmatched"
+)
+
+// Valid indicates whether the value is a known member of the VEXOutcome enum.
+func (e VEXOutcome) Valid() bool {
+	switch e {
+	case VEXOutcomeApplied:
+		return true
+	case VEXOutcomeSkipped:
+		return true
+	case VEXOutcomeUnmatched:
+		return true
+	default:
+		return false
+	}
+}
+
 // ArtifactScanState What one scanner last did with an artifact
 type ArtifactScanState struct {
 	// DBUpdatedAt The state of the vulnerability database of the last successful scan; null when the scanner has none
@@ -549,6 +636,14 @@ type EventList struct {
 	NextPageToken string  `json:"next_page_token"`
 }
 
+// ExportFormat A format findings and their triage are exported in: `cyclonedx` (CycloneDX 1.6),
+// `openvex` (OpenVEX 0.2.0) or `sarif` (SARIF 2.1.0).
+type ExportFormat string
+
+// ExportedDocument A document of a standard format (`exportScanPolicy`): a CycloneDX BOM, an OpenVEX
+// document or a SARIF log, as the standard of the format describes it
+type ExportedDocument = jsontext.Value
+
 // ExternalAssessment What the source of a finding itself says about it, for example a Black Duck
 // remediation. It belongs to the finding of that source alone and is never turned
 // into a rescoring.
@@ -616,6 +711,10 @@ type Finding struct {
 
 	// ID The id of the finding; the same finding has the same id in every resource with its artifact
 	ID int64 `json:"id"`
+
+	// Justification The justification of the rescoring that decides (`rescoring_id`); absent when
+	// none decides or it gives none
+	Justification Justification `json:"justification,omitempty"`
 
 	// Key Identifies the finding among those of its type and datasource for the artifact
 	Key string `json:"key"`
@@ -711,6 +810,16 @@ type IngestScanReportRequest struct {
 	Scanner string `json:"scanner"`
 }
 
+// Justification Why what a finding is about does not affect the resource, in the status
+// justifications of VEX (OpenVEX, CSAF): `component_not_present` (the component the
+// finding names is not part of the artifact), `vulnerable_code_not_present` (the
+// component is, the vulnerable code is not), `vulnerable_code_not_in_execute_path`
+// (the code is there and never runs), `vulnerable_code_cannot_be_controlled_by_adversary`
+// (it runs, and an attacker cannot make it do what the vulnerability needs),
+// `inline_mitigations_already_exist` (built-in protections keep it from being
+// exploited).
+type Justification string
+
 // NewRescoring defines model for NewRescoring.
 type NewRescoring struct {
 	// AllowedProcessingTimeSeconds Replaces the allowed processing time of the categorisation; the due date is the discovery date plus this
@@ -724,6 +833,12 @@ type NewRescoring struct {
 
 	// FindingType The type of the findings the rescoring is about
 	FindingType string `json:"finding_type"`
+
+	// Justification Why the findings do not affect the resources the rescoring applies to. Accepted
+	// only when `severity` is a categorisation of the finding type with the value 0
+	// (400 otherwise): a finding that is still to be dealt with has no justification
+	// for not being affected.
+	Justification Justification `json:"justification,omitempty"`
 
 	// MatchingRules The rules the rescoring follows (default `["custom-rescoring"]`, a decision of a person)
 	MatchingRules []string `json:"matching_rules,omitempty"`
@@ -1048,8 +1163,16 @@ type Rescoring struct {
 	FindingType string         `json:"finding_type"`
 
 	// ID The id of the rescoring, a UUID
-	ID            string   `json:"id"`
-	MatchingRules []string `json:"matching_rules"`
+	ID string `json:"id"`
+
+	// Justification Why the findings do not affect the resources it applies to; absent when it gives none
+	Justification Justification `json:"justification,omitempty"`
+	MatchingRules []string      `json:"matching_rules"`
+
+	// Origin How a rescoring came in. `manual`: it was made as a rescoring, through this API or
+	// the legacy routes, or taken over by the legacy import. `vex`: it was read from a VEX
+	// document (`importVEX`).
+	Origin RescoringOrigin `json:"origin"`
 
 	// Resource The coordinates a rescoring is bound to. To create a rescoring, give the usage the
 	// decision was made for; the service keeps what the scope binds: nothing for `global`;
@@ -1092,6 +1215,11 @@ type RescoringList struct {
 	NextPageToken string      `json:"next_page_token"`
 	Rescorings    []Rescoring `json:"rescorings"`
 }
+
+// RescoringOrigin How a rescoring came in. `manual`: it was made as a rescoring, through this API or
+// the legacy routes, or taken over by the legacy import. `vex`: it was read from a VEX
+// document (`importVEX`).
+type RescoringOrigin string
 
 // RescoringResource The coordinates a rescoring is bound to. To create a rescoring, give the usage the
 // decision was made for; the service keeps what the scope binds: nothing for `global`;
@@ -1206,6 +1334,24 @@ type ResourceReport struct {
 	Resource   TrackedResource `json:"resource"`
 	ResourceID int64           `json:"resource_id"`
 
+	// Revision An opaque text that is another one whenever something that can be read about
+	// the resource is another: the artifact it is linked to or `link_error`, the
+	// policies selecting it, its findings (their data, their platforms, what their
+	// source says about them), the assessment of one of them in this resource (the
+	// rescoring that decides and with it the justification, the effective severity,
+	// the due date, the triage policy, also where neither `open` nor
+	// `worst_severity` changes), per scanner the status of its last scan and the
+	// platforms it covered, and the tasks in state `failed`. A client that keeps
+	// what it read of a resource (`queryFindings` with its `resource_id`) reads it
+	// again only when the revision differs.
+	//
+	// What only says that time has passed is not part of it: `finished_at`,
+	// `succeeded_at` and `db_updated_at` of a scan that reported what the scan before
+	// it reported, `last_seen_at`, tasks that are pending, running or waiting, and
+	// `source_writeback` of a finding. A scan that changes nothing leaves the
+	// revision as it is. Revisions are compared for equality only.
+	Revision string `json:"revision"`
+
 	// Tasks The tasks of the resource's artifact and the task resolving its digest, ordered by id
 	Tasks []ReportTask `json:"tasks"`
 
@@ -1251,6 +1397,9 @@ type ResourceSelector struct {
 // the queue; `admin` also activates triage policies and pushes reports; `scanner` only
 // pushes reports and lists scanners.
 type Role string
+
+// SARIFLog A SARIF 2.1.0 log, as the standard describes it
+type SARIFLog = jsontext.Value
 
 // SBOMDocument An SBOM document, CycloneDX JSON or SPDX JSON
 type SBOMDocument = jsontext.Value
@@ -1561,7 +1710,7 @@ type Scanner struct {
 	// DBUpdatedAt The state of its vulnerability database; null when it has none or has not answered the answering replica
 	DBUpdatedAt *time.Time `json:"db_updated_at"`
 
-	// Endpoint The base URL of the scanner service
+	// Endpoint The base URL of the scanner service; empty for a scanner that only pushes
 	Endpoint string `json:"endpoint"`
 
 	// Failed The number of scan tasks for the scanner in state `failed` (see `pending`)
@@ -1572,7 +1721,9 @@ type Scanner struct {
 	// never answered any
 	FindingTypes []string `json:"finding_types"`
 
-	// Healthy The scanner answered when it was last asked for its capabilities
+	// Healthy The scanner answered when it was last asked for its capabilities. For a
+	// scanner that only pushes (`push_only`) nothing is asked and nothing can fail to
+	// answer: it is `true` and says nothing more than that the entry exists.
 	Healthy bool `json:"healthy"`
 
 	// LastError Why it did not; absent when it answered
@@ -1586,6 +1737,12 @@ type Scanner struct {
 	// counted here, nor in `running`, `waiting` and `failed`; `listScanTasks` with
 	// `kind=writeback` lists them.
 	Pending int64 `json:"pending"`
+
+	// PushOnly The scanner only pushes reports (`ingestScanReport`, `ingestSARIF`): its entry
+	// of the configuration has no endpoint. The service never asks it for a scan or
+	// for what it can do, so every member that says what a scanner declared or how
+	// it answered is empty, null or false for it, and its task counts are 0.
+	PushOnly bool `json:"push_only"`
 
 	// ResourceTypes The resource types the scanner scans, as it declared them last (see `finding_types`); absent means any
 	ResourceTypes []string `json:"resource_types,omitempty"`
@@ -1792,6 +1949,86 @@ type UsageSelector struct {
 	Tenant  *string `json:"tenant,omitempty"`
 	Type    string  `json:"type"`
 	Version string  `json:"version,omitempty"`
+}
+
+// VEXDocument A VEX document: OpenVEX 0.2.0, or a CycloneDX document with `vulnerabilities` and
+// their `analysis`
+type VEXDocument = jsontext.Value
+
+// VEXImportResult defines model for VEXImportResult.
+type VEXImportResult struct {
+	// Created The number of rescorings the request created
+	Created int `json:"created"`
+
+	// DocumentID What the document calls itself (`@id` of an OpenVEX document, the serial number of a CycloneDX one); absent when it says nothing
+	DocumentID string `json:"document_id,omitempty"`
+
+	// Existing The number of rescorings statements led to that were in force already
+	Existing int `json:"existing"`
+
+	// PolicyID The scan policy the document was imported for
+	PolicyID string `json:"policy_id"`
+
+	// Scope How widely a rescoring applies. `global`: every resource. `component`: every
+	// resource of every version of a component. `artefact`: every version of one resource
+	// of a component. `single`: one version of one resource in one component version.
+	// Where several rescorings apply, the most specific scope decides, then the newest.
+	Scope RescoringScope `json:"scope"`
+
+	// Statements What became of every statement of the document, in its order
+	Statements []VEXStatementResult `json:"statements"`
+
+	// Tenant The tenant of that policy, which is the tenant of every rescoring of the import
+	Tenant string `json:"tenant"`
+}
+
+// VEXOutcome What became of a statement of an imported VEX document. `applied`: it decides at
+// least one finding, and `rescorings` names the rescorings that say so, created by
+// this request or in force before it. `unmatched`: it would decide a finding
+// (`not_affected`, `fixed`), and no open finding of the resources is one it is about.
+// `skipped`: it creates nothing, and `reason` says why: its status decides nothing
+// (`affected`, `under_investigation`), or what it is about could not be read.
+type VEXOutcome string
+
+// VEXRescoring A rescoring a statement of an imported VEX document led to
+type VEXRescoring struct {
+	// Created The request created it; false for one that was in force already and says the same
+	Created bool `json:"created"`
+
+	// ID The id of the rescoring
+	ID string `json:"id"`
+
+	// ResourceIds The resources of the policy in which the statement was matched to a finding the rescoring is about, sorted
+	ResourceIds []int64 `json:"resource_ids"`
+}
+
+// VEXStatementResult defines model for VEXStatementResult.
+type VEXStatementResult struct {
+	// Index The position of the statement in the document, counted from 0. For a CycloneDX
+	// document the statements are its vulnerabilities, in their order, one per
+	// component of the document they affect in.
+	Index int `json:"index"`
+
+	// Outcome What became of a statement of an imported VEX document. `applied`: it decides at
+	// least one finding, and `rescorings` names the rescorings that say so, created by
+	// this request or in force before it. `unmatched`: it would decide a finding
+	// (`not_affected`, `fixed`), and no open finding of the resources is one it is about.
+	// `skipped`: it creates nothing, and `reason` says why: its status decides nothing
+	// (`affected`, `under_investigation`), or what it is about could not be read.
+	Outcome VEXOutcome `json:"outcome"`
+
+	// Reason Why the statement was skipped or matched nothing; for an applied statement,
+	// what part of it could not be read, if any. Absent otherwise.
+	Reason string `json:"reason,omitempty"`
+
+	// Rescorings The rescorings the statement led to; empty unless `outcome` is `applied`
+	Rescorings []VEXRescoring `json:"rescorings"`
+
+	// Status The status of the statement in the terms of VEX (`not_affected`, `affected`, `fixed`, `under_investigation`)
+	Status string `json:"status"`
+
+	// Vulnerability The name of the vulnerability the statement is about
+	Vulnerability string `json:"vulnerability"`
 }
 
 // VersionSelector Which versions of the component a scan policy covers. With `exact` exactly those
@@ -2016,6 +2253,36 @@ type ListScanPoliciesParams struct {
 	PageToken *PageToken `form:"page_token,omitempty" json:"page_token,omitempty"`
 }
 
+// ExportScanPolicyParams defines parameters for ExportScanPolicy.
+type ExportScanPolicyParams struct {
+	// Format The format of the document
+	Format ExportFormat `form:"format" json:"format"`
+
+	// ResourceID Only this resource of the policy
+	ResourceID *int64 `form:"resource_id,omitempty" json:"resource_id,omitempty"`
+}
+
+// ImportVEXParams defines parameters for ImportVEX.
+type ImportVEXParams struct {
+	// Scope How far the rescorings reach (default `single`)
+	Scope *RescoringScope `form:"scope,omitempty" json:"scope,omitempty"`
+
+	// ResourceID Only the findings of this resource of the policy
+	ResourceID *int64 `form:"resource_id,omitempty" json:"resource_id,omitempty"`
+}
+
+// IngestSARIFParams defines parameters for IngestSARIF.
+type IngestSARIFParams struct {
+	// Scanner The name of the configured scanner the findings are recorded under; it is their datasource
+	Scanner string `form:"scanner" json:"scanner"`
+
+	// Digest The digest of the artifact the log is about
+	Digest string `form:"digest" json:"digest"`
+
+	// Partial The log holds only some of the findings of the artifact (default false)
+	Partial *bool `form:"partial,omitempty" json:"partial,omitempty"`
+}
+
 // ListScanTasksParams defines parameters for ListScanTasks.
 type ListScanTasksParams struct {
 	// Scanner Only the tasks for this scanner
@@ -2066,8 +2333,23 @@ type ProposeRescoringsJSONRequestBody = ProposeRescoringsRequest
 // PutScanPolicyJSONRequestBody defines body for PutScanPolicy for application/json ContentType.
 type PutScanPolicyJSONRequestBody = PutScanPolicyRequest
 
+// ImportVEXJSONRequestBody defines body for ImportVEX for application/json ContentType.
+type ImportVEXJSONRequestBody = VEXDocument
+
+// ImportVEXApplicationVexPlusJSONRequestBody defines body for ImportVEX for application/vex+json ContentType.
+type ImportVEXApplicationVexPlusJSONRequestBody = VEXDocument
+
+// ImportVEXApplicationVndCyclonedxPlusJSONRequestBody defines body for ImportVEX for application/vnd.cyclonedx+json ContentType.
+type ImportVEXApplicationVndCyclonedxPlusJSONRequestBody = VEXDocument
+
 // IngestScanReportJSONRequestBody defines body for IngestScanReport for application/json ContentType.
 type IngestScanReportJSONRequestBody = IngestScanReportRequest
+
+// IngestSARIFJSONRequestBody defines body for IngestSARIF for application/json ContentType.
+type IngestSARIFJSONRequestBody = SARIFLog
+
+// IngestSARIFApplicationSarifPlusJSONRequestBody defines body for IngestSARIF for application/sarif+json ContentType.
+type IngestSARIFApplicationSarifPlusJSONRequestBody = SARIFLog
 
 // TriggerScansJSONRequestBody defines body for TriggerScans for application/json ContentType.
 type TriggerScansJSONRequestBody = TriggerScansRequest
@@ -2541,6 +2823,277 @@ type ClientInterface interface {
 	// Corresponds with PUT /api/v2/scan-policies/{id} (the `PutScanPolicy` operationId).
 	PutScanPolicy(ctx context.Context, id ScanPolicyID, body PutScanPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ExportScanPolicy Export the findings of a scan policy and their triage in a standard format
+	//
+	// Writes the open findings of the resources a scan policy selects at present, each
+	// with its assessment in that resource, as one document of a standard format:
+	//
+	// * `cyclonedx`: a CycloneDX 1.6 BOM (`application/vnd.cyclonedx+json`) with one
+	//   component per resource, the packages that have findings nested in it, and
+	//   `vulnerabilities` with their `analysis` (state, justification, detail). It
+	//   carries vulnerabilities and licences; findings of other types have no place in a
+	//   BOM.
+	// * `openvex`: an OpenVEX 0.2.0 document (`application/vex+json`) with one statement
+	//   per vulnerability, resource and state. It carries vulnerabilities only.
+	// * `sarif`: a SARIF 2.1.0 log (`application/sarif+json`) with one run per scanner and
+	//   one result per finding and resource. It carries every finding type.
+	//
+	// What a format has no member for is written as a property named
+	// `ocm.software:odg:<name>` (OpenVEX, which allows none, has the same values in
+	// `status_notes`). The header `ODG-Omitted-Findings` says how many findings the
+	// format could not carry.
+	//
+	// An export is of one scan policy, and so of the resources of one tenant: an
+	// assessment belongs to a resource, the same finding of the same artifact can be
+	// assessed differently in the resource of another policy or tenant, and a document
+	// that mixed them would contradict itself. Two policies that select the same
+	// artifact export it each with their own assessments. `resource_id` narrows the
+	// export to one resource of the policy.
+	//
+	// A resource that was never scanned successfully is part of the document as the
+	// format has it: in CycloneDX a component with the properties `scan-status` and
+	// `scan-reason`, in SARIF a notification of the run; OpenVEX has no place for it.
+	// That is a resource that may not be linked to its artifact (`link_error`), one
+	// whose scans failed or were skipped, and one that is not scanned yet.
+	//
+	// The document says what is stored when it is written; findings that are resolved
+	// are not part of it. It is not kept: the same request later may answer another
+	// document.
+	//
+	// Roles: `reader`, `writer`, `admin`. Tenancy: a pattern of the request must match the
+	// tenant of the policy (404 otherwise). 404 as well for a policy that is deleted and
+	// for a `resource_id` the policy does not select.
+	//
+	// 400 when the policy has more findings than an export holds (see Limits); 429
+	// `busy` when the service process is writing as many exports as it writes at a time.
+	//
+	// Corresponds with GET /api/v2/scan-policies/{id}/export (the `ExportScanPolicy` operationId).
+	ExportScanPolicy(ctx context.Context, id ScanPolicyID, params *ExportScanPolicyParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ImportVEXWithBody Import a VEX document as rescorings of the findings of a scan policy
+	//
+	// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+	// `analysis` (which of the two is told from the content, whatever the content type),
+	// and creates a rescoring for every vulnerability finding of the resources of the
+	// policy that a statement decides:
+	//
+	// * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+	//   `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+	//   the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+	//   its justification. A statement that says `affected` or `under_investigation`
+	//   creates nothing: it decides nothing a finding does not say already.
+	// * A statement is applied to findings, never to names: a rescoring is created
+	//   where an open vulnerability finding of a resource of the policy has the
+	//   vulnerability of the statement (its id or an alias) in the package the
+	//   statement names (the package URL, with the version when the statement gives
+	//   one). A statement about a product that is an artifact is used for the
+	//   resources that are this artifact, by digest, and for no other; one about such
+	//   a product as a whole is about every package in it. The subject of the
+	//   rescoring is the one of the finding it was matched to.
+	// * The rescorings belong to the tenant of the policy. `scope` says how far each
+	//   reaches, from the resource its finding was matched in: `single` (the default)
+	//   that version of that resource in that component version; `artefact` every
+	//   version of the resource; `component` every resource of the component;
+	//   `global` every resource of the tenant. Nothing of this is taken from the
+	//   document. Whoever may create a rescoring of the tenant by hand may import with
+	//   every scope: an imported rescoring is a rescoring like any other.
+	// * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+	//   the matching rule `vex`, the origin `vex`, the principal of the request as its
+	//   author, and the instant of the statement as `created_at` (now when that lies
+	//   in the future or is unknown). It applies, is revoked and is written back to
+	//   the source of a finding like any rescoring.
+	// * A rescoring that is in force already for the tenant, with the same subject,
+	//   scope, severity, justification and comment and the origin `vex`, is not
+	//   created again: importing a document twice creates nothing the second time.
+	//
+	// The answer lists, for every statement of the document in its order, what became
+	// of it. All rescorings of a request are created in one transaction, or none.
+	//
+	// `resource_id` narrows the import to the findings of one resource of the policy.
+	//
+	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+	// of the policy (404 for a policy the principal does not see at all, 403 for one it
+	// sees only as a reader). 404 as well for a policy that is deleted and for a
+	// `resource_id` the policy does not select.
+	//
+	// 400 for a body that is no VEX document of these formats or breaks its format (the
+	// message names the statement), for more statements than an import takes (see
+	// Limits), and when the triage policy in force has no categorisation of value 0 for
+	// vulnerabilities that a person may choose.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+	ImportVEXWithBody(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ImportVEX Import a VEX document as rescorings of the findings of a scan policy
+	//
+	// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+	// `analysis` (which of the two is told from the content, whatever the content type),
+	// and creates a rescoring for every vulnerability finding of the resources of the
+	// policy that a statement decides:
+	//
+	// * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+	//   `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+	//   the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+	//   its justification. A statement that says `affected` or `under_investigation`
+	//   creates nothing: it decides nothing a finding does not say already.
+	// * A statement is applied to findings, never to names: a rescoring is created
+	//   where an open vulnerability finding of a resource of the policy has the
+	//   vulnerability of the statement (its id or an alias) in the package the
+	//   statement names (the package URL, with the version when the statement gives
+	//   one). A statement about a product that is an artifact is used for the
+	//   resources that are this artifact, by digest, and for no other; one about such
+	//   a product as a whole is about every package in it. The subject of the
+	//   rescoring is the one of the finding it was matched to.
+	// * The rescorings belong to the tenant of the policy. `scope` says how far each
+	//   reaches, from the resource its finding was matched in: `single` (the default)
+	//   that version of that resource in that component version; `artefact` every
+	//   version of the resource; `component` every resource of the component;
+	//   `global` every resource of the tenant. Nothing of this is taken from the
+	//   document. Whoever may create a rescoring of the tenant by hand may import with
+	//   every scope: an imported rescoring is a rescoring like any other.
+	// * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+	//   the matching rule `vex`, the origin `vex`, the principal of the request as its
+	//   author, and the instant of the statement as `created_at` (now when that lies
+	//   in the future or is unknown). It applies, is revoked and is written back to
+	//   the source of a finding like any rescoring.
+	// * A rescoring that is in force already for the tenant, with the same subject,
+	//   scope, severity, justification and comment and the origin `vex`, is not
+	//   created again: importing a document twice creates nothing the second time.
+	//
+	// The answer lists, for every statement of the document in its order, what became
+	// of it. All rescorings of a request are created in one transaction, or none.
+	//
+	// `resource_id` narrows the import to the findings of one resource of the policy.
+	//
+	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+	// of the policy (404 for a policy the principal does not see at all, 403 for one it
+	// sees only as a reader). 404 as well for a policy that is deleted and for a
+	// `resource_id` the policy does not select.
+	//
+	// 400 for a body that is no VEX document of these formats or breaks its format (the
+	// message names the statement), for more statements than an import takes (see
+	// Limits), and when the triage policy in force has no categorisation of value 0 for
+	// vulnerabilities that a person may choose.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+	ImportVEX(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ImportVEXWithApplicationVexPlusJSONBody Import a VEX document as rescorings of the findings of a scan policy
+	//
+	// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+	// `analysis` (which of the two is told from the content, whatever the content type),
+	// and creates a rescoring for every vulnerability finding of the resources of the
+	// policy that a statement decides:
+	//
+	// * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+	//   `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+	//   the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+	//   its justification. A statement that says `affected` or `under_investigation`
+	//   creates nothing: it decides nothing a finding does not say already.
+	// * A statement is applied to findings, never to names: a rescoring is created
+	//   where an open vulnerability finding of a resource of the policy has the
+	//   vulnerability of the statement (its id or an alias) in the package the
+	//   statement names (the package URL, with the version when the statement gives
+	//   one). A statement about a product that is an artifact is used for the
+	//   resources that are this artifact, by digest, and for no other; one about such
+	//   a product as a whole is about every package in it. The subject of the
+	//   rescoring is the one of the finding it was matched to.
+	// * The rescorings belong to the tenant of the policy. `scope` says how far each
+	//   reaches, from the resource its finding was matched in: `single` (the default)
+	//   that version of that resource in that component version; `artefact` every
+	//   version of the resource; `component` every resource of the component;
+	//   `global` every resource of the tenant. Nothing of this is taken from the
+	//   document. Whoever may create a rescoring of the tenant by hand may import with
+	//   every scope: an imported rescoring is a rescoring like any other.
+	// * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+	//   the matching rule `vex`, the origin `vex`, the principal of the request as its
+	//   author, and the instant of the statement as `created_at` (now when that lies
+	//   in the future or is unknown). It applies, is revoked and is written back to
+	//   the source of a finding like any rescoring.
+	// * A rescoring that is in force already for the tenant, with the same subject,
+	//   scope, severity, justification and comment and the origin `vex`, is not
+	//   created again: importing a document twice creates nothing the second time.
+	//
+	// The answer lists, for every statement of the document in its order, what became
+	// of it. All rescorings of a request are created in one transaction, or none.
+	//
+	// `resource_id` narrows the import to the findings of one resource of the policy.
+	//
+	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+	// of the policy (404 for a policy the principal does not see at all, 403 for one it
+	// sees only as a reader). 404 as well for a policy that is deleted and for a
+	// `resource_id` the policy does not select.
+	//
+	// 400 for a body that is no VEX document of these formats or breaks its format (the
+	// message names the statement), for more statements than an import takes (see
+	// Limits), and when the triage policy in force has no categorisation of value 0 for
+	// vulnerabilities that a person may choose.
+	//
+	// Takes a body of the `application/vex+json` content type.
+	//
+	// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+	ImportVEXWithApplicationVexPlusJSONBody(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVexPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ImportVEXWithApplicationVndCyclonedxPlusJSONBody Import a VEX document as rescorings of the findings of a scan policy
+	//
+	// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+	// `analysis` (which of the two is told from the content, whatever the content type),
+	// and creates a rescoring for every vulnerability finding of the resources of the
+	// policy that a statement decides:
+	//
+	// * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+	//   `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+	//   the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+	//   its justification. A statement that says `affected` or `under_investigation`
+	//   creates nothing: it decides nothing a finding does not say already.
+	// * A statement is applied to findings, never to names: a rescoring is created
+	//   where an open vulnerability finding of a resource of the policy has the
+	//   vulnerability of the statement (its id or an alias) in the package the
+	//   statement names (the package URL, with the version when the statement gives
+	//   one). A statement about a product that is an artifact is used for the
+	//   resources that are this artifact, by digest, and for no other; one about such
+	//   a product as a whole is about every package in it. The subject of the
+	//   rescoring is the one of the finding it was matched to.
+	// * The rescorings belong to the tenant of the policy. `scope` says how far each
+	//   reaches, from the resource its finding was matched in: `single` (the default)
+	//   that version of that resource in that component version; `artefact` every
+	//   version of the resource; `component` every resource of the component;
+	//   `global` every resource of the tenant. Nothing of this is taken from the
+	//   document. Whoever may create a rescoring of the tenant by hand may import with
+	//   every scope: an imported rescoring is a rescoring like any other.
+	// * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+	//   the matching rule `vex`, the origin `vex`, the principal of the request as its
+	//   author, and the instant of the statement as `created_at` (now when that lies
+	//   in the future or is unknown). It applies, is revoked and is written back to
+	//   the source of a finding like any rescoring.
+	// * A rescoring that is in force already for the tenant, with the same subject,
+	//   scope, severity, justification and comment and the origin `vex`, is not
+	//   created again: importing a document twice creates nothing the second time.
+	//
+	// The answer lists, for every statement of the document in its order, what became
+	// of it. All rescorings of a request are created in one transaction, or none.
+	//
+	// `resource_id` narrows the import to the findings of one resource of the policy.
+	//
+	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+	// of the policy (404 for a policy the principal does not see at all, 403 for one it
+	// sees only as a reader). 404 as well for a policy that is deleted and for a
+	// `resource_id` the policy does not select.
+	//
+	// 400 for a body that is no VEX document of these formats or breaks its format (the
+	// message names the statement), for more statements than an import takes (see
+	// Limits), and when the triage policy in force has no categorisation of value 0 for
+	// vulnerabilities that a person may choose.
+	//
+	// Takes a body of the `application/vnd.cyclonedx+json` content type.
+	//
+	// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+	ImportVEXWithApplicationVndCyclonedxPlusJSONBody(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVndCyclonedxPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// IngestScanReportWithBody Push a scan report
 	//
 	// For scanners that learn something without being asked, or later: the report is
@@ -2552,9 +3105,11 @@ type ClientInterface interface {
 	//
 	// `scanner` must be the name of a scanner of the service configuration (400
 	// otherwise): the finding types that scanner declares are the ones the report speaks
-	// for. A report with a finding the service cannot store (no type, data that is no
-	// object or from which the key of the finding cannot be worked out) is answered 400,
-	// and nothing of it is committed.
+	// for. A scanner that only pushes (an entry without endpoint) declares none: its
+	// reports speak for every finding of its datasource, of whatever type. A report with
+	// a finding the service cannot store (no type, data that is no object or from which
+	// the key of the finding cannot be worked out) is answered 400, and nothing of it is
+	// committed.
 	//
 	// A report that is not `partial` says everything the scanner knows about the artifact:
 	// open findings of the scanner that it does not contain are resolved. A `partial`
@@ -2587,9 +3142,11 @@ type ClientInterface interface {
 	//
 	// `scanner` must be the name of a scanner of the service configuration (400
 	// otherwise): the finding types that scanner declares are the ones the report speaks
-	// for. A report with a finding the service cannot store (no type, data that is no
-	// object or from which the key of the finding cannot be worked out) is answered 400,
-	// and nothing of it is committed.
+	// for. A scanner that only pushes (an entry without endpoint) declares none: its
+	// reports speak for every finding of its datasource, of whatever type. A report with
+	// a finding the service cannot store (no type, data that is no object or from which
+	// the key of the finding cannot be worked out) is answered 400, and nothing of it is
+	// committed.
 	//
 	// A report that is not `partial` says everything the scanner knows about the artifact:
 	// open findings of the scanner that it does not contain are resolved. A `partial`
@@ -2610,6 +3167,123 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v2/scan-reports (the `IngestScanReport` operationId).
 	IngestScanReport(ctx context.Context, body IngestScanReportJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// IngestSARIFWithBody Push the findings of an external tool as a SARIF log
+	//
+	// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+	// report in the form of the scanner contract and commits that like a report pushed
+	// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+	// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+	// holds: the roles, the artifact that must be known, `partial`, and that a report
+	// that is not partial resolves the open findings of the datasource it does not
+	// contain.
+	//
+	// Every result of the log is one finding of type `finding/sarif`, except those that
+	// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+	// message, locations, tool, properties, severity}`: `key` identifies it among the
+	// findings of the log (the partial fingerprints of the result, else its
+	// fingerprints, else its rule with its first location); `severity` is what the
+	// triage policy categorises by, from the security severity of the result or its
+	// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+	// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+	// `NONE`). A result that is suppressed in the log carries that as what its source
+	// says about it (status `suppressed`). The findings are assessed when the triage
+	// policy in force configures `finding/sarif`, which the built-in policy does.
+	//
+	// `scanner` must be the name of a scanner of the service configuration that may
+	// report findings of this type: an entry without endpoint, which names a tool that
+	// only pushes and is never asked, or a scanner that declares the type (400
+	// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+	// turned into, in the form of the scanner contract, not the log itself.
+	//
+	// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+	// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+	// two share what the service process takes at a time.
+	//
+	// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+	IngestSARIFWithBody(ctx context.Context, params *IngestSARIFParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// IngestSARIF Push the findings of an external tool as a SARIF log
+	//
+	// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+	// report in the form of the scanner contract and commits that like a report pushed
+	// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+	// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+	// holds: the roles, the artifact that must be known, `partial`, and that a report
+	// that is not partial resolves the open findings of the datasource it does not
+	// contain.
+	//
+	// Every result of the log is one finding of type `finding/sarif`, except those that
+	// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+	// message, locations, tool, properties, severity}`: `key` identifies it among the
+	// findings of the log (the partial fingerprints of the result, else its
+	// fingerprints, else its rule with its first location); `severity` is what the
+	// triage policy categorises by, from the security severity of the result or its
+	// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+	// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+	// `NONE`). A result that is suppressed in the log carries that as what its source
+	// says about it (status `suppressed`). The findings are assessed when the triage
+	// policy in force configures `finding/sarif`, which the built-in policy does.
+	//
+	// `scanner` must be the name of a scanner of the service configuration that may
+	// report findings of this type: an entry without endpoint, which names a tool that
+	// only pushes and is never asked, or a scanner that declares the type (400
+	// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+	// turned into, in the form of the scanner contract, not the log itself.
+	//
+	// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+	// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+	// two share what the service process takes at a time.
+	//
+	// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+	IngestSARIF(ctx context.Context, params *IngestSARIFParams, body IngestSARIFJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// IngestSARIFWithApplicationSarifPlusJSONBody Push the findings of an external tool as a SARIF log
+	//
+	// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+	// report in the form of the scanner contract and commits that like a report pushed
+	// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+	// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+	// holds: the roles, the artifact that must be known, `partial`, and that a report
+	// that is not partial resolves the open findings of the datasource it does not
+	// contain.
+	//
+	// Every result of the log is one finding of type `finding/sarif`, except those that
+	// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+	// message, locations, tool, properties, severity}`: `key` identifies it among the
+	// findings of the log (the partial fingerprints of the result, else its
+	// fingerprints, else its rule with its first location); `severity` is what the
+	// triage policy categorises by, from the security severity of the result or its
+	// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+	// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+	// `NONE`). A result that is suppressed in the log carries that as what its source
+	// says about it (status `suppressed`). The findings are assessed when the triage
+	// policy in force configures `finding/sarif`, which the built-in policy does.
+	//
+	// `scanner` must be the name of a scanner of the service configuration that may
+	// report findings of this type: an entry without endpoint, which names a tool that
+	// only pushes and is never asked, or a scanner that declares the type (400
+	// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+	// turned into, in the form of the scanner contract, not the log itself.
+	//
+	// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+	// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+	// two share what the service process takes at a time.
+	//
+	// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+	//
+	// Takes a body of the `application/sarif+json` content type.
+	//
+	// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+	IngestSARIFWithApplicationSarifPlusJSONBody(ctx context.Context, params *IngestSARIFParams, body IngestSARIFApplicationSarifPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListScanTasks List the tasks of the scan queue
 	//
@@ -2740,6 +3414,11 @@ type ClientInterface interface {
 	// declared when it was last asked for its capabilities and with the size of its lane
 	// of the queue. Health is what the answering replica of the service observed, and
 	// so are the capabilities of a scanner that answered it.
+	//
+	// The scanners that only push reports (entries of the configuration without
+	// endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
+	// them and nothing is known about them but their name: they have no endpoint, no
+	// version, no declared finding types, no health that was observed and no tasks.
 	//
 	// A scanner that has not answered the answering replica (the replica started while
 	// the scanner was down) is listed with `healthy: false` and with what it last
@@ -3428,6 +4107,327 @@ func (c *Client) PutScanPolicy(ctx context.Context, id ScanPolicyID, body PutSca
 	return c.Client.Do(req)
 }
 
+// ExportScanPolicy Export the findings of a scan policy and their triage in a standard format
+//
+// Writes the open findings of the resources a scan policy selects at present, each
+// with its assessment in that resource, as one document of a standard format:
+//
+//   - `cyclonedx`: a CycloneDX 1.6 BOM (`application/vnd.cyclonedx+json`) with one
+//     component per resource, the packages that have findings nested in it, and
+//     `vulnerabilities` with their `analysis` (state, justification, detail). It
+//     carries vulnerabilities and licences; findings of other types have no place in a
+//     BOM.
+//   - `openvex`: an OpenVEX 0.2.0 document (`application/vex+json`) with one statement
+//     per vulnerability, resource and state. It carries vulnerabilities only.
+//   - `sarif`: a SARIF 2.1.0 log (`application/sarif+json`) with one run per scanner and
+//     one result per finding and resource. It carries every finding type.
+//
+// What a format has no member for is written as a property named
+// `ocm.software:odg:<name>` (OpenVEX, which allows none, has the same values in
+// `status_notes`). The header `ODG-Omitted-Findings` says how many findings the
+// format could not carry.
+//
+// An export is of one scan policy, and so of the resources of one tenant: an
+// assessment belongs to a resource, the same finding of the same artifact can be
+// assessed differently in the resource of another policy or tenant, and a document
+// that mixed them would contradict itself. Two policies that select the same
+// artifact export it each with their own assessments. `resource_id` narrows the
+// export to one resource of the policy.
+//
+// A resource that was never scanned successfully is part of the document as the
+// format has it: in CycloneDX a component with the properties `scan-status` and
+// `scan-reason`, in SARIF a notification of the run; OpenVEX has no place for it.
+// That is a resource that may not be linked to its artifact (`link_error`), one
+// whose scans failed or were skipped, and one that is not scanned yet.
+//
+// The document says what is stored when it is written; findings that are resolved
+// are not part of it. It is not kept: the same request later may answer another
+// document.
+//
+// Roles: `reader`, `writer`, `admin`. Tenancy: a pattern of the request must match the
+// tenant of the policy (404 otherwise). 404 as well for a policy that is deleted and
+// for a `resource_id` the policy does not select.
+//
+// 400 when the policy has more findings than an export holds (see Limits); 429
+// `busy` when the service process is writing as many exports as it writes at a time.
+//
+// Corresponds with GET /api/v2/scan-policies/{id}/export (the `ExportScanPolicy` operationId).
+func (c *Client) ExportScanPolicy(ctx context.Context, id ScanPolicyID, params *ExportScanPolicyParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExportScanPolicyRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ImportVEXWithBody Import a VEX document as rescorings of the findings of a scan policy
+//
+// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+// `analysis` (which of the two is told from the content, whatever the content type),
+// and creates a rescoring for every vulnerability finding of the resources of the
+// policy that a statement decides:
+//
+//   - A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+//     `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+//     the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+//     its justification. A statement that says `affected` or `under_investigation`
+//     creates nothing: it decides nothing a finding does not say already.
+//   - A statement is applied to findings, never to names: a rescoring is created
+//     where an open vulnerability finding of a resource of the policy has the
+//     vulnerability of the statement (its id or an alias) in the package the
+//     statement names (the package URL, with the version when the statement gives
+//     one). A statement about a product that is an artifact is used for the
+//     resources that are this artifact, by digest, and for no other; one about such
+//     a product as a whole is about every package in it. The subject of the
+//     rescoring is the one of the finding it was matched to.
+//   - The rescorings belong to the tenant of the policy. `scope` says how far each
+//     reaches, from the resource its finding was matched in: `single` (the default)
+//     that version of that resource in that component version; `artefact` every
+//     version of the resource; `component` every resource of the component;
+//     `global` every resource of the tenant. Nothing of this is taken from the
+//     document. Whoever may create a rescoring of the tenant by hand may import with
+//     every scope: an imported rescoring is a rescoring like any other.
+//   - A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+//     the matching rule `vex`, the origin `vex`, the principal of the request as its
+//     author, and the instant of the statement as `created_at` (now when that lies
+//     in the future or is unknown). It applies, is revoked and is written back to
+//     the source of a finding like any rescoring.
+//   - A rescoring that is in force already for the tenant, with the same subject,
+//     scope, severity, justification and comment and the origin `vex`, is not
+//     created again: importing a document twice creates nothing the second time.
+//
+// The answer lists, for every statement of the document in its order, what became
+// of it. All rescorings of a request are created in one transaction, or none.
+//
+// `resource_id` narrows the import to the findings of one resource of the policy.
+//
+// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+// of the policy (404 for a policy the principal does not see at all, 403 for one it
+// sees only as a reader). 404 as well for a policy that is deleted and for a
+// `resource_id` the policy does not select.
+//
+// 400 for a body that is no VEX document of these formats or breaks its format (the
+// message names the statement), for more statements than an import takes (see
+// Limits), and when the triage policy in force has no categorisation of value 0 for
+// vulnerabilities that a person may choose.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+func (c *Client) ImportVEXWithBody(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportVEXRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ImportVEX Import a VEX document as rescorings of the findings of a scan policy
+//
+// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+// `analysis` (which of the two is told from the content, whatever the content type),
+// and creates a rescoring for every vulnerability finding of the resources of the
+// policy that a statement decides:
+//
+//   - A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+//     `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+//     the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+//     its justification. A statement that says `affected` or `under_investigation`
+//     creates nothing: it decides nothing a finding does not say already.
+//   - A statement is applied to findings, never to names: a rescoring is created
+//     where an open vulnerability finding of a resource of the policy has the
+//     vulnerability of the statement (its id or an alias) in the package the
+//     statement names (the package URL, with the version when the statement gives
+//     one). A statement about a product that is an artifact is used for the
+//     resources that are this artifact, by digest, and for no other; one about such
+//     a product as a whole is about every package in it. The subject of the
+//     rescoring is the one of the finding it was matched to.
+//   - The rescorings belong to the tenant of the policy. `scope` says how far each
+//     reaches, from the resource its finding was matched in: `single` (the default)
+//     that version of that resource in that component version; `artefact` every
+//     version of the resource; `component` every resource of the component;
+//     `global` every resource of the tenant. Nothing of this is taken from the
+//     document. Whoever may create a rescoring of the tenant by hand may import with
+//     every scope: an imported rescoring is a rescoring like any other.
+//   - A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+//     the matching rule `vex`, the origin `vex`, the principal of the request as its
+//     author, and the instant of the statement as `created_at` (now when that lies
+//     in the future or is unknown). It applies, is revoked and is written back to
+//     the source of a finding like any rescoring.
+//   - A rescoring that is in force already for the tenant, with the same subject,
+//     scope, severity, justification and comment and the origin `vex`, is not
+//     created again: importing a document twice creates nothing the second time.
+//
+// The answer lists, for every statement of the document in its order, what became
+// of it. All rescorings of a request are created in one transaction, or none.
+//
+// `resource_id` narrows the import to the findings of one resource of the policy.
+//
+// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+// of the policy (404 for a policy the principal does not see at all, 403 for one it
+// sees only as a reader). 404 as well for a policy that is deleted and for a
+// `resource_id` the policy does not select.
+//
+// 400 for a body that is no VEX document of these formats or breaks its format (the
+// message names the statement), for more statements than an import takes (see
+// Limits), and when the triage policy in force has no categorisation of value 0 for
+// vulnerabilities that a person may choose.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+func (c *Client) ImportVEX(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportVEXRequest(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ImportVEXWithApplicationVexPlusJSONBody Import a VEX document as rescorings of the findings of a scan policy
+//
+// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+// `analysis` (which of the two is told from the content, whatever the content type),
+// and creates a rescoring for every vulnerability finding of the resources of the
+// policy that a statement decides:
+//
+//   - A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+//     `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+//     the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+//     its justification. A statement that says `affected` or `under_investigation`
+//     creates nothing: it decides nothing a finding does not say already.
+//   - A statement is applied to findings, never to names: a rescoring is created
+//     where an open vulnerability finding of a resource of the policy has the
+//     vulnerability of the statement (its id or an alias) in the package the
+//     statement names (the package URL, with the version when the statement gives
+//     one). A statement about a product that is an artifact is used for the
+//     resources that are this artifact, by digest, and for no other; one about such
+//     a product as a whole is about every package in it. The subject of the
+//     rescoring is the one of the finding it was matched to.
+//   - The rescorings belong to the tenant of the policy. `scope` says how far each
+//     reaches, from the resource its finding was matched in: `single` (the default)
+//     that version of that resource in that component version; `artefact` every
+//     version of the resource; `component` every resource of the component;
+//     `global` every resource of the tenant. Nothing of this is taken from the
+//     document. Whoever may create a rescoring of the tenant by hand may import with
+//     every scope: an imported rescoring is a rescoring like any other.
+//   - A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+//     the matching rule `vex`, the origin `vex`, the principal of the request as its
+//     author, and the instant of the statement as `created_at` (now when that lies
+//     in the future or is unknown). It applies, is revoked and is written back to
+//     the source of a finding like any rescoring.
+//   - A rescoring that is in force already for the tenant, with the same subject,
+//     scope, severity, justification and comment and the origin `vex`, is not
+//     created again: importing a document twice creates nothing the second time.
+//
+// The answer lists, for every statement of the document in its order, what became
+// of it. All rescorings of a request are created in one transaction, or none.
+//
+// `resource_id` narrows the import to the findings of one resource of the policy.
+//
+// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+// of the policy (404 for a policy the principal does not see at all, 403 for one it
+// sees only as a reader). 404 as well for a policy that is deleted and for a
+// `resource_id` the policy does not select.
+//
+// 400 for a body that is no VEX document of these formats or breaks its format (the
+// message names the statement), for more statements than an import takes (see
+// Limits), and when the triage policy in force has no categorisation of value 0 for
+// vulnerabilities that a person may choose.
+//
+// Takes a body of the `application/vex+json` content type.
+//
+// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+func (c *Client) ImportVEXWithApplicationVexPlusJSONBody(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVexPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportVEXRequestWithApplicationVexPlusJSONBody(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ImportVEXWithApplicationVndCyclonedxPlusJSONBody Import a VEX document as rescorings of the findings of a scan policy
+//
+// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+// `analysis` (which of the two is told from the content, whatever the content type),
+// and creates a rescoring for every vulnerability finding of the resources of the
+// policy that a statement decides:
+//
+//   - A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+//     `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+//     the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+//     its justification. A statement that says `affected` or `under_investigation`
+//     creates nothing: it decides nothing a finding does not say already.
+//   - A statement is applied to findings, never to names: a rescoring is created
+//     where an open vulnerability finding of a resource of the policy has the
+//     vulnerability of the statement (its id or an alias) in the package the
+//     statement names (the package URL, with the version when the statement gives
+//     one). A statement about a product that is an artifact is used for the
+//     resources that are this artifact, by digest, and for no other; one about such
+//     a product as a whole is about every package in it. The subject of the
+//     rescoring is the one of the finding it was matched to.
+//   - The rescorings belong to the tenant of the policy. `scope` says how far each
+//     reaches, from the resource its finding was matched in: `single` (the default)
+//     that version of that resource in that component version; `artefact` every
+//     version of the resource; `component` every resource of the component;
+//     `global` every resource of the tenant. Nothing of this is taken from the
+//     document. Whoever may create a rescoring of the tenant by hand may import with
+//     every scope: an imported rescoring is a rescoring like any other.
+//   - A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+//     the matching rule `vex`, the origin `vex`, the principal of the request as its
+//     author, and the instant of the statement as `created_at` (now when that lies
+//     in the future or is unknown). It applies, is revoked and is written back to
+//     the source of a finding like any rescoring.
+//   - A rescoring that is in force already for the tenant, with the same subject,
+//     scope, severity, justification and comment and the origin `vex`, is not
+//     created again: importing a document twice creates nothing the second time.
+//
+// The answer lists, for every statement of the document in its order, what became
+// of it. All rescorings of a request are created in one transaction, or none.
+//
+// `resource_id` narrows the import to the findings of one resource of the policy.
+//
+// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+// of the policy (404 for a policy the principal does not see at all, 403 for one it
+// sees only as a reader). 404 as well for a policy that is deleted and for a
+// `resource_id` the policy does not select.
+//
+// 400 for a body that is no VEX document of these formats or breaks its format (the
+// message names the statement), for more statements than an import takes (see
+// Limits), and when the triage policy in force has no categorisation of value 0 for
+// vulnerabilities that a person may choose.
+//
+// Takes a body of the `application/vnd.cyclonedx+json` content type.
+//
+// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+func (c *Client) ImportVEXWithApplicationVndCyclonedxPlusJSONBody(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVndCyclonedxPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportVEXRequestWithApplicationVndCyclonedxPlusJSONBody(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // IngestScanReportWithBody Push a scan report
 //
 // For scanners that learn something without being asked, or later: the report is
@@ -3439,9 +4439,11 @@ func (c *Client) PutScanPolicy(ctx context.Context, id ScanPolicyID, body PutSca
 //
 // `scanner` must be the name of a scanner of the service configuration (400
 // otherwise): the finding types that scanner declares are the ones the report speaks
-// for. A report with a finding the service cannot store (no type, data that is no
-// object or from which the key of the finding cannot be worked out) is answered 400,
-// and nothing of it is committed.
+// for. A scanner that only pushes (an entry without endpoint) declares none: its
+// reports speak for every finding of its datasource, of whatever type. A report with
+// a finding the service cannot store (no type, data that is no object or from which
+// the key of the finding cannot be worked out) is answered 400, and nothing of it is
+// committed.
 //
 // A report that is not `partial` says everything the scanner knows about the artifact:
 // open findings of the scanner that it does not contain are resolved. A `partial`
@@ -3484,9 +4486,11 @@ func (c *Client) IngestScanReportWithBody(ctx context.Context, contentType strin
 //
 // `scanner` must be the name of a scanner of the service configuration (400
 // otherwise): the finding types that scanner declares are the ones the report speaks
-// for. A report with a finding the service cannot store (no type, data that is no
-// object or from which the key of the finding cannot be worked out) is answered 400,
-// and nothing of it is committed.
+// for. A scanner that only pushes (an entry without endpoint) declares none: its
+// reports speak for every finding of its datasource, of whatever type. A report with
+// a finding the service cannot store (no type, data that is no object or from which
+// the key of the finding cannot be worked out) is answered 400, and nothing of it is
+// committed.
 //
 // A report that is not `partial` says everything the scanner knows about the artifact:
 // open findings of the scanner that it does not contain are resolved. A `partial`
@@ -3508,6 +4512,153 @@ func (c *Client) IngestScanReportWithBody(ctx context.Context, contentType strin
 // Corresponds with POST /api/v2/scan-reports (the `IngestScanReport` operationId).
 func (c *Client) IngestScanReport(ctx context.Context, body IngestScanReportJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewIngestScanReportRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// IngestSARIFWithBody Push the findings of an external tool as a SARIF log
+//
+// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+// report in the form of the scanner contract and commits that like a report pushed
+// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+// holds: the roles, the artifact that must be known, `partial`, and that a report
+// that is not partial resolves the open findings of the datasource it does not
+// contain.
+//
+// Every result of the log is one finding of type `finding/sarif`, except those that
+// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+// message, locations, tool, properties, severity}`: `key` identifies it among the
+// findings of the log (the partial fingerprints of the result, else its
+// fingerprints, else its rule with its first location); `severity` is what the
+// triage policy categorises by, from the security severity of the result or its
+// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+// `NONE`). A result that is suppressed in the log carries that as what its source
+// says about it (status `suppressed`). The findings are assessed when the triage
+// policy in force configures `finding/sarif`, which the built-in policy does.
+//
+// `scanner` must be the name of a scanner of the service configuration that may
+// report findings of this type: an entry without endpoint, which names a tool that
+// only pushes and is never asked, or a scanner that declares the type (400
+// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+// turned into, in the form of the scanner contract, not the log itself.
+//
+// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+// two share what the service process takes at a time.
+//
+// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+func (c *Client) IngestSARIFWithBody(ctx context.Context, params *IngestSARIFParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewIngestSARIFRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// IngestSARIF Push the findings of an external tool as a SARIF log
+//
+// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+// report in the form of the scanner contract and commits that like a report pushed
+// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+// holds: the roles, the artifact that must be known, `partial`, and that a report
+// that is not partial resolves the open findings of the datasource it does not
+// contain.
+//
+// Every result of the log is one finding of type `finding/sarif`, except those that
+// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+// message, locations, tool, properties, severity}`: `key` identifies it among the
+// findings of the log (the partial fingerprints of the result, else its
+// fingerprints, else its rule with its first location); `severity` is what the
+// triage policy categorises by, from the security severity of the result or its
+// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+// `NONE`). A result that is suppressed in the log carries that as what its source
+// says about it (status `suppressed`). The findings are assessed when the triage
+// policy in force configures `finding/sarif`, which the built-in policy does.
+//
+// `scanner` must be the name of a scanner of the service configuration that may
+// report findings of this type: an entry without endpoint, which names a tool that
+// only pushes and is never asked, or a scanner that declares the type (400
+// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+// turned into, in the form of the scanner contract, not the log itself.
+//
+// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+// two share what the service process takes at a time.
+//
+// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+func (c *Client) IngestSARIF(ctx context.Context, params *IngestSARIFParams, body IngestSARIFJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewIngestSARIFRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// IngestSARIFWithApplicationSarifPlusJSONBody Push the findings of an external tool as a SARIF log
+//
+// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+// report in the form of the scanner contract and commits that like a report pushed
+// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+// holds: the roles, the artifact that must be known, `partial`, and that a report
+// that is not partial resolves the open findings of the datasource it does not
+// contain.
+//
+// Every result of the log is one finding of type `finding/sarif`, except those that
+// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+// message, locations, tool, properties, severity}`: `key` identifies it among the
+// findings of the log (the partial fingerprints of the result, else its
+// fingerprints, else its rule with its first location); `severity` is what the
+// triage policy categorises by, from the security severity of the result or its
+// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+// `NONE`). A result that is suppressed in the log carries that as what its source
+// says about it (status `suppressed`). The findings are assessed when the triage
+// policy in force configures `finding/sarif`, which the built-in policy does.
+//
+// `scanner` must be the name of a scanner of the service configuration that may
+// report findings of this type: an entry without endpoint, which names a tool that
+// only pushes and is never asked, or a scanner that declares the type (400
+// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+// turned into, in the form of the scanner contract, not the log itself.
+//
+// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+// two share what the service process takes at a time.
+//
+// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+//
+// Takes a body of the `application/sarif+json` content type.
+//
+// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+func (c *Client) IngestSARIFWithApplicationSarifPlusJSONBody(ctx context.Context, params *IngestSARIFParams, body IngestSARIFApplicationSarifPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewIngestSARIFRequestWithApplicationSarifPlusJSONBody(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3727,6 +4878,11 @@ func (c *Client) RetryScanTask(ctx context.Context, id ScanTaskID, reqEditors ..
 // declared when it was last asked for its capabilities and with the size of its lane
 // of the queue. Health is what the answering replica of the service observed, and
 // so are the capabilities of a scanner that answered it.
+//
+// The scanners that only push reports (entries of the configuration without
+// endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
+// them and nothing is known about them but their name: they have no endpoint, no
+// version, no declared finding types, no health that was observed and no tasks.
 //
 // A scanner that has not answered the answering replica (the replica started while
 // the scanner was down) is listed with `healthy: false` and with what it last
@@ -5033,6 +6189,183 @@ func NewPutScanPolicyRequestWithBody(server string, id ScanPolicyID, contentType
 	return req, nil
 }
 
+// NewExportScanPolicyRequest constructs an http.Request for the ExportScanPolicy method
+func NewExportScanPolicyRequest(server string, id ScanPolicyID, params *ExportScanPolicyParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v2/scan-policies/" + pathParam0 + "/export"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "format", params.Format, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.ResourceID != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "resource_id", *params.ResourceID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewImportVEXRequest calls the generic ImportVEX builder with application/json body
+func NewImportVEXRequest(server string, id ScanPolicyID, params *ImportVEXParams, body ImportVEXJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewImportVEXRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewImportVEXRequestWithApplicationVexPlusJSONBody calls the generic ImportVEX builder with application/vex+json body
+func NewImportVEXRequestWithApplicationVexPlusJSONBody(server string, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVexPlusJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewImportVEXRequestWithBody(server, id, params, "application/vex+json", bodyReader)
+}
+
+// NewImportVEXRequestWithApplicationVndCyclonedxPlusJSONBody calls the generic ImportVEX builder with application/vnd.cyclonedx+json body
+func NewImportVEXRequestWithApplicationVndCyclonedxPlusJSONBody(server string, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVndCyclonedxPlusJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewImportVEXRequestWithBody(server, id, params, "application/vnd.cyclonedx+json", bodyReader)
+}
+
+// NewImportVEXRequestWithBody constructs an http.Request for the ImportVEX method, with any body, and a specified content type
+func NewImportVEXRequestWithBody(server string, id ScanPolicyID, params *ImportVEXParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v2/scan-policies/" + pathParam0 + "/vex"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Scope != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "scope", *params.Scope, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ResourceID != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "resource_id", *params.ResourceID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewIngestScanReportRequest calls the generic IngestScanReport builder with application/json body
 func NewIngestScanReportRequest(server string, body IngestScanReportJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -5061,6 +6394,100 @@ func NewIngestScanReportRequestWithBody(server string, contentType string, body 
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewIngestSARIFRequest calls the generic IngestSARIF builder with application/json body
+func NewIngestSARIFRequest(server string, params *IngestSARIFParams, body IngestSARIFJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewIngestSARIFRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewIngestSARIFRequestWithApplicationSarifPlusJSONBody calls the generic IngestSARIF builder with application/sarif+json body
+func NewIngestSARIFRequestWithApplicationSarifPlusJSONBody(server string, params *IngestSARIFParams, body IngestSARIFApplicationSarifPlusJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewIngestSARIFRequestWithBody(server, params, "application/sarif+json", bodyReader)
+}
+
+// NewIngestSARIFRequestWithBody constructs an http.Request for the IngestSARIF method, with any body, and a specified content type
+func NewIngestSARIFRequestWithBody(server string, params *IngestSARIFParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v2/scan-reports/sarif"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "scanner", params.Scanner, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "digest", params.Digest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.Partial != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "partial", *params.Partial, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
@@ -6072,6 +7499,279 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /api/v2/scan-policies/{id} (the `PutScanPolicy` operationId).
 	PutScanPolicyWithResponse(ctx context.Context, id ScanPolicyID, body PutScanPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutScanPolicyResponse, error)
 
+	// ExportScanPolicyWithResponse Export the findings of a scan policy and their triage in a standard format
+	//
+	// Writes the open findings of the resources a scan policy selects at present, each
+	// with its assessment in that resource, as one document of a standard format:
+	//
+	// * `cyclonedx`: a CycloneDX 1.6 BOM (`application/vnd.cyclonedx+json`) with one
+	//   component per resource, the packages that have findings nested in it, and
+	//   `vulnerabilities` with their `analysis` (state, justification, detail). It
+	//   carries vulnerabilities and licences; findings of other types have no place in a
+	//   BOM.
+	// * `openvex`: an OpenVEX 0.2.0 document (`application/vex+json`) with one statement
+	//   per vulnerability, resource and state. It carries vulnerabilities only.
+	// * `sarif`: a SARIF 2.1.0 log (`application/sarif+json`) with one run per scanner and
+	//   one result per finding and resource. It carries every finding type.
+	//
+	// What a format has no member for is written as a property named
+	// `ocm.software:odg:<name>` (OpenVEX, which allows none, has the same values in
+	// `status_notes`). The header `ODG-Omitted-Findings` says how many findings the
+	// format could not carry.
+	//
+	// An export is of one scan policy, and so of the resources of one tenant: an
+	// assessment belongs to a resource, the same finding of the same artifact can be
+	// assessed differently in the resource of another policy or tenant, and a document
+	// that mixed them would contradict itself. Two policies that select the same
+	// artifact export it each with their own assessments. `resource_id` narrows the
+	// export to one resource of the policy.
+	//
+	// A resource that was never scanned successfully is part of the document as the
+	// format has it: in CycloneDX a component with the properties `scan-status` and
+	// `scan-reason`, in SARIF a notification of the run; OpenVEX has no place for it.
+	// That is a resource that may not be linked to its artifact (`link_error`), one
+	// whose scans failed or were skipped, and one that is not scanned yet.
+	//
+	// The document says what is stored when it is written; findings that are resolved
+	// are not part of it. It is not kept: the same request later may answer another
+	// document.
+	//
+	// Roles: `reader`, `writer`, `admin`. Tenancy: a pattern of the request must match the
+	// tenant of the policy (404 otherwise). 404 as well for a policy that is deleted and
+	// for a `resource_id` the policy does not select.
+	//
+	// 400 when the policy has more findings than an export holds (see Limits); 429
+	// `busy` when the service process is writing as many exports as it writes at a time.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v2/scan-policies/{id}/export (the `ExportScanPolicy` operationId).
+	ExportScanPolicyWithResponse(ctx context.Context, id ScanPolicyID, params *ExportScanPolicyParams, reqEditors ...RequestEditorFn) (*ExportScanPolicyResponse, error)
+
+	// ImportVEXWithBodyWithResponse Import a VEX document as rescorings of the findings of a scan policy
+	//
+	// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+	// `analysis` (which of the two is told from the content, whatever the content type),
+	// and creates a rescoring for every vulnerability finding of the resources of the
+	// policy that a statement decides:
+	//
+	// * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+	//   `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+	//   the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+	//   its justification. A statement that says `affected` or `under_investigation`
+	//   creates nothing: it decides nothing a finding does not say already.
+	// * A statement is applied to findings, never to names: a rescoring is created
+	//   where an open vulnerability finding of a resource of the policy has the
+	//   vulnerability of the statement (its id or an alias) in the package the
+	//   statement names (the package URL, with the version when the statement gives
+	//   one). A statement about a product that is an artifact is used for the
+	//   resources that are this artifact, by digest, and for no other; one about such
+	//   a product as a whole is about every package in it. The subject of the
+	//   rescoring is the one of the finding it was matched to.
+	// * The rescorings belong to the tenant of the policy. `scope` says how far each
+	//   reaches, from the resource its finding was matched in: `single` (the default)
+	//   that version of that resource in that component version; `artefact` every
+	//   version of the resource; `component` every resource of the component;
+	//   `global` every resource of the tenant. Nothing of this is taken from the
+	//   document. Whoever may create a rescoring of the tenant by hand may import with
+	//   every scope: an imported rescoring is a rescoring like any other.
+	// * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+	//   the matching rule `vex`, the origin `vex`, the principal of the request as its
+	//   author, and the instant of the statement as `created_at` (now when that lies
+	//   in the future or is unknown). It applies, is revoked and is written back to
+	//   the source of a finding like any rescoring.
+	// * A rescoring that is in force already for the tenant, with the same subject,
+	//   scope, severity, justification and comment and the origin `vex`, is not
+	//   created again: importing a document twice creates nothing the second time.
+	//
+	// The answer lists, for every statement of the document in its order, what became
+	// of it. All rescorings of a request are created in one transaction, or none.
+	//
+	// `resource_id` narrows the import to the findings of one resource of the policy.
+	//
+	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+	// of the policy (404 for a policy the principal does not see at all, 403 for one it
+	// sees only as a reader). 404 as well for a policy that is deleted and for a
+	// `resource_id` the policy does not select.
+	//
+	// 400 for a body that is no VEX document of these formats or breaks its format (the
+	// message names the statement), for more statements than an import takes (see
+	// Limits), and when the triage policy in force has no categorisation of value 0 for
+	// vulnerabilities that a person may choose.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+	ImportVEXWithBodyWithResponse(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ImportVEXResponse, error)
+
+	// ImportVEXWithResponse Import a VEX document as rescorings of the findings of a scan policy
+	//
+	// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+	// `analysis` (which of the two is told from the content, whatever the content type),
+	// and creates a rescoring for every vulnerability finding of the resources of the
+	// policy that a statement decides:
+	//
+	// * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+	//   `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+	//   the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+	//   its justification. A statement that says `affected` or `under_investigation`
+	//   creates nothing: it decides nothing a finding does not say already.
+	// * A statement is applied to findings, never to names: a rescoring is created
+	//   where an open vulnerability finding of a resource of the policy has the
+	//   vulnerability of the statement (its id or an alias) in the package the
+	//   statement names (the package URL, with the version when the statement gives
+	//   one). A statement about a product that is an artifact is used for the
+	//   resources that are this artifact, by digest, and for no other; one about such
+	//   a product as a whole is about every package in it. The subject of the
+	//   rescoring is the one of the finding it was matched to.
+	// * The rescorings belong to the tenant of the policy. `scope` says how far each
+	//   reaches, from the resource its finding was matched in: `single` (the default)
+	//   that version of that resource in that component version; `artefact` every
+	//   version of the resource; `component` every resource of the component;
+	//   `global` every resource of the tenant. Nothing of this is taken from the
+	//   document. Whoever may create a rescoring of the tenant by hand may import with
+	//   every scope: an imported rescoring is a rescoring like any other.
+	// * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+	//   the matching rule `vex`, the origin `vex`, the principal of the request as its
+	//   author, and the instant of the statement as `created_at` (now when that lies
+	//   in the future or is unknown). It applies, is revoked and is written back to
+	//   the source of a finding like any rescoring.
+	// * A rescoring that is in force already for the tenant, with the same subject,
+	//   scope, severity, justification and comment and the origin `vex`, is not
+	//   created again: importing a document twice creates nothing the second time.
+	//
+	// The answer lists, for every statement of the document in its order, what became
+	// of it. All rescorings of a request are created in one transaction, or none.
+	//
+	// `resource_id` narrows the import to the findings of one resource of the policy.
+	//
+	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+	// of the policy (404 for a policy the principal does not see at all, 403 for one it
+	// sees only as a reader). 404 as well for a policy that is deleted and for a
+	// `resource_id` the policy does not select.
+	//
+	// 400 for a body that is no VEX document of these formats or breaks its format (the
+	// message names the statement), for more statements than an import takes (see
+	// Limits), and when the triage policy in force has no categorisation of value 0 for
+	// vulnerabilities that a person may choose.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+	ImportVEXWithResponse(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportVEXResponse, error)
+
+	// ImportVEXWithApplicationVexPlusJSONBodyWithResponse Import a VEX document as rescorings of the findings of a scan policy
+	//
+	// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+	// `analysis` (which of the two is told from the content, whatever the content type),
+	// and creates a rescoring for every vulnerability finding of the resources of the
+	// policy that a statement decides:
+	//
+	// * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+	//   `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+	//   the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+	//   its justification. A statement that says `affected` or `under_investigation`
+	//   creates nothing: it decides nothing a finding does not say already.
+	// * A statement is applied to findings, never to names: a rescoring is created
+	//   where an open vulnerability finding of a resource of the policy has the
+	//   vulnerability of the statement (its id or an alias) in the package the
+	//   statement names (the package URL, with the version when the statement gives
+	//   one). A statement about a product that is an artifact is used for the
+	//   resources that are this artifact, by digest, and for no other; one about such
+	//   a product as a whole is about every package in it. The subject of the
+	//   rescoring is the one of the finding it was matched to.
+	// * The rescorings belong to the tenant of the policy. `scope` says how far each
+	//   reaches, from the resource its finding was matched in: `single` (the default)
+	//   that version of that resource in that component version; `artefact` every
+	//   version of the resource; `component` every resource of the component;
+	//   `global` every resource of the tenant. Nothing of this is taken from the
+	//   document. Whoever may create a rescoring of the tenant by hand may import with
+	//   every scope: an imported rescoring is a rescoring like any other.
+	// * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+	//   the matching rule `vex`, the origin `vex`, the principal of the request as its
+	//   author, and the instant of the statement as `created_at` (now when that lies
+	//   in the future or is unknown). It applies, is revoked and is written back to
+	//   the source of a finding like any rescoring.
+	// * A rescoring that is in force already for the tenant, with the same subject,
+	//   scope, severity, justification and comment and the origin `vex`, is not
+	//   created again: importing a document twice creates nothing the second time.
+	//
+	// The answer lists, for every statement of the document in its order, what became
+	// of it. All rescorings of a request are created in one transaction, or none.
+	//
+	// `resource_id` narrows the import to the findings of one resource of the policy.
+	//
+	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+	// of the policy (404 for a policy the principal does not see at all, 403 for one it
+	// sees only as a reader). 404 as well for a policy that is deleted and for a
+	// `resource_id` the policy does not select.
+	//
+	// 400 for a body that is no VEX document of these formats or breaks its format (the
+	// message names the statement), for more statements than an import takes (see
+	// Limits), and when the triage policy in force has no categorisation of value 0 for
+	// vulnerabilities that a person may choose.
+	//
+	// Takes a body of the `application/vex+json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+	ImportVEXWithApplicationVexPlusJSONBodyWithResponse(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVexPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportVEXResponse, error)
+
+	// ImportVEXWithApplicationVndCyclonedxPlusJSONBodyWithResponse Import a VEX document as rescorings of the findings of a scan policy
+	//
+	// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+	// `analysis` (which of the two is told from the content, whatever the content type),
+	// and creates a rescoring for every vulnerability finding of the resources of the
+	// policy that a statement decides:
+	//
+	// * A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+	//   `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+	//   the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+	//   its justification. A statement that says `affected` or `under_investigation`
+	//   creates nothing: it decides nothing a finding does not say already.
+	// * A statement is applied to findings, never to names: a rescoring is created
+	//   where an open vulnerability finding of a resource of the policy has the
+	//   vulnerability of the statement (its id or an alias) in the package the
+	//   statement names (the package URL, with the version when the statement gives
+	//   one). A statement about a product that is an artifact is used for the
+	//   resources that are this artifact, by digest, and for no other; one about such
+	//   a product as a whole is about every package in it. The subject of the
+	//   rescoring is the one of the finding it was matched to.
+	// * The rescorings belong to the tenant of the policy. `scope` says how far each
+	//   reaches, from the resource its finding was matched in: `single` (the default)
+	//   that version of that resource in that component version; `artefact` every
+	//   version of the resource; `component` every resource of the component;
+	//   `global` every resource of the tenant. Nothing of this is taken from the
+	//   document. Whoever may create a rescoring of the tenant by hand may import with
+	//   every scope: an imported rescoring is a rescoring like any other.
+	// * A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+	//   the matching rule `vex`, the origin `vex`, the principal of the request as its
+	//   author, and the instant of the statement as `created_at` (now when that lies
+	//   in the future or is unknown). It applies, is revoked and is written back to
+	//   the source of a finding like any rescoring.
+	// * A rescoring that is in force already for the tenant, with the same subject,
+	//   scope, severity, justification and comment and the origin `vex`, is not
+	//   created again: importing a document twice creates nothing the second time.
+	//
+	// The answer lists, for every statement of the document in its order, what became
+	// of it. All rescorings of a request are created in one transaction, or none.
+	//
+	// `resource_id` narrows the import to the findings of one resource of the policy.
+	//
+	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+	// of the policy (404 for a policy the principal does not see at all, 403 for one it
+	// sees only as a reader). 404 as well for a policy that is deleted and for a
+	// `resource_id` the policy does not select.
+	//
+	// 400 for a body that is no VEX document of these formats or breaks its format (the
+	// message names the statement), for more statements than an import takes (see
+	// Limits), and when the triage policy in force has no categorisation of value 0 for
+	// vulnerabilities that a person may choose.
+	//
+	// Takes a body of the `application/vnd.cyclonedx+json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+	ImportVEXWithApplicationVndCyclonedxPlusJSONBodyWithResponse(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVndCyclonedxPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportVEXResponse, error)
+
 	// IngestScanReportWithBodyWithResponse Push a scan report
 	//
 	// For scanners that learn something without being asked, or later: the report is
@@ -6083,9 +7783,11 @@ type ClientWithResponsesInterface interface {
 	//
 	// `scanner` must be the name of a scanner of the service configuration (400
 	// otherwise): the finding types that scanner declares are the ones the report speaks
-	// for. A report with a finding the service cannot store (no type, data that is no
-	// object or from which the key of the finding cannot be worked out) is answered 400,
-	// and nothing of it is committed.
+	// for. A scanner that only pushes (an entry without endpoint) declares none: its
+	// reports speak for every finding of its datasource, of whatever type. A report with
+	// a finding the service cannot store (no type, data that is no object or from which
+	// the key of the finding cannot be worked out) is answered 400, and nothing of it is
+	// committed.
 	//
 	// A report that is not `partial` says everything the scanner knows about the artifact:
 	// open findings of the scanner that it does not contain are resolved. A `partial`
@@ -6118,9 +7820,11 @@ type ClientWithResponsesInterface interface {
 	//
 	// `scanner` must be the name of a scanner of the service configuration (400
 	// otherwise): the finding types that scanner declares are the ones the report speaks
-	// for. A report with a finding the service cannot store (no type, data that is no
-	// object or from which the key of the finding cannot be worked out) is answered 400,
-	// and nothing of it is committed.
+	// for. A scanner that only pushes (an entry without endpoint) declares none: its
+	// reports speak for every finding of its datasource, of whatever type. A report with
+	// a finding the service cannot store (no type, data that is no object or from which
+	// the key of the finding cannot be worked out) is answered 400, and nothing of it is
+	// committed.
 	//
 	// A report that is not `partial` says everything the scanner knows about the artifact:
 	// open findings of the scanner that it does not contain are resolved. A `partial`
@@ -6141,6 +7845,123 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v2/scan-reports (the `IngestScanReport` operationId).
 	IngestScanReportWithResponse(ctx context.Context, body IngestScanReportJSONRequestBody, reqEditors ...RequestEditorFn) (*IngestScanReportResponse, error)
+
+	// IngestSARIFWithBodyWithResponse Push the findings of an external tool as a SARIF log
+	//
+	// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+	// report in the form of the scanner contract and commits that like a report pushed
+	// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+	// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+	// holds: the roles, the artifact that must be known, `partial`, and that a report
+	// that is not partial resolves the open findings of the datasource it does not
+	// contain.
+	//
+	// Every result of the log is one finding of type `finding/sarif`, except those that
+	// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+	// message, locations, tool, properties, severity}`: `key` identifies it among the
+	// findings of the log (the partial fingerprints of the result, else its
+	// fingerprints, else its rule with its first location); `severity` is what the
+	// triage policy categorises by, from the security severity of the result or its
+	// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+	// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+	// `NONE`). A result that is suppressed in the log carries that as what its source
+	// says about it (status `suppressed`). The findings are assessed when the triage
+	// policy in force configures `finding/sarif`, which the built-in policy does.
+	//
+	// `scanner` must be the name of a scanner of the service configuration that may
+	// report findings of this type: an entry without endpoint, which names a tool that
+	// only pushes and is never asked, or a scanner that declares the type (400
+	// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+	// turned into, in the form of the scanner contract, not the log itself.
+	//
+	// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+	// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+	// two share what the service process takes at a time.
+	//
+	// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+	IngestSARIFWithBodyWithResponse(ctx context.Context, params *IngestSARIFParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*IngestSARIFResponse, error)
+
+	// IngestSARIFWithResponse Push the findings of an external tool as a SARIF log
+	//
+	// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+	// report in the form of the scanner contract and commits that like a report pushed
+	// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+	// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+	// holds: the roles, the artifact that must be known, `partial`, and that a report
+	// that is not partial resolves the open findings of the datasource it does not
+	// contain.
+	//
+	// Every result of the log is one finding of type `finding/sarif`, except those that
+	// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+	// message, locations, tool, properties, severity}`: `key` identifies it among the
+	// findings of the log (the partial fingerprints of the result, else its
+	// fingerprints, else its rule with its first location); `severity` is what the
+	// triage policy categorises by, from the security severity of the result or its
+	// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+	// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+	// `NONE`). A result that is suppressed in the log carries that as what its source
+	// says about it (status `suppressed`). The findings are assessed when the triage
+	// policy in force configures `finding/sarif`, which the built-in policy does.
+	//
+	// `scanner` must be the name of a scanner of the service configuration that may
+	// report findings of this type: an entry without endpoint, which names a tool that
+	// only pushes and is never asked, or a scanner that declares the type (400
+	// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+	// turned into, in the form of the scanner contract, not the log itself.
+	//
+	// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+	// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+	// two share what the service process takes at a time.
+	//
+	// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+	IngestSARIFWithResponse(ctx context.Context, params *IngestSARIFParams, body IngestSARIFJSONRequestBody, reqEditors ...RequestEditorFn) (*IngestSARIFResponse, error)
+
+	// IngestSARIFWithApplicationSarifPlusJSONBodyWithResponse Push the findings of an external tool as a SARIF log
+	//
+	// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+	// report in the form of the scanner contract and commits that like a report pushed
+	// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+	// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+	// holds: the roles, the artifact that must be known, `partial`, and that a report
+	// that is not partial resolves the open findings of the datasource it does not
+	// contain.
+	//
+	// Every result of the log is one finding of type `finding/sarif`, except those that
+	// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+	// message, locations, tool, properties, severity}`: `key` identifies it among the
+	// findings of the log (the partial fingerprints of the result, else its
+	// fingerprints, else its rule with its first location); `severity` is what the
+	// triage policy categorises by, from the security severity of the result or its
+	// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+	// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+	// `NONE`). A result that is suppressed in the log carries that as what its source
+	// says about it (status `suppressed`). The findings are assessed when the triage
+	// policy in force configures `finding/sarif`, which the built-in policy does.
+	//
+	// `scanner` must be the name of a scanner of the service configuration that may
+	// report findings of this type: an entry without endpoint, which names a tool that
+	// only pushes and is never asked, or a scanner that declares the type (400
+	// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+	// turned into, in the form of the scanner contract, not the log itself.
+	//
+	// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+	// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+	// two share what the service process takes at a time.
+	//
+	// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+	//
+	// Takes a body of the `application/sarif+json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+	IngestSARIFWithApplicationSarifPlusJSONBodyWithResponse(ctx context.Context, params *IngestSARIFParams, body IngestSARIFApplicationSarifPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*IngestSARIFResponse, error)
 
 	// ListScanTasksWithResponse List the tasks of the scan queue
 	//
@@ -6279,6 +8100,11 @@ type ClientWithResponsesInterface interface {
 	// declared when it was last asked for its capabilities and with the size of its lane
 	// of the queue. Health is what the answering replica of the service observed, and
 	// so are the capabilities of a scanner that answered it.
+	//
+	// The scanners that only push reports (entries of the configuration without
+	// endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
+	// them and nothing is known about them but their name: they have no endpoint, no
+	// version, no declared finding types, no health that was observed and no tasks.
 	//
 	// A scanner that has not answered the answering replica (the replica started while
 	// the scanner was down) is listed with `healthy: false` and with what it last
@@ -7531,6 +9357,194 @@ func (r PutScanPolicyResponse) ContentType() string {
 	return ""
 }
 
+// ExportScanPolicyResponse200Headers the declared response headers of an HTTP 200 response for ExportScanPolicy
+type ExportScanPolicyResponse200Headers struct {
+	ContentDisposition *string
+	ODGOmittedFindings *int
+}
+
+// ExportScanPolicyResponse429Headers the declared response headers of an HTTP 429 response for ExportScanPolicy
+type ExportScanPolicyResponse429Headers struct {
+	RetryAfter *int
+}
+
+type ExportScanPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationSarifJSON200 the response for an HTTP 200 `application/sarif+json` response
+	ApplicationSarifJSON200 *ExportedDocument
+	// ApplicationVexJSON200 the response for an HTTP 200 `application/vex+json` response
+	ApplicationVexJSON200 *ExportedDocument
+	// ApplicationVndCyclonedxJSON200 the response for an HTTP 200 `application/vnd.cyclonedx+json` response
+	ApplicationVndCyclonedxJSON200 *ExportedDocument
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *InvalidArgument
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthenticated
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *PermissionDenied
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *Busy
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Internal
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ExportScanPolicyResponse200Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ExportScanPolicyResponse429Headers
+}
+
+// GetApplicationSarifJSON200 returns the response for an HTTP 200 `application/sarif+json` response
+func (r ExportScanPolicyResponse) GetApplicationSarifJSON200() *ExportedDocument {
+	return r.ApplicationSarifJSON200
+}
+
+// GetApplicationVexJSON200 returns the response for an HTTP 200 `application/vex+json` response
+func (r ExportScanPolicyResponse) GetApplicationVexJSON200() *ExportedDocument {
+	return r.ApplicationVexJSON200
+}
+
+// GetApplicationVndCyclonedxJSON200 returns the response for an HTTP 200 `application/vnd.cyclonedx+json` response
+func (r ExportScanPolicyResponse) GetApplicationVndCyclonedxJSON200() *ExportedDocument {
+	return r.ApplicationVndCyclonedxJSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ExportScanPolicyResponse) GetJSON400() *InvalidArgument {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ExportScanPolicyResponse) GetJSON401() *Unauthenticated {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r ExportScanPolicyResponse) GetJSON403() *PermissionDenied {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ExportScanPolicyResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r ExportScanPolicyResponse) GetJSON429() *Busy {
+	return r.JSON429
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r ExportScanPolicyResponse) GetJSON500() *Internal {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ExportScanPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ExportScanPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ExportScanPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ExportScanPolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ImportVEXResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *VEXImportResult
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *InvalidArgument
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthenticated
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *PermissionDenied
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ImportVEXResponse) GetJSON200() *VEXImportResult {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ImportVEXResponse) GetJSON400() *InvalidArgument {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ImportVEXResponse) GetJSON401() *Unauthenticated {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r ImportVEXResponse) GetJSON403() *PermissionDenied {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ImportVEXResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r ImportVEXResponse) GetJSON500() *Internal {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ImportVEXResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ImportVEXResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ImportVEXResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ImportVEXResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // IngestScanReportResponse429Headers the declared response headers of an HTTP 429 response for IngestScanReport
 type IngestScanReportResponse429Headers struct {
 	RetryAfter *int
@@ -7608,6 +9622,89 @@ func (r IngestScanReportResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r IngestScanReportResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// IngestSARIFResponse429Headers the declared response headers of an HTTP 429 response for IngestSARIF
+type IngestSARIFResponse429Headers struct {
+	RetryAfter *int
+}
+
+type IngestSARIFResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *InvalidArgument
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthenticated
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *PermissionDenied
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *Busy
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Internal
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *IngestSARIFResponse429Headers
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r IngestSARIFResponse) GetJSON400() *InvalidArgument {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IngestSARIFResponse) GetJSON401() *Unauthenticated {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r IngestSARIFResponse) GetJSON403() *PermissionDenied {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r IngestSARIFResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r IngestSARIFResponse) GetJSON429() *Busy {
+	return r.JSON429
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r IngestSARIFResponse) GetJSON500() *Internal {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r IngestSARIFResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r IngestSARIFResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r IngestSARIFResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r IngestSARIFResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -8952,6 +11049,309 @@ func (c *ClientWithResponses) PutScanPolicyWithResponse(ctx context.Context, id 
 	return ParsePutScanPolicyResponse(rsp)
 }
 
+// ExportScanPolicyWithResponse Export the findings of a scan policy and their triage in a standard format
+//
+// Writes the open findings of the resources a scan policy selects at present, each
+// with its assessment in that resource, as one document of a standard format:
+//
+//   - `cyclonedx`: a CycloneDX 1.6 BOM (`application/vnd.cyclonedx+json`) with one
+//     component per resource, the packages that have findings nested in it, and
+//     `vulnerabilities` with their `analysis` (state, justification, detail). It
+//     carries vulnerabilities and licences; findings of other types have no place in a
+//     BOM.
+//   - `openvex`: an OpenVEX 0.2.0 document (`application/vex+json`) with one statement
+//     per vulnerability, resource and state. It carries vulnerabilities only.
+//   - `sarif`: a SARIF 2.1.0 log (`application/sarif+json`) with one run per scanner and
+//     one result per finding and resource. It carries every finding type.
+//
+// What a format has no member for is written as a property named
+// `ocm.software:odg:<name>` (OpenVEX, which allows none, has the same values in
+// `status_notes`). The header `ODG-Omitted-Findings` says how many findings the
+// format could not carry.
+//
+// An export is of one scan policy, and so of the resources of one tenant: an
+// assessment belongs to a resource, the same finding of the same artifact can be
+// assessed differently in the resource of another policy or tenant, and a document
+// that mixed them would contradict itself. Two policies that select the same
+// artifact export it each with their own assessments. `resource_id` narrows the
+// export to one resource of the policy.
+//
+// A resource that was never scanned successfully is part of the document as the
+// format has it: in CycloneDX a component with the properties `scan-status` and
+// `scan-reason`, in SARIF a notification of the run; OpenVEX has no place for it.
+// That is a resource that may not be linked to its artifact (`link_error`), one
+// whose scans failed or were skipped, and one that is not scanned yet.
+//
+// The document says what is stored when it is written; findings that are resolved
+// are not part of it. It is not kept: the same request later may answer another
+// document.
+//
+// Roles: `reader`, `writer`, `admin`. Tenancy: a pattern of the request must match the
+// tenant of the policy (404 otherwise). 404 as well for a policy that is deleted and
+// for a `resource_id` the policy does not select.
+//
+// 400 when the policy has more findings than an export holds (see Limits); 429
+// `busy` when the service process is writing as many exports as it writes at a time.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v2/scan-policies/{id}/export (the `ExportScanPolicy` operationId).
+func (c *ClientWithResponses) ExportScanPolicyWithResponse(ctx context.Context, id ScanPolicyID, params *ExportScanPolicyParams, reqEditors ...RequestEditorFn) (*ExportScanPolicyResponse, error) {
+	rsp, err := c.ExportScanPolicy(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseExportScanPolicyResponse(rsp)
+}
+
+// ImportVEXWithBodyWithResponse Import a VEX document as rescorings of the findings of a scan policy
+//
+// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+// `analysis` (which of the two is told from the content, whatever the content type),
+// and creates a rescoring for every vulnerability finding of the resources of the
+// policy that a statement decides:
+//
+//   - A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+//     `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+//     the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+//     its justification. A statement that says `affected` or `under_investigation`
+//     creates nothing: it decides nothing a finding does not say already.
+//   - A statement is applied to findings, never to names: a rescoring is created
+//     where an open vulnerability finding of a resource of the policy has the
+//     vulnerability of the statement (its id or an alias) in the package the
+//     statement names (the package URL, with the version when the statement gives
+//     one). A statement about a product that is an artifact is used for the
+//     resources that are this artifact, by digest, and for no other; one about such
+//     a product as a whole is about every package in it. The subject of the
+//     rescoring is the one of the finding it was matched to.
+//   - The rescorings belong to the tenant of the policy. `scope` says how far each
+//     reaches, from the resource its finding was matched in: `single` (the default)
+//     that version of that resource in that component version; `artefact` every
+//     version of the resource; `component` every resource of the component;
+//     `global` every resource of the tenant. Nothing of this is taken from the
+//     document. Whoever may create a rescoring of the tenant by hand may import with
+//     every scope: an imported rescoring is a rescoring like any other.
+//   - A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+//     the matching rule `vex`, the origin `vex`, the principal of the request as its
+//     author, and the instant of the statement as `created_at` (now when that lies
+//     in the future or is unknown). It applies, is revoked and is written back to
+//     the source of a finding like any rescoring.
+//   - A rescoring that is in force already for the tenant, with the same subject,
+//     scope, severity, justification and comment and the origin `vex`, is not
+//     created again: importing a document twice creates nothing the second time.
+//
+// The answer lists, for every statement of the document in its order, what became
+// of it. All rescorings of a request are created in one transaction, or none.
+//
+// `resource_id` narrows the import to the findings of one resource of the policy.
+//
+// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+// of the policy (404 for a policy the principal does not see at all, 403 for one it
+// sees only as a reader). 404 as well for a policy that is deleted and for a
+// `resource_id` the policy does not select.
+//
+// 400 for a body that is no VEX document of these formats or breaks its format (the
+// message names the statement), for more statements than an import takes (see
+// Limits), and when the triage policy in force has no categorisation of value 0 for
+// vulnerabilities that a person may choose.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+func (c *ClientWithResponses) ImportVEXWithBodyWithResponse(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ImportVEXResponse, error) {
+	rsp, err := c.ImportVEXWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseImportVEXResponse(rsp)
+}
+
+// ImportVEXWithResponse Import a VEX document as rescorings of the findings of a scan policy
+//
+// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+// `analysis` (which of the two is told from the content, whatever the content type),
+// and creates a rescoring for every vulnerability finding of the resources of the
+// policy that a statement decides:
+//
+//   - A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+//     `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+//     the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+//     its justification. A statement that says `affected` or `under_investigation`
+//     creates nothing: it decides nothing a finding does not say already.
+//   - A statement is applied to findings, never to names: a rescoring is created
+//     where an open vulnerability finding of a resource of the policy has the
+//     vulnerability of the statement (its id or an alias) in the package the
+//     statement names (the package URL, with the version when the statement gives
+//     one). A statement about a product that is an artifact is used for the
+//     resources that are this artifact, by digest, and for no other; one about such
+//     a product as a whole is about every package in it. The subject of the
+//     rescoring is the one of the finding it was matched to.
+//   - The rescorings belong to the tenant of the policy. `scope` says how far each
+//     reaches, from the resource its finding was matched in: `single` (the default)
+//     that version of that resource in that component version; `artefact` every
+//     version of the resource; `component` every resource of the component;
+//     `global` every resource of the tenant. Nothing of this is taken from the
+//     document. Whoever may create a rescoring of the tenant by hand may import with
+//     every scope: an imported rescoring is a rescoring like any other.
+//   - A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+//     the matching rule `vex`, the origin `vex`, the principal of the request as its
+//     author, and the instant of the statement as `created_at` (now when that lies
+//     in the future or is unknown). It applies, is revoked and is written back to
+//     the source of a finding like any rescoring.
+//   - A rescoring that is in force already for the tenant, with the same subject,
+//     scope, severity, justification and comment and the origin `vex`, is not
+//     created again: importing a document twice creates nothing the second time.
+//
+// The answer lists, for every statement of the document in its order, what became
+// of it. All rescorings of a request are created in one transaction, or none.
+//
+// `resource_id` narrows the import to the findings of one resource of the policy.
+//
+// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+// of the policy (404 for a policy the principal does not see at all, 403 for one it
+// sees only as a reader). 404 as well for a policy that is deleted and for a
+// `resource_id` the policy does not select.
+//
+// 400 for a body that is no VEX document of these formats or breaks its format (the
+// message names the statement), for more statements than an import takes (see
+// Limits), and when the triage policy in force has no categorisation of value 0 for
+// vulnerabilities that a person may choose.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+func (c *ClientWithResponses) ImportVEXWithResponse(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportVEXResponse, error) {
+	rsp, err := c.ImportVEX(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseImportVEXResponse(rsp)
+}
+
+// ImportVEXWithApplicationVexPlusJSONBodyWithResponse Import a VEX document as rescorings of the findings of a scan policy
+//
+// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+// `analysis` (which of the two is told from the content, whatever the content type),
+// and creates a rescoring for every vulnerability finding of the resources of the
+// policy that a statement decides:
+//
+//   - A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+//     `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+//     the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+//     its justification. A statement that says `affected` or `under_investigation`
+//     creates nothing: it decides nothing a finding does not say already.
+//   - A statement is applied to findings, never to names: a rescoring is created
+//     where an open vulnerability finding of a resource of the policy has the
+//     vulnerability of the statement (its id or an alias) in the package the
+//     statement names (the package URL, with the version when the statement gives
+//     one). A statement about a product that is an artifact is used for the
+//     resources that are this artifact, by digest, and for no other; one about such
+//     a product as a whole is about every package in it. The subject of the
+//     rescoring is the one of the finding it was matched to.
+//   - The rescorings belong to the tenant of the policy. `scope` says how far each
+//     reaches, from the resource its finding was matched in: `single` (the default)
+//     that version of that resource in that component version; `artefact` every
+//     version of the resource; `component` every resource of the component;
+//     `global` every resource of the tenant. Nothing of this is taken from the
+//     document. Whoever may create a rescoring of the tenant by hand may import with
+//     every scope: an imported rescoring is a rescoring like any other.
+//   - A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+//     the matching rule `vex`, the origin `vex`, the principal of the request as its
+//     author, and the instant of the statement as `created_at` (now when that lies
+//     in the future or is unknown). It applies, is revoked and is written back to
+//     the source of a finding like any rescoring.
+//   - A rescoring that is in force already for the tenant, with the same subject,
+//     scope, severity, justification and comment and the origin `vex`, is not
+//     created again: importing a document twice creates nothing the second time.
+//
+// The answer lists, for every statement of the document in its order, what became
+// of it. All rescorings of a request are created in one transaction, or none.
+//
+// `resource_id` narrows the import to the findings of one resource of the policy.
+//
+// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+// of the policy (404 for a policy the principal does not see at all, 403 for one it
+// sees only as a reader). 404 as well for a policy that is deleted and for a
+// `resource_id` the policy does not select.
+//
+// 400 for a body that is no VEX document of these formats or breaks its format (the
+// message names the statement), for more statements than an import takes (see
+// Limits), and when the triage policy in force has no categorisation of value 0 for
+// vulnerabilities that a person may choose.
+//
+// Takes a body of the `application/vex+json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+func (c *ClientWithResponses) ImportVEXWithApplicationVexPlusJSONBodyWithResponse(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVexPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportVEXResponse, error) {
+	rsp, err := c.ImportVEXWithApplicationVexPlusJSONBody(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseImportVEXResponse(rsp)
+}
+
+// ImportVEXWithApplicationVndCyclonedxPlusJSONBodyWithResponse Import a VEX document as rescorings of the findings of a scan policy
+//
+// Reads a VEX document, OpenVEX 0.2.0 or CycloneDX with `vulnerabilities` and their
+// `analysis` (which of the two is told from the content, whatever the content type),
+// and creates a rescoring for every vulnerability finding of the resources of the
+// policy that a statement decides:
+//
+//   - A statement that says `not_affected` or `fixed` (CycloneDX: `not_affected`,
+//     `false_positive`, `resolved`, `resolved_with_pedigree`) becomes a rescoring to
+//     the categorisation of vulnerabilities with the value 0; `not_affected` keeps
+//     its justification. A statement that says `affected` or `under_investigation`
+//     creates nothing: it decides nothing a finding does not say already.
+//   - A statement is applied to findings, never to names: a rescoring is created
+//     where an open vulnerability finding of a resource of the policy has the
+//     vulnerability of the statement (its id or an alias) in the package the
+//     statement names (the package URL, with the version when the statement gives
+//     one). A statement about a product that is an artifact is used for the
+//     resources that are this artifact, by digest, and for no other; one about such
+//     a product as a whole is about every package in it. The subject of the
+//     rescoring is the one of the finding it was matched to.
+//   - The rescorings belong to the tenant of the policy. `scope` says how far each
+//     reaches, from the resource its finding was matched in: `single` (the default)
+//     that version of that resource in that component version; `artefact` every
+//     version of the resource; `component` every resource of the component;
+//     `global` every resource of the tenant. Nothing of this is taken from the
+//     document. Whoever may create a rescoring of the tenant by hand may import with
+//     every scope: an imported rescoring is a rescoring like any other.
+//   - A rescoring has the comment `VEX <status>: <text> (<author of the document>)`,
+//     the matching rule `vex`, the origin `vex`, the principal of the request as its
+//     author, and the instant of the statement as `created_at` (now when that lies
+//     in the future or is unknown). It applies, is revoked and is written back to
+//     the source of a finding like any rescoring.
+//   - A rescoring that is in force already for the tenant, with the same subject,
+//     scope, severity, justification and comment and the origin `vex`, is not
+//     created again: importing a document twice creates nothing the second time.
+//
+// The answer lists, for every statement of the document in its order, what became
+// of it. All rescorings of a request are created in one transaction, or none.
+//
+// `resource_id` narrows the import to the findings of one resource of the policy.
+//
+// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the tenant
+// of the policy (404 for a policy the principal does not see at all, 403 for one it
+// sees only as a reader). 404 as well for a policy that is deleted and for a
+// `resource_id` the policy does not select.
+//
+// 400 for a body that is no VEX document of these formats or breaks its format (the
+// message names the statement), for more statements than an import takes (see
+// Limits), and when the triage policy in force has no categorisation of value 0 for
+// vulnerabilities that a person may choose.
+//
+// Takes a body of the `application/vnd.cyclonedx+json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v2/scan-policies/{id}/vex (the `ImportVEX` operationId).
+func (c *ClientWithResponses) ImportVEXWithApplicationVndCyclonedxPlusJSONBodyWithResponse(ctx context.Context, id ScanPolicyID, params *ImportVEXParams, body ImportVEXApplicationVndCyclonedxPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportVEXResponse, error) {
+	rsp, err := c.ImportVEXWithApplicationVndCyclonedxPlusJSONBody(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseImportVEXResponse(rsp)
+}
+
 // IngestScanReportWithBodyWithResponse Push a scan report
 //
 // For scanners that learn something without being asked, or later: the report is
@@ -8963,9 +11363,11 @@ func (c *ClientWithResponses) PutScanPolicyWithResponse(ctx context.Context, id 
 //
 // `scanner` must be the name of a scanner of the service configuration (400
 // otherwise): the finding types that scanner declares are the ones the report speaks
-// for. A report with a finding the service cannot store (no type, data that is no
-// object or from which the key of the finding cannot be worked out) is answered 400,
-// and nothing of it is committed.
+// for. A scanner that only pushes (an entry without endpoint) declares none: its
+// reports speak for every finding of its datasource, of whatever type. A report with
+// a finding the service cannot store (no type, data that is no object or from which
+// the key of the finding cannot be worked out) is answered 400, and nothing of it is
+// committed.
 //
 // A report that is not `partial` says everything the scanner knows about the artifact:
 // open findings of the scanner that it does not contain are resolved. A `partial`
@@ -9004,9 +11406,11 @@ func (c *ClientWithResponses) IngestScanReportWithBodyWithResponse(ctx context.C
 //
 // `scanner` must be the name of a scanner of the service configuration (400
 // otherwise): the finding types that scanner declares are the ones the report speaks
-// for. A report with a finding the service cannot store (no type, data that is no
-// object or from which the key of the finding cannot be worked out) is answered 400,
-// and nothing of it is committed.
+// for. A scanner that only pushes (an entry without endpoint) declares none: its
+// reports speak for every finding of its datasource, of whatever type. A report with
+// a finding the service cannot store (no type, data that is no object or from which
+// the key of the finding cannot be worked out) is answered 400, and nothing of it is
+// committed.
 //
 // A report that is not `partial` says everything the scanner knows about the artifact:
 // open findings of the scanner that it does not contain are resolved. A `partial`
@@ -9032,6 +11436,141 @@ func (c *ClientWithResponses) IngestScanReportWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParseIngestScanReportResponse(rsp)
+}
+
+// IngestSARIFWithBodyWithResponse Push the findings of an external tool as a SARIF log
+//
+// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+// report in the form of the scanner contract and commits that like a report pushed
+// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+// holds: the roles, the artifact that must be known, `partial`, and that a report
+// that is not partial resolves the open findings of the datasource it does not
+// contain.
+//
+// Every result of the log is one finding of type `finding/sarif`, except those that
+// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+// message, locations, tool, properties, severity}`: `key` identifies it among the
+// findings of the log (the partial fingerprints of the result, else its
+// fingerprints, else its rule with its first location); `severity` is what the
+// triage policy categorises by, from the security severity of the result or its
+// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+// `NONE`). A result that is suppressed in the log carries that as what its source
+// says about it (status `suppressed`). The findings are assessed when the triage
+// policy in force configures `finding/sarif`, which the built-in policy does.
+//
+// `scanner` must be the name of a scanner of the service configuration that may
+// report findings of this type: an entry without endpoint, which names a tool that
+// only pushes and is never asked, or a scanner that declares the type (400
+// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+// turned into, in the form of the scanner contract, not the log itself.
+//
+// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+// two share what the service process takes at a time.
+//
+// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+func (c *ClientWithResponses) IngestSARIFWithBodyWithResponse(ctx context.Context, params *IngestSARIFParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*IngestSARIFResponse, error) {
+	rsp, err := c.IngestSARIFWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseIngestSARIFResponse(rsp)
+}
+
+// IngestSARIFWithResponse Push the findings of an external tool as a SARIF log
+//
+// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+// report in the form of the scanner contract and commits that like a report pushed
+// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+// holds: the roles, the artifact that must be known, `partial`, and that a report
+// that is not partial resolves the open findings of the datasource it does not
+// contain.
+//
+// Every result of the log is one finding of type `finding/sarif`, except those that
+// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+// message, locations, tool, properties, severity}`: `key` identifies it among the
+// findings of the log (the partial fingerprints of the result, else its
+// fingerprints, else its rule with its first location); `severity` is what the
+// triage policy categorises by, from the security severity of the result or its
+// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+// `NONE`). A result that is suppressed in the log carries that as what its source
+// says about it (status `suppressed`). The findings are assessed when the triage
+// policy in force configures `finding/sarif`, which the built-in policy does.
+//
+// `scanner` must be the name of a scanner of the service configuration that may
+// report findings of this type: an entry without endpoint, which names a tool that
+// only pushes and is never asked, or a scanner that declares the type (400
+// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+// turned into, in the form of the scanner contract, not the log itself.
+//
+// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+// two share what the service process takes at a time.
+//
+// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+func (c *ClientWithResponses) IngestSARIFWithResponse(ctx context.Context, params *IngestSARIFParams, body IngestSARIFJSONRequestBody, reqEditors ...RequestEditorFn) (*IngestSARIFResponse, error) {
+	rsp, err := c.IngestSARIF(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseIngestSARIFResponse(rsp)
+}
+
+// IngestSARIFWithApplicationSarifPlusJSONBodyWithResponse Push the findings of an external tool as a SARIF log
+//
+// Takes a SARIF 2.1.0 log a tool wrote about an artifact, turns its results into a
+// report in the form of the scanner contract and commits that like a report pushed
+// with `ingestScanReport`: as a scan of kind `push`, with the findings under the
+// datasource `scanner`. Everything `ingestScanReport` says about a pushed report
+// holds: the roles, the artifact that must be known, `partial`, and that a report
+// that is not partial resolves the open findings of the datasource it does not
+// contain.
+//
+// Every result of the log is one finding of type `finding/sarif`, except those that
+// say that a rule passed or does not apply. Its data is `{key, rule_id, level,
+// message, locations, tool, properties, severity}`: `key` identifies it among the
+// findings of the log (the partial fingerprints of the result, else its
+// fingerprints, else its rule with its first location); `severity` is what the
+// triage policy categorises by, from the security severity of the result or its
+// rule (`CRITICAL` from 9.0, `HIGH` from 7.0, `MEDIUM` from 4.0, `LOW` above 0),
+// else from its level (`error`: `HIGH`, `warning`: `MEDIUM`, `note`: `LOW`, `none`:
+// `NONE`). A result that is suppressed in the log carries that as what its source
+// says about it (status `suppressed`). The findings are assessed when the triage
+// policy in force configures `finding/sarif`, which the built-in policy does.
+//
+// `scanner` must be the name of a scanner of the service configuration that may
+// report findings of this type: an entry without endpoint, which names a tool that
+// only pushes and is never asked, or a scanner that declares the type (400
+// otherwise). The evidence of the scan (`getScanEvidence`) is the report the log was
+// turned into, in the form of the scanner contract, not the log itself.
+//
+// 400 for a body that is no SARIF 2.1.0 log or cannot be turned into a report; the
+// message names the run and the result. 429 `busy` as for `ingestScanReport`: the
+// two share what the service process takes at a time.
+//
+// Roles: `scanner`, `admin`. Tenancy: as `ingestScanReport`.
+//
+// Takes a body of the `application/sarif+json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v2/scan-reports/sarif (the `IngestSARIF` operationId).
+func (c *ClientWithResponses) IngestSARIFWithApplicationSarifPlusJSONBodyWithResponse(ctx context.Context, params *IngestSARIFParams, body IngestSARIFApplicationSarifPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*IngestSARIFResponse, error) {
+	rsp, err := c.IngestSARIFWithApplicationSarifPlusJSONBody(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseIngestSARIFResponse(rsp)
 }
 
 // ListScanTasksWithResponse List the tasks of the scan queue
@@ -9219,6 +11758,11 @@ func (c *ClientWithResponses) RetryScanTaskWithResponse(ctx context.Context, id 
 // declared when it was last asked for its capabilities and with the size of its lane
 // of the queue. Health is what the answering replica of the service observed, and
 // so are the capabilities of a scanner that answered it.
+//
+// The scanners that only push reports (entries of the configuration without
+// endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
+// them and nothing is known about them but their name: they have no endpoint, no
+// version, no declared finding types, no health that was observed and no tasks.
 //
 // A scanner that has not answered the answering replica (the replica started while
 // the scanner was down) is listed with `healthy: false` and with what it last
@@ -10263,6 +12807,179 @@ func ParsePutScanPolicyResponse(rsp *http.Response) (*PutScanPolicyResponse, err
 	return response, nil
 }
 
+// ParseExportScanPolicyResponse parses an HTTP response from a ExportScanPolicyWithResponse call
+func ParseExportScanPolicyResponse(rsp *http.Response) (*ExportScanPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ExportScanPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.Header.Get("Content-Type") == "application/sarif+json" && rsp.StatusCode == 200:
+		var dest ExportedDocument
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationSarifJSON200 = &dest
+
+	case rsp.Header.Get("Content-Type") == "application/vex+json" && rsp.StatusCode == 200:
+		var dest ExportedDocument
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationVexJSON200 = &dest
+
+	case rsp.Header.Get("Content-Type") == "application/vnd.cyclonedx+json" && rsp.StatusCode == 200:
+		var dest ExportedDocument
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationVndCyclonedxJSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest InvalidArgument
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest PermissionDenied
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Busy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ExportScanPolicyResponse200Headers
+		if values := rsp.Header.Values("Content-Disposition"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Content-Disposition", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ContentDisposition = &value
+		}
+		if values := rsp.Header.Values("ODG-Omitted-Findings"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "ODG-Omitted-Findings", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ODGOmittedFindings = &value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 429:
+		var headers ExportScanPolicyResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseImportVEXResponse parses an HTTP response from a ImportVEXWithResponse call
+func ParseImportVEXResponse(rsp *http.Response) (*ImportVEXResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ImportVEXResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VEXImportResult
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest InvalidArgument
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest PermissionDenied
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseIngestScanReportResponse parses an HTTP response from a IngestScanReportWithResponse call
 func ParseIngestScanReportResponse(rsp *http.Response) (*IngestScanReportResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -10327,6 +13044,83 @@ func ParseIngestScanReportResponse(rsp *http.Response) (*IngestScanReportRespons
 	switch {
 	case rsp.StatusCode == 429:
 		var headers IngestScanReportResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseIngestSARIFResponse parses an HTTP response from a IngestSARIFWithResponse call
+func ParseIngestSARIFResponse(rsp *http.Response) (*IngestSARIFResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &IngestSARIFResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 202:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest InvalidArgument
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest PermissionDenied
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Busy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers IngestSARIFResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -11042,9 +13836,18 @@ type ServerInterface interface {
 	// PutScanPolicy Create or replace a scan policy
 	// (PUT /api/v2/scan-policies/{id})
 	PutScanPolicy(w http.ResponseWriter, r *http.Request, id ScanPolicyID)
+	// ExportScanPolicy Export the findings of a scan policy and their triage in a standard format
+	// (GET /api/v2/scan-policies/{id}/export)
+	ExportScanPolicy(w http.ResponseWriter, r *http.Request, id ScanPolicyID, params ExportScanPolicyParams)
+	// ImportVEX Import a VEX document as rescorings of the findings of a scan policy
+	// (POST /api/v2/scan-policies/{id}/vex)
+	ImportVEX(w http.ResponseWriter, r *http.Request, id ScanPolicyID, params ImportVEXParams)
 	// IngestScanReport Push a scan report
 	// (POST /api/v2/scan-reports)
 	IngestScanReport(w http.ResponseWriter, r *http.Request)
+	// IngestSARIF Push the findings of an external tool as a SARIF log
+	// (POST /api/v2/scan-reports/sarif)
+	IngestSARIF(w http.ResponseWriter, r *http.Request, params IngestSARIFParams)
 	// ListScanTasks List the tasks of the scan queue
 	// (GET /api/v2/scan-tasks)
 	ListScanTasks(w http.ResponseWriter, r *http.Request, params ListScanTasksParams)
@@ -12004,11 +14807,180 @@ func (siw *ServerInterfaceWrapper) PutScanPolicy(w http.ResponseWriter, r *http.
 	handler.ServeHTTP(w, r)
 }
 
+// ExportScanPolicy operation middleware
+func (siw *ServerInterfaceWrapper) ExportScanPolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ScanPolicyID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ExportScanPolicyParams
+
+	// ------------- Required query parameter "format" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "format", r.URL.Query(), &params.Format, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "format"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "format", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "resource_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "resource_id", r.URL.Query(), &params.ResourceID, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "resource_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "resource_id", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExportScanPolicy(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ImportVEX operation middleware
+func (siw *ServerInterfaceWrapper) ImportVEX(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ScanPolicyID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ImportVEXParams
+
+	// ------------- Optional query parameter "scope" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "scope", r.URL.Query(), &params.Scope, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "scope"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "scope", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "resource_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "resource_id", r.URL.Query(), &params.ResourceID, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "resource_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "resource_id", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ImportVEX(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // IngestScanReport operation middleware
 func (siw *ServerInterfaceWrapper) IngestScanReport(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.IngestScanReport(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// IngestSARIF operation middleware
+func (siw *ServerInterfaceWrapper) IngestSARIF(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params IngestSARIFParams
+
+	// ------------- Required query parameter "scanner" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "scanner", r.URL.Query(), &params.Scanner, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "scanner"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "scanner", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "digest" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "digest", r.URL.Query(), &params.Digest, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "digest"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "digest", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "partial" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "partial", r.URL.Query(), &params.Partial, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "partial"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "partial", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.IngestSARIF(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -12536,6 +15508,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v2/scan-policies/{id}", wrapper.DeleteScanPolicy)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/scan-policies/{id}", wrapper.GetScanPolicy)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/v2/scan-policies/{id}", wrapper.PutScanPolicy)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/scan-policies/{id}/export", wrapper.ExportScanPolicy)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v2/scan-policies/{id}/vex", wrapper.ImportVEX)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/resources", wrapper.ListResources)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/artifacts/{digest}/sbom", wrapper.GetArtifactSbom)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v2/findings/query", wrapper.QueryFindings)
@@ -12552,6 +15526,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/scans", wrapper.ListScans)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/scans/{id}/evidence", wrapper.GetScanEvidence)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v2/scan-reports", wrapper.IngestScanReport)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v2/scan-reports/sarif", wrapper.IngestSARIF)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/scanners", wrapper.ListScanners)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/triage-policies", wrapper.ListTriagePolicies)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v2/triage-policies/{hash}/activate", wrapper.ActivateTriagePolicy)

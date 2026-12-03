@@ -69,6 +69,8 @@ type apiScanner struct {
 	// writeback says that the scanner writes assessments back and that the
 	// configuration enables it.
 	writeback bool
+	// pushOnly says that the entry has no endpoint: a tool that only pushes reports.
+	pushOnly bool
 }
 
 // apiEnv is a running service with the api role, its database, and clients.
@@ -115,6 +117,10 @@ func startAPI(t *testing.T, opts ...apiOption) *apiEnv {
 
 	var configured []entry
 	for _, scanner := range setup.scanners {
+		if scanner.pushOnly {
+			configured = append(configured, entry{"name": scanner.name})
+			continue
+		}
 		stub := apiStub{capabilities: scan.Capabilities{
 			Name: scanner.name, Version: "1.0.0", FindingTypes: scanner.types, ChangeFeed: scanner.feed, Writeback: scanner.writeback,
 		}}

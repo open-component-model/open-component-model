@@ -144,6 +144,11 @@ func fromNewRescoring(in *odgv2.NewRescoring) (service.NewRescoring, error) {
 	if in.Resource.Kind != "" && !in.Resource.Kind.Valid() {
 		return none, fmt.Errorf("resource.kind %q is not one of resource, source and runtime", in.Resource.Kind)
 	}
+	if in.Justification != "" && !in.Justification.Valid() {
+		return none, fmt.Errorf("justification %q is not one of the justifications of VEX "+
+			"(component_not_present, vulnerable_code_not_present, vulnerable_code_not_in_execute_path, "+
+			"vulnerable_code_cannot_be_controlled_by_adversary, inline_mitigations_already_exist)", in.Justification)
+	}
 	subject := bytes.TrimSpace(in.Subject)
 	if len(subject) == 0 || subject[0] != '{' {
 		return none, fmt.Errorf("subject is required: a JSON object, the reduced finding the rescoring is about")
@@ -168,6 +173,7 @@ func fromNewRescoring(in *odgv2.NewRescoring) (service.NewRescoring, error) {
 		},
 		Severity:      in.Severity,
 		Comment:       in.Comment,
+		Justification: triage.Justification(in.Justification),
 		MatchingRules: in.MatchingRules,
 	}
 	if seconds := in.AllowedProcessingTimeSeconds; seconds != nil {

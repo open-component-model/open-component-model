@@ -121,7 +121,7 @@
         },
         "endpoint": {
           "type": "string",
-          "description": "Endpoint is the http:// or https:// base URL of the scanner service."
+          "description": "Endpoint is the http:// or https:// base URL of the scanner service. Without one\nthe entry names a scanner that only pushes: the name reports are accepted under\nfrom a tool the service never asks (see PushOnly). Such an entry has a name and\nnothing else."
         },
         "name": {
           "type": "string",
@@ -145,8 +145,7 @@
         }
       },
       "required": [
-        "name",
-        "endpoint"
+        "name"
       ],
       "additionalProperties": false
     }

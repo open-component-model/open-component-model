@@ -499,8 +499,13 @@ func Test_Integration_Seed(t *testing.T) {
 	versionsOf := func(table string) string {
 		return storetest.Value[string](t, db, `SELECT count(*)::text || ':' || max(xmin::text::bigint)::text FROM `+table)
 	}
+	// What the summaries say, whatever version their rows have: a row whose assessments
+	// were written gets a new revision, and says the same when the sums are the same.
 	summaries := func() string {
-		return storetest.Value[string](t, db, `SELECT string_agg(ctid::text || xmin::text, ',' ORDER BY ctid) FROM resource_summaries`)
+		return storetest.Value[string](t, db, `
+			SELECT string_agg(concat_ws('|', resource_id, type, datasource, findings, open, worst_severity, worst_value, earliest_due), ','
+			                  ORDER BY resource_id, type, datasource)
+			FROM resource_summaries`)
 	}
 	seededAssessments, seededSummaries := versionsOf("assessments"), summaries()
 	every := make([]int64, data.Resources)

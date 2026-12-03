@@ -1,5 +1,6 @@
 # The built-in triage configuration: the vulnerability categorisations and the rescoring
-# rule set "gardener" of odg-core's src/odg/defaults.yaml, spelled out.
+# rule set "gardener" of odg-core's src/odg/defaults.yaml, spelled out, and the
+# categorisations of what external tools report as SARIF logs.
 - type: finding/vulnerability
   categorisations:
     - id: NONE
@@ -118,3 +119,33 @@
               - A:H
               - A:L
             operation: reduce
+# Findings of type finding/sarif are the results of SARIF logs external tools push
+# (scan/sarif). They are categorised by the severity the log gives a result: from its
+# security severity where it has one, else from its level (error: HIGH, warning: MEDIUM,
+# note: LOW, none: NONE). Every categorisation can be chosen by a person.
+- type: finding/sarif
+  categorisations:
+    - id: NONE
+      display_name: Not Relevant / Accept
+      value: 0
+      rescoring: manual
+    - id: LOW
+      display_name: Low
+      value: 1
+      allowed_processing_time: 120
+      rescoring: manual
+    - id: MEDIUM
+      display_name: Medium
+      value: 2
+      allowed_processing_time: 90
+      rescoring: manual
+    - id: HIGH
+      display_name: High
+      value: 4
+      allowed_processing_time: 30
+      rescoring: manual
+    - id: CRITICAL
+      display_name: Critical
+      value: 8
+      allowed_processing_time: 30
+      rescoring: manual

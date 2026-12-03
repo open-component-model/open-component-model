@@ -39,13 +39,18 @@ FROM unnest($1::bigint[], $2::text[], $3::text[]) WITH ORDINALITY AS g(resource_
 ORDER BY g.position
 ON CONFLICT (resource_id, type, datasource) DO UPDATE SET findings = s.findings WHERE false`
 
-// rewriteSummaries adds up the open assessments of the groups and stores the result in
-// the rows that say something else. A group without open assessment counts nothing. The
-// worst categorisation of a group is the one with the highest effective value, of
-// several with that value the one whose id sorts first.
+// rewriteSummaries adds up the open assessments of the groups, stores the result in
+// their rows and counts the revision of every row up by one. A group without open
+// assessment counts nothing. The worst categorisation of a group is the one with the
+// highest effective value, of several with that value the one whose id sorts first.
+//
+// Every row is written, also one whose counts stay as they are: the groups are those an
+// assessment of which was written, and a rescoring that leaves the counts alone, another
+// due date behind the earliest or another policy hash is still another assessment for
+// whoever reads the findings of the usage. The revision is what tells them.
 //
 // The assessments are added up group by group, each from the assessments of its usage,
-// and the sums are kept before they are compared with the rows: the statement has one
+// and the sums are kept before they are stored in the rows: the statement has one
 // way to run, whatever the planner expects of the number of groups. (A statement that
 // adds up for all groups at once and joins the sums to the groups is faster by little
 // and, where the planner expects a single group, adds up again for every group.)
@@ -65,11 +70,10 @@ WITH said AS MATERIALIZED (
 	) n
 )
 UPDATE resource_summaries s
-SET findings = n.findings, open = n.open, worst_severity = n.worst_severity, worst_value = n.worst_value, earliest_due = n.earliest_due
+SET findings = n.findings, open = n.open, worst_severity = n.worst_severity, worst_value = n.worst_value, earliest_due = n.earliest_due,
+    revision = s.revision + 1
 FROM said n
-WHERE s.resource_id = n.resource_id AND s.type = n.type AND s.datasource = n.datasource
-  AND (s.findings, s.open, s.worst_severity, s.worst_value, s.earliest_due)
-      IS DISTINCT FROM (n.findings, n.open, n.worst_severity, n.worst_value, n.earliest_due)`
+WHERE s.resource_id = n.resource_id AND s.type = n.type AND s.datasource = n.datasource`
 
 // summarise brings resource_summaries up to date for the groups whose assessments the
 // transaction wrote. It runs inside that transaction, after the last of those writes.
@@ -81,9 +85,8 @@ WHERE s.resource_id = n.resource_id AND s.type = n.type AND s.datasource = n.dat
 // and a transaction that writes assessments of the same group and has not committed
 // waits for these locks before it adds up in turn, with what is committed here in view.
 //
-// Nothing is written for a group whose row already says what the assessments say, and a
-// group whose last open assessment ended keeps its row, with zero counts: nothing is
-// deleted.
+// A group whose last open assessment ended keeps its row, with zero counts: nothing is
+// deleted. Every group gets a new revision (see rewriteSummaries).
 func (q Queries) summarise(ctx context.Context, groups map[summaryGroup]struct{}) error {
 	if len(groups) == 0 {
 		return nil

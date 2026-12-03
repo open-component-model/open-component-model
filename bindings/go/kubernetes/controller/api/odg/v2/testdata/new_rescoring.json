@@ -14,6 +14,7 @@
   },
   "severity": "NONE",
   "comment": "not reachable from the network",
+  "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
   "allowed_processing_time_seconds": 7776000,
   "due_date": "2027-01-30",
   "matching_rules": ["custom-rescoring"]
