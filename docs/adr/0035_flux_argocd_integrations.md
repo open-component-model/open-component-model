@@ -1,7 +1,7 @@
 # OCM integrations for Flux and Argo CD
 
 * **Status**: proposed
-* **Deciders**: OCM Technical Steering Committee
+* **Deciders**: OCM Maintainer Team
 * **Date**: 2026-12-02
 
 Technical Story: OCM needs a simple entry point for delivery. This ADR defines OCM-backed `HelmRelease`,
@@ -150,9 +150,9 @@ must be set, even as an empty object. This selects the generator and defaults th
 `chart` or `kustomization`. Only OCI sources are supported: `chart`, `directory`, `plugin`, `ref`,
 `name`, and `tagPrefix` are not exposed. Helm uses `path: .`; Kustomize may select a subpath.
 
-The rendered source is `repoURL: oci://...` and `targetRevision: sha256:...` when a manifest digest is
-available, otherwise the supported OCI chart tag. Argo fetches the artifact and renders it. No native
-root `operation` is managed: manual sync and auto-sync remain native Argo concerns.
+The rendered source is `repoURL: oci://...` and `targetRevision: sha256:...`, the manifest digest described
+under [Source](#source); only a chart that is not pinned gets its tag. Argo fetches the artifact and renders
+it. No native root `operation` is managed: manual sync and auto-sync remain native Argo concerns.
 
 The generated Application references an existing AppProject through `spec.project` (default `default`).
 Neither an AppProject nor repository credentials are created by the OCM integration.
@@ -161,39 +161,66 @@ fields need a dependency bump and regenerated CRDs before they become part of th
 
 ### Source
 
-The controller leaves source creation to Flux wherever Flux can do it. Since Flux 2.10, helm-controller
-generates an `OCIRepository` from a `HelmRelease`'s `spec.chart`, so `HelmRelease` renders only the
-`HelmRelease`. Its other ways to a chart need a source that already exists (a `HelmChart` needs a
-`HelmRepository`, `GitRepository`, or `Bucket` as its `sourceRef`; `chartRef` names an existing object); the
-controller would have to render it, so they are not supported. A `Kustomization` has no template and always
-references an existing source, so for `Kustomization` the controller renders the `OCIRepository`, whose
-location is known only after OCM resolution. Both CRs support only `OCIRepository`:
+The controller renders as few objects as the engine allows and leaves the source to the engine wherever it
+can:
 
-| CR and `kind` | Deploy resource access | The controller renders | Flux creates | Pinned to the verified content |
+* **`HelmRelease`**: only the native `HelmRelease`. Since Flux 2.10, helm-controller generates an
+  `OCIRepository` from the chart template in `spec.chart`, so Flux owns the source's name and lifecycle, and
+  the rendered object is the one a user would write.
+* **`Kustomization`**: the `OCIRepository` and the `Kustomization`. A `Kustomization` has no source template
+  and can only reference an existing source, whose location is known only after OCM resolution.
+* **Argo CD `Application`**: only the `Application`. Argo has no separate source object and pulls the artifact
+  itself.
+
+The only supported source is an OCI artifact, for Flux through `OCIRepository`. A `HelmRelease` can also get
+its chart from a `HelmChart` (backed by a `HelmRepository`, `GitRepository`, or `Bucket`) or from a `chartRef`
+to an existing object; the controller would have to render these sources, so they are not supported for now.
+They can be added when there is a need.
+
+| CR | Deploy resource access | The controller renders | The engine creates | Pinned to the verified content |
 | --- | --- | --- | --- | --- |
-| `HelmRelease`, `OCIRepository` | `OCIImage/v1`, `Helm/v1` with `oci://`, `LocalBlob` stored as an OCI manifest | `HelmRelease` with `spec.chart.spec.url` and `ref.digest` (a `Helm/v1` chart without a manifest digest: `ref.tag`) | `OCIRepository` | by manifest digest; a `Helm/v1` chart without one only by tag (`NotPinned`) |
-| `Kustomization`, `OCIRepository` | `OCIImage/v1`, `LocalBlob` stored as an OCI manifest | `OCIRepository`, `Kustomization` | nothing | by manifest digest |
+| `HelmRelease` | `OCIImage/v1`, `Helm/v1` with `oci://`, `LocalBlob` stored as an OCI manifest | `HelmRelease` with `spec.chart.spec.url` and `ref.digest` (an unverified `Helm/v1` chart without a manifest digest: `ref.tag`) | `OCIRepository` | by manifest digest; an unverified `Helm/v1` chart without one only by tag (`NotPinned`) |
+| `Kustomization` | `OCIImage/v1`, `LocalBlob` stored as an OCI manifest | `OCIRepository`, `Kustomization` | nothing | by manifest digest |
+| Argo CD `Application` | as `HelmRelease` for `source.helm`, as `Kustomization` for `source.kustomize` | `Application` with `source.repoURL: oci://...` and the digest in `targetRevision` (an unverified chart without a manifest digest: its tag) | nothing; Argo pulls the artifact | as for the Flux CR of the same generator |
 
 * Only content the selected engine can pull as an OCI artifact is deployed. HTTP Helm repositories, Git,
   S3, and plain local blobs are rejected with `UnsupportedConfiguration`.
-* A source pinned by tag because no manifest digest is available is an accepted integrity opt-out:
-  `SourceVerified=False` with reason `NotPinned` and an Event; `Ready` is not affected.
-* An engine can pull a `LocalBlob` through `OCIRepository` only if OCM stored it as an OCI manifest (an
-  OCI-layout blob) in an OCI registry. Its local manifest digest binds the source even if global access
-  names a mutable tag; conflicting digests are rejected. A plain blob, such as the default `dir` input
-  tar, is not pullable.
-  Without `globalAccess`, LocalBlob addresses use the repository selected for the holding component,
-  including resolver overrides; the inline repository remains the fallback entry point.
+* The rendered source names the manifest OCM verified by digest (`ref.digest` for Flux, `targetRevision` for
+  Argo CD), so the engine pulls that content even if a tag moves. This is what "pinned" means for a source:
+  * If the descriptor digest is an OCI manifest digest, the source is pinned to it.
+  * The descriptor digest of a `Helm/v1` chart can cover the chart archive instead. OCM then resolves the
+    chart's version tag to a manifest, downloads the chart by that manifest digest, and checks the archive
+    against the descriptor. The source is pinned to that manifest digest.
+  * A `Helm/v1` chart without a digest in the descriptor is pinned to the manifest its tag resolves to at
+    reconcile time. The descriptor does not cover its content.
+  * With `verificationPolicy: Never`, OCM resolves and verifies nothing. A `Helm/v1` chart whose descriptor
+    has no manifest digest is then pulled by its version tag, which can move. This is an integrity opt-out:
+    `SourceVerified=False` with reason `NotPinned` and an Event; `Ready` is not affected.
+* A `LocalBlob` can be pulled only if OCM stored it as its own OCI artifact:
+  * An OCI artifact added by value (an OCI layout, such as a chart or image copied into the component) is
+    stored as its own manifest next to the component version. Its access records an OCI manifest or index
+    media type and the manifest digest. The engine pulls it from the component's repository by that digest,
+    which also binds the source if `globalAccess` names a mutable tag; conflicting digests are rejected.
+  * A plain blob, such as the default `dir` input tar, is stored as a layer of the component version and is
+    not an artifact an engine can pull. It is rejected with `UnsupportedConfiguration`.
+  * The component version must therefore be in an OCI registry, not in a CTF archive, and the engine's
+    credentials must cover the component's repository. Without `globalAccess`, the address uses the repository
+    selected for the holding component, including resolver overrides; the inline repository remains the
+    fallback entry point.
 * The deploy resource is a Helm chart if its access is `Helm/v1`, its media type is a Helm chart type, or
   its type is `helmChart`. A chart for `Kustomization`, or a kustomization for `HelmRelease`, is
   rejected with `UnsupportedConfiguration`.
-* The Argo generator must also match the selected deploy resource: `source.helm` accepts charts and
-  `source.kustomize` accepts manifest artifacts. Its `status.source` names the generated Application,
-  since Argo has no separate Kubernetes source object.
+* The Argo generator must match the selected deploy resource: `source.helm` accepts charts and
+  `source.kustomize` accepts manifest artifacts. Its `status.source` names the generated Application.
 
 Each consumer authenticates on its own: OCM through the inline source's `ocmConfig`, Flux through its
 source fields (`secretRef`, `provider`), Argo through its native repository credentials, and workloads
 through image pull secrets. OCM configuration is not copied into Argo repository credentials.
+
+Deriving the engine's credentials from `ocmConfig` is left out for now, because the controller would have to
+write Secrets, for Argo CD in Argo's own namespace. It can be added when there is a need: the controller
+would write a pull Secret from the credentials OCM resolved for the source's repository and reference it in
+the rendered source.
 
 ### Localization
 
@@ -235,8 +262,11 @@ labels:
         tag: tag
 ```
 
-* `matchKey` is the image's reference before transfer. Transfer rewrites the resource's `access`, which is not
-  signed; the label keeps the original coordinates.
+* `matchKey` is the reference that the chart or the manifests use for the image. For an image added by
+  reference, this is its reference before transfer: transfer rewrites the resource's `access`, which is not
+  signed, and the label keeps the original coordinates. An image added by value has no such reference, so the
+  user writes the name the chart or the manifests use. `repository` is required; `registry`, `tag`, and
+  `digest` are optional.
 * `helmValues` lists where the image is set in the Helm charts of the same component version. Each entry names
   the `chart` by `name` and any `extraIdentity` (matched like the deploy resource, ignoring `version`), a
   values `path`, and the `keys` under it. Absent, `null`, or empty means the image is set in no Helm chart.
@@ -254,9 +284,10 @@ markers and unknown label versions are rejected with `UnsupportedConfiguration`.
 remain deployable when the configured verification permits them.
 
 The CLI writes the label on every resource of type `ociImage`, from its image reference. Users can also write
-labels in the constructor. A hand-written label is kept as written, and nothing records which kind a label is.
-Hand-written labels cover the special cases, such as an image added by value: it is stored as a `LocalBlob`
-without a reference, so the CLI does not know the name that the manifests or the chart use for it.
+labels in the constructor. The CLI does not change a label that is already there. The label has no field that
+says whether the CLI or a user wrote it, and the controller treats both the same. Hand-written labels cover
+the special cases, such as an image added by value: it is stored as a `LocalBlob` without a reference, so the
+CLI does not know the name that the manifests or the chart use for it.
 
 At deploy time, the labels of the component version that holds the deploy resource apply. An image's location
 after transfer is the image resource's current access in that descriptor and its digest, falling back to
@@ -274,13 +305,14 @@ build time (`kustomize build`, possibly with remote bases); this ADR leaves that
 
 #### Helm at build time
 
-`ocm add cv --localize-hints` walks the default values of every Helm chart of the component version (detected
-as in Source). A chart added by reference is fetched with the build's credentials. Each image reference found
-is matched to the image resource whose label has the same registry and repository in `matchKey` (Docker Hub
-short names normalized), so a different default tag in the chart still matches. If several resources match,
-the one whose tag (and digest, if the reference has one) equals the reference's wins. The CLI adds a
-`helmValues` entry to that resource's label, recording only keys that the chart's values declare. Hand-written
-labels are not changed, but checked.
+`ocm add cv --localize-hints` walks the default values of every Helm chart of the component version. A
+resource counts as a chart by the rule in Source: its access is `Helm/v1`, its media type is a Helm media
+type, or its type is `helmChart`. A chart added by reference is fetched with the build's credentials. Each
+image reference found is matched to the image resource whose label has the same registry and repository in
+`matchKey` (Docker Hub short names normalized), so a different default tag in the chart still matches. If
+several resources match, the one whose tag (and digest, if the reference has one) equals the reference's wins.
+The CLI adds a `helmValues` entry to that resource's label, recording only keys that the chart's values
+declare. Hand-written labels are not changed, but checked.
 
 The walk includes every vendored subchart, recursively. A subchart's effective defaults are its own
 `values.yaml` overlaid with the parent's section under the subchart's alias (or name), as Helm computes them.
@@ -424,7 +456,7 @@ interval or Argo CR `interval`. Native readiness is polled while awaiting the en
    it against the signatures configured in `ocmConfig`. Follow `referencePath`, checking each referenced
    descriptor against its reference digest.
 3. Select the deploy resource by identity and, with `verificationPolicy: Always`, verify its content
-   digest.
+   digest. For a `Helm/v1` chart, this also yields the manifest digest the source is pinned to.
 4. Helm: take the `helmValues` entries that name the chart. Kustomize: collect all labelled images.
 5. Merge localization into the engine's values or images.
 6. Render the engine object and any separately managed source, and apply them with server-side apply.
@@ -473,7 +505,7 @@ deletion follows the native engine's policy:
 `status.observedGeneration` equal to `metadata.generation`, the engine object likewise, and the required
 content reported as applied (`Kustomization` `status.lastAppliedRevision`; `HelmRelease`
 `status.history[0]` with `status: deployed` and `ociDigest` equal to the desired pin, or to the current
-source artifact revision's digest when the source is version-pinned). A component upgrade can change only
+source artifact revision's digest when the source is pinned by tag). A component upgrade can change only
 the source, not the engine object's spec, so a status left from the previous generation must not count.
 The `HelmRelease` check relies on helm-controller's digest tracking, which its
 `DisableChartDigestTracking` feature gate turns off. An engine object that never becomes ready is not
