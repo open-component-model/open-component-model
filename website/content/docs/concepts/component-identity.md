@@ -58,7 +58,7 @@ The grammar follows the OCI repository path grammar, so a name maps directly to 
 This is grammar compatibility only. The 255 character limit applies to the name itself. A component version is stored at the OCI repository path `<subPath>/component-descriptors/<name>`, and OCI distribution registries cap the repository path after the registry host at 255 characters, with no per-segment limit. The `component-descriptors/` prefix (22 characters) and any repository `subPath` reduce the usable name length, so a name that is valid on its own may still be rejected by a registry when the full path is too long. This is enforced at the storage backend, not by the grammar.
 
 {{< callout context="note" >}}
-Digit-led and digit-only segments (for example `acme.org/1`) are readable only by legacy OCM tooling (v1) from the patch release that relaxes the letter-first rule; older binaries reject such names. See the changelog entry for the minimum version.
+Digit-led and digit-only segments (for example `acme.org/1`) are readable only by legacy OCM tooling (v1) from `v0.57.0`; older binaries reject such names. See the changelog entry for details.
 {{< /callout >}}
 
 ### Component Version
