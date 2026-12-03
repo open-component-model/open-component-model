@@ -379,6 +379,32 @@ func newClients(opt *option, caFile, username, password string, plainHTTP bool) 
 
 // ResolveOCIManifestDigest resolves the manifest digest an oci:// chart reference points to.
 func ResolveOCIManifestDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
+	return resolveOCIDigest(ctx, chartReference, credentials, httpConfig, func(client *registry.Client, ref string) (string, error) {
+		desc, err := client.Resolve(ref)
+		if err != nil {
+			return "", err
+		}
+		return desc.Digest.String(), nil
+	})
+}
+
+// ResolveOCIChartLayerDigest resolves the digest of the chart archive layer of an oci:// chart
+// reference, that is the digest of the chart .tgz. OCM v1 records this digest for oci:// charts,
+// not the manifest digest. Helm's registry client reads a manifest only as part of a pull, so
+// this downloads the chart.
+func ResolveOCIChartLayerDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
+	return resolveOCIDigest(ctx, chartReference, credentials, httpConfig, func(client *registry.Client, ref string) (string, error) {
+		result, err := client.Pull(ref)
+		if err != nil {
+			return "", err
+		}
+		return result.Chart.Digest, nil
+	})
+}
+
+// resolveOCIDigest runs resolve against the registry of an oci:// chart reference and parses the
+// digest it returns.
+func resolveOCIDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config, resolve func(client *registry.Client, ref string) (string, error)) (godigest.Digest, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("context cancelled before resolving OCI digest: %w", err)
 	}
@@ -412,20 +438,16 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creden
 		return "", fmt.Errorf("error creating registry client: %w", err)
 	}
 
-	// Helm's registry Resolve does not accept a context, so we run it in a
+	// Helm's registry client does not accept a context, so we run it in a
 	// goroutine and select on the context to allow cancellation.
 	type resolveResult struct {
-		digest godigest.Digest
+		digest string
 		err    error
 	}
 	ch := make(chan resolveResult, 1)
 	go func() {
-		desc, resolveErr := regClient.Resolve(ref)
-		if resolveErr != nil {
-			ch <- resolveResult{err: resolveErr}
-			return
-		}
-		ch <- resolveResult{digest: desc.Digest}
+		d, resolveErr := resolve(regClient, ref)
+		ch <- resolveResult{digest: d, err: resolveErr}
 	}()
 
 	select {
@@ -435,7 +457,11 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creden
 		if res.err != nil {
 			return "", fmt.Errorf("error resolving OCI chart reference %q: %w", ref, res.err)
 		}
-		return res.digest, nil
+		d, err := godigest.Parse(res.digest)
+		if err != nil {
+			return "", fmt.Errorf("error resolving OCI chart reference %q: invalid digest %q: %w", ref, res.digest, err)
+		}
+		return d, nil
 	}
 }
 
