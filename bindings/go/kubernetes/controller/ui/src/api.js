@@ -13,6 +13,11 @@ import {
   TOKEN_KEY,
 } from './consts'
 import { withDueDate } from './dueDate'
+import {
+  exportFileName,
+  fileNameOf,
+  omittedFindings,
+} from './exchange'
 import { withDescriptorDefaults } from './ocm/descriptor'
 import {
   retryAfterSeconds,
@@ -265,10 +270,17 @@ export const routes = {
     retry: (id) => `${routes.scanTasks.task(id)}/retry`,
   },
   scanners: api('api/v2/scanners'),
-  scanPolicies: api('api/v2/scan-policies'),
+  scanPolicies: {
+    base: api('api/v2/scan-policies'),
+    policy: (id) => `${routes.scanPolicies.base}/${encodeURIComponent(id)}`,
+    export: (id) => `${routes.scanPolicies.policy(id)}/export`,
+    vex: (id) => `${routes.scanPolicies.policy(id)}/vex`,
+  },
+  resources: api('api/v2/resources'),
   rescorings: {
     base: api('api/v2/rescorings'),
     rescoring: (id) => `${routes.rescorings.base}/${encodeURIComponent(id)}`,
+    proposals: () => `${routes.rescorings.base}/proposals`,
   },
   dora: {
     base: api('dora'),
@@ -544,21 +556,6 @@ const rescore = {
 
     return Array.isArray(proposals) ? proposals.map(withDueDate) : proposals
   },
-  create: async ({rescorings}) => {
-    const url = new URL(routes.rescore)
-
-    const resp = await withAuth(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(rescorings),
-    })
-
-    await raiseIfNotOk(resp)
-
-    return true
-  },
 }
 
 
@@ -774,7 +771,7 @@ const scanPolicies = {
     let pageToken = null
 
     do {
-      const url = new URL(routes.scanPolicies)
+      const url = new URL(routes.scanPolicies.base)
       appendPresentParams(url, {
         page_size: 500,
         page_token: pageToken,
@@ -789,9 +786,113 @@ const scanPolicies = {
 
     return policies
   },
+  // `null` if the user sees no such policy (or the service did not answer)
+  get: async ({id}) => {
+    return await _toJson(withAuth(routes.scanPolicies.policy(id)), true)
+  },
+  /**
+   * The open findings of a scan policy and their triage as a document of a standard format
+   * (`cyclonedx`, `openvex`, `sarif`), with `resourceId` those of one resource of the policy.
+   * The request is authenticated as every other one (the cookies of the session); the document
+   * is handed over as a blob, with the file name the service gives it and the number of findings
+   * the format could not carry.
+   */
+  export: async ({id, format, resourceId}) => {
+    const url = new URL(routes.scanPolicies.export(id))
+    appendPresentParams(url, {
+      format: format,
+      resource_id: resourceId,
+    })
+
+    const resp = await withAuth(url)
+
+    await raiseIfNotOk(resp)
+
+    return {
+      blob: await resp.blob(),
+      fileName: fileNameOf(resp.headers.get('Content-Disposition'))
+        ?? exportFileName({policyId: id, resourceId, format}),
+      omitted: omittedFindings(resp.headers.get('ODG-Omitted-Findings')),
+    }
+  },
+  /**
+   * Imports a VEX document (OpenVEX or CycloneDX, a `Blob`; the service tells the format from
+   * the content) as rescorings of the findings of a scan policy, with `resourceId` of those of
+   * one resource of it. `scope` says how far the rescorings reach. Resolves to what became of
+   * every statement (`VEXImportResult`).
+   */
+  importVex: async ({id, scope, resourceId, document}) => {
+    const url = new URL(routes.scanPolicies.vex(id))
+    appendPresentParams(url, {
+      scope: scope,
+      resource_id: resourceId,
+    })
+
+    const resp = await withAuth(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: document,
+    })
+
+    await raiseIfNotOk(resp)
+
+    return await resp.json()
+  },
+}
+
+// the resources the service tracks, with their id, scan state and a summary of their findings
+const resources = {
+  // those a scan policy selects at present; `null` if the service did not answer
+  list: async ({policyId}) => {
+    const tracked = []
+    let pageToken = null
+
+    do {
+      const url = new URL(routes.resources)
+      appendPresentParams(url, {
+        policy_id: policyId,
+        page_size: 500,
+        page_token: pageToken,
+      })
+
+      const page = await _toJson(withAuth(url))
+      if (!page) return null
+
+      tracked.push(...page.resources)
+      pageToken = page.next_page_token
+    } while (pageToken)
+
+    return tracked
+  },
 }
 
 const rescorings = {
+  // creates the rescorings (`NewRescoring` of api/v2), all or none
+  create: async (newRescorings) => {
+    const resp = await withAuth(routes.rescorings.base, jsonRequest('POST', {rescorings: newRescorings}))
+
+    await raiseIfNotOk(resp)
+
+    return (await resp.json()).rescorings
+  },
+  /**
+   * The proposals of api/v2 for the resources the selectors name (`UsageSelector`), each with
+   * the rescorings that apply as api/v2 has them: with `justification` and `origin`, which the
+   * proposals of `rescore.get` lack. Empty if the service did not answer.
+   */
+  propose: async ({selectors, types}) => {
+    const answer = await _toJson(withAuth(
+      routes.rescorings.proposals(),
+      jsonRequest('POST', {
+        resources: selectors,
+        ...(types?.length > 0 && {types}),
+      }),
+    ))
+
+    return answer?.proposals ?? []
+  },
   revoke: async (id) => {
     const resp = await withAuth(routes.rescorings.rescoring(id), {method: 'DELETE'})
 
@@ -812,6 +913,7 @@ export {
   deliverySprintInfosCurrent,
   rescore,
   rescorings,
+  resources,
   scanners,
   scanPolicies,
   scanTasks,

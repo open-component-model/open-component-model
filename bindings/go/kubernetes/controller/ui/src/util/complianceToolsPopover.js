@@ -43,6 +43,7 @@ import {
   useFetchScanners,
 } from '../fetch'
 import {
+  askedScanners,
   scannerAccepts,
   scannerNames,
 } from '../scanners'
@@ -502,9 +503,10 @@ const ComplianceToolPopover = ({
   const [ocmNodes, setOcmNodes] = React.useState([])
   const [selectedOcmNodes, setSelectedOcmNodes] = React.useState([])
 
-  // offered is every scanner the service is configured with, and for each what it scans
+  // offered is every scanner the service is configured with and asks for scans, and for each
+  // what it scans
   const [scanners, servicesState] = useFetchScanners({})
-  const services = React.useMemo(() => scannerNames(scanners ?? []), [scanners])
+  const services = React.useMemo(() => scannerNames(askedScanners(scanners ?? [])), [scanners])
   const [service, setService] = React.useState()
 
   const acceptsOcmNode = React.useCallback((ocmNode) => {

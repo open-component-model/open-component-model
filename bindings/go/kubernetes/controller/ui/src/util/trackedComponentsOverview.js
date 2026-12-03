@@ -35,6 +35,7 @@ import { trackedComponents } from '../trackedComponents'
 import {
   componentPathQuery,
   pluralise,
+  scanPolicyPathQuery,
 } from '../util'
 import { TenantChip } from './tenantFilter'
 
@@ -202,9 +203,16 @@ const TrackedComponentRow = ({
         }
       </Stack>
       <Typography variant='caption' sx={{ color: 'text.secondary' }}>
-        {
-          `Scan policy ${component.id}`
-        }
+        Scan policy <Tooltip title='Export the findings, import a VEX document'>
+          <Link
+            href={`#${scanPolicyPathQuery({id: component.id})}`}
+            color='inherit'
+          >
+            {
+              component.id
+            }
+          </Link>
+        </Tooltip>
       </Typography>
     </TableCell>
     {

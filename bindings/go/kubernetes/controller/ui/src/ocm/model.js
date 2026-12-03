@@ -190,6 +190,9 @@ export const dataKey = ({type, data}) => {
       props: [data.package_name, data.package_version, data.license?.name, labelsKey, data.policy_violation?.name],
     })
   }
+
+  // a type this dashboard has no view for: the key the service gives a finding of such a type
+  return data?.key
 }
 
 

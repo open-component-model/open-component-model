@@ -20,6 +20,7 @@ import {
   InputLabel,
   LinearProgress,
   Link,
+  ListItemText,
   MenuItem,
   Paper,
   Select,
@@ -66,9 +67,22 @@ import {
 } from './App'
 import {
   rescore,
-  rescorings,
+  rescorings as rescoringsApi,
   routes,
+  toApiV2Resource,
 } from './api'
+import {
+  acceptsJustification,
+  decidingJustification,
+  JUSTIFICATIONS,
+  justificationExplanation,
+  justificationLabel,
+  keptJustification,
+  originLabel,
+  triageDetailsOf,
+  withTriageDetails,
+} from './justification'
+import { newRescoring } from './rescoringRequest'
 import {
   copyNotificationCfg,
   errorSnackbarProps,
@@ -79,9 +93,7 @@ import {
 } from './consts'
 import { OcmNode, OcmNodeDetails } from './ocm/iter'
 import {
-  artefactMetadataTypes,
   dataKey,
-  datasources,
   knownLabelNames,
 } from './ocm/model'
 import {
@@ -103,7 +115,11 @@ import {
   useFetchAuthUser,
   useFetchComponentDescriptor,
 } from './fetch'
-import { severalTenants, tenantLabel } from './tenant'
+import {
+  distinctTenants,
+  severalTenants,
+  tenantLabel,
+} from './tenant'
 import { TenantChip, useSelectedTenant } from './util/tenantFilter'
 import {
   categorisationValueToColor,
@@ -217,29 +233,79 @@ const rescoringNeedsComment = (rescoring, isSelected = true) => {
 }
 
 
-const scopedComponentArtefactId = ({
-  scope,
-  component,
-  artefact,
-  artefactKind,
+/**
+ * The justification and origin of the rescorings that apply to the findings of proposals, by the
+ * id of the rescoring. The proposals of `GET rescore` know neither, those of api/v2 do: they are
+ * asked for the same usage, once per tenant the proposals are for, and not at all if no
+ * rescoring applies. If they cannot be had, the rescorings are shown without both.
+ */
+const fetchTriageDetails = async ({
+  ocmNode,
+  proposals,
+  types,
 }) => {
-  const extraIdentity = {...artefact.extraIdentity}
+  const tenants = distinctTenants(proposals.filter((proposal) => proposal.applicable_rescorings.length > 0))
 
-  if (scope === scopeOptions.ARTEFACT) {
-    delete extraIdentity.version
-  }
+  try {
+    const answers = await Promise.all(tenants.map((tenant) => rescoringsApi.propose({
+      selectors: [toApiV2Resource({
+        tenant: tenant,
+        component_name: ocmNode.component.name,
+        // the service resolves `greatest` for `GET rescore` alone
+        ...(ocmNode.component.version !== 'greatest' && {component_version: ocmNode.component.version}),
+        artefact_kind: ocmNode.artefactKind,
+        artefact: {
+          artefact_name: ocmNode.artefact.name,
+          artefact_version: ocmNode.artefact.version,
+          artefact_type: ocmNode.artefact.type,
+          artefact_extra_id: ocmNode.artefact.extraIdentity,
+        },
+      })],
+      types: types,
+    })))
 
-  return {
-    component_name: [scopeOptions.COMPONENT, scopeOptions.ARTEFACT, scopeOptions.SINGLE].includes(scope) ? component.name : null,
-    component_version: scopeOptions.SINGLE === scope && component.version !== 'greatest' ? component.version : null,
-    artefact_kind: [scopeOptions.ARTEFACT, scopeOptions.SINGLE].includes(scope) ? artefactKind : null,
-    artefact: {
-      artefact_name: [scopeOptions.ARTEFACT, scopeOptions.SINGLE].includes(scope) ? artefact.name : null,
-      artefact_version: scopeOptions.SINGLE === scope ? artefact.version : null,
-      artefact_type: [scopeOptions.ARTEFACT, scopeOptions.SINGLE].includes(scope) ? artefact.type : null,
-      artefact_extra_id: [scopeOptions.ARTEFACT, scopeOptions.SINGLE].includes(scope) ? extraIdentity : {},
-    },
+    return triageDetailsOf(answers.flat())
+  } catch (error) {
+    enqueueSnackbar(
+      'The justification and origin of rescorings could not be fetched',
+      {
+        ...errorSnackbarProps,
+        details: error.serviceMessage ?? error.toString(),
+        preventDuplicate: true,
+      }
+    )
+
+    return new Map()
   }
+}
+
+
+/**
+ * The rescoring proposals for the usages of an artefact (`tenant`: of that tenant, absent: of
+ * every tenant the user sees), bound to the node of their usage and with the justification and
+ * origin of the rescorings that apply.
+ */
+const fetchRescoringProposals = async ({
+  ocmNode,
+  types,
+  tenant,
+}) => {
+  const proposals = await patchRescoringProposals(
+    rescore.get({
+      componentName: ocmNode.component.name,
+      componentVersion: ocmNode.component.version,
+      artefactKind: ocmNode.artefactKind,
+      artefactName: ocmNode.artefact.name,
+      artefactVersion: ocmNode.artefact.version,
+      artefactType: ocmNode.artefact.type,
+      artefactExtraId: ocmNode.artefact.extraIdentity,
+      types: types,
+      tenant: tenant,
+    }),
+    ocmNode,
+  )
+
+  return withTriageDetails(proposals, await fetchTriageDetails({ocmNode, proposals, types}))
 }
 
 
@@ -1085,7 +1151,7 @@ const ApplicableRescoringsRow = ({
   const revoke = async () => {
     setRevokeIsLoading(true)
     try {
-      await rescorings.revoke(applicableRescoring.id)
+      await rescoringsApi.revoke(applicableRescoring.id)
       await onRevoked()
     } catch (error) {
       enqueueSnackbar(
@@ -1176,8 +1242,32 @@ const ApplicableRescoringsRow = ({
             categorisation.display_name
           }
         </Typography>
+        {
+          // why the rescoring says the finding does not affect the artefact
+          applicableRescoring.justification && <Tooltip
+            title={justificationExplanation(applicableRescoring.justification) ?? ''}
+          >
+            <Typography variant='caption' sx={{ display: 'block' }}>
+              {
+                justificationLabel(applicableRescoring.justification)
+              }
+            </Typography>
+          </Tooltip>
+        }
       </TableCell>
-      <TableCell align='center' sx={{ wordWrap: 'break-word' }}>{applicableRescoring.data.user.username}</TableCell>
+      <TableCell align='center' sx={{ wordWrap: 'break-word' }}>
+        {
+          applicableRescoring.data.user.username
+        }
+        {
+          // a rescoring that was not made as one says how it came in
+          originLabel(applicableRescoring.origin) && <Typography variant='caption' sx={{ display: 'block' }}>
+            {
+              originLabel(applicableRescoring.origin)
+            }
+          </Typography>
+        }
+      </TableCell>
       <TableCell>
         <Typography variant='inherit' sx={{ wordWrap: 'break-word' }}>{applicableRescoring.data.comment}</Typography>
       </TableCell>
@@ -2084,6 +2174,36 @@ const Finding = ({
       </Stack>
     )
   }
+
+  // a finding type this dashboard has no view for (a scanner that pushes may report any): what
+  // the finding says of itself
+  return <Stack spacing={0.5}>
+    <Typography variant='inherit' sx={{ wordBreak: 'break-word' }}>
+      {
+        finding.key
+      }
+    </Typography>
+    {
+      typeof finding.message === 'string' && <Typography variant='inherit' sx={{ wordBreak: 'break-word' }}>
+        {
+          finding.message
+        }
+      </Typography>
+    }
+    {
+      categorisation && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Typography variant='inherit'>Original:</Typography>
+        <Typography
+          variant='inherit'
+          sx={{ color: `${categorisationValueToColor(categorisation.value)}.main` }}
+        >
+          {
+            categorisation.display_name
+          }
+        </Typography>
+      </Box>
+    }
+  </Stack>
 }
 Finding.displayName = 'Finding'
 Finding.propTypes = {
@@ -2121,20 +2241,11 @@ const RescoringContentTableRow = ({
 
   // the proposal of this finding is fetched again after one of its rescorings was revoked
   const reloadRescoring = async () => {
-    const proposals = await patchRescoringProposals(
-      rescore.get({
-        componentName: ocmNode.component.name,
-        componentVersion: ocmNode.component.version,
-        artefactKind: ocmNode.artefactKind,
-        artefactName: ocmNode.artefact.name,
-        artefactVersion: ocmNode.artefact.version,
-        artefactType: ocmNode.artefact.type,
-        artefactExtraId: ocmNode.artefact.extraIdentity,
-        types: [rescoring.finding_type],
-        tenant: ocmNode.tenant,
-      }),
-      ocmNode,
-    )
+    const proposals = await fetchRescoringProposals({
+      ocmNode: ocmNode,
+      types: [rescoring.finding_type],
+      tenant: ocmNode.tenant,
+    })
     const reloaded = proposals.find((proposal) => rescoringIdentity(proposal) === rescoringIdentity(rescoring))
     if (reloaded) editRescoring({rescoring: reloaded})
   }
@@ -2148,6 +2259,8 @@ const RescoringContentTableRow = ({
     id: originalSeverityProposal,
     findingCfg: findingCfg,
   })
+  const currentJustification = decidingJustification(rescoring)
+  const justificationLabelId = React.useId()
 
   const sprintInfo = sprints.find((s) => s.name === sprintNameForRescoring({rescoring, findingCfg}))
 
@@ -2266,6 +2379,16 @@ const RescoringContentTableRow = ({
               currentCategorisation.display_name
             }
           </Typography>
+          {
+            // why the rescoring that decides says the finding does not affect the artefact
+            currentJustification && <Tooltip title={justificationExplanation(currentJustification) ?? ''}>
+              <Typography variant='caption' sx={{ display: 'block', color: 'text.secondary' }}>
+                {
+                  justificationLabel(currentJustification)
+                }
+              </Typography>
+            </Tooltip>
+          }
         </TableCell>
         <TableCell align='center'>
           <TrendingFlatIcon/>
@@ -2290,6 +2413,11 @@ const RescoringContentTableRow = ({
                     severity: id,
                     matchingRules: [META_RESCORING_RULES.CUSTOM_RESCORING],
                     due_date: dueDate,
+                    // a justification goes with a categorisation of the value 0 alone
+                    justification: keptJustification({
+                      justification: rescoring.justification,
+                      categorisation: categorisation,
+                    }),
                   })
                   if (!selectedRescorings.find((r) => rescoringIdentity(r) === rescoringIdentity(rescoring))) {
                     selectRescoring(rescoring)
@@ -2334,6 +2462,7 @@ const RescoringContentTableRow = ({
                       rescoring: rescoring,
                       severity: originalSeverityProposal,
                       matchingRules: originalMatchingRules,
+                      justification: null,
                     })
                     if (selectedRescorings.find((r) => rescoringIdentity(r) === rescoringIdentity(rescoring))) {
                       selectRescoring(rescoring)
@@ -2367,6 +2496,63 @@ const RescoringContentTableRow = ({
                 }
               }}
             />
+            {
+              // only a rescoring that says the finding needs no dealing with can say why
+              acceptsJustification(rescoredCategorisation) && <FormControl
+                size='small'
+                onClick={(e) => e.stopPropagation()}
+                fullWidth
+              >
+                <InputLabel id={justificationLabelId} sx={{ fontSize: 'inherit' }}>
+                  Justification (optional)
+                </InputLabel>
+                <Select
+                  labelId={justificationLabelId}
+                  label='Justification (optional)'
+                  value={rescoring.justification ?? ''}
+                  onChange={(e) => {
+                    const justification = e.target.value || null
+
+                    editRescoring({
+                      rescoring: rescoring,
+                      justification: justification,
+                      // a justification is the decision of a person, as a changed severity is
+                      matchingRules: justification || severity !== originalSeverityProposal
+                        ? [META_RESCORING_RULES.CUSTOM_RESCORING]
+                        : originalMatchingRules,
+                    })
+                    if (!selectedRescorings.find((r) => rescoringIdentity(r) === rescoringIdentity(rescoring))) {
+                      selectRescoring(rescoring)
+                    }
+                  }}
+                  // the labels are longer than the column is wide
+                  renderValue={(value) => <Typography variant='inherit' sx={{ whiteSpace: 'normal' }}>
+                    {
+                      justificationLabel(value)
+                    }
+                  </Typography>}
+                  sx={{ fontSize: 'inherit' }}
+                >
+                  <MenuItem value=''>
+                    <ListItemText
+                      primary='None'
+                      secondary='The rescoring does not say why the finding does not affect the artefact.'
+                    />
+                  </MenuItem>
+                  {
+                    JUSTIFICATIONS.map((justification) => <MenuItem
+                      key={justification.id}
+                      value={justification.id}
+                    >
+                      <ListItemText
+                        primary={justification.label}
+                        secondary={justification.explanation}
+                      />
+                    </MenuItem>)
+                  }
+                </Select>
+              </FormControl>
+            }
             {
               rescoredCategorisation.allowed_processing_time === META_ALLOWED_PROCESSING_TIME.INPUT && <Box
                 onClick={(e) => e.stopPropagation()}
@@ -2916,21 +3102,12 @@ const Rescoring = ({
 
       try {
         const rescoringProposals = await Promise.all(ocmNodes.map(async (ocmNode) => {
-          const rescoringProposals = await patchRescoringProposals(
-            rescore.get({
-              componentName: ocmNode.component.name,
-              componentVersion: ocmNode.component.version,
-              artefactKind: ocmNode.artefactKind,
-              artefactName: ocmNode.artefact.name,
-              artefactVersion: ocmNode.artefact.version,
-              artefactType: ocmNode.artefact.type,
-              artefactExtraId: ocmNode.artefact.extraIdentity,
-              types: rescorableFindingTypes({findingCfgs}),
-              // the usage of the node, else what the view is narrowed to, else those of every tenant
-              tenant: ocmNode.tenant ?? selectedTenant,
-            }),
-            ocmNode,
-          )
+          const rescoringProposals = await fetchRescoringProposals({
+            ocmNode: ocmNode,
+            types: rescorableFindingTypes({findingCfgs}),
+            // the usage of the node, else what the view is narrowed to, else those of every tenant
+            tenant: ocmNode.tenant ?? selectedTenant,
+          })
           finishedRequestCount++
           setProgress(finishedRequestCount / (requestCount / 100))
           return rescoringProposals
@@ -3062,7 +3239,7 @@ const Rescore = ({
   const [isLoading, setIsLoading] = React.useState(false)
 
   const [user] = useFetchAuthUser()
-  const route = new URL(routes.rescore).pathname
+  const route = new URL(routes.rescorings.base).pathname
   const method = 'POST'
   const isAuthorised = hasUserAccess({
     permissions: user?.permissions,
@@ -3070,19 +3247,9 @@ const Rescore = ({
     method: method,
   })
 
-  const serialiseRescoring = React.useCallback((rescoring) => {
-    const component = rescoring.ocmNode.component
-    const artefact = rescoring.ocmNode.artefact
-    const artefactKind = rescoring.ocmNode.artefactKind
-
-    const date = new Date().toISOString()
-    const meta = {
-      datasource: datasources.DELIVERY_DASHBOARD,
-      type: artefactMetadataTypes.RESCORINGS,
-      creation_date: date,
-      last_update: date,
-    }
-
+  // the rescoring as `POST api/v2/rescorings` takes it
+  const serialiseRescoring = (rescoring) => {
+    // what the rescoring is about: the reduced finding
     const findingForType = (type) => {
       if (type === FINDING_TYPES.LICENSE) {
         return {
@@ -3136,6 +3303,11 @@ const Rescore = ({
           labels: rescoring.finding.labels.slice().sort(),
         }
       }
+
+      // a finding type this dashboard has no view for: its findings are told apart by their key
+      return {
+        key: rescoring.finding.key,
+      }
     }
 
     const categorisation = findCategorisationById({
@@ -3143,29 +3315,13 @@ const Rescore = ({
       findingCfg: findingCfg,
     })
 
-    const _allowedProcessingTime = categorisation.allowed_processing_time
-    const allowedProcessingTime = _allowedProcessingTime === null || _allowedProcessingTime === undefined || _allowedProcessingTime === META_ALLOWED_PROCESSING_TIME.INPUT
-      ? _allowedProcessingTime
-      : `${_allowedProcessingTime}s` // `allowed_processing_time` of a rescoring is always stored as seconds
-
-    const data = {
-      finding: findingForType(rescoring.finding_type),
-      referenced_type: rescoring.finding_type,
-      severity: rescoring.severity,
-      matching_rules: rescoring.matching_rules,
-      comment: rescoring.comment,
-      allowed_processing_time: allowedProcessingTime,
-      due_date: allowedProcessingTime === META_ALLOWED_PROCESSING_TIME.INPUT ? rescoring.due_date : null,
-    }
-
-    return {
-      artefact: scopedComponentArtefactId({scope, component, artefact, artefactKind}),
-      meta: meta,
-      data: data,
-      // the rescoring is made for the tenant whose usage the finding was shown for
-      ...(rescoring.ocmNode.tenant !== null && {tenant: rescoring.ocmNode.tenant}),
-    }
-  }, [scope])
+    return newRescoring({
+      rescoring: rescoring,
+      subject: findingForType(rescoring.finding_type),
+      scope: scope,
+      categorisation: categorisation,
+    })
+  }
 
   if (!isAuthorised) return <MissingPermissionsButton
     route={route}
@@ -3228,23 +3384,20 @@ const Rescore = ({
       const fetchRescorings = async () => {
         setIsLoading(true)
 
-        const serialisedRescorings = rescorings.map((rescoring) => serialiseRescoring(rescoring))
-        const lenSerialisedRescorings = serialisedRescorings.length
+        const newRescorings = rescorings.map((rescoring) => serialiseRescoring(rescoring))
+        const lenSerialisedRescorings = newRescorings.length
 
         try {
           if (lenSerialisedRescorings > 0) {
-            await rescore.create({
-              rescorings: {
-                entries: serialisedRescorings,
-              },
-            })
+            await rescoringsApi.create(newRescorings)
           }
         } catch (error) {
           enqueueSnackbar(
             'rescoring could not be applied',
             {
               ...errorSnackbarProps,
-              details: error.toString(),
+              // what the service says is wrong with a rescoring (400), else the error as it is
+              details: error.serviceMessage ?? error.toString(),
               onRetry: () => fetchRescorings(),
             }
           )
@@ -3344,19 +3497,26 @@ const RescoringModal = ({
     matchingRules,
     comment,
     due_date,
+    justification,
   }) => {
     setRescorings((prev) => {
       // don't mess up table sorting, therefore insert at index
       const index = prev.findIndex((r) => rescoringIdentity(r) === rescoringIdentity(rescoring))
       // explicitly check for `undefined` as `null` is a valid value
-      prev[index] = {
+      const edited = {
         ...rescoring,
         ...(severity !== undefined && {severity: severity}),
-        ...(matchingRules !== undefined && {
-          matching_rules: severity === rescoring.originalSeverityProposal ? rescoring.originalMatchingRules : matchingRules,
-        }),
         ...(comment !== undefined && {comment: comment}),
-        ...(due_date !== undefined && {due_date: due_date})
+        ...(due_date !== undefined && {due_date: due_date}),
+        ...(justification !== undefined && {justification: justification}),
+      }
+      // the proposal as it came is no decision of the user; one with a justification is
+      const isOriginalProposal = severity === rescoring.originalSeverityProposal && !edited.justification
+      prev[index] = {
+        ...edited,
+        ...(matchingRules !== undefined && {
+          matching_rules: isOriginalProposal ? rescoring.originalMatchingRules : matchingRules,
+        }),
       }
 
       // reconstruct array to trigger state-update (thus re-render)

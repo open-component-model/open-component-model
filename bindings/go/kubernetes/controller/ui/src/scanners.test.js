@@ -2,9 +2,14 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+  askedScanners,
+  isPushOnly,
   scannerAccepts,
   scannerChips,
   scannerNames,
+  scannerState,
+  SCANNER_STATES,
+  scannerSummary,
 } from './scanners.js'
 
 
@@ -104,5 +109,72 @@ describe('scannerChips', () => {
   it('has no chip for a scanner that has declared no finding types, and none without scanners', () => {
     assert.deepEqual(scannerChips({scanners: [silent, {name: 'bare'}], ...image}), [])
     assert.deepEqual(scannerChips({scanners: [], ...image}), [])
+  })
+})
+
+
+// as `GET api/v2/scanners` lists a scanner that only pushes its reports: nothing was asked of it
+const pushed = {
+  name: 'ci-sarif',
+  endpoint: '',
+  push_only: true,
+  healthy: true,
+  version: '',
+  db_updated_at: null,
+  finding_types: [],
+  change_feed: false,
+  writeback: false,
+  change_feed_checked_at: null,
+  checked_at: null,
+  succeeded_at: null,
+  pending: 0,
+  running: 0,
+  waiting: 0,
+  failed: 0,
+}
+
+
+describe('scanners that only push', () => {
+  it('are neither healthy nor unhealthy', () => {
+    assert.equal(isPushOnly(pushed), true)
+    assert.equal(scannerState(pushed), SCANNER_STATES.PUSH_ONLY)
+    // `healthy` of the service says nothing about such a scanner, whatever it is
+    assert.equal(scannerState({...pushed, healthy: false}), SCANNER_STATES.PUSH_ONLY)
+
+    assert.equal(scannerSummary(pushed).description, 'Push only')
+  })
+
+  it('are shown without endpoint and without what a scanner declares', () => {
+    assert.deepEqual(scannerSummary(pushed).details, {name: 'ci-sarif', push_only: true})
+  })
+
+  it('leave the other scanners as they are', () => {
+    const healthy = {...trivy, endpoint: 'http://trivy:8080', push_only: false, healthy: true}
+    const unhealthy = {...healthy, healthy: false, last_error: 'connection refused'}
+
+    assert.equal(isPushOnly(healthy), false)
+    // a service that does not say `push_only` (yet) has no such scanner
+    assert.equal(isPushOnly(trivy), false)
+
+    assert.deepEqual(scannerSummary(healthy), {
+      state: SCANNER_STATES.HEALTHY,
+      description: 'Scanner is healthy',
+      details: healthy,
+    })
+    assert.deepEqual(scannerSummary(unhealthy), {
+      state: SCANNER_STATES.UNHEALTHY,
+      description: 'Scanner is unhealthy',
+      details: unhealthy,
+    })
+  })
+
+  it('are never asked to scan: no trigger, no chip', () => {
+    assert.deepEqual(scannerNames(askedScanners([trivy, pushed, license])), ['license', 'trivy'])
+    assert.equal(scannerAccepts(pushed, image), false)
+    // even one that would say what it reports
+    assert.deepEqual(scannerChips({
+      scanners: [{...pushed, finding_types: ['finding/sarif']}],
+      ...image,
+    }), [])
   })
 })

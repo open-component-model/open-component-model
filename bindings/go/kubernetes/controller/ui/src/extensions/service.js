@@ -10,6 +10,7 @@ import {
 import { DataGrid, gridClasses } from '@mui/x-data-grid'
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutlined'
 import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined'
+import PublishOutlinedIcon from '@mui/icons-material/PublishOutlined'
 import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined'
 import WarningAmberIcon from '@mui/icons-material/WarningAmber'
 
@@ -157,6 +158,9 @@ const ServiceStatusIcon = ({
 
   if (serviceStatus.status === healthStatuses.HEALTHY)
     return withTooltip(<CheckCircleOutlineIcon color={color} />)
+
+  if (serviceStatus.status === healthStatuses.PUSH_ONLY)
+    return withTooltip(<PublishOutlinedIcon color={color} />)
 
   return withTooltip(<HelpOutlineOutlinedIcon color={color} />)
 }

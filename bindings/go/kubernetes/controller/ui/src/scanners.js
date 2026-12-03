@@ -23,14 +23,88 @@ export const scannerNames = (scanners) => {
 }
 
 
+// what is known of a scanner, see `scannerState`
+export const SCANNER_STATES = {
+  HEALTHY: 'healthy',
+  UNHEALTHY: 'unhealthy',
+  PUSH_ONLY: 'push_only',
+}
+Object.freeze(SCANNER_STATES)
+
+
+/**
+ * Whether the scanner only pushes its reports (an entry of the service configuration without
+ * endpoint). The service never asks such a scanner for a scan or for what it can do: it has no
+ * endpoint, no declared finding types, no tasks, and no health that was observed.
+ */
+export const isPushOnly = (scanner) => {
+  return scanner.push_only === true
+}
+
+
+/**
+ * What is shown as the state of a scanner. For one that only pushes, `healthy` of the service
+ * says no more than that the entry exists, so it is neither healthy nor unhealthy.
+ */
+export const scannerState = (scanner) => {
+  if (isPushOnly(scanner)) return SCANNER_STATES.PUSH_ONLY
+
+  return scanner.healthy ? SCANNER_STATES.HEALTHY : SCANNER_STATES.UNHEALTHY
+}
+
+
+/**
+ * The entry of a scanner as its details show it. Of a scanner that only pushes nothing is known
+ * but its name: its endpoint and everything a scanner declares or answers are left out.
+ */
+export const scannerDetails = (scanner) => {
+  if (!isPushOnly(scanner)) return scanner
+
+  return {
+    name: scanner.name,
+    push_only: true,
+  }
+}
+
+
+const DESCRIPTIONS = {
+  [SCANNER_STATES.HEALTHY]: 'Scanner is healthy',
+  [SCANNER_STATES.UNHEALTHY]: 'Scanner is unhealthy',
+  [SCANNER_STATES.PUSH_ONLY]: 'Push only',
+}
+
+
+/**
+ * A scanner as a list of scanners shows it: its state, that state in words, and its details.
+ */
+export const scannerSummary = (scanner) => {
+  const state = scannerState(scanner)
+
+  return {
+    state: state,
+    description: DESCRIPTIONS[state],
+    details: scannerDetails(scanner),
+  }
+}
+
+
+/**
+ * The scanners the service asks for scans: all but those that only push their reports.
+ */
+export const askedScanners = (scanners) => {
+  return scanners.filter((scanner) => !isPushOnly(scanner))
+}
+
+
 /**
  * Whether the scanner scans the artefact. A scanner that declares no resource types scans every
- * type.
+ * type; one that only pushes its reports is never asked to scan anything.
  */
 export const scannerAccepts = (scanner, {
   artefactKind,
   artefactType,
 }) => {
+  if (isPushOnly(scanner)) return false
   if (artefactKind !== SCANNED_ARTEFACT_KIND) return false
 
   const resourceTypes = scanner.resource_types ?? []

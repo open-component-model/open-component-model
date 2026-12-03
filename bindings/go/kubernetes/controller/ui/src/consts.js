@@ -49,6 +49,7 @@ export const LOGIN_PATH = '/login'
 export const COMPONENT_PATH = '/component'
 export const SERVICES_PATH = '/services'
 export const MONITORING_PATH = '/monitoring'
+export const SCAN_POLICY_PATH = '/scan-policy'
 
 export const snackBarConfig = {
   variant: 'error',
@@ -141,6 +142,12 @@ export const OCM_REPOSITORY_CFG_TYPES = {
 Object.freeze(OCM_REPOSITORY_CFG_TYPES)
 
 export const healthStatuses = {
+  // a scanner that only pushes its reports: nothing is asked of it, so nothing can be wrong
+  PUSH_ONLY: {
+    name: 'pushOnly',
+    color: 'levelDebug',
+    severity: 0,
+  },
   HEALTHY: {
     name: 'healthy',
     color: 'levelInfo',

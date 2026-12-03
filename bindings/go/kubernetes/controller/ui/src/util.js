@@ -21,11 +21,16 @@ import {
   META_SPRINT_NAMES,
   OCM_REPOSITORY_CFG_TYPES,
   PATH_KEY,
+  SCAN_POLICY_PATH,
   healthStatuses,
   tabConfig,
 } from './consts'
 import { dataKey } from './ocm/model'
 import { FINDING_TYPES } from './findings'
+import {
+  SCANNER_STATES,
+  scannerSummary,
+} from './scanners'
 
 
 export const shortenComponentName = (fullName) => {
@@ -76,6 +81,16 @@ export const componentPathQuery = ({
     browserLocalOnly: specialComponentBrowserLocalOnly,
   }))
   return `${COMPONENT_PATH}?${query.toString()}`
+}
+
+
+/**
+ * The path of the page of a scan policy.
+ */
+export const scanPolicyPathQuery = ({
+  id,
+}) => {
+  return `${SCAN_POLICY_PATH}?${new URLSearchParams({id: id}).toString()}`
 }
 
 export const useDebounce = (value, delay) => {
@@ -522,24 +537,30 @@ export const enhanceComponentRefFromPath = (componentRef) => {
 }
 
 
+const HEALTH_STATUS_OF_SCANNER_STATE = {
+  [SCANNER_STATES.HEALTHY]: healthStatuses.HEALTHY,
+  [SCANNER_STATES.UNHEALTHY]: healthStatuses.UNHEALTHY,
+  [SCANNER_STATES.PUSH_ONLY]: healthStatuses.PUSH_ONLY,
+}
+
+
 /**
- * The health of a scanner as reported by `api/v2/scanners`; `scanner` is absent while the
- * scanners are fetched or if no scanner of the requested name is registered.
+ * The state of a scanner as reported by `api/v2/scanners`; `scanner` is absent while the
+ * scanners are fetched or if no scanner of the requested name is registered. A scanner that only
+ * pushes its reports is neither healthy nor unhealthy, and is shown without endpoint.
  */
 export const getScannerStatus = ({
   scanner,
   scannersAreLoading,
 }) => {
-  if (scanner?.healthy) return {
-    status: healthStatuses.HEALTHY,
-    description: 'Scanner is healthy',
-    values: [scanner],
-  }
+  if (scanner) {
+    const summary = scannerSummary(scanner)
 
-  if (scanner) return {
-    status: healthStatuses.UNHEALTHY,
-    description: 'Scanner is unhealthy',
-    values: [scanner],
+    return {
+      status: HEALTH_STATUS_OF_SCANNER_STATE[summary.state],
+      description: summary.description,
+      values: [summary.details],
+    }
   }
 
   if (scannersAreLoading) return {

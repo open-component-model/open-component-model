@@ -10,6 +10,7 @@ import {
   deliverySprintInfosCurrent,
   specialComponentCurrentDependencies,
   artefactsQueryMetadata,
+  resources,
   scanners,
   scanPolicies,
   scanTasks,
@@ -570,6 +571,44 @@ const useFetchScanPolicies = () => {
 }
 
 
+// one scan policy, `null` if the user sees none of that id; not cached, as the list is not
+const useFetchScanPolicy = ({
+  id,
+}) => {
+  const params = React.useMemo(() => ({
+    id,
+  }), [
+    id,
+  ])
+
+  return _useFetch({
+    fetchFunction: scanPolicies.get,
+    fetchParams: params,
+    errorMessage: 'Scan policy could not be fetched',
+    showSnackbar: false,
+  })
+}
+
+
+// the resources a scan policy selects; not cached: their scan state and findings change
+const useFetchPolicyResources = ({
+  policyId,
+}) => {
+  const params = React.useMemo(() => ({
+    policyId,
+  }), [
+    policyId,
+  ])
+
+  return _useFetch({
+    fetchFunction: resources.list,
+    fetchParams: params,
+    errorMessage: 'Resources of the scan policy could not be fetched',
+    showSnackbar: false,
+  })
+}
+
+
 const useFetchScanTasks = ({
   scanner,
   skipCache = false,
@@ -693,6 +732,8 @@ export {
   useFetchServiceExtensions,
   useFetchScanners,
   useFetchScanPolicies,
+  useFetchScanPolicy,
+  useFetchPolicyResources,
   useFetchScanTasks,
   useFetchDoraMetrics,
   useFetchProfiles,

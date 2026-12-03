@@ -20,6 +20,7 @@ import {
   COMPONENT_PATH,
   LOGIN_PATH,
   MONITORING_PATH,
+  SCAN_POLICY_PATH,
   SERVICES_PATH,
   tabConfig,
   TOKEN_KEY,
@@ -29,6 +30,7 @@ import { LoginPage } from './login'
 import { LandingPage } from './landing'
 import { MonitoringPage } from './extensions/monitoring'
 import { ServicesPage } from './extensions/service'
+import { ScanPolicyPage } from './scanPolicy'
 import { FeatureProvider } from './feature'
 import { auth } from './api'
 import { isWinterComing } from './util'
@@ -345,6 +347,10 @@ const InnerRouter = () => {
       <Route
         path={`${MONITORING_PATH}/*`}
         element={<MonitoringPage/>}
+      />
+      <Route
+        path={`${SCAN_POLICY_PATH}/*`}
+        element={<ScanPolicyPage/>}
       />
       <Route
         path='/'
