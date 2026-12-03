@@ -189,12 +189,42 @@ func validUUID(s string) bool {
 // The subject comes from triage.RescoringSubject, the policy hash from the policy in
 // force (ErrNotFound when none is). Whether the severity is a categorisation that may
 // be chosen is for the caller to check against that policy.
+//
+// It stores the decision whatever is stored already: an import of history keeps every
+// decision that was made. Whoever takes decisions from clients, which send one again
+// when they are not sure it arrived, calls CreateRescoringOnce.
 func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescoring, error) {
+	rescoring, _, err := q.createRescoring(ctx, in, false)
+	return rescoring, err
+}
+
+// CreateRescoringOnce is CreateRescoring for a decision that is not to be in force
+// twice: when a rescoring is in force that says the same, that one is returned, created
+// is false, and nothing is written, no event either. Two rescorings say the same when
+// they are of one tenant and one origin and equal in the finding type, in what they are
+// about (the subject key and the ids, in whatever order), in the scope and everything
+// it binds, in the severity, the comment, the justification, the allowed processing
+// time and the due date. Who made them and the matching rules they name make no
+// difference, and a revoked rescoring is not in force.
+//
+// The look and the creation are one step: both happen while the caller holds the triage
+// lock exclusively, which every creation and every revocation takes first. Of two
+// calls for the same decision at the same time, one creates and the other one returns
+// what the first created.
+func (q Queries) CreateRescoringOnce(ctx context.Context, in NewRescoring) (rescoring *Rescoring, created bool, err error) {
+	return q.createRescoring(ctx, in, true)
+}
+
+// createRescoring is CreateRescoring, and with once CreateRescoringOnce.
+func (q Queries) createRescoring(ctx context.Context, in NewRescoring, once bool) (*Rescoring, bool, error) {
+	invalid := func(err error) (*Rescoring, bool, error) {
+		return nil, false, fmt.Errorf("creating a rescoring: %w", err)
+	}
 	if in.FindingType == "" || in.Severity == "" {
-		return nil, errors.New("creating a rescoring: finding type and severity are required")
+		return invalid(errors.New("finding type and severity are required"))
 	}
 	if err := in.Justification.Validate(); err != nil {
-		return nil, fmt.Errorf("creating a rescoring: %w", err)
+		return invalid(err)
 	}
 	origin := in.Origin
 	switch origin {
@@ -202,15 +232,15 @@ func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescori
 		origin = RescoringManual
 	case RescoringManual, RescoringVEX:
 	default:
-		return nil, fmt.Errorf("creating a rescoring: unknown origin %q", origin)
+		return invalid(fmt.Errorf("unknown origin %q", origin))
 	}
 	if err := in.Scope.Validate(); err != nil {
-		return nil, fmt.Errorf("creating a rescoring: %w", err)
+		return invalid(err)
 	}
 	// The key matching uses and the extra identity that is shown must say the same.
 	if key := scan.NormaliseExtraIdentity(in.ExtraIdentity, true); key != in.Scope.ExtraIdentityKey {
-		return nil, fmt.Errorf("creating a rescoring: the scope is bound to the extra identity %q, the extra identity given is %q",
-			in.Scope.ExtraIdentityKey, key)
+		return invalid(fmt.Errorf("the scope is bound to the extra identity %q, the extra identity given is %q",
+			in.Scope.ExtraIdentityKey, key))
 	}
 	var extraIdentity []byte
 	if in.Scope.ExtraIdentityKey != "" && triage.Rank(in.Scope.Scope) >= triage.Rank(triage.ScopeArtefact) {
@@ -218,22 +248,22 @@ func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescori
 		delete(versionless, "version")
 		var err error
 		if extraIdentity, err = json.Marshal(versionless, ocmruntime.JSONOptions); err != nil {
-			return nil, fmt.Errorf("creating a rescoring: extra identity: %w", err)
+			return invalid(fmt.Errorf("extra identity: %w", err))
 		}
 	}
 	subject, err := triage.RescoringSubject(in.FindingType, in.Selector)
 	if err != nil {
-		return nil, fmt.Errorf("creating a rescoring: subject: %w", err)
+		return invalid(fmt.Errorf("subject: %w", err))
 	}
 	if len(subject.Keys) == 0 || len(subject.IDs) == 0 {
-		return nil, errors.New("creating a rescoring: the selector names no finding")
+		return invalid(errors.New("the selector names no finding"))
 	}
 	selector, err := json.Marshal(in.Selector, ocmruntime.JSONOptions)
 	if err != nil {
-		return nil, fmt.Errorf("creating a rescoring: selector: %w", err)
+		return invalid(fmt.Errorf("selector: %w", err))
 	}
 	if in.AuthorID != "" && !validUUID(in.AuthorID) {
-		return nil, fmt.Errorf("creating a rescoring: author id %q is not the id of a user", in.AuthorID)
+		return invalid(fmt.Errorf("author id %q is not the id of a user", in.AuthorID))
 	}
 	var seconds *int64
 	if in.AllowedProcessingTime != nil {
@@ -260,9 +290,14 @@ func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescori
 		return &value
 	}
 
-	var created *Rescoring
+	var (
+		rescoring *Rescoring
+		created   bool
+	)
 	err = q.atomic(ctx, func(q Queries) error {
-		// Held from here on: no assessment is made while the rescoring comes into being.
+		rescoring, created = nil, false
+		// Held from here on: no assessment is made while the rescoring comes into being,
+		// and no other rescoring comes into being or is revoked.
 		if err := q.lockTriage(ctx, true); err != nil {
 			return err
 		}
@@ -273,28 +308,49 @@ func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescori
 		if policy == "" {
 			return fmt.Errorf("no triage policy is in force: %w", ErrNotFound)
 		}
-		created, err = one(q.db.QueryRow(ctx, `
-INSERT INTO rescorings AS rs (tenant, finding_type, subject_key, subject_ids, subject, scope, component_name, resource_name,
-	extra_identity_key, resource_version, component_version, artefact_kind, severity, comment,
-	allowed_processing_time_seconds, due_date, matching_rules, triage_policy, author_id, author, created_at, extra_identity,
-	justification, origin)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULLIF($14, ''), $15, $16, $17, $18, NULLIF($19, '')::uuid, $20,
-	COALESCE($21, now()), $22, NULLIF($23, ''), $24)
-RETURNING `+rescoringColumns,
-			in.Tenant, in.FindingType, subject.Keys[0], subject.IDs, selector, in.Scope.Scope,
+		coordinates := []any{
+			in.Tenant, in.FindingType, subject.Keys[0], subject.IDs, in.Scope.Scope,
 			bound(triage.ScopeComponent, in.Scope.ComponentName, false),
 			bound(triage.ScopeArtefact, in.Scope.ResourceName, false),
 			bound(triage.ScopeArtefact, in.Scope.ExtraIdentityKey, false),
 			bound(triage.ScopeSingle, in.Scope.ResourceVersion, false),
 			bound(triage.ScopeSingle, in.Scope.ComponentVersion, true),
 			bound(triage.ScopeArtefact, in.Scope.Kind, true),
-			in.Severity, in.Comment, seconds, due, rules, policy, in.AuthorID, jsonOr(in.Author, "{}"), createdAt, extraIdentity,
-			string(in.Justification), origin,
+			in.Severity, in.Comment, seconds, due, string(in.Justification), origin,
+		}
+		if once {
+			// The newest of several, which there can be from before decisions were
+			// stored once: it is the one that decides among them.
+			rescoring, err = one(q.db.QueryRow(ctx, `
+SELECT `+rescoringColumns+` FROM rescorings rs
+WHERE rs.revoked_at IS NULL AND rs.tenant = $1 AND rs.finding_type = $2 AND rs.subject_key = $3
+  AND rs.subject_ids @> $4::text[] AND rs.subject_ids <@ $4::text[] AND rs.scope = $5
+  AND rs.component_name IS NOT DISTINCT FROM $6::text AND rs.resource_name IS NOT DISTINCT FROM $7::text
+  AND rs.extra_identity_key IS NOT DISTINCT FROM $8::text AND rs.resource_version IS NOT DISTINCT FROM $9::text
+  AND rs.component_version IS NOT DISTINCT FROM $10::text AND rs.artefact_kind IS NOT DISTINCT FROM $11::text
+  AND rs.severity = $12 AND COALESCE(rs.comment, '') = $13::text
+  AND rs.allowed_processing_time_seconds IS NOT DISTINCT FROM $14::bigint AND rs.due_date IS NOT DISTINCT FROM $15::date
+  AND COALESCE(rs.justification, '') = $16::text AND rs.origin = $17
+ORDER BY rs.created_at DESC, rs.id DESC LIMIT 1`, coordinates...), scanRescoring)
+			if err != nil || rescoring != nil {
+				return err
+			}
+		}
+		rescoring, err = one(q.db.QueryRow(ctx, `
+INSERT INTO rescorings AS rs (tenant, finding_type, subject_key, subject_ids, scope, component_name, resource_name,
+	extra_identity_key, resource_version, component_version, artefact_kind, severity, comment,
+	allowed_processing_time_seconds, due_date, justification, origin,
+	subject, matching_rules, triage_policy, author_id, author, created_at, extra_identity)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULLIF($13, ''), $14, $15, NULLIF($16, ''), $17,
+	$18, $19, $20, NULLIF($21, '')::uuid, $22, COALESCE($23, now()), $24)
+RETURNING `+rescoringColumns,
+			append(coordinates, selector, rules, policy, in.AuthorID, jsonOr(in.Author, "{}"), createdAt, extraIdentity)...,
 		), scanRescoring)
 		if err != nil {
 			return err
 		}
-		_, evidence, err := q.reassess(ctx, AssessScope{RescoringID: created.ID, Cause: AssessRescoring, Actor: in.Actor}, created)
+		created = true
+		_, evidence, err := q.reassess(ctx, AssessScope{RescoringID: rescoring.ID, Cause: AssessRescoring, Actor: in.Actor}, rescoring)
 		if err != nil {
 			return err
 		}
@@ -302,17 +358,17 @@ RETURNING `+rescoringColumns,
 			err := q.db.QueryRow(ctx, `
 				UPDATE rescorings SET evidence = (SELECT `+findingData+` FROM findings f WHERE f.id = $2)
 				WHERE id = $1::uuid RETURNING evidence`,
-				created.ID, evidence).Scan((*[]byte)(&created.Evidence))
+				rescoring.ID, evidence).Scan((*[]byte)(&rescoring.Evidence))
 			if err != nil {
 				return err
 			}
 		}
-		return q.appendRescoringEvent(ctx, EventRescoringCreated, created, in.Actor)
+		return q.appendRescoringEvent(ctx, EventRescoringCreated, rescoring, in.Actor)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("creating a rescoring of %s: %w", in.FindingType, err)
+		return nil, false, fmt.Errorf("creating a rescoring of %s: %w", in.FindingType, err)
 	}
-	return created, nil
+	return rescoring, created, nil
 }
 
 func (q Queries) appendRescoringEvent(ctx context.Context, kind string, r *Rescoring, actor string) error {

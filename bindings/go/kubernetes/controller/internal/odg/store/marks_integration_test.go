@@ -152,10 +152,10 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, none)
 
-		first, changed, err := db.Store.SaveSummary(ctx, "a", summary, claimed[0].Seq)
+		first, changed, err := db.Store.SaveSummary(ctx, "a", summary, nil, claimed[0].Seq)
 		require.NoError(t, err)
 		assert.True(t, changed)
-		second, changed, err := db.Store.SaveSummary(ctx, "b", summary, rest[0].Seq)
+		second, changed, err := db.Store.SaveSummary(ctx, "b", summary, nil, rest[0].Seq)
 		require.NoError(t, err)
 		assert.True(t, changed)
 		assert.Greater(t, second, first, "revisions increase")
@@ -166,7 +166,7 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		require.NoError(t, db.Store.MarkDirty(ctx, []int64{r2.ID}))
 		again := claimDirty(t, db, 10)
 		require.Equal(t, []string{"b"}, ids(again))
-		revision, changed, err := db.Store.SaveSummary(ctx, "b", jsontext.Value(`{"findings": [], "resources": 1}`), again[0].Seq)
+		revision, changed, err := db.Store.SaveSummary(ctx, "b", jsontext.Value(`{"findings": [], "resources": 1}`), nil, again[0].Seq)
 		require.NoError(t, err)
 		assert.False(t, changed)
 		assert.Equal(t, second, revision)
@@ -175,7 +175,7 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		// Another summary: a new revision.
 		require.NoError(t, db.Store.MarkDirty(ctx, []int64{r2.ID}))
 		again = claimDirty(t, db, 10)
-		revision, changed, err = db.Store.SaveSummary(ctx, "b", jsontext.Value(`{"resources":2,"findings":[]}`), again[0].Seq)
+		revision, changed, err = db.Store.SaveSummary(ctx, "b", jsontext.Value(`{"resources":2,"findings":[]}`), nil, again[0].Seq)
 		require.NoError(t, err)
 		assert.True(t, changed)
 		assert.Greater(t, revision, second)
@@ -185,11 +185,11 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		assert.Equal(t, revision, got.SummaryRevision)
 		assert.Nil(t, got.SummaryDirtyAt)
 
-		_, _, err = db.Store.SaveSummary(ctx, "unknown", summary, 1)
+		_, _, err = db.Store.SaveSummary(ctx, "unknown", summary, nil, 1)
 		require.ErrorIs(t, err, store.ErrNotFound)
-		_, _, err = db.Store.SaveSummary(ctx, "c", summary, 1)
+		_, _, err = db.Store.SaveSummary(ctx, "c", summary, nil, 1)
 		require.ErrorIs(t, err, store.ErrLeaseLost, "a summary that was never claimed")
-		_, _, err = db.Store.SaveSummary(ctx, "b", summary, again[0].Seq)
+		_, _, err = db.Store.SaveSummary(ctx, "b", summary, nil, again[0].Seq)
 		require.ErrorIs(t, err, store.ErrLeaseLost, "a claim is good for one save")
 	})
 
@@ -220,7 +220,7 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		require.NoError(t, err)
 		last := claimDirty(t, db, 10)
 		require.Equal(t, []string{"gone"}, ids(last))
-		_, _, err = db.Store.SaveSummary(ctx, "gone", jsontext.Value(`{"resources":0}`), last[0].Seq)
+		_, _, err = db.Store.SaveSummary(ctx, "gone", jsontext.Value(`{"resources":0}`), nil, last[0].Seq)
 		require.NoError(t, err)
 	})
 
@@ -235,7 +235,7 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		require.NoError(t, db.Store.MarkDirty(ctx, []int64{r1.ID}))
 
 		for _, p := range claimed {
-			_, changed, err := db.Store.SaveSummary(ctx, p.ID, summary, p.Seq)
+			_, changed, err := db.Store.SaveSummary(ctx, p.ID, summary, nil, p.Seq)
 			require.NoError(t, err, "the summary is saved all the same: it is newer than the one before")
 			assert.True(t, changed)
 		}
@@ -249,7 +249,7 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		require.Equal(t, []string{"a", "b"}, ids(again))
 		for i, p := range again {
 			assert.Greater(t, p.Seq, claimed[i].Seq)
-			_, changed, err := db.Store.SaveSummary(ctx, p.ID, summary, p.Seq)
+			_, changed, err := db.Store.SaveSummary(ctx, p.ID, summary, nil, p.Seq)
 			require.NoError(t, err)
 			assert.False(t, changed)
 		}
@@ -286,7 +286,7 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		require.NoError(t, <-changeDone)
 
 		for _, p := range claimed {
-			_, _, err := db.Store.SaveSummary(ctx, p.ID, summary, p.Seq)
+			_, _, err := db.Store.SaveSummary(ctx, p.ID, summary, nil, p.Seq)
 			require.NoError(t, err)
 		}
 		assert.Equal(t, []string{"a", "b"}, dirty(t, db), "the mark of the change came after the claim and survives the save")
@@ -334,10 +334,10 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 
 		// It was only slow after all, and comes with its summary: it is refused, in a
 		// transaction of the caller as well, which stays usable and holds nothing of it.
-		_, _, err = db.Store.SaveSummary(ctx, "a", jsontext.Value(`{"resources":"stale"}`), byWhom["a"].Seq)
+		_, _, err = db.Store.SaveSummary(ctx, "a", jsontext.Value(`{"resources":"stale"}`), nil, byWhom["a"].Seq)
 		require.ErrorIs(t, err, store.ErrLeaseLost)
 		require.NoError(t, db.Store.InTx(ctx, func(tx *store.Tx) error {
-			if _, _, err := tx.SaveSummary(ctx, "a", jsontext.Value(`{"resources":"stale"}`), byWhom["a"].Seq); !errors.Is(err, store.ErrLeaseLost) {
+			if _, _, err := tx.SaveSummary(ctx, "a", jsontext.Value(`{"resources":"stale"}`), nil, byWhom["a"].Seq); !errors.Is(err, store.ErrLeaseLost) {
 				return fmt.Errorf("a late save in a transaction: %w", err)
 			}
 			_, err := tx.GetPolicy(ctx, "a")
@@ -348,7 +348,7 @@ func Test_Integration_SummaryClaims(t *testing.T) {
 		assert.JSONEq(t, `{}`, string(stored.Summary))
 		assert.Zero(t, stored.SummaryRevision)
 
-		_, changed, err := db.Store.SaveSummary(ctx, "a", summary, retried[0].Seq)
+		_, changed, err := db.Store.SaveSummary(ctx, "a", summary, nil, retried[0].Seq)
 		require.NoError(t, err)
 		assert.True(t, changed)
 		assert.Equal(t, []string{"b"}, dirty(t, db))
@@ -428,7 +428,7 @@ func Test_Integration_SummariserHoldsNoLock(t *testing.T) {
 
 	close(finish)
 	require.NoError(t, <-computed)
-	_, _, err = db.Store.SaveSummary(ctx, "app", jsontext.Value(`{"resources":1}`), claimed[0].Seq)
+	_, _, err = db.Store.SaveSummary(ctx, "app", jsontext.Value(`{"resources":1}`), nil, claimed[0].Seq)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"app"}, dirty(t, db), "what happened meanwhile is still to be summarised")
 	assert.Zero(t, db.Store.Retried())
@@ -496,7 +496,7 @@ func Test_Integration_TasksAndScansMarkSummaries(t *testing.T) {
 			assert.Empty(t, marked(t, func(q store.Queries) error { return q.Heartbeat(ctx, task.ID, "worker", lease) }))
 			assert.Empty(t, marked(t, func(q store.Queries) error { return q.Release(ctx, task.ID, "worker", 0, false, "busy") }))
 			assert.Empty(t, marked(t, claimIt))
-			assert.Empty(t, marked(t, func(q store.Queries) error { return q.Wait(ctx, task.ID, "worker", "scan-1", 0) }))
+			assert.Empty(t, marked(t, func(q store.Queries) error { return q.Wait(ctx, task.ID, "worker", "scan-1", 0, nil) }))
 			assert.Empty(t, marked(t, claimIt))
 			assert.Empty(t, marked(t, func(q store.Queries) error {
 				_, err := q.UpdatePriority(ctx, task.ID, store.PriorityHigh)
@@ -664,7 +664,7 @@ func Test_Integration_SummaryConvergesAfterAWave(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, data.Usages, 1)
 		open = data.Usages[0].TasksPending + data.Usages[0].TasksRunning
-		_, _, err = db.Store.SaveSummary(ctx, "app", jsontext.Value(fmt.Sprintf(`{"pending":%d}`, open)), claimed[0].Seq)
+		_, _, err = db.Store.SaveSummary(ctx, "app", jsontext.Value(fmt.Sprintf(`{"pending":%d}`, open)), nil, claimed[0].Seq)
 		require.NoError(t, err)
 		return open, len(dirty(t, db)) == 0
 	}

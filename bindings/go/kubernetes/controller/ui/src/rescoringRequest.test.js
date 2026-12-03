@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { newRescoring } from './rescoringRequest.js'
+import {
+  applyOutcome,
+  newRescoring,
+} from './rescoringRequest.js'
 
 
 // categorisations as the feature `finding-configurations` has them (the allowed processing time
@@ -175,5 +178,69 @@ describe('newRescoring', () => {
 
     assert.equal(tenantOf(''), '')
     assert.equal(tenantOf(null), undefined)
+  })
+})
+
+
+// rescorings as `POST api/v2/rescorings` answers them, reduced to what is read
+const answered = (...ids) => ids.map((id) => {
+  return {id: id, severity: 'NONE'}
+})
+
+
+describe('applyOutcome', () => {
+  it('reports rescorings the request created as applied', () => {
+    assert.deepEqual(applyOutcome({rescorings: answered('r-1'), existing: []}), {
+      created: 1,
+      existing: 0,
+      message: 'Successfully applied 1 rescoring',
+      variant: 'success',
+    })
+    assert.equal(
+      applyOutcome({rescorings: answered('r-1', 'r-2', 'r-3'), existing: []}).message,
+      'Successfully applied 3 rescorings',
+    )
+  })
+
+  it('says "already in force" for a rescoring that was not created, and reports no success', () => {
+    assert.deepEqual(applyOutcome({rescorings: answered('r-1'), existing: ['r-1']}), {
+      created: 0,
+      existing: 1,
+      message: '1 rescoring was already in force: nothing was changed',
+      variant: 'info',
+    })
+    assert.equal(
+      applyOutcome({rescorings: answered('r-1', 'r-2'), existing: ['r-2', 'r-1']}).message,
+      '2 rescorings were already in force: nothing was changed',
+    )
+  })
+
+  it('tells created rescorings from those in force already', () => {
+    assert.deepEqual(applyOutcome({rescorings: answered('r-1', 'r-2', 'r-3'), existing: ['r-2']}), {
+      created: 2,
+      existing: 1,
+      message: 'Successfully applied 2 rescorings; 1 rescoring was already in force',
+      variant: 'success',
+    })
+    assert.equal(
+      applyOutcome({rescorings: answered('r-1', 'r-2', 'r-3'), existing: ['r-1', 'r-3']}).message,
+      'Successfully applied 1 rescoring; 2 rescorings were already in force',
+    )
+  })
+
+  it('counts the entries of the request: one id in `existing` per entry that was not created', () => {
+    // two entries that say the same: the first was created, the second is the first
+    const twice = applyOutcome({rescorings: answered('r-1', 'r-1'), existing: ['r-1']})
+    assert.equal(twice.created, 1)
+    assert.equal(twice.existing, 1)
+
+    // both were in force already
+    const both = applyOutcome({rescorings: answered('r-1', 'r-1'), existing: ['r-1', 'r-1']})
+    assert.equal(both.created, 0)
+    assert.equal(both.existing, 2)
+  })
+
+  it('takes every rescoring as created if the service does not say which existed', () => {
+    assert.equal(applyOutcome({rescorings: answered('r-1', 'r-2')}).message, 'Successfully applied 2 rescorings')
   })
 })

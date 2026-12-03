@@ -2107,7 +2107,7 @@ const UsageCompliance = ({
   const osData = complianceFiltered?.find((d) => d.meta.type === artefactMetadataTypes.OSID)
 
   // one chip per scanner the service is configured with and finding type it reports, as far as
-  // the scanner scans the artefact and the finding type is configured for it
+  // the scanner may have findings of the artefact and the finding type is configured for it
   const chips = scannerChips({
     scanners: scanners,
     artefactKind: ocmNode.artefactKind,
@@ -2134,6 +2134,7 @@ const UsageCompliance = ({
           ocmRepo={ocmRepo}
           datasource={chip.scanner}
           showDatasource={chip.isSharedType}
+          isPushOnly={chip.isPushOnly}
           type={chip.findingType}
           categorisation={getCategorisation(chip.findingType)}
           lastScan={findLastScan(complianceFiltered, chip.scanner)}
@@ -2366,6 +2367,7 @@ const RescoringCell = ({
   ocmRepo,
   datasource,
   showDatasource,
+  isPushOnly,
   type,
   categorisation,
   lastScan,
@@ -2418,10 +2420,13 @@ const RescoringCell = ({
         title={
           <Stack>
             <List>
-              <TriggerComplianceToolButton
-                ocmNodes={ocmNodes}
-                service={datasource}
-              />
+              {
+                // a scanner that only pushes its reports is never asked to scan
+                !isPushOnly && <TriggerComplianceToolButton
+                  ocmNodes={ocmNodes}
+                  service={datasource}
+                />
+              }
               <RescoringButton
                 setMountRescoring={setMountRescoring}
                 title={'Rescoring'}
@@ -2490,6 +2495,7 @@ RescoringCell.propTypes = {
   ocmRepo: PropTypes.string,
   datasource: PropTypes.string.isRequired,
   showDatasource: PropTypes.bool.isRequired,
+  isPushOnly: PropTypes.bool.isRequired,
   type: PropTypes.string.isRequired,
   categorisation: PropTypes.object.isRequired,
   lastScan: PropTypes.object,

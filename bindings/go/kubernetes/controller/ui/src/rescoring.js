@@ -69,7 +69,6 @@ import {
   rescore,
   rescorings as rescoringsApi,
   routes,
-  toApiV2Resource,
 } from './api'
 import {
   acceptsJustification,
@@ -79,10 +78,13 @@ import {
   justificationLabel,
   keptJustification,
   originLabel,
-  triageDetailsOf,
-  withTriageDetails,
+  rescoringJustification,
+  rescoringOrigin,
 } from './justification'
-import { newRescoring } from './rescoringRequest'
+import {
+  applyOutcome,
+  newRescoring,
+} from './rescoringRequest'
 import {
   copyNotificationCfg,
   errorSnackbarProps,
@@ -116,7 +118,6 @@ import {
   useFetchComponentDescriptor,
 } from './fetch'
 import {
-  distinctTenants,
   severalTenants,
   tenantLabel,
 } from './tenant'
@@ -234,63 +235,17 @@ const rescoringNeedsComment = (rescoring, isSelected = true) => {
 
 
 /**
- * The justification and origin of the rescorings that apply to the findings of proposals, by the
- * id of the rescoring. The proposals of `GET rescore` know neither, those of api/v2 do: they are
- * asked for the same usage, once per tenant the proposals are for, and not at all if no
- * rescoring applies. If they cannot be had, the rescorings are shown without both.
- */
-const fetchTriageDetails = async ({
-  ocmNode,
-  proposals,
-  types,
-}) => {
-  const tenants = distinctTenants(proposals.filter((proposal) => proposal.applicable_rescorings.length > 0))
-
-  try {
-    const answers = await Promise.all(tenants.map((tenant) => rescoringsApi.propose({
-      selectors: [toApiV2Resource({
-        tenant: tenant,
-        component_name: ocmNode.component.name,
-        // the service resolves `greatest` for `GET rescore` alone
-        ...(ocmNode.component.version !== 'greatest' && {component_version: ocmNode.component.version}),
-        artefact_kind: ocmNode.artefactKind,
-        artefact: {
-          artefact_name: ocmNode.artefact.name,
-          artefact_version: ocmNode.artefact.version,
-          artefact_type: ocmNode.artefact.type,
-          artefact_extra_id: ocmNode.artefact.extraIdentity,
-        },
-      })],
-      types: types,
-    })))
-
-    return triageDetailsOf(answers.flat())
-  } catch (error) {
-    enqueueSnackbar(
-      'The justification and origin of rescorings could not be fetched',
-      {
-        ...errorSnackbarProps,
-        details: error.serviceMessage ?? error.toString(),
-        preventDuplicate: true,
-      }
-    )
-
-    return new Map()
-  }
-}
-
-
-/**
  * The rescoring proposals for the usages of an artefact (`tenant`: of that tenant, absent: of
- * every tenant the user sees), bound to the node of their usage and with the justification and
- * origin of the rescorings that apply.
+ * every tenant the user sees), bound to the node of their usage. The rescorings that apply to a
+ * finding say in their `data` why and how they came in (`rescoringJustification`,
+ * `rescoringOrigin`).
  */
-const fetchRescoringProposals = async ({
+const fetchRescoringProposals = ({
   ocmNode,
   types,
   tenant,
 }) => {
-  const proposals = await patchRescoringProposals(
+  return patchRescoringProposals(
     rescore.get({
       componentName: ocmNode.component.name,
       componentVersion: ocmNode.component.version,
@@ -304,8 +259,6 @@ const fetchRescoringProposals = async ({
     }),
     ocmNode,
   )
-
-  return withTriageDetails(proposals, await fetchTriageDetails({ocmNode, proposals, types}))
 }
 
 
@@ -1244,12 +1197,12 @@ const ApplicableRescoringsRow = ({
         </Typography>
         {
           // why the rescoring says the finding does not affect the artefact
-          applicableRescoring.justification && <Tooltip
-            title={justificationExplanation(applicableRescoring.justification) ?? ''}
+          rescoringJustification(applicableRescoring) && <Tooltip
+            title={justificationExplanation(rescoringJustification(applicableRescoring)) ?? ''}
           >
             <Typography variant='caption' sx={{ display: 'block' }}>
               {
-                justificationLabel(applicableRescoring.justification)
+                justificationLabel(rescoringJustification(applicableRescoring))
               }
             </Typography>
           </Tooltip>
@@ -1261,9 +1214,9 @@ const ApplicableRescoringsRow = ({
         }
         {
           // a rescoring that was not made as one says how it came in
-          originLabel(applicableRescoring.origin) && <Typography variant='caption' sx={{ display: 'block' }}>
+          originLabel(rescoringOrigin(applicableRescoring)) && <Typography variant='caption' sx={{ display: 'block' }}>
             {
-              originLabel(applicableRescoring.origin)
+              originLabel(rescoringOrigin(applicableRescoring))
             }
           </Typography>
         }
@@ -3385,12 +3338,26 @@ const Rescore = ({
         setIsLoading(true)
 
         const newRescorings = rescorings.map((rescoring) => serialiseRescoring(rescoring))
-        const lenSerialisedRescorings = newRescorings.length
 
+        if (newRescorings.length === 0) {
+          enqueueSnackbar(
+            'No rescoring was applied because no categorisation changed',
+            {
+              variant: 'info',
+              anchorOrigin: {
+                vertical: 'bottom',
+                horizontal: 'right',
+              },
+              autoHideDuration: 6000,
+            }
+          )
+          setIsLoading(false)
+          return
+        }
+
+        let outcome
         try {
-          if (lenSerialisedRescorings > 0) {
-            await rescoringsApi.create(newRescorings)
-          }
+          outcome = applyOutcome(await rescoringsApi.create(newRescorings))
         } catch (error) {
           enqueueSnackbar(
             'rescoring could not be applied',
@@ -3406,12 +3373,11 @@ const Rescore = ({
           return
         }
 
+        // a rescoring that was in force already is said to be that, not to have been applied
         enqueueSnackbar(
-          lenSerialisedRescorings > 0
-            ? `Successfully applied ${lenSerialisedRescorings} ${pluralise('rescoring', lenSerialisedRescorings)}`
-            : 'No rescoring was applied because no categorisation changed',
+          outcome.message,
           {
-            variant: lenSerialisedRescorings > 0 ? 'success' : 'info',
+            variant: outcome.variant,
             anchorOrigin: {
               vertical: 'bottom',
               horizontal: 'right',
@@ -3421,13 +3387,11 @@ const Rescore = ({
         )
         setIsLoading(false)
 
-        if (lenSerialisedRescorings > 0) {
-          if (fetchComplianceSummary) {
-            // function is not defined when invoked for runtime artefacts
-            fetchComplianceSummary(false)
-          }
-          handleClose()
+        if (outcome.created > 0 && fetchComplianceSummary) {
+          // function is not defined when invoked for runtime artefacts
+          fetchComplianceSummary(false)
         }
+        handleClose()
       }
 
       fetchRescorings()

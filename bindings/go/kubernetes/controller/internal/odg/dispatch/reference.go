@@ -6,10 +6,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
+	"strings"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
@@ -31,15 +31,6 @@ const (
 // reasonError is the reason content is handed over when it could not be found out
 // whether a reference can be given: the download then says what is wrong.
 const reasonError = telemetry.ReasonError
-
-// reasonNotKept stands for the reason content was handed over in the details of a
-// scan whose scanner accepted it for later (the answer 202): the reason was decided,
-// counted and logged when the scan was requested, and a task that waits for its
-// scanner keeps the id of the scan and nothing else.
-const (
-	reasonNotKept = "not_kept"
-	detailNotKept = "the scanner accepted the scan for later; why its content was handed over was counted and logged when the scan was requested"
-)
 
 // fetched says how the content of a scan gets to its scanner, for a scanner the
 // configuration has fetch content itself.
@@ -117,20 +108,27 @@ func (s *referring) Reference(ctx context.Context, res *descriptor.Resource) (sc
 	return part, true, nil
 }
 
-// fetchOfReport returns how the content of a scan got to its scanner as the report of
-// a scan says it that the scanner accepted for later, for a scanner the configuration
-// has fetch content itself: a report on a reference target answers a request that
-// named a reference, a report on content one that carried the content. It is nil for a
-// scanner that is not configured to fetch and for a report on SBOMs, which are never
-// fetched: the scans of such requests say nothing about fetching.
-func fetchOfReport(scanner scanners.Scanner, target scan.TargetKind) *fetched {
-	switch {
-	case !scanner.FetchByReference:
+// fetchKept returns how the content of a scan got to its scanner as the task of the
+// scan kept it while it waited for a scanner that accepted the scan for later
+// (store.Task.Details, which park stores as fetchDetails wrote them): what was decided
+// when the scan was requested, by whichever process, with the reason it had then. It
+// is nil for a task that kept nothing: the request decided nothing, because its
+// scanner was not configured to fetch or was given SBOMs.
+func fetchKept(details jsontext.Value) *fetched {
+	if len(details) == 0 {
 		return nil
-	case target == scan.TargetKindReference:
+	}
+	var kept map[string]string
+	if err := json.Unmarshal(details, &kept); err != nil {
+		return nil
+	}
+	switch kept[DetailFetch] {
+	case telemetry.FetchReference:
 		return &fetched{reference: true, reason: telemetry.ReasonEligible}
-	case target == scan.TargetKindOCILayout, target == scan.TargetKindArchive, target == scan.TargetKindFile:
-		return &fetched{reason: reasonNotKept, detail: detailNotKept}
+	case telemetry.FetchContent:
+		// details wrote the reason and what was found as one text.
+		reason, detail, _ := strings.Cut(kept[DetailFetchFallback], ": ")
+		return &fetched{reason: reason, detail: detail}
 	default:
 		return nil
 	}

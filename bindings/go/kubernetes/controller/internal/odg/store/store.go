@@ -120,6 +120,12 @@ type Queries struct {
 	db db
 	// tx is set when db is a transaction.
 	tx bool
+	// readOnly is set when db is a transaction that only reads (Store.Snapshot).
+	readOnly bool
+	// advisories holds the data of advisories that were read, by row. It is shared by
+	// the store and its transactions; which of them read through it says
+	// cachesAdvisories.
+	advisories *advisoryCache
 	// policies holds the triage policies that were read, by hash. It is shared by the
 	// store and its transactions.
 	policies *policyCache
@@ -183,7 +189,8 @@ func (q Queries) transact(ctx context.Context, fn func(q Queries) error) error {
 	for attempt := 1; ; attempt++ {
 		err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
 			inner := Queries{
-				db: tx, tx: true, policies: q.policies, stale: new(staleSummaries), former: new(formerArtifacts), retried: q.retried,
+				db: tx, tx: true, advisories: q.advisories, policies: q.policies,
+				stale: new(staleSummaries), former: new(formerArtifacts), retried: q.retried,
 			}
 			if err := fn(inner); err != nil {
 				return err
@@ -292,7 +299,9 @@ func Open(ctx context.Context, cfg ConnConfig, maxConns int32) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("connecting to the database %q on %s: %w", cfg.Database, cfg.Host, err)
 	}
-	return &Store{Queries: Queries{db: pool, policies: new(policyCache), retried: new(atomic.Int64)}, pool: pool}, nil
+	return &Store{Queries: Queries{
+		db: pool, advisories: newAdvisoryCache(AdvisoryCacheEntries, AdvisoryCacheBytes), policies: new(policyCache), retried: new(atomic.Int64),
+	}, pool: pool}, nil
 }
 
 // Close closes every connection. It waits for the ones in use to be returned.
@@ -329,7 +338,8 @@ func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx) error) error {
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	return pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
 		return fn(&Tx{Queries: Queries{
-			db: tx, tx: true, policies: s.policies, stale: new(staleSummaries), former: new(formerArtifacts), retried: s.retried,
+			db: tx, tx: true, readOnly: true, advisories: s.advisories, policies: s.policies,
+			stale: new(staleSummaries), former: new(formerArtifacts), retried: s.retried,
 		}})
 	})
 }

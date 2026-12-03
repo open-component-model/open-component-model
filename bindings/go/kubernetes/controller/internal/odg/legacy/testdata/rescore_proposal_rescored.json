@@ -48,7 +48,9 @@
           "matching_rules": ["custom-rescoring"],
           "comment": "not reachable",
           "allowed_processing_time": null,
-          "due_date": null
+          "due_date": null,
+          "justification": null,
+          "origin": "manual"
         },
         "tenant": "",
         "discovery_date": null,

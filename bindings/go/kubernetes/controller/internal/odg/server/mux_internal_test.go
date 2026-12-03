@@ -214,6 +214,7 @@ func TestRouterAnswersCrossOriginRequests(t *testing.T) {
 		require.Equal(t, "content-type, authorization", response.Header().Get("Access-Control-Allow-Headers"))
 		require.Equal(t, "600", response.Header().Get("Access-Control-Max-Age"))
 		require.Contains(t, response.Header().Values("Vary"), "Origin")
+		require.Empty(t, response.Header().Get("Access-Control-Expose-Headers"), "a preflight answer has no headers to expose")
 		require.Zero(t, served)
 	})
 
@@ -223,6 +224,11 @@ func TestRouterAnswersCrossOriginRequests(t *testing.T) {
 			require.Equal(t, "scanners", response.Body.String())
 			require.Equal(t, origin, response.Header().Get("Access-Control-Allow-Origin"))
 			require.Equal(t, "true", response.Header().Get("Access-Control-Allow-Credentials"))
+			// What the page may read of the answer beside its body: the file name and
+			// the count of an export, when to repeat a refused request, the digest of
+			// a piece of evidence.
+			require.Equal(t, "Content-Disposition, ODG-Omitted-Findings, Retry-After, Repr-Digest, ETag",
+				response.Header().Get("Access-Control-Expose-Headers"))
 		}
 	})
 
@@ -248,6 +254,7 @@ func TestRouterAnswersCrossOriginRequests(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.Code, "the browser refuses the answer, not the service the request")
 		require.Empty(t, response.Header().Get("Access-Control-Allow-Origin"))
 		require.Empty(t, response.Header().Get("Access-Control-Allow-Credentials"))
+		require.Empty(t, response.Header().Get("Access-Control-Expose-Headers"))
 
 		preflight := do(t, routes, http.MethodOptions, "/api/v2/scanners", "Origin", "https://evil.example.org", "Access-Control-Request-Method", "GET")
 		require.Equal(t, http.StatusMethodNotAllowed, preflight.Code)
@@ -257,6 +264,7 @@ func TestRouterAnswersCrossOriginRequests(t *testing.T) {
 	t.Run("a request without origin is none of this", func(t *testing.T) {
 		response := do(t, routes, http.MethodGet, "/api/v2/scanners")
 		require.Empty(t, response.Header().Get("Access-Control-Allow-Origin"))
+		require.Empty(t, response.Header().Get("Access-Control-Expose-Headers"))
 		require.Empty(t, response.Header().Values("Vary"))
 	})
 }

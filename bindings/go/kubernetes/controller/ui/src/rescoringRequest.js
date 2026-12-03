@@ -76,3 +76,42 @@ export const newRescoring = ({
     matching_rules: rescoring.matching_rules,
   }
 }
+
+
+const rescoringsPhrase = (count) => `${count} ${count === 1 ? 'rescoring' : 'rescorings'}`
+
+
+/**
+ * What became of the rescorings the dialog sent, read from the answer of
+ * `POST api/v2/rescorings` (`RescoringBatch`): `rescorings` has one entry per rescoring that was
+ * sent, and `existing` one id per entry that was not created, because a rescoring that says the
+ * same was in force already.
+ *
+ *   {created, existing, message, variant}
+ *
+ * - `created`, `existing`: how many rescorings the request created, and how many were in force
+ *   already.
+ * - `message`, `variant`: what the user is told. A rescoring that was in force already is not
+ *   reported as applied; if nothing was created, nothing is reported as a success.
+ */
+export const applyOutcome = (batch) => {
+  const existing = (batch.existing ?? []).length
+  const created = batch.rescorings.length - existing
+  const inForce = `${rescoringsPhrase(existing)} ${existing === 1 ? 'was' : 'were'} already in force`
+
+  if (created === 0) {
+    return {
+      created: created,
+      existing: existing,
+      message: `${inForce}: nothing was changed`,
+      variant: 'info',
+    }
+  }
+
+  return {
+    created: created,
+    existing: existing,
+    message: `Successfully applied ${rescoringsPhrase(created)}${existing > 0 ? `; ${inForce}` : ''}`,
+    variant: 'success',
+  }
+}

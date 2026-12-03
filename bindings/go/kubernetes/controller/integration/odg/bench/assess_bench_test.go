@@ -660,11 +660,11 @@ func BenchmarkSummarise(b *testing.B) {
 }
 
 // B17, the part the save adds: a summary of the policy that selects half of the
-// resources is saved the way a summariser saves it, and is no new one. What the save
-// costs is what it reads to know that: the digest of the revisions of the usages the
-// policy selects (store.ResourcesDigest), which is what gives a policy a new revision
-// for a change of a resource that no summary counts. With BenchmarkSummarise it is one
-// round of the summariser for the policy.
+// resources is saved the way a summariser saves it, and is no new one. The save reads
+// nothing of the usages: the digest of their revisions (store.ResourcesDigest), which
+// is what gives a policy a new revision for a change of a resource that no summary
+// counts, comes with what the summary is computed from (BenchmarkSummarise) and is
+// handed in. With BenchmarkSummarise it is one round of the summariser for the policy.
 //
 // Budget: with BenchmarkSummarise at most 400 ms.
 func BenchmarkSaveSummary(b *testing.B) {
@@ -687,15 +687,17 @@ func BenchmarkSaveSummary(b *testing.B) {
 		}
 		return claimed[0].Seq
 	}
+	read, err := db.Store.PolicySummary(ctx, data.BigPolicy)
+	require.NoError(b, err)
 	// What other benchmarks left of the policy on this database is saved once, so that
 	// every save that is measured finds nothing new.
-	_, _, err = db.Store.SaveSummary(ctx, data.BigPolicy, policy.Summary, claim())
+	_, _, err = db.Store.SaveSummary(ctx, data.BigPolicy, policy.Summary, read.Resources, claim())
 	require.NoError(b, err)
 	for b.Loop() {
 		b.StopTimer()
 		seq := claim()
 		b.StartTimer()
-		if _, changed, err := db.Store.SaveSummary(ctx, data.BigPolicy, policy.Summary, seq); err != nil || changed {
+		if _, changed, err := db.Store.SaveSummary(ctx, data.BigPolicy, policy.Summary, read.Resources, seq); err != nil || changed {
 			b.Fatalf("a new revision: %t, error %v", changed, err)
 		}
 	}

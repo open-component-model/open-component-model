@@ -540,7 +540,7 @@ func Test_Integration_Seed(t *testing.T) {
 		require.NoError(t, err)
 		raw, err := json.Marshal(scheduler.Summarise(computed), ocmruntime.JSONOptions)
 		require.NoError(t, err)
-		_, changed, err := db.Store.SaveSummary(ctx, claim.ID, raw, claim.Seq)
+		_, changed, err := db.Store.SaveSummary(ctx, claim.ID, raw, computed.Resources, claim.Seq)
 		require.NoError(t, err)
 		assert.False(t, changed, "the summary of policy %s is not what the summariser computes: %s", claim.ID, raw)
 	}

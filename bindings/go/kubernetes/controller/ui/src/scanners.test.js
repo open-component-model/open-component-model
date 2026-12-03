@@ -76,10 +76,10 @@ describe('scannerChips', () => {
     const chips = scannerChips({scanners: [trivy, license, blackduck, grype], ...image})
 
     assert.deepEqual(chips, [
-      {scanner: 'license', findingType: 'finding/license', isSharedType: false},
-      {scanner: 'blackduck', findingType: 'finding/vulnerability', isSharedType: true},
-      {scanner: 'grype', findingType: 'finding/vulnerability', isSharedType: true},
-      {scanner: 'trivy', findingType: 'finding/vulnerability', isSharedType: true},
+      {scanner: 'license', findingType: 'finding/license', isPushOnly: false, isSharedType: false},
+      {scanner: 'blackduck', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: true},
+      {scanner: 'grype', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: true},
+      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: true},
     ])
   })
 
@@ -90,8 +90,8 @@ describe('scannerChips', () => {
     })
 
     assert.deepEqual(chips, [
-      {scanner: 'acme', findingType: 'finding/acme', isSharedType: false},
-      {scanner: 'acme', findingType: 'finding/vulnerability', isSharedType: false},
+      {scanner: 'acme', findingType: 'finding/acme', isPushOnly: false, isSharedType: false},
+      {scanner: 'acme', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: false},
     ])
   })
 
@@ -99,9 +99,9 @@ describe('scannerChips', () => {
     const scanners = [trivy, grype, license]
 
     assert.deepEqual(scannerChips({scanners, artefactKind: 'resource', artefactType: 'blob'}), [
-      {scanner: 'license', findingType: 'finding/license', isSharedType: false},
+      {scanner: 'license', findingType: 'finding/license', isPushOnly: false, isSharedType: false},
       // grype does not scan blobs: the type is not shared here
-      {scanner: 'trivy', findingType: 'finding/vulnerability', isSharedType: false},
+      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: false},
     ])
     assert.deepEqual(scannerChips({scanners, artefactKind: 'source', artefactType: 'git'}), [])
   })
@@ -148,6 +148,14 @@ describe('scanners that only push', () => {
     assert.deepEqual(scannerSummary(pushed).details, {name: 'ci-sarif', push_only: true})
   })
 
+  it('are shown with the finding types the service has findings of from them', () => {
+    assert.deepEqual(scannerSummary({...pushed, finding_types: ['finding/sarif']}).details, {
+      name: 'ci-sarif',
+      push_only: true,
+      finding_types: ['finding/sarif'],
+    })
+  })
+
   it('leave the other scanners as they are', () => {
     const healthy = {...trivy, endpoint: 'http://trivy:8080', push_only: false, healthy: true}
     const unhealthy = {...healthy, healthy: false, last_error: 'connection refused'}
@@ -168,13 +176,39 @@ describe('scanners that only push', () => {
     })
   })
 
-  it('are never asked to scan: no trigger, no chip', () => {
+  it('are never asked to scan: no trigger', () => {
     assert.deepEqual(scannerNames(askedScanners([trivy, pushed, license])), ['license', 'trivy'])
     assert.equal(scannerAccepts(pushed, image), false)
-    // even one that would say what it reports
+    // also not one the service has findings of
+    assert.equal(scannerAccepts({...pushed, finding_types: ['finding/sarif']}, image), false)
+  })
+
+  it('have no chip before the service has findings of them', () => {
+    assert.deepEqual(scannerChips({scanners: [pushed], ...image}), [])
+  })
+
+  it('have a chip per finding type the service has findings of from them', () => {
+    const reporting = {...pushed, finding_types: ['finding/sarif', 'finding/vulnerability']}
+
+    assert.deepEqual(scannerChips({scanners: [trivy, reporting], ...image}), [
+      {scanner: 'ci-sarif', findingType: 'finding/sarif', isPushOnly: true, isSharedType: false},
+      {scanner: 'ci-sarif', findingType: 'finding/vulnerability', isPushOnly: true, isSharedType: true},
+      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: true},
+    ])
+  })
+
+  it('have their chips on every resource, whatever its type, and on nothing else', () => {
+    const reporting = {...pushed, finding_types: ['finding/sarif']}
+    const chip = {scanner: 'ci-sarif', findingType: 'finding/sarif', isPushOnly: true, isSharedType: false}
+
+    // trivy does not scan helm charts; a report may be pushed for one all the same
     assert.deepEqual(scannerChips({
-      scanners: [{...pushed, finding_types: ['finding/sarif']}],
-      ...image,
-    }), [])
+      scanners: [trivy, reporting],
+      artefactKind: 'resource',
+      artefactType: 'helmChart',
+    }), [chip])
+    for (const artefactKind of ['source', 'runtime', undefined]) {
+      assert.deepEqual(scannerChips({scanners: [reporting], artefactKind, artefactType: 'git'}), [])
+    }
   })
 })

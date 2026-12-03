@@ -579,10 +579,16 @@ WHERE s.scanner = $1 AND r.name = $2 AND s.status = $3 ORDER BY s.id DESC LIMIT 
 			assert.Equal(t, "reference", detail(t, "later", resource, "succeeded", "fetch"), resource)
 			assert.Empty(t, detail(t, "later", resource, "succeeded", "fetch_fallback"), resource)
 		}
-		for resource := range fallbacks {
+		// The reason content was handed over was decided when the scan was requested;
+		// the task kept it while it waited, and the scan says it as the scan of a
+		// scanner that answers at once says it, word for word.
+		for resource, reason := range fallbacks {
 			assert.Equal(t, "content", detail(t, "later", resource, "succeeded", "fetch"), resource)
-			assert.NotEmpty(t, detail(t, "later", resource, "succeeded", "fetch_fallback"), resource)
+			assert.True(t, strings.HasPrefix(detail(t, "later", resource, "succeeded", "fetch_fallback"), reason+": "),
+				"%s: %s", resource, detail(t, "later", resource, "succeeded", "fetch_fallback"))
+			assert.Equal(t, detail(t, "fetcher", resource, "succeeded", "fetch_fallback"), detail(t, "later", resource, "succeeded", "fetch_fallback"), resource)
 		}
+		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM scan_tasks WHERE details IS NOT NULL`), "nothing is kept beyond the wait")
 		// Why content was handed over is counted when the scan is asked for.
 		for _, reason := range fallbacks {
 			assert.InDelta(t, 1, counted(t, "later", "content", reason), 0, reason)

@@ -275,9 +275,12 @@ func (a *API) ListScanners(w http.ResponseWriter, r *http.Request) {
 	for i := range scanners {
 		answer.Scanners = append(answer.Scanners, toScanner(&scanners[i]))
 	}
-	for _, name := range pushOnly {
-		// Nothing is asked of it: there is a name, and nothing that could be wrong.
-		answer.Scanners = append(answer.Scanners, odgv2.Scanner{Name: name, PushOnly: true, Healthy: true, FindingTypes: []string{}})
+	for _, scanner := range pushOnly {
+		// Nothing is asked of it: there is a name, what the service has findings of
+		// from it, and nothing that could be wrong.
+		answer.Scanners = append(answer.Scanners, odgv2.Scanner{
+			Name: scanner.Name, PushOnly: true, Healthy: true, FindingTypes: texts[string](scanner.FindingTypes),
+		})
 	}
 	writeJSON(w, http.StatusOK, answer)
 }

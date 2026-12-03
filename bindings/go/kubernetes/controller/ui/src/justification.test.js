@@ -9,8 +9,8 @@ import {
   justificationLabel,
   keptJustification,
   originLabel,
-  triageDetailsOf,
-  withTriageDetails,
+  rescoringJustification,
+  rescoringOrigin,
 } from './justification.js'
 
 
@@ -106,65 +106,52 @@ describe('originLabel', () => {
 })
 
 
-// rescorings as `GET rescore` lists them: entries of odg-core with the id of the rescoring
-const legacy = (id) => {
+// rescorings as `GET rescore` lists them: entries of odg-core with the id of the rescoring, and
+// in `data` what the service adds to the form of odg-core
+const legacy = (id, {justification = null, origin = 'manual'} = {}) => {
   return {
     id: id,
     tenant: 'team',
-    data: {severity: 'NONE', comment: 'not reachable'},
+    data: {
+      severity: 'NONE',
+      comment: 'not reachable',
+      justification: justification,
+      origin: origin,
+    },
   }
 }
 
-// proposals as `POST api/v2/rescorings/proposals` answers, reduced to what is read
-const v2Proposals = [
-  {
-    resource_id: 7,
-    finding_type: 'finding/vulnerability',
-    applicable_rescorings: [
-      {id: 'r-1', severity: 'NONE', justification: 'vulnerable_code_not_present', origin: 'vex'},
-      {id: 'r-2', severity: 'NONE', origin: 'manual'},
-    ],
-  },
-  {
-    resource_id: 7,
-    finding_type: 'finding/vulnerability',
-    applicable_rescorings: [],
-  },
-]
 
+describe('justification and origin of a rescoring', () => {
+  it('are read from the data of the entry', () => {
+    const imported = legacy('r-1', {justification: 'vulnerable_code_not_present', origin: 'vex'})
 
-describe('triage details', () => {
-  it('reads justification and origin by the id of the rescoring', () => {
-    const details = triageDetailsOf(v2Proposals)
-
-    assert.deepEqual([...details.keys()], ['r-1', 'r-2'])
-    assert.deepEqual(details.get('r-1'), {justification: 'vulnerable_code_not_present', origin: 'vex'})
-    // a rescoring without justification has none, not an absent one
-    assert.deepEqual(details.get('r-2'), {justification: null, origin: 'manual'})
+    assert.equal(rescoringJustification(imported), 'vulnerable_code_not_present')
+    assert.equal(rescoringOrigin(imported), 'vex')
+    assert.equal(originLabel(rescoringOrigin(imported)), 'imported from VEX')
   })
 
-  it('joins them to the rescorings of the proposals of odg-core', () => {
-    const proposals = [
-      {finding: {cve: 'CVE-2024-0001'}, applicable_rescorings: [legacy('r-1'), legacy('r-2')]},
-      {finding: {cve: 'CVE-2024-0002'}, applicable_rescorings: []},
-    ]
-
-    const joined = withTriageDetails(proposals, triageDetailsOf(v2Proposals))
-
-    assert.deepEqual(joined[0].applicable_rescorings, [
-      {...legacy('r-1'), justification: 'vulnerable_code_not_present', origin: 'vex'},
-      {...legacy('r-2'), justification: null, origin: 'manual'},
-    ])
-    assert.deepEqual(joined[1], proposals[1])
-    // the proposals that came in are left as they are
-    assert.deepEqual(proposals[0].applicable_rescorings[0], legacy('r-1'))
+  it('are none and manual for a rescoring that was made as one without justification', () => {
+    assert.equal(rescoringJustification(legacy('r-2')), null)
+    assert.equal(rescoringOrigin(legacy('r-2')), 'manual')
+    assert.equal(originLabel(rescoringOrigin(legacy('r-2'))), null)
   })
 
-  it('leaves a rescoring api/v2 did not list as it is', () => {
-    const proposals = [{applicable_rescorings: [legacy('r-9')]}]
+  it('are none for an entry that says neither', () => {
+    // a service that does not add them (yet), or an entry without data
+    const bare = {id: 'r-3', data: {severity: 'NONE'}}
 
-    assert.deepEqual(withTriageDetails(proposals, triageDetailsOf(v2Proposals)), proposals)
-    assert.deepEqual(withTriageDetails(proposals, new Map()), proposals)
+    assert.equal(rescoringJustification(bare), null)
+    assert.equal(rescoringOrigin(bare), null)
+    assert.equal(rescoringJustification({id: 'r-4'}), null)
+    assert.equal(rescoringOrigin({id: 'r-4'}), null)
+  })
+
+  it('are not read from beside the data', () => {
+    const beside = {...legacy('r-5'), justification: 'component_not_present', origin: 'vex'}
+
+    assert.equal(rescoringJustification(beside), null)
+    assert.equal(rescoringOrigin(beside), 'manual')
   })
 })
 
@@ -173,8 +160,8 @@ describe('decidingJustification', () => {
   it('is the justification of the rescoring that decides, which is listed first', () => {
     assert.equal(decidingJustification({
       applicable_rescorings: [
-        {...legacy('r-1'), justification: 'vulnerable_code_not_present'},
-        {...legacy('r-2'), justification: 'component_not_present'},
+        legacy('r-1', {justification: 'vulnerable_code_not_present'}),
+        legacy('r-2', {justification: 'component_not_present'}),
       ],
     }), 'vulnerable_code_not_present')
   })
@@ -182,11 +169,11 @@ describe('decidingJustification', () => {
   it('is none if the rescoring that decides gives none, or no rescoring applies', () => {
     assert.equal(decidingJustification({
       applicable_rescorings: [
-        {...legacy('r-2'), justification: null},
-        {...legacy('r-1'), justification: 'vulnerable_code_not_present'},
+        legacy('r-2'),
+        legacy('r-1', {justification: 'vulnerable_code_not_present'}),
       ],
     }), null)
-    assert.equal(decidingJustification({applicable_rescorings: [legacy('r-9')]}), null)
+    assert.equal(decidingJustification({applicable_rescorings: [{id: 'r-9', data: {severity: 'NONE'}}]}), null)
     assert.equal(decidingJustification({applicable_rescorings: []}), null)
   })
 })

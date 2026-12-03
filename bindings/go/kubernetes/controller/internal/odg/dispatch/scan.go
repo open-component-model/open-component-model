@@ -67,9 +67,13 @@ func (d *Dispatcher) scan(r *run) error {
 	return d.commit(r, report)
 }
 
-// poll asks the scanner for the report of a scan it accepted earlier.
+// poll asks the scanner for the report of a scan it accepted earlier. How the content
+// of that scan got to the scanner was decided when the scan was requested, and the task
+// kept it while it waited: the details of the scan say it as they would have said it
+// then, whichever process reads the report.
 func (d *Dispatcher) poll(r *run, scanner scanners.Scanner) error {
 	task := r.task
+	r.fetch = fetchKept(task.Details)
 	ctx, cancel := context.WithTimeout(r.ctx, scanner.Timeout)
 	defer cancel()
 	report, accepted, err := scanner.Client.Poll(ctx, task.ExternalID)
@@ -89,9 +93,6 @@ func (d *Dispatcher) poll(r *run, scanner scanners.Scanner) error {
 		return fmt.Errorf("the scanner answered with an invalid report: %w", err)
 	}
 	r.target = report.Target
-	// How the content got to the scanner was decided when the scan was requested; the
-	// report says what it was by the kind of its target.
-	r.fetch = fetchOfReport(scanner, report.Target)
 	return d.commit(r, report)
 }
 

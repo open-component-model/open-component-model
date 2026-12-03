@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"ocm.software/open-component-model/bindings/go/scan"
 )
 
 // summaryGroup names the assessments one row of resource_summaries adds up: those of a
@@ -126,4 +128,41 @@ func (q Queries) summaryRows(ctx context.Context, condition string, arg any) ([]
 		WHERE `+condition+` AND s.findings > 0
 		ORDER BY s.resource_id, s.type, s.datasource`, arg)
 	return collect(rows, err, scanSummaryRow)
+}
+
+// SummarisedTypes returns, per named datasource, the finding types a summary is kept
+// for under that datasource, sorted: the types the datasource ever had an assessed
+// finding of, in any usage of any tenant. A datasource nothing is kept for has no
+// entry. A type stays once it is there: the summary of a group whose last open
+// assessment ended is kept, counting nothing.
+//
+// It reads the summaries and no finding: one row per usage, finding type and
+// datasource. That is still every usage, so it is a read for a caller that keeps the
+// answer for a while, not one per request.
+func (q Queries) SummarisedTypes(ctx context.Context, datasources []string) (map[string][]scan.FindingType, error) {
+	types := map[string][]scan.FindingType{}
+	if len(datasources) == 0 {
+		return types, nil
+	}
+	rows, err := q.db.Query(ctx, `
+		SELECT s.datasource, s.type
+		FROM resource_summaries s
+		WHERE s.datasource = ANY($1)
+		GROUP BY s.datasource, s.type
+		ORDER BY s.datasource, s.type`, datasources)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			datasource  string
+			findingType scan.FindingType
+		)
+		if err := rows.Scan(&datasource, &findingType); err != nil {
+			return nil, err
+		}
+		types[datasource] = append(types[datasource], findingType)
+	}
+	return types, rows.Err()
 }

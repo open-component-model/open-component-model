@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"strconv"
@@ -134,6 +135,10 @@ type Task struct {
 	LeaseExpiresAt *time.Time
 	// ExternalID is the id an asynchronous scanner gave the scan, empty when there is none.
 	ExternalID string
+	// Details is what whoever requested the scan under ExternalID decided then and
+	// wants to find again when it reads the report: a small JSON object (see Wait).
+	// Nil when there is none, and always without an ExternalID.
+	Details jsontext.Value
 	// Traceparent is the trace context of what caused the task.
 	Traceparent string
 	// TraceLink says that the task's span links to Traceparent instead of being its child.
@@ -203,7 +208,7 @@ type Lane struct {
 
 const taskColumns = `t.id, t.kind, t.scanner, t.artifact_id, t.resource_id, COALESCE(a.digest, ''), t.mode, t.priority,
 	t.state, t.enqueued_at, t.not_before, t.attempts, COALESCE(t.lease_owner, ''), t.lease_expires_at,
-	COALESCE(t.external_id, ''), COALESCE(t.traceparent, ''), t.trace_link, t.cause, t.rerun, COALESCE(t.last_error, '')`
+	COALESCE(t.external_id, ''), t.details, COALESCE(t.traceparent, ''), t.trace_link, t.cause, t.rerun, COALESCE(t.last_error, '')`
 
 // taskFrom selects from the table; taskFromChanged from a CTE named t that holds rows a
 // statement changed.
@@ -216,7 +221,7 @@ func scanTask(row pgx.Row) (Task, error) {
 	var t Task
 	err := row.Scan(&t.ID, &t.Kind, &t.Scanner, &t.ArtifactID, &t.ResourceID, &t.Digest, &t.Mode, &t.Priority,
 		&t.State, &t.EnqueuedAt, &t.NotBefore, &t.Attempts, &t.LeaseOwner, &t.LeaseExpiresAt,
-		&t.ExternalID, &t.Traceparent, &t.TraceLink, &t.Cause, &t.Rerun, &t.LastError)
+		&t.ExternalID, (*[]byte)(&t.Details), &t.Traceparent, &t.TraceLink, &t.Cause, &t.Rerun, &t.LastError)
 	return t, err
 }
 
@@ -478,14 +483,16 @@ func (q Queries) Heartbeat(ctx context.Context, id int64, owner string, lease ti
 // Release gives a running task back to the queue, due after delay.
 //
 // With countAttempt the attempt stays counted and the task starts over: an ExternalID is
-// dropped. Without it the attempt this claim counted is taken back, for a run that did
-// not get to work (the scanner was busy, the process shuts down), and a task with an
-// ExternalID waits again. lastError, when not empty, is kept on the task.
+// dropped, and the Details that were kept with it. Without it the attempt this claim
+// counted is taken back, for a run that did not get to work (the scanner was busy, the
+// process shuts down), and a task with an ExternalID waits again. lastError, when not
+// empty, is kept on the task.
 func (q Queries) Release(ctx context.Context, id int64, owner string, delay time.Duration, countAttempt bool, lastError string) error {
 	tag, err := q.db.Exec(ctx, `
 UPDATE scan_tasks SET
 	state = CASE WHEN external_id IS NOT NULL AND NOT $4 THEN 'waiting' ELSE 'pending' END,
 	external_id = CASE WHEN $4 THEN NULL ELSE external_id END,
+	details = CASE WHEN $4 THEN NULL ELSE details END,
 	attempts = attempts - CASE WHEN $4 OR external_id IS NOT NULL OR attempts = 0 THEN 0 ELSE 1 END,
 	not_before = now() + $3::interval,
 	last_error = COALESCE(NULLIF($5, ''), last_error),
@@ -497,14 +504,30 @@ WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, delay, cou
 
 // Wait parks a running task whose scan an asynchronous scanner accepted under
 // externalID: it is claimed again after delay, to poll for the result.
-func (q Queries) Wait(ctx context.Context, id int64, owner, externalID string, delay time.Duration) error {
+//
+// details is kept on the task for as long as the task waits for that scan, and comes
+// back with the task when it is claimed (Task.Details): what the caller decided when it
+// requested the scan and has to say about it when it commits the report, which another
+// process may do, days later. It is a small JSON object, or nil for nothing. Each call
+// stores what it is given: a task that is parked again after a poll is parked with the
+// details it came with. Whatever ends the wait for the scan (the report, a failure, a
+// start from scratch) drops them with the id.
+func (q Queries) Wait(ctx context.Context, id int64, owner, externalID string, delay time.Duration, details jsontext.Value) error {
 	if externalID == "" {
 		return fmt.Errorf("parking task %d: the scanner's id of the scan is empty", id)
 	}
+	if len(details) > 0 && details.Kind() != '{' {
+		return fmt.Errorf("parking task %d: the details are not a JSON object", id)
+	}
+	// No details are NULL, not an empty document.
+	var kept []byte
+	if len(details) > 0 {
+		kept = details
+	}
 	tag, err := q.db.Exec(ctx, `
-UPDATE scan_tasks SET state = 'waiting', external_id = $3, not_before = now() + $4::interval,
+UPDATE scan_tasks SET state = 'waiting', external_id = $3, details = $5::jsonb, not_before = now() + $4::interval,
 	lease_owner = NULL, lease_expires_at = NULL
-WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, externalID, delay)
+WHERE id = $1 AND lease_owner = $2 AND state = 'running'`, id, owner, externalID, delay, kept)
 	return held(tag, err, "parking", id)
 }
 
@@ -549,7 +572,7 @@ WHERE q.id = delayed.id`, artifactID, scanners)
 
 var failTask = countTasks(`
 WITH t AS (
-	UPDATE scan_tasks SET state = 'failed', last_error = $3, external_id = NULL, rerun = false,
+	UPDATE scan_tasks SET state = 'failed', last_error = $3, external_id = NULL, details = NULL, rerun = false,
 		lease_owner = NULL, lease_expires_at = NULL
 	WHERE id = $1 AND lease_owner = $2 AND state = 'running'
 	RETURNING artifact_id, resource_id
@@ -586,7 +609,7 @@ WITH held AS MATERIALIZED (
 	UPDATE scan_tasks q SET
 		state = 'pending',
 		kind = CASE WHEN q.kind IN ('resolve', 'writeback') THEN q.kind ELSE 'match' END,
-		rerun = false, attempts = 0, not_before = now(), external_id = NULL, last_error = NULL,
+		rerun = false, attempts = 0, not_before = now(), external_id = NULL, details = NULL, last_error = NULL,
 		lease_owner = NULL, lease_expires_at = NULL
 	FROM held WHERE q.id = held.id AND held.rerun
 	RETURNING q.artifact_id, q.resource_id

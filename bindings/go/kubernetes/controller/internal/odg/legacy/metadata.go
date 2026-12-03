@@ -428,7 +428,12 @@ func (a *API) listRescorings(ctx context.Context, p auth.Principal, filter servi
 	}
 }
 
-// rescoringData is odg-core's CustomRescoring, the data of a rescoring entry.
+// rescoringData is odg-core's CustomRescoring, the data of a rescoring entry, with two
+// members odg-core does not have: why the findings do not affect the artefact
+// (justification, null when the rescoring gives none) and how the decision came in
+// (origin: manual or vex), as the rescorings of /api/v2 say them. A client of odg-core
+// does not know them and reads the entry as before; the entries it sends are read
+// without them.
 type rescoringData struct {
 	Finding               jsontext.Value `json:"finding"`
 	ReferencedType        string         `json:"referenced_type"`
@@ -438,6 +443,8 @@ type rescoringData struct {
 	Comment               *string        `json:"comment"`
 	AllowedProcessingTime *string        `json:"allowed_processing_time"`
 	DueDate               *string        `json:"due_date"`
+	Justification         *string        `json:"justification"`
+	Origin                string         `json:"origin"`
 }
 
 // rescoringEnvelope returns a rescoring as odg-core stores one. Its scope is said by the
@@ -460,6 +467,7 @@ func rescoringEnvelope(rescoring *store.Rescoring) (identifiedMetadata, error) {
 	data := rescoringData{
 		Finding: rescoring.Selector, ReferencedType: string(rescoring.FindingType), Severity: rescoring.Severity,
 		User: user, MatchingRules: rules, Comment: orNull(rescoring.Comment),
+		Justification: orNull(string(rescoring.Justification)), Origin: rescoring.Origin,
 	}
 	if isNull(data.Finding) {
 		data.Finding = jsontext.Value("{}")

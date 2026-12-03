@@ -107,7 +107,8 @@ func (a *API) ListRescorings(w http.ResponseWriter, r *http.Request, params odgv
 	writeJSON(w, http.StatusOK, odgv2.RescoringList{Rescorings: toRescorings(rescorings), NextPageToken: next})
 }
 
-// CreateRescorings serves createRescorings.
+// CreateRescorings serves createRescorings. Which of the rescorings were in force
+// already, and were not created, says the member existing of the answer.
 func (a *API) CreateRescorings(w http.ResponseWriter, r *http.Request) {
 	principal, ok := a.principal(w, r)
 	if !ok {
@@ -131,7 +132,14 @@ func (a *API) CreateRescorings(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, odgv2.RescoringBatch{Rescorings: toRescorings(created)})
+	batch := odgv2.RescoringBatch{Rescorings: make([]odgv2.Rescoring, len(created)), Existing: []string{}}
+	for i := range created {
+		batch.Rescorings[i] = toRescoring(&created[i].Rescoring)
+		if created[i].Existing {
+			batch.Existing = append(batch.Existing, created[i].ID)
+		}
+	}
+	writeJSON(w, http.StatusCreated, batch)
 }
 
 // fromNewRescoring reads a rescoring to create: the members that have a form of their

@@ -172,8 +172,10 @@ func claimDirty(t *testing.T, db *storetest.DB, limit int) []store.DirtyPolicy {
 }
 
 // summarise stores a summary for a policy the way a summariser does: the summary is
-// marked out of date (arranged directly, as dirty for longer than any other), claimed
-// and saved. It returns the revision of the policy and whether it is new.
+// marked out of date (arranged directly, as dirty for longer than any other), claimed,
+// read (for the digest of its resources, which a summariser saves with the summary it
+// computed from the same read) and saved. It returns the revision of the policy and
+// whether it is new.
 func summarise(t *testing.T, db *storetest.DB, policyID, summary string) (revision int64, changed bool) {
 	t.Helper()
 	db.Exec(t, `
@@ -185,7 +187,9 @@ func summarise(t *testing.T, db *storetest.DB, policyID, summary string) (revisi
 	require.NoError(t, err)
 	require.Len(t, claimed, 1)
 	require.Equal(t, policyID, claimed[0].ID)
-	revision, changed, err = db.Store.SaveSummary(t.Context(), policyID, jsontext.Value(summary), claimed[0].Seq)
+	data, err := db.Store.PolicySummary(t.Context(), policyID)
+	require.NoError(t, err)
+	revision, changed, err = db.Store.SaveSummary(t.Context(), policyID, jsontext.Value(summary), data.Resources, claimed[0].Seq)
 	require.NoError(t, err)
 	return revision, changed
 }

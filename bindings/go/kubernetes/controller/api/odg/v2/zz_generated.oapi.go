@@ -1211,6 +1211,14 @@ type Rescoring struct {
 
 // RescoringBatch defines model for RescoringBatch.
 type RescoringBatch struct {
+	// Existing The ids of the rescorings in `rescorings` that the request did not create: they
+	// were in force already and say what the request asked for. One id per such
+	// entry of the request, in its order: of two entries that say the same and were
+	// not in force, the first is created and the id is listed once, for the second.
+	// The number of rescorings the request created is therefore the length of
+	// `rescorings` less the length of `existing`. Empty when every rescoring was
+	// created.
+	Existing   []string    `json:"existing"`
 	Rescorings []Rescoring `json:"rescorings"`
 }
 
@@ -1727,7 +1735,15 @@ type Scanner struct {
 
 	// FindingTypes The finding types the scanner declared last, to the answering replica or, when
 	// it has not answered that replica, to any process of the service; empty when it
-	// never answered any
+	// never answered any.
+	//
+	// A scanner that only pushes (`push_only`) declares nothing. For it these are
+	// the finding types the service has assessed findings of that the scanner
+	// pushed, sorted: whichever tenant's resource a finding is about, and also when
+	// every such finding is resolved by now. A finding of a type the triage policy
+	// does not assess is not counted. The list is empty before the first such
+	// finding. A replica answers from what it read at most 30 seconds ago; a report
+	// pushed to the answering replica shows at once.
 	FindingTypes []string `json:"finding_types"`
 
 	// Healthy The scanner answered when it was last asked for its capabilities. For a
@@ -1750,7 +1766,9 @@ type Scanner struct {
 	// PushOnly The scanner only pushes reports (`ingestScanReport`, `ingestSARIF`): its entry
 	// of the configuration has no endpoint. The service never asks it for a scan or
 	// for what it can do, so every member that says what a scanner declared or how
-	// it answered is empty, null or false for it, and its task counts are 0.
+	// it answered is empty, null or false for it, and its task counts are 0. The
+	// exception is `finding_types`, which the service fills from what the scanner
+	// pushed.
 	PushOnly bool `json:"push_only"`
 
 	// ResourceTypes The resource types the scanner scans, as it declared them last (see `finding_types`); absent means any
@@ -2589,6 +2607,21 @@ type ClientInterface interface {
 	// contains `manual`); a categorisation whose allowed processing time is `input` needs
 	// a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 	//
+	// A rescoring that says the same as one that is in force is not created again, so a
+	// request that is sent twice leaves one rescoring. Two rescorings say the same when
+	// they have the same `tenant`, `origin`, `finding_type`, `scope` and what the scope
+	// binds of `resource`, `severity`, `comment`, `justification`,
+	// `allowed_processing_time_seconds` and `due_date`, and are about the same findings
+	// (the package and the ids the service derives from `subject`); who made them and
+	// their `matching_rules` make no difference, and a revoked rescoring is not in force.
+	// For such an entry of the request `rescorings` holds the rescoring that is in force,
+	// with its own `id`, `author` and `created_at`, and `existing` names its id: that is
+	// how a client sees that nothing was created for it. The status does not tell: it is
+	// 201 for every request that was taken (an operation has one successful answer),
+	// also when every rescoring was in force already and `existing` names all of them.
+	// Of two requests for the same rescoring at the same time, one creates it and the
+	// other one is answered with it as existing.
+	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 	// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
 	// to the resources of every tenant, needs a pattern that matches the empty string.
@@ -2606,6 +2639,21 @@ type ClientInterface interface {
 	// be a categorisation of that type that may be chosen by a person (its `rescoring`
 	// contains `manual`); a categorisation whose allowed processing time is `input` needs
 	// a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
+	//
+	// A rescoring that says the same as one that is in force is not created again, so a
+	// request that is sent twice leaves one rescoring. Two rescorings say the same when
+	// they have the same `tenant`, `origin`, `finding_type`, `scope` and what the scope
+	// binds of `resource`, `severity`, `comment`, `justification`,
+	// `allowed_processing_time_seconds` and `due_date`, and are about the same findings
+	// (the package and the ids the service derives from `subject`); who made them and
+	// their `matching_rules` make no difference, and a revoked rescoring is not in force.
+	// For such an entry of the request `rescorings` holds the rescoring that is in force,
+	// with its own `id`, `author` and `created_at`, and `existing` names its id: that is
+	// how a client sees that nothing was created for it. The status does not tell: it is
+	// 201 for every request that was taken (an operation has one successful answer),
+	// also when every rescoring was in force already and `existing` names all of them.
+	// Of two requests for the same rescoring at the same time, one creates it and the
+	// other one is answered with it as existing.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 	// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
@@ -3433,8 +3481,9 @@ type ClientInterface interface {
 	//
 	// The scanners that only push reports (entries of the configuration without
 	// endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
-	// them and nothing is known about them but their name: they have no endpoint, no
-	// version, no declared finding types, no health that was observed and no tasks.
+	// them and nothing is known about them but their name and the finding types the
+	// service has findings of from them (`finding_types`): they have no endpoint, no
+	// version, no health that was observed and no tasks.
 	//
 	// A scanner that has not answered the answering replica (the replica started while
 	// the scanner was down) is listed with `healthy: false` and with what it last
@@ -3747,6 +3796,21 @@ func (c *Client) ListRescorings(ctx context.Context, params *ListRescoringsParam
 // contains `manual`); a categorisation whose allowed processing time is `input` needs
 // a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 //
+// A rescoring that says the same as one that is in force is not created again, so a
+// request that is sent twice leaves one rescoring. Two rescorings say the same when
+// they have the same `tenant`, `origin`, `finding_type`, `scope` and what the scope
+// binds of `resource`, `severity`, `comment`, `justification`,
+// `allowed_processing_time_seconds` and `due_date`, and are about the same findings
+// (the package and the ids the service derives from `subject`); who made them and
+// their `matching_rules` make no difference, and a revoked rescoring is not in force.
+// For such an entry of the request `rescorings` holds the rescoring that is in force,
+// with its own `id`, `author` and `created_at`, and `existing` names its id: that is
+// how a client sees that nothing was created for it. The status does not tell: it is
+// 201 for every request that was taken (an operation has one successful answer),
+// also when every rescoring was in force already and `existing` names all of them.
+// Of two requests for the same rescoring at the same time, one creates it and the
+// other one is answered with it as existing.
+//
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 // of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
 // to the resources of every tenant, needs a pattern that matches the empty string.
@@ -3774,6 +3838,21 @@ func (c *Client) CreateRescoringsWithBody(ctx context.Context, contentType strin
 // be a categorisation of that type that may be chosen by a person (its `rescoring`
 // contains `manual`); a categorisation whose allowed processing time is `input` needs
 // a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
+//
+// A rescoring that says the same as one that is in force is not created again, so a
+// request that is sent twice leaves one rescoring. Two rescorings say the same when
+// they have the same `tenant`, `origin`, `finding_type`, `scope` and what the scope
+// binds of `resource`, `severity`, `comment`, `justification`,
+// `allowed_processing_time_seconds` and `due_date`, and are about the same findings
+// (the package and the ids the service derives from `subject`); who made them and
+// their `matching_rules` make no difference, and a revoked rescoring is not in force.
+// For such an entry of the request `rescorings` holds the rescoring that is in force,
+// with its own `id`, `author` and `created_at`, and `existing` names its id: that is
+// how a client sees that nothing was created for it. The status does not tell: it is
+// 201 for every request that was taken (an operation has one successful answer),
+// also when every rescoring was in force already and `existing` names all of them.
+// Of two requests for the same rescoring at the same time, one creates it and the
+// other one is answered with it as existing.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 // of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
@@ -4901,8 +4980,9 @@ func (c *Client) RetryScanTask(ctx context.Context, id ScanTaskID, reqEditors ..
 //
 // The scanners that only push reports (entries of the configuration without
 // endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
-// them and nothing is known about them but their name: they have no endpoint, no
-// version, no declared finding types, no health that was observed and no tasks.
+// them and nothing is known about them but their name and the finding types the
+// service has findings of from them (`finding_types`): they have no endpoint, no
+// version, no health that was observed and no tasks.
 //
 // A scanner that has not answered the answering replica (the replica started while
 // the scanner was down) is listed with `healthy: false` and with what it last
@@ -7259,6 +7339,21 @@ type ClientWithResponsesInterface interface {
 	// contains `manual`); a categorisation whose allowed processing time is `input` needs
 	// a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 	//
+	// A rescoring that says the same as one that is in force is not created again, so a
+	// request that is sent twice leaves one rescoring. Two rescorings say the same when
+	// they have the same `tenant`, `origin`, `finding_type`, `scope` and what the scope
+	// binds of `resource`, `severity`, `comment`, `justification`,
+	// `allowed_processing_time_seconds` and `due_date`, and are about the same findings
+	// (the package and the ids the service derives from `subject`); who made them and
+	// their `matching_rules` make no difference, and a revoked rescoring is not in force.
+	// For such an entry of the request `rescorings` holds the rescoring that is in force,
+	// with its own `id`, `author` and `created_at`, and `existing` names its id: that is
+	// how a client sees that nothing was created for it. The status does not tell: it is
+	// 201 for every request that was taken (an operation has one successful answer),
+	// also when every rescoring was in force already and `existing` names all of them.
+	// Of two requests for the same rescoring at the same time, one creates it and the
+	// other one is answered with it as existing.
+	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 	// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
 	// to the resources of every tenant, needs a pattern that matches the empty string.
@@ -7276,6 +7371,21 @@ type ClientWithResponsesInterface interface {
 	// be a categorisation of that type that may be chosen by a person (its `rescoring`
 	// contains `manual`); a categorisation whose allowed processing time is `input` needs
 	// a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
+	//
+	// A rescoring that says the same as one that is in force is not created again, so a
+	// request that is sent twice leaves one rescoring. Two rescorings say the same when
+	// they have the same `tenant`, `origin`, `finding_type`, `scope` and what the scope
+	// binds of `resource`, `severity`, `comment`, `justification`,
+	// `allowed_processing_time_seconds` and `due_date`, and are about the same findings
+	// (the package and the ids the service derives from `subject`); who made them and
+	// their `matching_rules` make no difference, and a revoked rescoring is not in force.
+	// For such an entry of the request `rescorings` holds the rescoring that is in force,
+	// with its own `id`, `author` and `created_at`, and `existing` names its id: that is
+	// how a client sees that nothing was created for it. The status does not tell: it is
+	// 201 for every request that was taken (an operation has one successful answer),
+	// also when every rescoring was in force already and `existing` names all of them.
+	// Of two requests for the same rescoring at the same time, one creates it and the
+	// other one is answered with it as existing.
 	//
 	// Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 	// of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
@@ -8127,8 +8237,9 @@ type ClientWithResponsesInterface interface {
 	//
 	// The scanners that only push reports (entries of the configuration without
 	// endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
-	// them and nothing is known about them but their name: they have no endpoint, no
-	// version, no declared finding types, no health that was observed and no tasks.
+	// them and nothing is known about them but their name and the finding types the
+	// service has findings of from them (`finding_types`): they have no endpoint, no
+	// version, no health that was observed and no tasks.
 	//
 	// A scanner that has not answered the answering replica (the replica started while
 	// the scanner was down) is listed with `healthy: false` and with what it last
@@ -10735,6 +10846,21 @@ func (c *ClientWithResponses) ListRescoringsWithResponse(ctx context.Context, pa
 // contains `manual`); a categorisation whose allowed processing time is `input` needs
 // a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
 //
+// A rescoring that says the same as one that is in force is not created again, so a
+// request that is sent twice leaves one rescoring. Two rescorings say the same when
+// they have the same `tenant`, `origin`, `finding_type`, `scope` and what the scope
+// binds of `resource`, `severity`, `comment`, `justification`,
+// `allowed_processing_time_seconds` and `due_date`, and are about the same findings
+// (the package and the ids the service derives from `subject`); who made them and
+// their `matching_rules` make no difference, and a revoked rescoring is not in force.
+// For such an entry of the request `rescorings` holds the rescoring that is in force,
+// with its own `id`, `author` and `created_at`, and `existing` names its id: that is
+// how a client sees that nothing was created for it. The status does not tell: it is
+// 201 for every request that was taken (an operation has one successful answer),
+// also when every rescoring was in force already and `existing` names all of them.
+// Of two requests for the same rescoring at the same time, one creates it and the
+// other one is answered with it as existing.
+//
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 // of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
 // to the resources of every tenant, needs a pattern that matches the empty string.
@@ -10758,6 +10884,21 @@ func (c *ClientWithResponses) CreateRescoringsWithBodyWithResponse(ctx context.C
 // be a categorisation of that type that may be chosen by a person (its `rescoring`
 // contains `manual`); a categorisation whose allowed processing time is `input` needs
 // a `due_date`; `comment` must not be empty; `resource` must name what `scope` binds.
+//
+// A rescoring that says the same as one that is in force is not created again, so a
+// request that is sent twice leaves one rescoring. Two rescorings say the same when
+// they have the same `tenant`, `origin`, `finding_type`, `scope` and what the scope
+// binds of `resource`, `severity`, `comment`, `justification`,
+// `allowed_processing_time_seconds` and `due_date`, and are about the same findings
+// (the package and the ids the service derives from `subject`); who made them and
+// their `matching_rules` make no difference, and a revoked rescoring is not in force.
+// For such an entry of the request `rescorings` holds the rescoring that is in force,
+// with its own `id`, `author` and `created_at`, and `existing` names its id: that is
+// how a client sees that nothing was created for it. The status does not tell: it is
+// 201 for every request that was taken (an operation has one successful answer),
+// also when every rescoring was in force already and `existing` names all of them.
+// Of two requests for the same rescoring at the same time, one creates it and the
+// other one is answered with it as existing.
 //
 // Roles: `writer`, `admin`. Tenancy: a pattern of the request must match the `tenant`
 // of every rescoring (403 otherwise); the empty tenant, with which a rescoring applies
@@ -11789,8 +11930,9 @@ func (c *ClientWithResponses) RetryScanTaskWithResponse(ctx context.Context, id 
 //
 // The scanners that only push reports (entries of the configuration without
 // endpoint, `push_only: true`) follow the ones the service asks. Nothing is asked of
-// them and nothing is known about them but their name: they have no endpoint, no
-// version, no declared finding types, no health that was observed and no tasks.
+// them and nothing is known about them but their name and the finding types the
+// service has findings of from them (`finding_types`): they have no endpoint, no
+// version, no health that was observed and no tasks.
 //
 // A scanner that has not answered the answering replica (the replica started while
 // the scanner was down) is listed with `healthy: false` and with what it last

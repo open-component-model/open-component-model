@@ -422,7 +422,9 @@ func (d *Dispatcher) record(r *run, status, message string) store.ScanRecord {
 	}
 }
 
-// park makes the task wait for a scan its scanner accepted.
+// park makes the task wait for a scan its scanner accepted. What the details of the
+// scan say about how its content got to the scanner waits with it (store.Task.Details):
+// the run that reads the report knows the request no more.
 func (d *Dispatcher) park(r *run, accepted *service.Accepted) error {
 	id := accepted.ID
 	if id == "" {
@@ -434,7 +436,7 @@ func (d *Dispatcher) park(r *run, accepted *service.Accepted) error {
 	ctx, cancel := r.settling(settleTimeout)
 	defer cancel()
 	delay := min(max(accepted.RetryAfter, d.o.PollDelay), MaxRetryBackoff)
-	if err := d.store.Wait(ctx, r.task.ID, d.owner, id, delay); err != nil {
+	if err := d.store.Wait(ctx, r.task.ID, d.owner, id, delay, fetchDetails(r)); err != nil {
 		return err
 	}
 	slog.DebugContext(ctx, "the scanner accepted the scan for later", "task", r.task.ID, "scanner", r.task.Scanner, "scan", id,

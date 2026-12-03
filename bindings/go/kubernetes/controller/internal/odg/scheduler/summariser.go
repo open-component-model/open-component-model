@@ -46,9 +46,10 @@ func (s *Scheduler) summarise(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("summary of policy %q: %w", dirty.ID, err))
 			continue
 		}
-		// A transaction of its own, as the store asks: saving takes the lock that orders
+		// The summary and the digest of the resources are of the one read above. A
+		// transaction of its own, as the store asks: saving takes the lock that orders
 		// the revisions.
-		_, _, err = s.store.SaveSummary(ctx, dirty.ID, raw, dirty.Seq)
+		_, _, err = s.store.SaveSummary(ctx, dirty.ID, raw, data.Resources, dirty.Seq)
 		if err != nil && !errors.Is(err, store.ErrLeaseLost) && !errors.Is(err, store.ErrNotFound) {
 			errs = append(errs, err)
 		}

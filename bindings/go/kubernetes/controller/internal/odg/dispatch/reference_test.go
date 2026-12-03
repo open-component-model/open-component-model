@@ -27,7 +27,6 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocmplugins"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
 	ociaccessv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
@@ -348,35 +347,47 @@ func TestFetchedDetails(t *testing.T) {
 	require.Nil(t, fetchDetails(&run{}), "the scan of a scanner that is not configured to fetch says nothing about fetching")
 }
 
-// TestFetchOfReport: the report of a scan the scanner accepted for later (202) says how
-// its content got to the scanner as the report of a scan that was answered at once.
-func TestFetchOfReport(t *testing.T) {
-	configured := scanners.Scanner{Name: "fetcher", FetchByReference: true}
+// TestFetchKept: what a task keeps while it waits for a scanner that accepted its scan
+// for later (202) is what the details of the scan say when the report is read: how the
+// content got to the scanner, with the reason that was decided at the request.
+func TestFetchKept(t *testing.T) {
 	tests := []struct {
 		name    string
-		scanner scanners.Scanner
-		target  scan.TargetKind
+		decided *fetched
 		want    map[string]string
 	}{
-		{name: "the scanner fetched", scanner: configured, target: scan.TargetKindReference, want: map[string]string{"fetch": "reference"}},
-		{name: "the scanner was handed an image", scanner: configured, target: scan.TargetKindOCILayout, want: map[string]string{"fetch": "content", "fetch_fallback": reasonNotKept + ": " + detailNotKept}},
-		{name: "the scanner was handed an archive", scanner: configured, target: scan.TargetKindArchive, want: map[string]string{"fetch": "content", "fetch_fallback": reasonNotKept + ": " + detailNotKept}},
-		{name: "the scanner was handed a file", scanner: configured, target: scan.TargetKindFile, want: map[string]string{"fetch": "content", "fetch_fallback": reasonNotKept + ": " + detailNotKept}},
-		{name: "SBOMs are never fetched", scanner: configured, target: scan.TargetKindSBOM},
-		{name: "a scanner that is not configured to fetch", scanner: scanners.Scanner{Name: "plain"}, target: scan.TargetKindOCILayout},
-		{name: "a scanner that is not configured to fetch and fetched all the same says nothing either", scanner: scanners.Scanner{Name: "plain"}, target: scan.TargetKindReference},
+		{name: "the scanner fetched", decided: &fetched{reference: true, reason: telemetry.ReasonEligible}, want: map[string]string{"fetch": "reference"}},
+		{
+			name:    "the scanner was handed the content, for the reason of the request",
+			decided: &fetched{reason: ocmaccess.ReasonStaticLogin, detail: "the registry has no token service"},
+			want:    map[string]string{"fetch": "content", "fetch_fallback": "static_credentials: the registry has no token service"},
+		},
+		{
+			name:    "what was found is kept as it was written, colons included",
+			decided: &fetched{reason: reasonError, detail: "probing registry.example.org:5000: dial tcp: lookup failed"},
+			want:    map[string]string{"fetch": "content", "fetch_fallback": "error: probing registry.example.org:5000: dial tcp: lookup failed"},
+		},
+		{name: "a request that decided nothing keeps nothing"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := &run{fetch: fetchOfReport(tt.scanner, tt.target)}
+			// What park stores with the task, and what the run that polls reads from it.
+			kept := fetchDetails(&run{fetch: tt.decided})
+			r := &run{fetch: fetchKept(kept)}
 			if tt.want == nil {
+				require.Nil(t, kept)
 				require.Nil(t, r.fetch)
 				require.Nil(t, fetchDetails(r))
 				return
 			}
+			require.Equal(t, tt.decided, r.fetch)
 			details := map[string]string{}
 			require.NoError(t, json.Unmarshal(fetchDetails(r), &details))
 			require.Equal(t, tt.want, details)
 		})
+	}
+	// Details that say nothing about fetching, or are no object, decide nothing.
+	for _, kept := range []string{`{}`, `{"other":"member"}`, `{"fetch":"somehow"}`, `[]`, `null`} {
+		require.Nil(t, fetchKept([]byte(kept)), kept)
 	}
 }

@@ -207,6 +207,7 @@ CREATE TABLE scan_tasks (                                -- the work queue; a fi
   lease_owner TEXT,
   lease_expires_at TIMESTAMPTZ,
   external_id TEXT,                                      -- id returned by an asynchronous scanner
+  details JSONB,                                         -- what the requester of the scan under external_id decided then and says about the scan when its report is committed; NULL without external_id
   traceparent TEXT,                                      -- W3C traceparent of what caused the task
   trace_link BOOLEAN NOT NULL DEFAULT false,             -- true for fan-out causes (re-match wave): the task span links to it instead of becoming its child
   cause TEXT NOT NULL DEFAULT '',                        -- expansion | resolve | rematch | resync | change_feed | trigger | retry | writeback

@@ -3,11 +3,14 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
+	"time"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
+	"ocm.software/open-component-model/bindings/go/scan"
 )
 
 // TriagePolicies are the stored triage policies and the one in force.
@@ -152,15 +155,85 @@ func (s Scanners) List(ctx context.Context, p auth.Principal) ([]Scanner, error)
 	return result, nil
 }
 
-// PushOnly returns the names of the scanners that only push reports, in the order of
-// the configuration: the entries without endpoint. Reports are accepted under these
-// names (Reports.Ingest, Reports.IngestSARIF); nothing is asked of them, so there is
-// nothing to say about them that List says about a scanner.
-func (s Scanners) PushOnly(_ context.Context, p auth.Principal) ([]string, error) {
+// PushOnlyScanner is a scanner that only pushes reports: an entry of the configuration
+// without endpoint. Nothing is asked of it, so there is nothing to say about it that
+// List says about a scanner, and it declares nothing.
+type PushOnlyScanner struct {
+	Name string
+	// FindingTypes are the finding types the service has assessed findings of that the
+	// scanner pushed, sorted; empty, never nil, before the first. They are what stands
+	// in for the finding types another scanner declares. A type is listed whichever
+	// tenant's usage the finding is about, and stays listed when the finding is
+	// resolved.
+	//
+	// They are read from the summaries of the resources and kept for PushedTypesAge:
+	// a report another process of the service committed shows that much later. A
+	// report this process commits shows at once.
+	FindingTypes []scan.FindingType
+}
+
+// PushedTypesAge is how long a process answers from what it last read as the finding
+// types of the scanners that only push (PushOnlyScanner.FindingTypes).
+const PushedTypesAge = 30 * time.Second
+
+// pushedTypes holds the finding types per scanner that only pushes, as last read.
+type pushedTypes struct {
+	mu     sync.Mutex
+	types  map[string][]scan.FindingType
+	readAt time.Time
+}
+
+// get returns the finding types per scanner, reading them with read when there are
+// none yet, they are older than PushedTypesAge, or they were forgotten. A read that
+// fails is not kept. Callers that ask during a read wait for it.
+func (c *pushedTypes) get(read func() (map[string][]scan.FindingType, error)) (map[string][]scan.FindingType, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.readAt.IsZero() && time.Since(c.readAt) < PushedTypesAge {
+		return c.types, nil
+	}
+	types, err := read()
+	if err != nil {
+		return nil, err
+	}
+	c.types, c.readAt = types, time.Now()
+	return types, nil
+}
+
+// forget makes the next get read again. It waits for a read that is under way, whose
+// result may be older than what the caller knows.
+func (c *pushedTypes) forget() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.readAt = time.Time{}
+}
+
+// PushOnly returns the scanners that only push reports, in the order of the
+// configuration. Reports are accepted under their names (Reports.Ingest,
+// Reports.IngestSARIF).
+func (s Scanners) PushOnly(ctx context.Context, p auth.Principal) ([]PushOnlyScanner, error) {
 	if _, err := scopeOf(p, everyone); err != nil {
 		return nil, err
 	}
-	return s.scanners.PushOnly(), nil
+	names := s.scanners.PushOnly()
+	if len(names) == 0 {
+		return nil, nil
+	}
+	types, err := s.pushed.get(func() (map[string][]scan.FindingType, error) {
+		return s.store.SummarisedTypes(ctx, names)
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := make([]PushOnlyScanner, 0, len(names))
+	for _, name := range names {
+		pushed := PushOnlyScanner{Name: name, FindingTypes: types[name]}
+		if pushed.FindingTypes == nil {
+			pushed.FindingTypes = []scan.FindingType{}
+		}
+		result = append(result, pushed)
+	}
+	return result, nil
 }
 
 // declaredScanners returns the scanners of the configuration with what each declared

@@ -80,6 +80,14 @@ func SplitFinding(t scan.FindingType, data map[string]any) (occurrence, advisory
 // to make one JSON value of the two as it costs to read both.
 const findingDataColumns = `f.data, (SELECT fa.data FROM advisories fa WHERE fa.id = f.advisory_ref)`
 
+// findingDataReference are the two columns the data of the finding f is read as by a
+// statement that reads a page of findings: what is stored with the finding, and the
+// reference to its advisory, NULL when it has none. The advisories of the page are
+// then read once each, and mostly not from the database at all (advisoryCache):
+// sending the data of the advisory with every finding is most of what such a statement
+// would send.
+const findingDataReference = `f.data, f.advisory_ref`
+
 // findingData is the data of the finding f as one value, for a statement that stores
 // what it reads.
 const findingData = `CASE WHEN f.advisory_ref IS NULL THEN f.data
@@ -101,6 +109,16 @@ func assembleFindingData(occurrence, advisory []byte) jsontext.Value {
 	data = append(data, occurrence[:len(occurrence)-1]...)
 	data = append(data, ", "...)
 	return append(data, advisory[1:]...)
+}
+
+// assembleSharedData is assembleFindingData for an advisory whose data is shared with
+// others (advisoryCache): what it returns is never that data itself, so whoever holds
+// the data of a finding holds a value of its own.
+func assembleSharedData(occurrence, advisory []byte) jsontext.Value {
+	if len(advisory) > len("{}") && len(occurrence) <= len("{}") {
+		return bytes.Clone(advisory)
+	}
+	return assembleFindingData(occurrence, advisory)
 }
 
 // advisoryInput is an advisory as the statement that stores advisories reads it.

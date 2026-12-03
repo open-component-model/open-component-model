@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
 
@@ -31,8 +32,9 @@ func Test_Integration_SummaryFollowsResourceRevisions(t *testing.T) {
 	// revision below, it is not the summary.
 	const summary = `{"resources":2}`
 	// saved saves that summary for the policy the way a summariser does and returns
-	// whether the policy has a new revision. The digest the save read is the digest of
-	// the revisions the resources of the policy are listed with: one notion of a change.
+	// whether the policy has a new revision. The digest that is saved, the one the
+	// summary data came with, is the digest of the revisions the resources of the
+	// policy are listed with: one notion of a change.
 	saved := func(t *testing.T) bool {
 		t.Helper()
 		before, err := db.Store.GetPolicy(ctx, "app")
@@ -40,8 +42,8 @@ func Test_Integration_SummaryFollowsResourceRevisions(t *testing.T) {
 		revision, changed := summarise(t, db, "app", summary)
 		assert.Equal(t, changed, revision != before.SummaryRevision)
 
-		digest, err := db.Store.ResourcesDigestOf(ctx, "app")
-		require.NoError(t, err)
+		digest := storetest.Value[[]byte](t, db, `SELECT summary_resources FROM scan_policies WHERE id = 'app'`)
+		require.NotEmpty(t, digest)
 		listed, next, err := db.Store.ListPolicyResources(ctx, store.PolicyResourceFilter{Visible: store.AllTenants(), PolicyID: "app"}, store.Page{})
 		require.NoError(t, err)
 		require.Empty(t, next)

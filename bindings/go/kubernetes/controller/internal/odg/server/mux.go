@@ -50,6 +50,14 @@ const corsMaxAge = 10 * time.Minute
 // corsMethods are the methods the API is called with from other origins.
 const corsMethods = "GET, POST, PUT, PATCH, DELETE"
 
+// corsExposedHeaders are the headers of an answer a page of another origin may read
+// beside the few a browser always shows it: the name an exported document is saved
+// under and how many findings it could not carry (exportScanPolicy), when a refused
+// request is worth repeating (429, 503), and the digest of a piece of evidence
+// (getScanEvidence). Without them a dashboard that is served from another origin sees
+// the answers and none of these.
+const corsExposedHeaders = "Content-Disposition, ODG-Omitted-Findings, Retry-After, Repr-Digest, ETag"
+
 // internalError is what a request is answered with whose handler panicked.
 const internalError = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
 
@@ -328,6 +336,7 @@ func cors(allowed []string, next http.Handler) http.Handler {
 		header.Set("Access-Control-Allow-Origin", origin)
 		header.Set("Access-Control-Allow-Credentials", "true")
 		if req.Method != http.MethodOptions || req.Header.Get("Access-Control-Request-Method") == "" {
+			header.Set("Access-Control-Expose-Headers", corsExposedHeaders)
 			next.ServeHTTP(w, req)
 			return
 		}

@@ -542,10 +542,11 @@ func TestARescoringAsOdgCoreStoresOne(t *testing.T) {
 				Scope: triage.ScopeSingle, ComponentName: "example.org/app", ComponentVersion: "1.0.0", ResourceName: "img",
 				ResourceVersion: "1.0.0", Kind: scan.KindResource, ExtraIdentityKey: "architecture:amd64",
 			},
-			Severity: "MEDIUM", Comment: "mitigated", AllowedProcessingTime: new(240 * time.Hour),
+			Severity: "NONE", Comment: "mitigated", AllowedProcessingTime: new(240 * time.Hour), Justification: triage.JustificationInlineMitigationsAlreadyExist,
 			DueDate: new(time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)), MatchingRules: []string{"custom-rescoring"}, CreatedAt: created,
 		},
 		Tenant:        "team-a",
+		Origin:        store.RescoringVEX,
 		ExtraIdentity: map[string]string{"architecture": "amd64"},
 		Selector:      jsontext.Value(`{"package_name":"openssl","cve":"CVE-2024-0001"}`),
 		Author:        jsontext.Value(`{"id":"7","issuer":"https://idp.example.org","subject":"sub-1","email":"jane@example.org","display_name":"Jane"}`),
@@ -555,7 +556,8 @@ func TestARescoringAsOdgCoreStoresOne(t *testing.T) {
 	document, err := marshal(envelope)
 	require.NoError(t, err)
 	// CustomRescoring in the ArtefactMetadata envelope (odg/model.py), with the id
-	// rescore/artefacts.py patches in, and an OidcUser as its user.
+	// rescore/artefacts.py patches in, and an OidcUser as its user; and the two members
+	// odg-core does not have, justification and origin.
 	assert.JSONEq(t, `{
 		"id": "0b9d1c1e-3a52-4f0b-9f5e-1f2a3b4c5d6e",
 		"artefact": {"component_name":"example.org/app","component_version":"1.0.0","artefact_kind":"resource",
@@ -563,9 +565,10 @@ func TestARescoringAsOdgCoreStoresOne(t *testing.T) {
 			"references":[]},
 		"meta": {"datasource":"delivery-dashboard","type":"rescorings","creation_date":"2026-11-03T09:30:00Z",
 			"last_update":"2026-11-03T09:30:00Z","responsibles":null,"assignee_mode":null},
-		"data": {"finding":{"package_name":"openssl","cve":"CVE-2024-0001"},"referenced_type":"finding/vulnerability","severity":"MEDIUM",
+		"data": {"finding":{"package_name":"openssl","cve":"CVE-2024-0001"},"referenced_type":"finding/vulnerability","severity":"NONE",
 			"user":{"username":"Jane","type":"oidc-user","issuer":"https://idp.example.org"},"matching_rules":["custom-rescoring"],
-			"comment":"mitigated","allowed_processing_time":"864000s","due_date":"2027-01-31"},
+			"comment":"mitigated","allowed_processing_time":"864000s","due_date":"2027-01-31",
+			"justification":"inline_mitigations_already_exist","origin":"vex"},
 		"tenant": "team-a",
 		"discovery_date": null,
 		"allowed_processing_time": null
@@ -581,6 +584,7 @@ func TestARescoringAsOdgCoreStoresOne(t *testing.T) {
 			"artefact":{"artefact_name":null,"artefact_type":null,"artefact_version":null,"artefact_extra_id":{}},"references":[]}`, string(artefact))
 		assert.Contains(t, string(envelope.Data), `"matching_rules":[]`)
 		assert.Contains(t, string(envelope.Data), `"comment":null`)
+		assert.Contains(t, string(envelope.Data), `"justification":null`, "a rescoring without justification says so")
 	})
 
 	t.Run("the author as a user of odg-core", func(t *testing.T) {

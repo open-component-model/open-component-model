@@ -35,7 +35,8 @@ Object.freeze(SCANNER_STATES)
 /**
  * Whether the scanner only pushes its reports (an entry of the service configuration without
  * endpoint). The service never asks such a scanner for a scan or for what it can do: it has no
- * endpoint, no declared finding types, no tasks, and no health that was observed.
+ * endpoint, no tasks, and no health that was observed. It declares no finding types either: its
+ * `finding_types` are those the service has findings of from it.
  */
 export const isPushOnly = (scanner) => {
   return scanner.push_only === true
@@ -55,14 +56,18 @@ export const scannerState = (scanner) => {
 
 /**
  * The entry of a scanner as its details show it. Of a scanner that only pushes nothing is known
- * but its name: its endpoint and everything a scanner declares or answers are left out.
+ * but its name and, once it reported, the finding types the service has findings of from it: its
+ * endpoint and everything a scanner declares or answers are left out.
  */
 export const scannerDetails = (scanner) => {
   if (!isPushOnly(scanner)) return scanner
 
+  const findingTypes = scanner.finding_types ?? []
+
   return {
     name: scanner.name,
     push_only: true,
+    ...(findingTypes.length > 0 && {finding_types: findingTypes}),
   }
 }
 
@@ -114,12 +119,30 @@ export const scannerAccepts = (scanner, {
 
 
 /**
- * The chips of an artefact: one per scanner that scans it and finding type that scanner reports,
- * sorted by finding type and scanner. `isSharedType` says that several of these scanners report
- * the finding type, so that only the name of the scanner tells their chips apart.
+ * Whether the scanner may have findings of the artefact: what it scans, for a scanner the service
+ * asks. One that only pushes its reports says nothing of what it reports about, and reports are
+ * accepted for every resource.
+ */
+const scannerReportsAbout = (scanner, {
+  artefactKind,
+  artefactType,
+}) => {
+  if (isPushOnly(scanner)) return artefactKind === SCANNED_ARTEFACT_KIND
+
+  return scannerAccepts(scanner, {artefactKind, artefactType})
+}
+
+
+/**
+ * The chips of an artefact: one per scanner that may have findings of it and finding type of
+ * that scanner, sorted by finding type and scanner. `isSharedType` says that several of these
+ * scanners report the finding type, so that only the name of the scanner tells their chips apart.
+ * `isPushOnly` says that the chip is of a scanner that only pushes its reports: there is nothing
+ * to trigger for it.
  *
- * A scanner that never answered the service has declared no finding types: it has no chip until
- * it did.
+ * The finding types of a scanner the service asks are those it declared: one that never answered
+ * the service has no chip until it did. Those of a scanner that only pushes are the types the
+ * service has findings of from it: it has no chip before its first report.
  */
 export const scannerChips = ({
   scanners,
@@ -127,11 +150,12 @@ export const scannerChips = ({
   artefactType,
 }) => {
   const chips = scanners.filter((scanner) => {
-    return scannerAccepts(scanner, {artefactKind, artefactType})
+    return scannerReportsAbout(scanner, {artefactKind, artefactType})
   }).flatMap((scanner) => [...new Set(scanner.finding_types ?? [])].map((findingType) => {
     return {
       scanner: scanner.name,
       findingType: findingType,
+      isPushOnly: isPushOnly(scanner),
     }
   }))
 

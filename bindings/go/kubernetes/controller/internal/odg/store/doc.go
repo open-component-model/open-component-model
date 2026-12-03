@@ -257,7 +257,10 @@
 // A resource report turns these counts, the last scan of each scanner that reported
 // something new and the count of changes to the findings of the artifact that no scan
 // made (artifacts.revision) into one revision ([PolicyResource.Revision]): a client
-// that has read the findings of a usage reads them again only when it differs.
+// that has read the findings of a usage reads them again only when it differs. The rows
+// also say which finding types a datasource ever had an assessed finding of
+// ([Queries.SummarisedTypes]): that is what is known about a scanner that only pushes
+// its reports and declares nothing.
 //
 // # Write-back
 //

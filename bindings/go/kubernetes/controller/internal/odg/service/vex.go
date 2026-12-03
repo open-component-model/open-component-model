@@ -322,7 +322,9 @@ func (c *core) importedFindings(ctx context.Context, policy *store.Policy, resou
 const subjectIDsPerRead = 500
 
 // inForce says of every planned rescoring whether one of the origin store.RescoringVEX
-// that says the same is in force for the tenant, and which.
+// that says the same is in force for the tenant, and which. It is a look without a lock,
+// which spares an import that brings nothing new its transaction; what it does not
+// find is looked for again where it is created (createVEX).
 func (c *core) inForce(ctx context.Context, tenant string, planned []*plannedRescoring) error {
 	var ids []string
 	for _, plan := range planned {
@@ -469,6 +471,10 @@ func matchVEX(
 
 // createVEX creates the planned rescorings that are not in force already, checked like
 // rescorings a person creates, in one transaction, and counts both kinds.
+//
+// What inForce did not find is created through store.Queries.CreateRescoringOnce, which
+// looks again in the creating transaction: of two imports of one document at the same
+// time, one creates each rescoring and the other one finds it in force.
 func (c *core) createVEX(
 	ctx context.Context, p auth.Principal, policy *store.Policy, triagePolicy triage.Policy, scope triage.Scope,
 	planned []*plannedRescoring, result *VEXImport,
@@ -510,18 +516,24 @@ func (c *core) createVEX(
 	if len(fresh) > 0 {
 		err := s.store.InTx(ctx, func(tx *store.Tx) error {
 			for _, plan := range fresh {
-				created, err := tx.CreateRescoring(ctx, prepared[plan])
+				stored, created, err := tx.CreateRescoringOnce(ctx, prepared[plan])
 				if err != nil {
 					return err
 				}
-				plan.id, plan.created = created.ID, true
+				plan.id, plan.created = stored.ID, created
 			}
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		result.Created = len(fresh)
+		for _, plan := range fresh {
+			if plan.created {
+				result.Created++
+			} else {
+				result.Existing++
+			}
+		}
 	}
 	return nil
 }

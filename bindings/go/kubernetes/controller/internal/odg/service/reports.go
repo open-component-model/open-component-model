@@ -128,6 +128,10 @@ func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (
 	case errors.Is(err, store.ErrNotFound):
 		return none, notFoundf("no artifact with digest %q is known", in.Digest)
 	}
+	if err == nil && s.scanners.IsPushOnly(in.Scanner) {
+		// The report may hold a finding type the scanner had no finding of before.
+		s.pushed.forget()
+	}
 	return result, err
 }
 

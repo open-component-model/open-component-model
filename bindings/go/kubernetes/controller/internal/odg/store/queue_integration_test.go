@@ -363,7 +363,7 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 		unnamed, elsewhere := putOff("extra", first), putOff(grype, second)
 		running := queued(trivy, first, true)
 		polled := queued("async", first, true)
-		require.NoError(t, db.Store.Wait(ctx, polled.ID, "w", "scan-1", 10*time.Minute))
+		require.NoError(t, db.Store.Wait(ctx, polled.ID, "w", "scan-1", 10*time.Minute, nil))
 		failed := queued("broken", first, true)
 		require.NoError(t, db.Store.Fail(ctx, failed.ID, "w", "no"))
 		due := queued("fresh", first, false)
@@ -437,7 +437,7 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 
 		require.ErrorIs(t, db.Store.Heartbeat(t.Context(), queued.ID, "first", lease), store.ErrLeaseLost)
 		require.ErrorIs(t, db.Store.Release(t.Context(), queued.ID, "first", 0, true, "late"), store.ErrLeaseLost)
-		require.ErrorIs(t, db.Store.Wait(t.Context(), queued.ID, "first", "scan-1", time.Second), store.ErrLeaseLost)
+		require.ErrorIs(t, db.Store.Wait(t.Context(), queued.ID, "first", "scan-1", time.Second, nil), store.ErrLeaseLost)
 		require.ErrorIs(t, db.Store.Fail(t.Context(), queued.ID, "first", "late"), store.ErrLeaseLost)
 
 		got := task(t, db, queued.ID)
@@ -464,40 +464,80 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 		db := storetest.New(t)
 		queued := contentTask(t, db, 1, store.PriorityMedium)
 		claim(t, db, "w")
-		require.Error(t, db.Store.Wait(t.Context(), queued.ID, "w", "", time.Minute), "an id of the scan is required")
-		require.NoError(t, db.Store.Wait(t.Context(), queued.ID, "w", "scan-42", time.Minute))
+		const decided = `{"fetch": "content", "fetch_fallback": "static_credentials: the registry has no token service"}`
+		require.Error(t, db.Store.Wait(t.Context(), queued.ID, "w", "", time.Minute, nil), "an id of the scan is required")
+		require.Error(t, db.Store.Wait(t.Context(), queued.ID, "w", "scan-42", time.Minute, []byte(`["no","object"]`)), "details are an object")
+		require.NoError(t, db.Store.Wait(t.Context(), queued.ID, "w", "scan-42", time.Minute, []byte(decided)))
 
 		waiting := task(t, db, queued.ID)
 		assert.Equal(t, store.TaskWaiting, waiting.State)
 		assert.Equal(t, "scan-42", waiting.ExternalID)
+		assert.JSONEq(t, decided, string(waiting.Details), "what was decided at the request waits with the task")
 		assert.Empty(t, waiting.LeaseOwner)
 		none, err := db.Store.Claim(t.Context(), trivy, "w", lease, false)
 		require.NoError(t, err)
 		assert.Nil(t, none, "not polled before the delay is over")
 
-		// The poll is due: claiming it does not count an attempt.
+		// The poll is due: claiming it does not count an attempt, and whoever claims
+		// it, another process maybe, is handed what was kept.
 		db.Exec(t, `UPDATE scan_tasks SET not_before = now() WHERE id = $1`, queued.ID)
-		poll := claim(t, db, "w")
+		poll := claim(t, db, "another")
 		assert.Equal(t, "scan-42", poll.ExternalID)
+		assert.JSONEq(t, decided, string(poll.Details))
 		assert.Equal(t, 1, poll.Attempts)
 
 		// Still running at the scanner, and the scanner is busy for the next poll.
-		require.NoError(t, db.Store.Wait(t.Context(), queued.ID, "w", "scan-42", 0))
+		require.NoError(t, db.Store.Wait(t.Context(), queued.ID, "another", "scan-42", 0, poll.Details))
 		claim(t, db, "w")
 		require.NoError(t, db.Store.Release(t.Context(), queued.ID, "w", 0, false, ""))
 		parked := task(t, db, queued.ID)
 		assert.Equal(t, store.TaskWaiting, parked.State, "a poll that did not happen leaves the scan waiting")
 		assert.Equal(t, "scan-42", parked.ExternalID)
+		assert.JSONEq(t, decided, string(parked.Details))
 		assert.Equal(t, 1, parked.Attempts)
 
-		// The scanner lost the scan: a counted release starts the work over.
+		// Its lease expires while it is polled: it waits again, with what it kept.
+		claim(t, db, "w")
+		db.Exec(t, `UPDATE scan_tasks SET lease_expires_at = now() - interval '1 hour' WHERE id = $1`, queued.ID)
+		reaped, err := db.Store.ReapExpired(t.Context())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, reaped)
+		assert.JSONEq(t, decided, string(task(t, db, queued.ID).Details))
+
+		// The scanner lost the scan: a counted release starts the work over, and what
+		// was kept for the lost scan goes with its id.
 		claim(t, db, "w")
 		require.NoError(t, db.Store.Release(t.Context(), queued.ID, "w", 0, true, "scan-42 is unknown to the scanner"))
 		restart := task(t, db, queued.ID)
 		assert.Equal(t, store.TaskPending, restart.State)
 		assert.Empty(t, restart.ExternalID)
+		assert.Nil(t, restart.Details)
 		assert.Equal(t, 1, restart.Attempts)
 		assert.Equal(t, 2, claim(t, db, "w").Attempts)
+
+		// A scan that is requested again keeps what is decided then, which may be
+		// nothing, and a task that fails or runs once more keeps nothing.
+		require.NoError(t, db.Store.Wait(t.Context(), queued.ID, "w", "scan-43", 0, nil))
+		again := claim(t, db, "w")
+		assert.Equal(t, "scan-43", again.ExternalID)
+		assert.Nil(t, again.Details)
+		require.NoError(t, db.Store.Wait(t.Context(), queued.ID, "w", "scan-43", 0, []byte(`{"fetch": "reference"}`)))
+		claim(t, db, "w")
+		require.NoError(t, db.Store.Fail(t.Context(), queued.ID, "w", "the scanner says the scan failed"))
+		failed := task(t, db, queued.ID)
+		assert.Empty(t, failed.ExternalID)
+		assert.Nil(t, failed.Details)
+
+		rerun := contentTask(t, db, 2, store.PriorityMedium)
+		claim(t, db, "w")
+		require.NoError(t, db.Store.Wait(t.Context(), rerun.ID, "w", "scan-44", 0, []byte(`{"fetch": "reference"}`)))
+		claim(t, db, "w")
+		db.Exec(t, `UPDATE scan_tasks SET rerun = true WHERE id = $1`, rerun.ID)
+		require.NoError(t, db.Store.FinishTask(t.Context(), rerun.ID))
+		once := task(t, db, rerun.ID)
+		assert.Equal(t, store.TaskPending, once.State, "asked for again while it ran")
+		assert.Empty(t, once.ExternalID)
+		assert.Nil(t, once.Details)
 	})
 
 	t.Run("expired leases are reaped: back to pending, or to waiting with a scan id", func(t *testing.T) {

@@ -267,7 +267,7 @@ func Test_Integration_LockOrder(t *testing.T) {
 						return err
 					}
 					for _, p := range claimed {
-						if _, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(fmt.Sprintf(`{"round":%d}`, round)), p.Seq); err != nil {
+						if _, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(fmt.Sprintf(`{"round":%d}`, round)), nil, p.Seq); err != nil {
 							return err
 						}
 					}
@@ -278,7 +278,7 @@ func Test_Integration_LockOrder(t *testing.T) {
 		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
 		// What the rounds left to summarise is claimed and saved, and then nothing is.
 		for _, p := range claimDirty(t, db, 10) {
-			_, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(`{"round":"last"}`), p.Seq)
+			_, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(`{"round":"last"}`), nil, p.Seq)
 			require.NoError(t, err)
 		}
 		assert.Empty(t, dirty(t, db))
@@ -351,7 +351,7 @@ func Test_Integration_LockOrder(t *testing.T) {
 						return err
 					}
 					for _, p := range claimed {
-						if _, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(fmt.Sprintf(`{"round":%d}`, round)), p.Seq); err != nil {
+						if _, _, err := db.Store.SaveSummary(ctx, p.ID, jsontext.Value(fmt.Sprintf(`{"round":%d}`, round)), nil, p.Seq); err != nil {
 							return err
 						}
 					}
@@ -587,7 +587,7 @@ func Test_Integration_DeadlockIsRetried(t *testing.T) {
 		backwards := make(chan error, 1)
 		go func() {
 			backwards <- db.Store.InTx(ctx, func(tx *store.Tx) error {
-				if _, _, err := tx.SaveSummary(ctx, "app", jsontext.Value(`{"resources":1}`), claimed[0].Seq); err != nil {
+				if _, _, err := tx.SaveSummary(ctx, "app", jsontext.Value(`{"resources":1}`), nil, claimed[0].Seq); err != nil {
 					return err
 				}
 				once.Do(func() { close(saved) })

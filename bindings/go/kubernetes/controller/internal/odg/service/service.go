@@ -145,7 +145,10 @@ func New(o Options) (*Services, error) {
 	case o.TriagePolicy == nil:
 		return nil, errors.New("service: the triage policy in force is required")
 	}
-	c := &core{store: o.Store, scanners: o.Scanners, policy: o.TriagePolicy, access: o.Access, versioning: o.Versioning}
+	c := &core{
+		store: o.Store, scanners: o.Scanners, policy: o.TriagePolicy, access: o.Access, versioning: o.Versioning,
+		pushed: &pushedTypes{},
+	}
 	// What the scanners answer this process is kept for all processes of the service,
 	// and what they declared is recalled from there: a process that starts while a
 	// scanner is down can still say what the findings of that scanner are, and which
@@ -177,6 +180,8 @@ type core struct {
 	policy     func(ctx context.Context) (triage.Policy, error)
 	access     *odgv1alpha1.Access
 	versioning *versioning.Registry
+	// pushed is what the scanners that only push have findings of (Scanners.PushOnly).
+	pushed *pushedTypes
 }
 
 // scopeOf returns the tenants a request of the principal is about: those of its bindings

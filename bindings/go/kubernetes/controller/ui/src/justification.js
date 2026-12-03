@@ -7,10 +7,9 @@
  * no justification for not being affected. A rescoring also says how it came in (`origin`): made
  * as a rescoring, or read from a VEX document.
  *
- * The routes of odg-core, which the rescoring dialog reads its proposals from, know neither. Both
- * are members of the rescorings of api/v2 (`POST api/v2/rescorings/proposals` lists the rescorings
- * that apply to a finding, as `GET rescore` does), and are joined to the entries of odg-core by
- * the id of the rescoring.
+ * The rescoring dialog reads its proposals from `GET rescore`. The rescorings that apply to a
+ * finding are entries in the form of odg-core there, to whose `data` the service adds both
+ * (`data.justification`, `null` for none, and `data.origin`).
  *
  * This module has no dependency so it runs under `node --test`.
  */
@@ -102,39 +101,19 @@ export const originLabel = (origin) => {
 
 
 /**
- * The justification and origin of rescorings by their id, read from the proposals of api/v2
- * (`[{applicable_rescorings: [{id, justification, origin}]}]`).
+ * The justification of a rescoring as `GET rescore` lists it, `null` if it gives none.
  */
-export const triageDetailsOf = (proposals) => {
-  const details = new Map()
-
-  proposals.flatMap((proposal) => proposal.applicable_rescorings ?? []).forEach((rescoring) => {
-    details.set(rescoring.id, {
-      justification: rescoring.justification ?? null,
-      origin: rescoring.origin ?? null,
-    })
-  })
-
-  return details
+export const rescoringJustification = (rescoring) => {
+  return rescoring.data?.justification ?? null
 }
 
 
 /**
- * The proposals of `GET rescore` with the justification and origin (`triageDetailsOf`) of the
- * rescorings that apply, as members `justification` and `origin` of each. A rescoring the details
- * do not know keeps what it has.
+ * How a rescoring as `GET rescore` lists it came in (`RESCORING_ORIGINS`), `null` if the entry
+ * does not say.
  */
-export const withTriageDetails = (proposals, details) => {
-  return proposals.map((proposal) => {
-    return {
-      ...proposal,
-      applicable_rescorings: proposal.applicable_rescorings.map((rescoring) => {
-        const known = details.get(rescoring.id)
-
-        return known ? {...rescoring, ...known} : rescoring
-      }),
-    }
-  })
+export const rescoringOrigin = (rescoring) => {
+  return rescoring.data?.origin ?? null
 }
 
 
@@ -143,5 +122,7 @@ export const withTriageDetails = (proposals, details) => {
  * the service lists first. `null` if no rescoring applies or the one that decides gives none.
  */
 export const decidingJustification = (proposal) => {
-  return proposal.applicable_rescorings[0]?.justification ?? null
+  const deciding = proposal.applicable_rescorings[0]
+
+  return deciding ? rescoringJustification(deciding) : null
 }

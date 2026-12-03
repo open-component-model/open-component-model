@@ -51,14 +51,25 @@ type Finding struct {
 // findingColumns need the tables f (findings) and fs (the scan state of the artifact
 // with the datasource, left joined). They are scanned into findingTargets, and the data
 // is put together afterwards (assembleFindingData).
-const findingColumns = `f.id, f.artifact_id, f.type, f.datasource, f.key, ` + findingDataColumns + `, f.platforms, f.first_seen_at,
+const findingColumns = findingColumnsBefore + findingDataColumns + findingColumnsAfter
+
+// listedFindingColumns are findingColumns for a statement that reads a page of
+// findings: instead of the data of the advisory of each finding they hold the
+// reference to it (findingDataReference), and the caller puts the data together
+// afterwards for the whole page (Queries.listed).
+const listedFindingColumns = findingColumnsBefore + findingDataReference + findingColumnsAfter
+
+const (
+	findingColumnsBefore = `f.id, f.artifact_id, f.type, f.datasource, f.key, `
+	findingColumnsAfter  = `, f.platforms, f.first_seen_at,
 	CASE WHEN f.resolved_at IS NULL THEN GREATEST(f.last_seen_at, fs.last_succeeded_at) ELSE f.last_seen_at END, f.resolved_at`
+)
 
 const findingFrom = ` FROM findings f LEFT JOIN artifact_scans fs ON fs.artifact_id = f.artifact_id AND fs.scanner = f.datasource`
 
-// findingTargets are what findingColumns are scanned into; advisory takes the data of
-// the advisory of the finding.
-func findingTargets(f *Finding, advisory *[]byte) []any {
+// findingTargets are what findingColumns and listedFindingColumns are scanned into;
+// advisory takes the data of the advisory of the finding, or the reference to it.
+func findingTargets(f *Finding, advisory any) []any {
 	return []any{
 		&f.ID, &f.ArtifactID, &f.Type, &f.Datasource, &f.Key, (*[]byte)(&f.Data), advisory, &f.Platforms, &f.FirstSeenAt,
 		&f.LastSeenAt, &f.ResolvedAt,
@@ -715,7 +726,9 @@ type AssessmentFilter struct {
 	// ResourceIDs selects the assessments of these usages; nil does not restrict, an
 	// empty list selects nothing.
 	ResourceIDs []int64
-	// PolicyID selects the assessments of the usages a scan policy selects at present.
+	// PolicyID selects the assessments of the usages a scan policy selects at present:
+	// those it references now, in every mode of the list (a reference that ended
+	// selects nothing, whatever IncludeResolved says).
 	PolicyID string
 	// FindingIDs selects the assessments of these findings.
 	FindingIDs  []int64
@@ -730,8 +743,36 @@ type AssessmentFilter struct {
 }
 
 // conditions adds what the filter says about the assessments table a.
+//
+// Which tenants are visible, and which tenant is asked for, is a question about the
+// usage of each assessment: one probe of the usage per assessment the statement looks
+// at. A list by scan policy looks at about twice the assessments it returns, and it
+// need not ask the question of any of them: a policy selects usages of its own tenant
+// only. That is enforced where references are written and nowhere else has to hold it
+// up: [Queries.SetPolicyResources] is the one writer of references and refuses a usage
+// of another tenant with [ErrOtherTenant]; the tenant of a policy never changes
+// ([Queries.PutPolicy], [ErrTenantConflict], also for a deleted policy), and neither
+// does the tenant of a usage, which is part of what a usage is identified by
+// ([Queries.UpsertResource]). So with PolicyID the question is asked once, of the
+// policy: its tenant is visible and is the one asked for, or the list is empty. The
+// answer is the same as that of the probe per usage for every combination of the
+// fields, because every usage the policy condition lets through has the tenant of the
+// policy; a policy that does not exist, and a deleted one, references nothing either
+// way. Without PolicyID nothing says whose the usages are, and each is probed.
 func (f *AssessmentFilter) conditions(c *conditions) {
-	if !f.Visible.all || f.Tenant != nil {
+	switch {
+	case f.Visible.all && f.Tenant == nil:
+	case f.PolicyID != "":
+		policy := "vp.id = " + c.arg(f.PolicyID)
+		if !f.Visible.all {
+			policy += " AND vp.tenant = ANY(" + c.arg(f.Visible.arg()) + "::text[])"
+		}
+		if f.Tenant != nil {
+			policy += " AND vp.tenant = " + c.arg(*f.Tenant)
+		}
+		// Nothing of the assessment is named: the statement evaluates it once.
+		c.sql = append(c.sql, "EXISTS (SELECT 1 FROM scan_policies vp WHERE "+policy+")")
+	default:
 		// One probe of the usage for both conditions.
 		usage := "vr.id = a.resource_id"
 		if !f.Visible.all {
@@ -761,9 +802,10 @@ func (f *AssessmentFilter) conditions(c *conditions) {
 
 // assessmentSelect lists the columns of an Assessment from the tables pg (the page: the
 // assessment values), r, ar (resource and its artifact), f, fs (finding and scan
-// state) and x (the external assessment).
+// state) and x (the external assessment). The rows are scanned with scanAssessment and
+// completed, a page at a time, with Queries.listed.
 const assessmentSelect = `SELECT pg.resource_id, r.tenant, r.component_name, r.component_version, r.kind, r.name, r.type, r.version, r.extra_identity,
-	COALESCE(ar.digest, ''), ` + findingColumns + `,
+	COALESCE(ar.digest, ''), ` + listedFindingColumns + `,
 	pg.state, pg.severity, pg.severity_value, pg.effective_severity, pg.effective_value, COALESCE(pg.rescoring_id::text, ''),
 	COALESCE((SELECT rs.justification FROM rescorings rs WHERE rs.id = pg.rescoring_id), ''),
 	pg.discovered_at, pg.due_date, pg.triage_policy, pg.external_applied, pg.updated_at,
@@ -776,10 +818,18 @@ const assessmentJoins = `
 	JOIN findings f ON f.id = pg.finding_id
 	LEFT JOIN artifact_scans fs ON fs.artifact_id = f.artifact_id AND fs.scanner = f.datasource`
 
-func scanAssessment(row pgx.Row) (Assessment, error) {
+// listedAssessment is an assessment as a list statement returns it: the data of its
+// finding is the part that is stored with the finding, and advisory names the row that
+// holds the rest, nil for a finding without advisory.
+type listedAssessment struct {
+	Assessment
+
+	advisory *int64
+}
+
+func scanAssessment(row pgx.Row) (listedAssessment, error) {
 	var (
-		a             Assessment
-		advisory      []byte
+		a             listedAssessment
 		extraIdentity []byte
 		hasExternal   bool
 		external      ExternalAssessment
@@ -788,18 +838,17 @@ func scanAssessment(row pgx.Row) (Assessment, error) {
 		&a.ResourceID, &a.Tenant, &a.Resource.ComponentName, &a.Resource.ComponentVersion, &a.Resource.Kind, &a.Resource.Name,
 		&a.Resource.Type, &a.Resource.Version, &extraIdentity, &a.Resource.Digest,
 	}
-	targets = append(targets, findingTargets(&a.Finding, &advisory)...)
+	targets = append(targets, findingTargets(&a.Finding, &a.advisory)...)
 	targets = append(targets,
 		&a.State, &a.Severity, &a.SeverityValue, &a.EffectiveSeverity, &a.EffectiveValue, &a.RescoringID, &a.Justification,
 		&a.DiscoveredAt, &a.DueDate, &a.TriagePolicy, &a.ExternalApplied, &a.UpdatedAt,
 		&hasExternal, &external.Status, &external.Comment, &external.Automated, &external.SourceUpdatedAt,
 		&external.ObservedAt, (*[]byte)(&external.Raw))
 	if err := row.Scan(targets...); err != nil {
-		return Assessment{}, err
+		return listedAssessment{}, err
 	}
-	a.Finding.Data = assembleFindingData(a.Finding.Data, advisory)
 	if err := json.Unmarshal(extraIdentity, &a.Resource.ExtraIdentity); err != nil {
-		return Assessment{}, fmt.Errorf("resource %d: extra identity: %w", a.ResourceID, err)
+		return listedAssessment{}, fmt.Errorf("resource %d: extra identity: %w", a.ResourceID, err)
 	}
 	if len(a.Resource.ExtraIdentity) == 0 {
 		a.Resource.ExtraIdentity = nil
@@ -809,6 +858,32 @@ func scanAssessment(row pgx.Row) (Assessment, error) {
 		a.External = &external
 	}
 	return a, nil
+}
+
+// listed returns the assessments of a page with the data of their findings in one
+// piece: the advisories the page references are fetched once each (Queries.advisoryData:
+// from the cache of the store, and from the database what the cache does not hold) and
+// put together with what is stored with each finding.
+func (q Queries) listed(ctx context.Context, page []listedAssessment) ([]Assessment, error) {
+	var ids []int64
+	for i := range page {
+		if ref := page[i].advisory; ref != nil {
+			ids = append(ids, *ref)
+		}
+	}
+	slices.Sort(ids)
+	advisories, err := q.advisoryData(ctx, slices.Compact(ids))
+	if err != nil {
+		return nil, err
+	}
+	assessments := make([]Assessment, len(page))
+	for i := range page {
+		assessments[i] = page[i].Assessment
+		if ref := page[i].advisory; ref != nil {
+			assessments[i].Finding.Data = assembleSharedData(assessments[i].Finding.Data, advisories[*ref])
+		}
+	}
+	return assessments, nil
 }
 
 const pageAssessments = "assessments"
@@ -877,13 +952,20 @@ WITH pg AS (
 FROM pg`+assessmentJoins+`
 LEFT JOIN external_assessments x ON x.finding_id = f.id AND x.source = f.datasource
 ORDER BY COALESCE(pg.due_date, 'infinity'::date), -pg.effective_value, pg.resource_id, pg.finding_id`, args...)
-	assessments, err := collect(rows, err, scanAssessment)
+	read, err := collect(rows, err, scanAssessment)
+	if err != nil {
+		return nil, "", fmt.Errorf("listing assessments: %w", err)
+	}
+	more := len(read) > limit
+	if more {
+		read = read[:limit]
+	}
+	assessments, err := q.listed(ctx, read)
 	if err != nil {
 		return nil, "", fmt.Errorf("listing assessments: %w", err)
 	}
 	next := ""
-	if len(assessments) > limit {
-		assessments = assessments[:limit]
+	if more {
 		last := &assessments[limit-1]
 		due := ""
 		if last.DueDate != nil {
@@ -968,7 +1050,15 @@ LEFT JOIN LATERAL (
 	ORDER BY e.at DESC, e.id DESC LIMIT 1
 ) x ON true
 ORDER BY pg.resource_id, pg.finding_id`, args...)
-	assessments, err := collect(rows, err, scanAssessment)
+	read, err := collect(rows, err, scanAssessment)
+	if err != nil {
+		return nil, "", fmt.Errorf("listing assessments as of %s: %w", asOf.UTC().Format(time.RFC3339), err)
+	}
+	more := len(read) > limit
+	if more {
+		read = read[:limit]
+	}
+	assessments, err := q.listed(ctx, read)
 	if err != nil {
 		return nil, "", fmt.Errorf("listing assessments as of %s: %w", asOf.UTC().Format(time.RFC3339), err)
 	}
@@ -979,8 +1069,7 @@ ORDER BY pg.resource_id, pg.finding_id`, args...)
 		}
 	}
 	next := ""
-	if len(assessments) > limit {
-		assessments = assessments[:limit]
+	if more {
 		last := &assessments[limit-1]
 		next = pageToken(pageAssessmentsAsOf, strconv.FormatInt(last.ResourceID, 10), strconv.FormatInt(last.Finding.ID, 10))
 	}
@@ -1104,63 +1193,16 @@ func (u PolicyUsage) Failed() bool {
 	return u.TasksFailed > 0
 }
 
-// PolicySummaryData is what the summary of a scan policy is computed from.
+// PolicySummaryData is what the summary of a scan policy is computed from, and what
+// decides with it whether the policy gets a new revision.
 type PolicySummaryData struct {
 	// Usages are the resources the policy selects at present, ordered by id.
 	Usages []PolicyUsage
 	// Findings summarise their open assessments (see SummaryRows).
 	Findings []SummaryRow
-}
-
-// PolicySummary reads what the summary of a policy is computed from: every usage the
-// policy selects with the state of its scans and tasks, and the summary of their open
-// assessments. A policy that selects nothing, is deleted or does not exist gives empty
-// data.
-func (q Queries) PolicySummary(ctx context.Context, policyID string) (*PolicySummaryData, error) {
-	data := &PolicySummaryData{}
-	err := q.atomic(ctx, func(q Queries) error {
-		rows, err := q.db.Query(ctx, `
-SELECT r.id, r.component_name, r.component_version, r.artifact_id, r.last_seen_at,
-       COALESCE(sc.succeeded, 0), COALESCE(sc.failed, 0), COALESCE(sc.skipped, 0), sc.last_scan_at,
-       COALESCE(t.pending, 0), COALESCE(t.running, 0), COALESCE(t.failed, 0), t.oldest_pending_at
-FROM policy_resources pr
-JOIN resources r ON r.id = pr.resource_id
-LEFT JOIN LATERAL (
-	SELECT count(*) FILTER (WHERE s.last_status = 'succeeded') AS succeeded,
-	       count(*) FILTER (WHERE s.last_status = 'failed') AS failed,
-	       count(*) FILTER (WHERE s.last_status = 'skipped') AS skipped,
-	       max(s.last_finished_at) AS last_scan_at
-	FROM artifact_scans s WHERE s.artifact_id = r.artifact_id
-) sc ON true
-LEFT JOIN LATERAL (
-	SELECT count(*) FILTER (WHERE tq.state = 'pending') AS pending,
-	       count(*) FILTER (WHERE tq.state IN ('running', 'waiting')) AS running,
-	       count(*) FILTER (WHERE tq.state = 'failed') AS failed,
-	       min(tq.enqueued_at) FILTER (WHERE tq.state = 'pending') AS oldest_pending_at
-	FROM (
-		SELECT st.state, st.enqueued_at FROM scan_tasks st WHERE st.artifact_id = r.artifact_id AND st.kind <> 'writeback'
-		UNION ALL
-		SELECT st.state, st.enqueued_at FROM scan_tasks st WHERE st.kind = 'resolve' AND st.resource_id = r.id
-	) tq
-) t ON true
-WHERE pr.policy_id = $1 AND pr.ended_at IS NULL
-ORDER BY r.id`, policyID)
-		data.Usages, err = collect(rows, err, func(row pgx.Row) (PolicyUsage, error) {
-			var u PolicyUsage
-			err := row.Scan(&u.ResourceID, &u.ComponentName, &u.ComponentVersion, &u.ArtifactID, &u.LastSeenAt,
-				&u.ScansSucceeded, &u.ScansFailed, &u.ScansSkipped, &u.LastScanAt,
-				&u.TasksPending, &u.TasksRunning, &u.TasksFailed, &u.OldestPendingAt)
-			return u, err
-		})
-		if err != nil {
-			return err
-		}
-		data.Findings, err = q.summaryRows(ctx,
-			`s.resource_id IN (SELECT pr.resource_id FROM policy_resources pr WHERE pr.policy_id = $1 AND pr.ended_at IS NULL)`, policyID)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reading the summary of policy %q: %w", policyID, err)
-	}
-	return data, nil
+	// Resources is the digest of the revisions of the usages (ResourcesDigest), made of
+	// the same read: it changes when something changed that a reader of a usage and
+	// its findings can see, also where every count of the summary stays as it is.
+	// SaveSummary takes it with the summary that is computed from this data.
+	Resources []byte
 }

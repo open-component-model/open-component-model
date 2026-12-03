@@ -303,7 +303,10 @@ func Test_Integration_ExpandedGeneration(t *testing.T) {
 	assert.Equal(t, woken.Generation, woken.ExpandedGeneration)
 	assert.Greater(t, woken.SummaryRevision, settled.SummaryRevision)
 
-	_, summaryChanged, err = db.Store.SaveSummary(ctx, "p", jsontext.Value(`{"resources":0}`), early[0].Seq)
+	// The early summariser read what it saves before the expansion as well: the digest
+	// of the resources is the one the policy has.
+	storedDigest := storetest.Value[[]byte](t, db, `SELECT summary_resources FROM scan_policies WHERE id = 'p'`)
+	_, summaryChanged, err = db.Store.SaveSummary(ctx, "p", jsontext.Value(`{"resources":0}`), storedDigest, early[0].Seq)
 	require.NoError(t, err)
 	assert.False(t, summaryChanged, "the early summary is the one that is stored, for the generation that is stored")
 	behind, err := db.Store.GetPolicy(ctx, "p")

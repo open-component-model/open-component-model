@@ -335,6 +335,14 @@ func Test_Integration_IngestSARIF(t *testing.T) {
 		assert.Equal(t, "HIGH", report.WorstSeverity)
 		require.Len(t, report.Resource.LastScans, 1)
 		assert.Equal(t, "codescan", report.Resource.LastScans[0].Scanner)
+
+		// The scanner declares nothing: the finding types it is listed with are those
+		// the service has findings of from it, at once on the replica it pushed to.
+		listed, err := env.admin.ListScannersWithResponse(ctx)
+		require.NoError(t, err)
+		require.Len(t, listed.JSON200.Scanners, 2)
+		assert.Equal(t, odgv2.Scanner{Name: "codescan", PushOnly: true, Healthy: true, FindingTypes: []string{"finding/sarif"}},
+			listed.JSON200.Scanners[1])
 	})
 
 	t.Run("the evidence of the scan is the report the log was turned into", func(t *testing.T) {

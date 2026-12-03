@@ -280,7 +280,6 @@ export const routes = {
   rescorings: {
     base: api('api/v2/rescorings'),
     rescoring: (id) => `${routes.rescorings.base}/${encodeURIComponent(id)}`,
-    proposals: () => `${routes.rescorings.base}/proposals`,
   },
   dora: {
     base: api('dora'),
@@ -869,29 +868,14 @@ const resources = {
 }
 
 const rescorings = {
-  // creates the rescorings (`NewRescoring` of api/v2), all or none
+  // creates the rescorings (`NewRescoring` of api/v2), all or none; the answer (`RescoringBatch`)
+  // has an entry for each and says which of them were in force already (`existing`)
   create: async (newRescorings) => {
     const resp = await withAuth(routes.rescorings.base, jsonRequest('POST', {rescorings: newRescorings}))
 
     await raiseIfNotOk(resp)
 
-    return (await resp.json()).rescorings
-  },
-  /**
-   * The proposals of api/v2 for the resources the selectors name (`UsageSelector`), each with
-   * the rescorings that apply as api/v2 has them: with `justification` and `origin`, which the
-   * proposals of `rescore.get` lack. Empty if the service did not answer.
-   */
-  propose: async ({selectors, types}) => {
-    const answer = await _toJson(withAuth(
-      routes.rescorings.proposals(),
-      jsonRequest('POST', {
-        resources: selectors,
-        ...(types?.length > 0 && {types}),
-      }),
-    ))
-
-    return answer?.proposals ?? []
+    return await resp.json()
   },
   revoke: async (id) => {
     const resp = await withAuth(routes.rescorings.rescoring(id), {method: 'DELETE'})

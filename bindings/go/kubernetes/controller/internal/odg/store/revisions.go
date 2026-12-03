@@ -8,6 +8,7 @@ import (
 	"io"
 	"iter"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -108,8 +109,9 @@ func (u *UsageState) Revision() string {
 // have the same digest only when they are the same usages with the same revisions: when
 // a reader of every one of them and its findings would see the same.
 //
-// It is what [Queries.SaveSummary] stores beside the summary of a policy. A summary
-// counts; the digest also changes when something changed that leaves every count alone.
+// It is what [Queries.PolicySummary] returns with what a summary is computed from, and
+// what [Queries.SaveSummary] stores beside the summary of a policy. A summary counts;
+// the digest also changes when something changed that leaves every count alone.
 func ResourcesDigest(usages iter.Seq2[int64, string]) []byte {
 	h := sha256.New()
 	for id, revision := range usages {
@@ -129,73 +131,109 @@ const (
 	selectedResources = `SELECT pr.resource_id FROM policy_resources pr WHERE pr.policy_id = $1 AND pr.ended_at IS NULL`
 )
 
-// resourcesDigest reads the [UsageState] of every usage the policy selects at present
-// and returns their [ResourcesDigest].
+// PolicySummary reads what the summary of a policy is computed from: every usage the
+// policy selects with the state of its scans and tasks, and the summary of their open
+// assessments. A policy that selects nothing, is deleted or does not exist gives empty
+// data.
 //
-// It reads what [Queries.ListPolicyResources] reads for the revisions of a page, for all
-// usages of the policy at once and nothing beyond: five statements, whatever the number
-// of usages, none of which touches a finding or an assessment. Each reads a set and
-// leaves the matching to the database or to the loop below: asked per usage, in
-// subqueries of one statement, a save took 38 ms instead of 18 ms for a policy of 5 000
-// usages. The statements need not see the same instant. Whoever saves a digest does so
-// for a claim of the summary ([Queries.ClaimDirty]): a change that is committed while
-// they run marks the summary again, and the digest is read again for the claim that
-// follows.
-func (q Queries) resourcesDigest(ctx context.Context, policyID string) ([]byte, error) {
-	type usage struct {
-		id         int64
-		artifactID *int64
-		state      UsageState
+// With that it returns the digest of the revisions of those usages
+// ([PolicySummaryData.Resources]). A summary and a revision are made of the same rows,
+// counted for the one and listed for the other: the usages and their artifacts, the
+// last scan of every scanner, the tasks, the summaries of the assessments. So they are
+// read once, for both: five statements, whatever the number of usages, none of which
+// touches a finding or an assessment. Each reads a set and leaves the matching to the
+// database or to the loops below (asked per usage, in subqueries of one statement, the
+// read took twice as long for a policy of 5 000 usages); what [Queries.ListPolicyResources]
+// reads for the revisions of a page is read here for all usages of the policy at once.
+//
+// The statements need not see the same instant. Whoever saves what is computed from
+// this does so for a claim of the summary ([Queries.ClaimDirty]): a change that is
+// committed while they run marks the summary again, and everything is read again for
+// the claim that follows.
+func (q Queries) PolicySummary(ctx context.Context, policyID string) (*PolicySummaryData, error) {
+	data := &PolicySummaryData{}
+	err := q.atomic(ctx, func(q Queries) error {
+		*data = PolicySummaryData{}
+		return q.policySummary(ctx, policyID, data)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the summary of policy %q: %w", policyID, err)
 	}
+	return data, nil
+}
+
+func (q Queries) policySummary(ctx context.Context, policyID string, data *PolicySummaryData) error {
 	rows, err := q.db.Query(ctx, `
-SELECT r.id, r.artifact_id, COALESCE(a.digest, ''), r.link_error, COALESCE(a.revision, 0)
+SELECT r.id, r.component_name, r.component_version, r.artifact_id, r.last_seen_at,
+       COALESCE(a.digest, ''), r.link_error, COALESCE(a.revision, 0)
 FROM policy_resources pr
 JOIN resources r ON r.id = pr.resource_id
 LEFT JOIN artifacts a ON a.id = r.artifact_id
 WHERE pr.policy_id = $1 AND pr.ended_at IS NULL
 ORDER BY r.id`, policyID)
-	usages, err := collect(rows, err, func(row pgx.Row) (usage, error) {
-		var u usage
-		err := row.Scan(&u.id, &u.artifactID, &u.state.Digest, &u.state.LinkError, &u.state.FindingChanges)
+	// states are the UsageState of the usages, in their order.
+	var states []UsageState
+	data.Usages, err = collect(rows, err, func(row pgx.Row) (PolicyUsage, error) {
+		var (
+			u     PolicyUsage
+			state UsageState
+		)
+		err := row.Scan(&u.ResourceID, &u.ComponentName, &u.ComponentVersion, &u.ArtifactID, &u.LastSeenAt,
+			&state.Digest, &state.LinkError, &state.FindingChanges)
+		states = append(states, state)
 		return u, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("reading the usages of policy %q: %w", policyID, err)
+		return fmt.Errorf("usages: %w", err)
 	}
 	// Several usages of a policy can be the same artifact.
-	byArtifact := make(map[int64][]*UsageState, len(usages))
-	byResource := make(map[int64]*UsageState, len(usages))
-	for i := range usages {
-		u := &usages[i]
-		byResource[u.id] = &u.state
-		if u.artifactID != nil {
-			byArtifact[*u.artifactID] = append(byArtifact[*u.artifactID], &u.state)
+	byArtifact := make(map[int64][]int, len(data.Usages))
+	byResource := make(map[int64]int, len(data.Usages))
+	for i := range data.Usages {
+		u := &data.Usages[i]
+		byResource[u.ResourceID] = i
+		if u.ArtifactID != nil {
+			byArtifact[*u.ArtifactID] = append(byArtifact[*u.ArtifactID], i)
 		}
 	}
 
-	// The second of the revisionCounters, for every usage that has summary rows.
+	// The summaries of the assessments: those that count something are what the summary
+	// of the policy adds up, and the runs every one of them counts, also one whose last
+	// open assessment has ended, are the second of the revisionCounters.
 	var (
-		resourceID int64
-		assessed   int64
+		summary  SummaryRow
+		assessed int64
 	)
 	rows, err = q.db.Query(ctx, `
-SELECT s.resource_id, sum(s.revision)::bigint FROM resource_summaries s
+SELECT `+summaryRowColumns+`, s.revision FROM resource_summaries s
 WHERE s.resource_id IN (`+selectedResources+`)
-GROUP BY s.resource_id`, policyID)
+ORDER BY s.resource_id, s.type, s.datasource`, policyID)
 	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&resourceID, &assessed}, func() error {
-			if state := byResource[resourceID]; state != nil {
-				state.Assessed = assessed
+		targets := []any{
+			&summary.ResourceID, &summary.Type, &summary.Datasource, &summary.Findings, &summary.Open,
+			&summary.WorstSeverity, &summary.WorstValue, &summary.EarliestDue, &assessed,
+		}
+		_, err = pgx.ForEachRow(rows, targets, func() error {
+			if i, selected := byResource[summary.ResourceID]; selected {
+				states[i].Assessed += assessed
 			}
+			if summary.Findings > 0 {
+				data.Findings = append(data.Findings, summary)
+			}
+			// The next row gets a due date of its own.
+			summary.EarliestDue = nil
 			return nil
 		})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the assessment runs of policy %q: %w", policyID, err)
+		return fmt.Errorf("summaries of assessments: %w", err)
 	}
 
 	// The policies that select each usage, in the order track lists them in.
-	var selector string
+	var (
+		resourceID int64
+		selector   string
+	)
 	rows, err = q.db.Query(ctx, `
 SELECT o.resource_id, o.policy_id
 FROM policy_resources o JOIN scan_policies op ON op.id = o.policy_id
@@ -203,29 +241,45 @@ WHERE o.ended_at IS NULL AND op.deleted_at IS NULL AND o.resource_id IN (`+selec
 ORDER BY o.resource_id, o.policy_id`, policyID)
 	if err == nil {
 		_, err = pgx.ForEachRow(rows, []any{&resourceID, &selector}, func() error {
-			if state := byResource[resourceID]; state != nil {
-				state.Policies = append(state.Policies, selector)
+			if i, selected := byResource[resourceID]; selected {
+				states[i].Policies = append(states[i].Policies, selector)
 			}
 			return nil
 		})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the policies that select the usages of policy %q: %w", policyID, err)
+		return fmt.Errorf("policies that select the usages: %w", err)
 	}
 
+	// The last scan of every scanner: counted by its outcome for the summary, listed
+	// for the revision.
 	var (
 		artifactID int64
 		outcome    ScanOutcome
+		finishedAt time.Time
 	)
 	rows, err = q.db.Query(ctx, `
-SELECT s.artifact_id, s.scanner, s.last_status, COALESCE(s.last_changed_scan_id, 0), s.last_platforms
+SELECT s.artifact_id, s.scanner, s.last_status, COALESCE(s.last_changed_scan_id, 0), s.last_platforms, s.last_finished_at
 FROM artifact_scans s
 WHERE s.artifact_id IN (`+selectedArtifacts+`)
 ORDER BY s.artifact_id, s.scanner`, policyID)
 	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&artifactID, &outcome.Scanner, &outcome.Status, &outcome.ChangedScanID, &outcome.Platforms}, func() error {
-			for _, state := range byArtifact[artifactID] {
-				state.Scans = append(state.Scans, outcome)
+		targets := []any{&artifactID, &outcome.Scanner, &outcome.Status, &outcome.ChangedScanID, &outcome.Platforms, &finishedAt}
+		_, err = pgx.ForEachRow(rows, targets, func() error {
+			for _, i := range byArtifact[artifactID] {
+				states[i].Scans = append(states[i].Scans, outcome)
+				u := &data.Usages[i]
+				switch outcome.Status {
+				case ScanSucceeded:
+					u.ScansSucceeded++
+				case ScanFailed:
+					u.ScansFailed++
+				case ScanSkipped:
+					u.ScansSkipped++
+				}
+				if u.LastScanAt == nil || finishedAt.After(*u.LastScanAt) {
+					u.LastScanAt = new(finishedAt)
+				}
 			}
 			// The next row gets platforms of its own.
 			outcome.Platforms = nil
@@ -233,44 +287,66 @@ ORDER BY s.artifact_id, s.scanner`, policyID)
 		})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the scans of policy %q: %w", policyID, err)
+		return fmt.Errorf("scans: %w", err)
 	}
 
+	// The tasks: the scans of the artifacts and the tasks resolving the digests of the
+	// resources, counted by their state for the summary; those that failed for good are
+	// listed for the revision. A task that writes decisions back to a source is no scan
+	// of the resource and is neither.
 	var (
-		failed     FailedTask
+		task       FailedTask
+		state      TaskState
+		enqueuedAt time.Time
 		ofArtifact *int64
 		ofResource *int64
 	)
-	const failedTask = `SELECT t.id, t.kind, t.scanner, COALESCE(t.last_error, ''), t.artifact_id, t.resource_id FROM scan_tasks t
-		WHERE t.state = 'failed'`
-	rows, err = q.db.Query(ctx, failedTask+` AND t.kind <> 'writeback' AND t.artifact_id IN (`+selectedArtifacts+`)
+	const tasks = `SELECT t.id, t.kind, t.scanner, t.state, t.enqueued_at, COALESCE(t.last_error, ''), t.artifact_id, t.resource_id
+		FROM scan_tasks t WHERE `
+	rows, err = q.db.Query(ctx, tasks+`t.kind <> 'writeback' AND t.artifact_id IN (`+selectedArtifacts+`)
 		UNION ALL
-		`+failedTask+` AND t.kind = 'resolve' AND t.resource_id IN (`+selectedResources+`)
+		`+tasks+`t.kind = 'resolve' AND t.resource_id IN (`+selectedResources+`)
 		ORDER BY 1`, policyID)
 	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&failed.ID, &failed.Kind, &failed.Scanner, &failed.LastError, &ofArtifact, &ofResource}, func() error {
+		targets := []any{&task.ID, &task.Kind, &task.Scanner, &state, &enqueuedAt, &task.LastError, &ofArtifact, &ofResource}
+		_, err = pgx.ForEachRow(rows, targets, func() error {
+			var usages []int
 			switch {
 			case ofArtifact != nil:
-				for _, state := range byArtifact[*ofArtifact] {
-					state.FailedTasks = append(state.FailedTasks, failed)
-				}
+				usages = byArtifact[*ofArtifact]
 			case ofResource != nil:
-				if state := byResource[*ofResource]; state != nil {
-					state.FailedTasks = append(state.FailedTasks, failed)
+				if i, selected := byResource[*ofResource]; selected {
+					usages = []int{i}
+				}
+			}
+			for _, i := range usages {
+				u := &data.Usages[i]
+				switch state {
+				case TaskPending:
+					u.TasksPending++
+					if u.OldestPendingAt == nil || enqueuedAt.Before(*u.OldestPendingAt) {
+						u.OldestPendingAt = new(enqueuedAt)
+					}
+				case TaskRunning, TaskWaiting:
+					u.TasksRunning++
+				case TaskFailed:
+					u.TasksFailed++
+					states[i].FailedTasks = append(states[i].FailedTasks, task)
 				}
 			}
 			return nil
 		})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the failed tasks of policy %q: %w", policyID, err)
+		return fmt.Errorf("tasks: %w", err)
 	}
 
-	return ResourcesDigest(func(yield func(int64, string) bool) {
-		for i := range usages {
-			if !yield(usages[i].id, usages[i].state.Revision()) {
+	data.Resources = ResourcesDigest(func(yield func(int64, string) bool) {
+		for i := range data.Usages {
+			if !yield(data.Usages[i].ResourceID, states[i].Revision()) {
 				return
 			}
 		}
-	}), nil
+	})
+	return nil
 }

@@ -85,12 +85,30 @@ func (s Rescorings) List(ctx context.Context, p auth.Principal, f RescoringFilte
 	return rescorings, next, badToken(err)
 }
 
+// CreatedRescoring is what became of one rescoring Rescorings.Create was asked for.
+type CreatedRescoring struct {
+	// Rescoring is the rescoring that is in force for what was asked for.
+	store.Rescoring
+
+	// Existing says that nothing was created for it: a rescoring that says the same was
+	// in force already (store.Queries.CreateRescoringOnce), and Rescoring is that one,
+	// with its own id, author and time.
+	Existing bool
+}
+
 // Create creates rescorings in one transaction, all or none, and applies them. Each is
 // checked against the triage policy in force: the policy configures the finding type;
 // the severity is a categorisation of that type a person may choose; a categorisation
 // whose processing time is given with the decision needs a due date; there is a comment;
 // the resource names what the scope binds.
-func (s Rescorings) Create(ctx context.Context, p auth.Principal, entries []NewRescoring) ([]store.Rescoring, error) {
+//
+// A rescoring that says the same as one that is in force is not created again: a client
+// that sends a decision twice, because it was not sure the first request arrived or
+// because somebody pressed the button again, leaves one rescoring. Whether one is in
+// force is looked up in the transaction that creates, so of two such requests at the
+// same time one creates and the other one is told what the first created. The result
+// has one entry per entry asked for, in their order.
+func (s Rescorings) Create(ctx context.Context, p auth.Principal, entries []NewRescoring) ([]CreatedRescoring, error) {
 	scope, err := scopeOf(p, writers)
 	if err != nil {
 		return nil, err
@@ -125,15 +143,15 @@ func (s Rescorings) Create(ctx context.Context, p auth.Principal, entries []NewR
 		prepared = append(prepared, rescoring)
 	}
 
-	var created []store.Rescoring
+	var created []CreatedRescoring
 	err = s.store.InTx(ctx, func(tx *store.Tx) error {
-		created = make([]store.Rescoring, 0, len(prepared))
+		created = make([]CreatedRescoring, 0, len(prepared))
 		for i := range prepared {
-			rescoring, err := tx.CreateRescoring(ctx, prepared[i])
+			rescoring, fresh, err := tx.CreateRescoringOnce(ctx, prepared[i])
 			if err != nil {
 				return err
 			}
-			created = append(created, *rescoring)
+			created = append(created, CreatedRescoring{Rescoring: *rescoring, Existing: !fresh})
 		}
 		return nil
 	})
