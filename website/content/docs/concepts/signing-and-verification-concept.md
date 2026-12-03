@@ -449,7 +449,9 @@ then validated against the TSA-attested time instead of the current time, so a s
 was valid keeps verifying after it expires. This certificate-expiry extension applies only when the timestamp is
 **trusted** (its chain validates against TSA roots the verifier configured). Plain signatures carry no certificate, so
 they gain no post-expiry verification from a timestamp. Sigstore signatures are timestamped by Sigstore itself, with the
-TSAs from its signing config; `--tsa`/`--tsa-url` are rejected for Sigstore signers.
+TSAs from its signing config; `--tsa`/`--tsa-url` are rejected for Sigstore signers. Notation signatures are not
+covered either: their chain is always validated at verification time, so an attached timestamp grants no post-expiry
+verification, and the handler logs a warning when it ignores a trusted signing time.
 
 Component versions signed and timestamped with the OCM v1 CLI keep verifying: their timestamps (PEM block
 `TIMESTAMP INFO`, taken over the descriptor digest) are checked the same way. Because the descriptor digest is known

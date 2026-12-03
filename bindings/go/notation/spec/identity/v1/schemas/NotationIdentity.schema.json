@@ -8,7 +8,7 @@
   "properties": {
     "signature": {
       "type": "string",
-      "description": "Signature restricts this identity to a specific named signature within a\ncomponent version. Omit to match all signature names."
+      "description": "Signature restricts this identity to a specific named signature within a\ncomponent version. Credential lookup compares the attributes of a\nconfigured consumer entry against the identity the handler asks for, and\nthe handler always sets this attribute, so an entry that omits it never\nmatches: set it to the signature name, \"default\" included."
     },
     "type": {
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.runtime.Type",

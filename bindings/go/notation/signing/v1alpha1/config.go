@@ -85,11 +85,11 @@ type VerifyConfig struct {
 	// TrustedIdentities pins the accepted signer identities as Notary Project
 	// trusted-identity strings (e.g.
 	// "x509.subject: CN=acme.org,O=Acme,ST=Bavaria,C=DE"). A pinned
-	// distinguished name must carry "O" plus one of "C", "ST", or "S";
-	// notation-go rejects the trust policy otherwise. The special value ["*"]
-	// trusts any identity that chains to a trusted CA. Empty defaults to
-	// ["*"]: chain-to-trusted-CA is always enforced, while identity pinning is
-	// opt-in.
+	// distinguished name must carry "O", "C" and "ST" (spelled "S" if
+	// preferred); notation-go rejects the trust policy otherwise. The special
+	// value ["*"] trusts any identity that chains to a trusted CA. Empty
+	// defaults to ["*"]: chain-to-trusted-CA is always enforced, while identity
+	// pinning is opt-in.
 	TrustedIdentities []string `json:"trustedIdentities,omitempty"`
 
 	// VerificationLevel selects the Notary Project verification level: one of

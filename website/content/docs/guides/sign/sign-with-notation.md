@@ -261,7 +261,7 @@ time=2026-05-20T15:35:18.951+02:00 level=INFO msg="SIGNATURE VERIFICATION SUCCES
 
 ### Pin the signer identity (optional)
 
-Chain-to-trusted-CA is always enforced. To additionally require a specific signer identity, add a `trustedIdentities` filter to the verifier. The filter uses the Notary Project trusted-identity syntax (`x509.subject: <RFC 4514 DN>`), and the DN must carry at least `O` plus one of `C`, `ST`, or `S`:
+Chain-to-trusted-CA is always enforced. To additionally require a specific signer identity, add a `trustedIdentities` filter to the verifier. The filter uses the Notary Project trusted-identity syntax (`x509.subject: <RFC 4514 DN>`), and the DN must carry `O`, `C` and `ST` (`S` is accepted for `ST`):
 
 ```yaml
 - type: signing.config.ocm.software/v1alpha1

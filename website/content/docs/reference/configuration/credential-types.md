@@ -546,6 +546,7 @@ Inline PEM:
 consumers:
   - identity:
       type: Notation/v1
+      signature: default
     credentials:
       - type: NotationCredentials/v1
         privateKeyPEM: |
@@ -565,7 +566,8 @@ consumers:
 ### Used With
 
 [`Notation/v1`]({{< relref "credential-consumer-identities.md#notationv1" >}}) consumer identities (Notary Project
-signing and verification). The signing certificate must carry a key usage extension with `digitalSignature`. An
+signing and verification). The signing certificate must carry a **critical** key usage extension with
+`digitalSignature`, and every CA certificate in the chain a critical key usage extension with `keyCertSign`. An
 extended key usage of `codeSigning` is recommended: a certificate without any EKU is accepted, but one carrying
 `serverAuth`, `clientAuth`, `emailProtection`, `timeStamping`, or `OCSPSigning` is rejected. See
 [Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}) for generating one.

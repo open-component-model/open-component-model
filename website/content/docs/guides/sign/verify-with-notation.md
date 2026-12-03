@@ -30,6 +30,7 @@ configurations:
     consumers:
       - identity:
           type: Notation/v1
+          signature: default
         credentials:
           - type: NotationCredentials/v1
             trustedCACertificatesPEMFile: /path/to/trusted-ca.pem
@@ -79,7 +80,7 @@ Without `--signature`, **every** signature on the descriptor is verified, each u
 
 ## Pin the accepted signer identity
 
-Chain-to-trusted-CA is always enforced. To additionally require a specific signer, add a `trustedIdentities` filter using the Notary Project trusted-identity syntax (`x509.subject: <RFC 4514 DN>`). The DN must carry at least `O` plus one of `C`, `ST`, or `S`; a DN without them is rejected before verification starts:
+Chain-to-trusted-CA is always enforced. To additionally require a specific signer, add a `trustedIdentities` filter using the Notary Project trusted-identity syntax (`x509.subject: <RFC 4514 DN>`). The DN must carry `O`, `C` and `ST` (`S` is accepted for `ST`); a DN missing any of them is rejected before verification starts:
 
 ```yaml
   - type: signing.config.ocm.software/v1alpha1
@@ -91,7 +92,13 @@ Chain-to-trusted-CA is always enforced. To additionally require a specific signe
 
 Verification then succeeds only for signers whose certificate subject matches. The default (`["*"]`) trusts any identity that chains to a trusted CA.
 
-Read the subject of the certificate embedded in a **JWS** signature to find the value to pin (the selector filters on the media type because a COSE envelope is CBOR, which `jq` cannot read):
+Get the DN to pin **from the signer**, not from the component you received. Trust in the CA alone does not say *which*
+signer a component may name: if the CA issues certificates to more than one party, an attacker holding another
+certificate from it can sign a component, and pinning the subject you read out of that component pins the attacker.
+The commands below are for confirming a DN you already obtained out of band, or for inspecting your own signature.
+
+The certificate is embedded in a **JWS** envelope; the selector filters on the media type because a COSE envelope is
+CBOR, which `jq` cannot read:
 
 ```bash
 ocm get cv /tmp/ocm-notation-tutorial/transport-archive//github.com/acme.org/helloworld:1.0.0 -o yaml \
@@ -99,7 +106,9 @@ ocm get cv /tmp/ocm-notation-tutorial/transport-archive//github.com/acme.org/hel
   | head -1 | base64 -d | jq -r '.header.x5c[0]' | base64 -d | openssl x509 -inform der -noout -subject -issuer
 ```
 
-For a COSE envelope (`application/cose`), read the signer identity from the signature's `issuer` field instead — the handler records the signing certificate's subject there when it signs — or decode the envelope with a CBOR tool.
+For a COSE envelope (`application/cose`), read the signature's `issuer` field instead — the handler records the signing
+certificate's subject there — or decode the envelope with a CBOR tool. Both are signer-supplied labels and carry the
+same caveat.
 
 ## Relax expiry checks
 
@@ -113,6 +122,14 @@ For a COSE envelope (`application/cose`), read the signer identity from the sign
 ```
 
 The lower levels only relax expiry and timestamp checks. Signature integrity, the chain to the trusted CA, and `trustedIdentities` matching stay enforced at every level — a signature from an untrusted CA is rejected under `audit` as well. Revocation (OCSP/CRL) is never checked: verification is offline and must not depend on network reachability.
+
+## Timestamps
+
+Notation signatures are not covered by OCM's RFC 3161 timestamping. `ocm sign cv --tsa-url …` has no effect on a
+Notation signature, and on verify the certificate chain is always validated at the current time, so a signature whose
+certificate has expired fails under `strict` even with TSA roots configured. Use `permissive` or `audit` to accept an
+expired certificate, or re-sign with a valid one. When a trusted signing time is present, the handler logs a warning
+that it is ignored.
 
 ## Troubleshooting
 

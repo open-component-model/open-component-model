@@ -87,6 +87,9 @@ sequenceDiagram
 * Signer selection: `.ocmconfig` `signing.config.ocm.software/v1alpha1` with `signer.type: NotationSigningConfiguration/v1alpha1` (and `verifier.type: NotationVerificationConfiguration/v1alpha1`). Registration via `RegisterInternalComponentSignatureHandler` auto-registers both config types so dispatch works by default.
 * Credentials: `NotationCredentials/v1` resolved against the consumer identity `Notation/v1` (`signature: <name>`).
 * Wire format: `signature.algorithm = "Notation/v1alpha1"`; `signature.mediaType` ∈ {`application/jose+json`, `application/cose`}; `signature.value` = base64 of the Notary Project signature envelope; `signature.issuer` = the signing certificate's subject DN, recorded on sign and, when present, matched against the verified leaf on verify with the same covering semantics as the RSA/PEM handler.
+* Timestamps: RFC 3161 timestamping does not apply. The handler ignores `signing.TrustedSigningTimeFrom` (logging a warning) and notation validates the chain at verification time, so an expired certificate needs `permissive`/`audit` or a re-signature.
+* Logging: the handler installs an slog-backed `notation-go` logger via `log.WithLogger`; without it notation-go discards every message, including unenforced-validation warnings.
+* PEM parsing is shared with the RSA handler through `signing/pem`, and DN parsing/matching through `signing/rfc2253`.
 
 ## Pros and Cons of the Options
 
