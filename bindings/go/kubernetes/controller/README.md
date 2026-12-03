@@ -115,10 +115,11 @@ findings are published; it then lists the reports.
 |---|---|
 | `task bindings/go/kubernetes/controller:odg/kind/port-forward` | The dashboard at <http://localhost:8082>, the API below `/api/v2`. It ends when the service pod is replaced: start it again after an `up` or `install` |
 | `kubectl --context kind-ocm-odg get scanpolicy,reports -A` | The policies and the OpenReports `Report` objects with their findings, one or more per scanned resource (`-o wide` names the `Component` a report is about; `-l reports.delivery.ocm.software/policy=odg-demo` selects those of one policy) |
-| `kubectl --context kind-ocm-odg get clusterreport odg-scanners -o yaml` | The scanners of the service: `pass` while a scanner answers, `fail` with the reason while it does not. The scan queue and long-running work are in the dashboard and the API |
+| `kubectl --context kind-ocm-odg get clusterreport odg-scanners -o yaml` | The scanners of the service: `pass` while a scanner answers, `fail` with the reason while it does not (`skip` for one that only pushes its reports and is never asked). The scan queue and long-running work are in the dashboard and the API |
 | `kubectl --context kind-ocm-odg apply -f bindings/go/kubernetes/controller/hack/odg/demo-second-tenant.yaml` | A second tenant: the same component, selected by a `ScanPolicy` of namespace `team-b`. The image is not scanned again; the tenant gets its own report and assessments |
 | `task bindings/go/kubernetes/controller:odg/kind/install AUTH=true` | Turn authentication on (below); without `AUTH` the task turns it off again. It builds nothing, and puts the triage policy of the values in force when that is another one than before |
 | `task bindings/go/kubernetes/controller:odg/kind/up CLAMAV=true` | Also build, load and enable the ClamAV scanner (below) |
+| `task bindings/go/kubernetes/controller:odg/kind/install FETCH=true` | Let the Trivy scanner fetch images by reference (below); without `FETCH` the task sends it the content again |
 | `task bindings/go/kubernetes/controller:odg/kind/down` | Delete the cluster and the registry container |
 
 **Metrics.** Every process serves `/metrics` on its own port. The counter of executed scans,
@@ -139,6 +140,25 @@ triage policy with the malware configuration in force; the scan policies that ar
 are scanned by ClamAV once it has told the service what it reports (about half a minute),
 at the latest when they are next resolved (their `interval`, 10 minutes in the demo). The
 demo image has no malware: its report gains one `pass` for the scanner and no result.
+
+**Fetch by reference.** `FETCH=true` (on `odg/kind/up` or `odg/kind/install`) adds
+`hack/odg/values-fetch.yaml`: the Trivy scanner is made able to pull images itself, and its
+entry in the scan configuration of the service is written out with `fetch: reference`. The
+service then tells the scanner where an image is instead of sending it, wherever it finds
+that possible; `hack/odg/fetch.yaml` is what the scanner is told about the registry of the
+workflow (plain HTTP). It is off by default. Whether a scan was by reference is in its
+details, with the reason when it was not:
+
+```bash
+curl -s 'localhost:8082/api/v2/scans?scanner=trivy' | jq '.scans[] | {id, kind, target, details}'
+```
+
+`"target": "reference"` with `"fetch": "reference"` says that the scanner fetched: with
+`odg/kind/up FETCH=true` from the start that is so for the demo image, which Trivy then pulls
+from its public registry without a credential. `"fetch": "content"` with
+`"fetch_fallback": "digest: …"` says that the component version does not record the manifest
+digest of the image, so that nothing says which image to fetch. An image that was scanned
+before is not scanned again for the switch; one that is scanned for the first time is.
 
 **Authentication.** With `AUTH=true` (on `odg/kind/up` or `odg/kind/install`) the chart is
 installed with `hack/odg/values-auth.yaml` on top: the service authenticates every request, and

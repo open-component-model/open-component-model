@@ -178,7 +178,22 @@ func TestFindingResult(t *testing.T) {
 		got := findingResult(&f)
 		r.NotContains(got.Properties, "digest")
 		r.Empty(got.Properties["tenant"])
-		r.NotContains(got.Properties, "justification", "the service tells none yet")
+		r.NotContains(got.Properties, "justification", "nothing decides the finding")
+	})
+
+	t.Run("a finding that was triaged to nothing says why, when the rescoring does", func(t *testing.T) {
+		r := require.New(t)
+		f := vulnerability(testTenant, 17, "HIGH", 4)
+		triaged(&f)
+		got := findingResult(&f)
+		r.Equal(testRescoring, got.Properties["rescoring_id"])
+		r.NotContains(got.Properties, "justification", "a rescoring need not give one")
+
+		f.Justification = odgv2.JustificationVulnerableCodeNotInExecutePath
+		justified := findingResult(&f)
+		r.Equal("vulnerable_code_not_in_execute_path", justified.Properties["justification"])
+		r.Equal(resultSkip, justified.Result)
+		r.NotEqual(resultDigest(&got), resultDigest(&justified), "a justification is part of what a result says")
 	})
 }
 
@@ -398,6 +413,8 @@ func TestScannerResults(t *testing.T) {
 		{Name: "trivy", Healthy: true, Version: "0.76.2", DBUpdatedAt: &refreshed, FindingTypes: []string{"finding/vulnerability"}, Pending: 3, CheckedAt: &now},
 		{Name: "grype", Healthy: false, LastError: "Get \"http://grype:8080/v1/capabilities\": connection refused", FindingTypes: []string{}},
 		{Name: "license", Healthy: false, FindingTypes: []string{}},
+		// What the service says of a scanner that only pushes: healthy, and never asked.
+		{Name: "sast", Healthy: true, PushOnly: true, FindingTypes: []string{}},
 	}
 
 	r := require.New(t)
@@ -416,13 +433,20 @@ func TestScannerResults(t *testing.T) {
 			Properties:  map[string]string{},
 		},
 		{
+			Source: "odg", Policy: "scanner", Rule: "sast", Category: "scanner", Result: resultSkip,
+			Timestamp:   metav1.Timestamp{Seconds: now.Unix()},
+			Description: "the scanner pushes its reports: the service never asks it, and tells nothing about its health",
+			Properties:  map[string]string{"push_only": "true"},
+		},
+		{
 			Source: "odg", Policy: "scanner", Rule: "trivy", Category: "scanner", Result: resultPass, Scored: true,
 			Timestamp:   metav1.Timestamp{Seconds: now.Unix()},
 			Description: "the scanner answers the service",
 			Properties:  map[string]string{"version": "0.76.2", "db_updated_at": "2026-12-03T06:00:00Z", "finding_types": "finding/vulnerability"},
 		},
 	}, first)
-	r.Equal(openreportsv1alpha1.ReportSummary{Pass: 1, Fail: 2}, summarise(first, 0))
+	r.Equal(openreportsv1alpha1.ReportSummary{Pass: 1, Fail: 2, Skip: 1}, summarise(first, 0),
+		"a scanner that is never asked neither passes nor fails")
 
 	// What changes all the time (when the scanner was asked, what is queued) is no part
 	// of a result: asked again later, the results are the ones from before.
@@ -435,4 +459,8 @@ func TestScannerResults(t *testing.T) {
 	r.Equal(resultPass, second[0].Result)
 	r.Equal(later.Unix(), second[0].Timestamp.Seconds)
 	r.Equal(first[1:], second[1:])
+
+	// A scanner that only pushes is skipped whatever the service says of its health.
+	scanners[3].Healthy, scanners[3].LastError = false, "never asked"
+	r.Equal(second, scannerResults(scanners, second, later))
 }

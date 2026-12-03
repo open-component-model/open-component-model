@@ -362,6 +362,24 @@
 // generation or a later one, and a reader that waits for the summary of a changed spec
 // waits for this number to reach the generation.
 //
+// A summary counts, and not every change of a resource changes a count: a rescoring
+// from one open severity to another that is not the worst, another due date, other text
+// of a finding. Whoever follows the summary revisions of the policies
+// ([PolicyFilter.SinceRevision]) is to learn of those as well. So the save also reads
+// the digest of the revisions of the usages the policy selects ([ResourcesDigest],
+// [UsageState]) and gives the policy a new revision when the digest is another one than
+// the stored one, whatever the summary says. For that, everything that changes a
+// [UsageState] marks the summaries of the policies that select the usage, also where no
+// count can change: findings that are changed without a report, a reference of another
+// policy to the usage that starts or ends, another reason for a usage not to be linked.
+// What a revision of a resource leaves out, the digest leaves out: a re-match that
+// reports what was reported before gives no new digest. (It still gives the summary
+// another time of the last scan.)
+//
+// The comparison is one of two states, the one of the save before and the present one:
+// a usage that changed and changed back between two saves gave no new revision in
+// between and gives none afterwards.
+//
 // # Evidence
 //
 // What a scanner delivered is kept as the evidence of the scan it delivered it for: the

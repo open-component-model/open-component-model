@@ -729,10 +729,11 @@ tasks:
   # The names are fixed and shared with the files under hack/odg: cluster `ocm-odg` (context
   # `kind-ocm-odg`), registry container `ocm-odg-registry` (localhost:5557 on the host).
   odg/kind/up:
-    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry, reports-server and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there, and restarts only what runs an image that changed. BUILDX=<buildx command> as for docker-build; AUTH=true turns authentication on and CLAMAV=true adds the ClamAV scanner (see odg/kind/install); ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
+    desc: "Build the images, create the kind cluster 'ocm-odg' with its registry, reports-server and a development PostgreSQL, install the chart with Open Delivery Gear (hack/odg/values.yaml) and scan the demo component. Safe to run again: it updates what is there, and restarts only what runs an image that changed. BUILDX=<buildx command> as for docker-build; AUTH=true turns authentication on, CLAMAV=true adds the ClamAV scanner and FETCH=true lets the Trivy scanner fetch images by reference (see odg/kind/install); ROLLOUT_TIMEOUT (45m) bounds the first start, in which the scanners download their vulnerability databases."
     vars:
       AUTH: '{{.AUTH | default "false"}}'
       CLAMAV: '{{.CLAMAV | default "false"}}'
+      FETCH: '{{.FETCH | default "false"}}'
       ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT | default "45m"}}'
     cmds:
       # One after the other: five builds at once need more memory than a small Docker VM
@@ -757,14 +758,16 @@ tasks:
         vars:
           AUTH: '{{.AUTH}}'
           CLAMAV: '{{.CLAMAV}}'
+          FETCH: '{{.FETCH}}'
           ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT}}'
       - task: odg/kind/demo
 
   odg/kind/install:
-    desc: "Install or upgrade the chart in the 'ocm-odg' cluster with hack/odg/values.yaml, wait for its workloads and put the triage policy of the values in force. Without AUTH authentication is off: every request is the administrator. AUTH=true adds hack/odg/values-auth.yaml: the service authenticates every request, with the cluster as its identity provider (service-account tokens; hack/odg/auth.yaml and a Secret with a session key made on the spot). CLAMAV=true adds the ClamAV scanner and a triage configuration for malware (hack/odg/clamav.yaml; its image is built and loaded by odg/kind/up CLAMAV=true): off by default, because every scan holds the signatures in about 1 GiB of memory. Run it alone to switch a running cluster; a variable that is not given is off. ROLLOUT_TIMEOUT as for odg/kind/up."
+    desc: "Install or upgrade the chart in the 'ocm-odg' cluster with hack/odg/values.yaml, wait for its workloads and put the triage policy of the values in force. Without AUTH authentication is off: every request is the administrator. AUTH=true adds hack/odg/values-auth.yaml: the service authenticates every request, with the cluster as its identity provider (service-account tokens; hack/odg/auth.yaml and a Secret with a session key made on the spot). CLAMAV=true adds the ClamAV scanner and a triage configuration for malware (hack/odg/clamav.yaml; its image is built and loaded by odg/kind/up CLAMAV=true): off by default, because every scan holds the signatures in about 1 GiB of memory. FETCH=true adds hack/odg/values-fetch.yaml: the Trivy scanner is told where an image is and pulls it itself instead of being sent it, where the service finds that possible (hack/odg/fetch.yaml holds what the scanner is told about the registry of the workflow); off by default. Run it alone to switch a running cluster; a variable that is not given is off. ROLLOUT_TIMEOUT as for odg/kind/up."
     vars:
       AUTH: '{{.AUTH | default "false"}}'
       CLAMAV: '{{.CLAMAV | default "false"}}'
+      FETCH: '{{.FETCH | default "false"}}'
       ROLLOUT_TIMEOUT: '{{.ROLLOUT_TIMEOUT | default "45m"}}'
     cmds:
       - task: odg/kind/auth-prerequisites
@@ -773,11 +776,14 @@ tasks:
       - task: odg/kind/clamav-values
         vars:
           CLAMAV: '{{.CLAMAV}}'
+      - task: odg/kind/fetch-prerequisites
+        vars:
+          FETCH: '{{.FETCH}}'
       # No --wait: Helm would wait in silence. The rollouts are watched below, which names
       # the workload that is not ready yet.
       - task: helm/install
         vars:
-          VALUES: 'hack/odg/values.yaml{{if eq .AUTH "true"}},hack/odg/values-auth.yaml{{end}}{{if eq .CLAMAV "true"}},tmp/odg/values-clamav.yaml{{end}}'
+          VALUES: 'hack/odg/values.yaml{{if eq .AUTH "true"}},hack/odg/values-auth.yaml{{end}}{{if eq .CLAMAV "true"}},tmp/odg/values-clamav.yaml{{end}}{{if eq .FETCH "true"}},hack/odg/values-fetch.yaml{{end}}'
           KUBE_CONTEXT: kind-ocm-odg
           WAIT: "false"
       # The service first: the triage policy its values propose is put in force before the
@@ -822,6 +828,15 @@ tasks:
     cmds:
       - task: yq
       - 'mkdir -p tmp/odg && YQ="{{.YQ}}" bash hack/odg/values-clamav.sh > tmp/odg/values-clamav.yaml'
+
+  # What the release with hack/odg/values-fetch.yaml finds in the cluster. The Secret
+  # stays when the scanner is sent content again; nothing reads it then.
+  odg/kind/fetch-prerequisites:
+    internal: true
+    status:
+      - '[ "{{.FETCH}}" != "true" ]'
+    cmds:
+      - 'kubectl --context kind-ocm-odg apply -f hack/odg/fetch.yaml'
 
   odg/kind/demo:
     desc: "Publish the demo component (hack/odg/component-constructor.yaml) to the registry of the 'ocm-odg' cluster, apply its Repository, Component and ScanPolicy (hack/odg/demo.yaml), wait until the ScanPolicy is ready, that is, scanned by every scanner, and its findings are published, and show the reports. READY_TIMEOUT (15m) bounds the wait."

@@ -38,9 +38,10 @@ odg:
           plainHTTP: true
   # The triage policy the service proposes, and activates at its first start. It is the
   # built-in policy (bindings/go/triage/defaults.yaml, repeated here because `findings`
-  # replaces the built-in list as a whole) plus a configuration for licences: without
-  # one, the licences the licence scanner reports are stored but never assessed, and
-  # nothing of that scanner would show.
+  # replaces the built-in list as a whole: vulnerabilities, and the results of SARIF logs
+  # that tools push) plus a configuration for licences: without one, the licences the
+  # licence scanner reports are stored but never assessed, and nothing of that scanner
+  # would show.
   triage:
     findings:
       - type: finding/vulnerability
@@ -123,6 +124,35 @@ odg:
               name: availability-requirement-none
               rules:
                 - {cve_values: ["A:H", "A:L"], operation: reduce}
+      # The results of SARIF logs that tools push (POST /api/v2/scan-reports/sarif, under
+      # the name of a scanner entry without endpoint): categorised by the severity the
+      # log gives a result.
+      - type: finding/sarif
+        categorisations:
+          - id: NONE
+            display_name: Not Relevant / Accept
+            value: 0
+            rescoring: manual
+          - id: LOW
+            display_name: Low
+            value: 1
+            allowed_processing_time: 120
+            rescoring: manual
+          - id: MEDIUM
+            display_name: Medium
+            value: 2
+            allowed_processing_time: 90
+            rescoring: manual
+          - id: HIGH
+            display_name: High
+            value: 4
+            allowed_processing_time: 30
+            rescoring: manual
+          - id: CRITICAL
+            display_name: Critical
+            value: 8
+            allowed_processing_time: 30
+            rescoring: manual
       # Licences: copyleft licences are to be looked at, everything else is not reported.
       - type: finding/license
         categorisations:

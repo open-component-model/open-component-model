@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -162,19 +163,34 @@ func Test_Integration_Evidence(t *testing.T) {
 		assert.Equal(t, 2, count(t, db, `SELECT count(*) FROM evidence`))
 		assert.Equal(t, 2, eventKinds(t, db)[store.EventScanEvidence])
 
-		// The list of scans shows it, newest first.
+		// The list of scans shows it for every scan. The list is ordered by when each
+		// scan says it finished, the later one first and of two that finished at the
+		// same instant the one with the higher id. These four were stamped by the
+		// database one after the other, and its clock can step back in between: which
+		// of them the list names first is not theirs to say, so each is found by its id.
 		scans, _, err := db.Store.ListScans(ctx, store.ScanFilter{Visible: store.AllTenants()}, store.Page{})
 		require.NoError(t, err)
 		require.Len(t, scans, 4)
-		for i, want := range []struct {
+		assert.True(t, slices.IsSortedFunc(scans, func(a, b store.Scan) int {
+			if c := b.FinishedAt.Compare(a.FinishedAt); c != 0 {
+				return c
+			}
+			return int(b.ID - a.ID)
+		}), "the list is not in the order of the finish times and ids: %+v", scans)
+		listed := make(map[int64]store.Scan, len(scans))
+		for _, s := range scans {
+			listed[s.ID] = s
+		}
+		for _, want := range []struct {
 			id     int64
 			digest string
 			of     int64
 		}{{r4.ScanID, r3.EvidenceDigest, r3.ScanID}, {r3.ScanID, r3.EvidenceDigest, r3.ScanID}, {r2.ScanID, r1.EvidenceDigest, r1.ScanID}, {r1.ScanID, r1.EvidenceDigest, r1.ScanID}} {
-			assert.Equal(t, want.id, scans[i].ID)
-			assert.Equal(t, want.digest, scans[i].EvidenceDigest)
-			require.NotNil(t, scans[i].EvidenceScanID)
-			assert.Equal(t, want.of, *scans[i].EvidenceScanID)
+			got, ok := listed[want.id]
+			require.True(t, ok, "scan %d is not listed", want.id)
+			assert.Equal(t, want.digest, got.EvidenceDigest)
+			require.NotNil(t, got.EvidenceScanID)
+			assert.Equal(t, want.of, *got.EvidenceScanID)
 		}
 	})
 

@@ -17,6 +17,7 @@ import (
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store/storetest"
 	"ocm.software/open-component-model/bindings/go/triage"
 )
@@ -248,6 +249,124 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		assert.Equal(t, map[string]bool{"img": true, "base": true}, resources)
 	})
 
+	t.Run("a decision the summary does not count is published, and a scan that finds the same is not", func(t *testing.T) {
+		const (
+			findingsQuery   = "/api/v2/findings/query"
+			resourceReports = "/api/v2/resource-reports"
+		)
+		// reports returns the reports of the policy by the name of the resource each is
+		// about.
+		reports := func(c require.TestingT) map[string]openreportsv1alpha1.Report {
+			list := &openreportsv1alpha1.ReportList{}
+			require.NoError(c, env.cluster.List(t.Context(), list,
+				client.InNamespace(namespace), client.MatchingLabels{"reports.delivery.ocm.software/policy": name}))
+			out := make(map[string]openreportsv1alpha1.Report, len(list.Items))
+			for _, report := range list.Items {
+				out[report.Annotations["reports.delivery.ocm.software/resource"]] = report
+			}
+			return out
+		}
+		// published waits until the object says that its reports are those of the
+		// summary the service has now, and the report of the image says what is expected.
+		published := func(t *testing.T, expected func(c *assert.CollectT, img *openreportsv1alpha1.ReportResult)) *v1alpha1.ScanPolicy {
+			t.Helper()
+			return env.until(key, "the reports did not follow the service", func(c *assert.CollectT, policy *v1alpha1.ScanPolicy) {
+				response, err := env.api.GetScanPolicyWithResponse(t.Context(), id)
+				require.NoError(c, err)
+				require.NotNil(c, response.JSON200, "%s", response.Body)
+				require.Equal(c, response.JSON200.SummaryRevision, policy.Status.SummaryRevision)
+				require.Equal(c, policy.Status.SummaryRevision, policy.Status.ReportsRevision)
+				img := reports(c)["img"]
+				require.Len(c, img.Results, 1)
+				expected(c, &img.Results[0])
+			})
+		}
+
+		drive := rtStoreDriver{db}
+		before, stored := reports(t), env.policy(id)
+		require.Len(t, before, 2)
+		queries, listed := env.requests.asked(http.MethodPost, findingsQuery), env.requests.asked(http.MethodGet, resourceReports)
+
+		// The vulnerability of the image is decided to be high. The base still has it as
+		// critical: the policy counts two open findings, the worst of them critical, as
+		// before. Nothing of its summary changes.
+		lowered := drive.rescore(t, rtRescoring{
+			resource: rtUsage("1.0.0", "img"), scope: triage.ScopeSingle,
+			selector: map[string]any{"package_name": "openssl", "cve": rtCVE}, severity: "HIGH",
+		})
+		policy := published(t, func(c *assert.CollectT, img *openreportsv1alpha1.ReportResult) {
+			require.Equal(c, "HIGH", img.Properties["effective_severity"])
+		})
+		after := env.policy(id)
+		assert.Equal(t, stored.Summary, after.Summary, "the summary of the policy says what it said before")
+		assert.Equal(t, critical(2), policy.Status.Findings)
+		assert.Greater(t, after.SummaryRevision, stored.SummaryRevision,
+			"the policy has a new revision for the resource that changed: that is what the controller is told")
+		now := reports(t)
+		assert.Equal(t, before["base"].ResourceVersion, now["base"].ResourceVersion, "the report of the resource that did not change was written")
+		assert.NotEqual(t, before["img"].ResourceVersion, now["img"].ResourceVersion)
+		result := now["img"].Results[0]
+		assert.Equal(t, openreportsv1alpha1.Result("fail"), result.Result)
+		assert.Equal(t, openreportsv1alpha1.ResultSeverity("high"), result.Severity)
+		assert.Equal(t, "CRITICAL", result.Properties["severity"])
+		assert.Equal(t, lowered, result.Properties["rescoring_id"])
+		assert.NotContains(t, result.Properties, "justification")
+		// A publication that is repeated (the write of the status met another one) lists
+		// the resources again and reads no finding: the mark is written with the report.
+		assert.Equal(t, queries+1, env.requests.asked(http.MethodPost, findingsQuery), "the findings of the one resource that changed are one page")
+		assert.Greater(t, env.requests.asked(http.MethodGet, resourceReports), listed)
+
+		// The same finding is decided not to affect the image at all, and why.
+		dismissed, err := db.Store.CreateRescoring(t.Context(), store.NewRescoring{
+			FindingType: "finding/vulnerability", Selector: map[string]any{"package_name": "openssl", "cve": rtCVE},
+			Scope:    triage.ScopeFor(rtUsage("1.0.0", "img"), triage.ScopeSingle),
+			Severity: "NONE", Justification: triage.JustificationVulnerableCodeNotInExecutePath, Comment: "decided in a test",
+		})
+		require.NoError(t, err)
+		published(t, func(c *assert.CollectT, img *openreportsv1alpha1.ReportResult) {
+			require.Equal(c, openreportsv1alpha1.Result("skip"), img.Result)
+			require.Equal(c, dismissed.ID, img.Properties["rescoring_id"])
+			require.Equal(c, "vulnerable_code_not_in_execute_path", img.Properties["justification"])
+		})
+		assert.Equal(t, before["base"].ResourceVersion, reports(t)["base"].ResourceVersion)
+
+		// Both decisions are taken back: the reports say what they said at first.
+		drive.revoke(t, dismissed.ID)
+		drive.revoke(t, lowered)
+		policy = published(t, func(c *assert.CollectT, img *openreportsv1alpha1.ReportResult) {
+			require.Equal(c, "CRITICAL", img.Properties["effective_severity"])
+			require.NotContains(c, img.Properties, "rescoring_id")
+		})
+		assert.Equal(t, critical(2), policy.Status.Findings)
+
+		// The scanner gets a newer database and finds what it found before in both
+		// artifacts. The summary of the policy has a new revision for that (it says when
+		// the last scan was), and the controller looks: no resource has a new one, so
+		// that it reads no finding and writes no report.
+		before, stored = reports(t), env.policy(id)
+		queries, listed = env.requests.asked(http.MethodPost, findingsQuery), env.requests.asked(http.MethodGet, resourceReports)
+		matched := rtCount(t, db, `SELECT count(*) FROM scans WHERE kind = 'match'`)
+		trivy.refresh(time.Date(2026, 11, 3, 6, 0, 0, 0, time.UTC))
+		eventually(t, func(c *assert.CollectT) {
+			scans, err := rtCountRows(db, `SELECT count(*) FROM scans WHERE kind = 'match' AND status = 'succeeded'`)
+			require.NoError(c, err)
+			require.Equal(c, matched+2, scans)
+			open, err := rtCountRows(db, `SELECT (SELECT count(*) FROM scan_tasks) + (SELECT count(*) FROM summary_marks WHERE dirty_at IS NOT NULL)`)
+			require.NoError(c, err)
+			require.Zero(c, open, "the wave is not over, or its summary not saved")
+		}, "the artifacts were not matched again")
+		policy = published(t, func(*assert.CollectT, *openreportsv1alpha1.ReportResult) {})
+		after = env.policy(id)
+		assert.Greater(t, after.SummaryRevision, stored.SummaryRevision)
+		assert.Equal(t, after.SummaryRevision, policy.Status.ReportsRevision, "the controller looked at the resources for the new revision")
+		assert.Greater(t, env.requests.asked(http.MethodGet, resourceReports), listed, "the controller did not look")
+		assert.Equal(t, queries, env.requests.asked(http.MethodPost, findingsQuery), "a finding was read although no resource changed")
+		now = reports(t)
+		for resource, report := range before {
+			assert.Equal(t, report.ResourceVersion, now[resource].ResourceVersion, "the report of %s was written", resource)
+		}
+	})
+
 	t.Run("many decisions at once are few writes of the status", func(t *testing.T) {
 		// Five hundred changes of what the findings of the policy count as, one after
 		// the other as fast as the service takes them: a rescoring for every tenant that
@@ -256,6 +375,8 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 		const decisions = 500
 		drive := rtStoreDriver{db}
 		from, listed := len(env.seen()), env.requests.polled()
+		// The decisions of the step before, all of them revoked.
+		earlier := rtCount(t, db, `SELECT count(*) FROM rescorings`)
 		for range decisions / 2 {
 			lowered := drive.rescore(t, rtRescoring{
 				resource: rtUsage("1.0.0", "img"), scope: triage.ScopeGlobal,
@@ -269,7 +390,7 @@ func Test_Integration_ScanPolicyCR(t *testing.T) {
 			require.True(c, isReady, "%s: %s", reason, message)
 			require.Equal(c, critical(2), policy.Status.Findings)
 		})
-		assert.Equal(t, decisions/2, rtCount(t, db, `SELECT count(*) FROM rescorings`))
+		assert.Equal(t, earlier+decisions/2, rtCount(t, db, `SELECT count(*) FROM rescorings`))
 		assert.Zero(t, rtCount(t, db, `SELECT count(*) FROM rescorings WHERE revoked_at IS NULL`), "none is in force any more")
 
 		// The object is written when the controller asked the service what changed and

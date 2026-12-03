@@ -195,18 +195,21 @@ var _ = Describe("ScanPolicy reports", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
 		Expect(policy.ResourceVersion).To(Equal(version))
 
-		By("writing no report when the summary changed and the findings did not, only the revision it is published for")
-		Expect(report.Annotations).To(HaveKeyWithValue(annotationRevision, strconv.FormatInt(revision, 10)))
+		By("reading no finding and writing nothing when the summary changed and the resource did not")
+		Expect(report.Annotations).To(HaveKeyWithValue(annotationRevision, service.revisionOf(7)),
+			"the report is marked with the revision of its resource, which the summary of the policy does not move")
 		Expect(report.Annotations).To(HaveKeyWithValue(annotationResults, "3"))
 		revision = service.change(id, func(*odgv2.ScanPolicy) {})
 		publishedAt(ctx, policy, revision, "3 result(s) of 1 resource(s) in 1 report(s)")
-		Expect(cluster.since(clusterBefore)).To(Equal(calls{Lists: 1, Marks: 1}),
-			"the reports are listed without their results, and neither read nor written: one is marked")
+		Expect(cluster.since(clusterBefore)).To(Equal(calls{Lists: 1}),
+			"the reports are listed without their results, and neither read nor written nor marked")
+		Expect(service.reads()).To(Equal(reads{ReportPages: readBefore.ReportPages + 1, FindingPages: readBefore.FindingPages}),
+			"the service is asked what the policy reports about its resources, and for no finding")
 		again := reportsOf(ctx, policy)
 		Expect(digests(again)).To(Equal(digests(reports)))
 		Expect(again["app-scan-7-0"].Results).To(Equal(report.Results))
 		Expect(again["app-scan-7-0"].UID).To(Equal(report.UID))
-		Expect(again["app-scan-7-0"].Annotations).To(HaveKeyWithValue(annotationRevision, strconv.FormatInt(revision, 10)))
+		Expect(again["app-scan-7-0"].ResourceVersion).To(Equal(report.ResourceVersion))
 	})
 
 	It("keeps a resource with more results than a report holds in chunks, and writes the one chunk that changed", func(ctx SpecContext) {
@@ -349,11 +352,117 @@ var _ = Describe("ScanPolicy reports", func() {
 		Expect(rewritten(fourth, fifth)).To(ConsistOf("big-7-1"))
 		Expect(chunkOf(fifth, total+2)).To(Equal("big-7-1"))
 
-		By("reading no report when the summary changed and the findings did not")
+		By("reading no finding and no report when the summary changed and the resource did not")
 		read, wrote = measure("1201 result(s) of 1 resource(s) in 3 report(s)", func() {})
-		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
-		Expect(wrote).To(Equal(calls{Lists: 1, Marks: 1}))
+		Expect(read).To(Equal(reads{ReportPages: 1}))
+		Expect(wrote).To(Equal(calls{Lists: 1}))
 		Expect(rewritten(fifth, reportsOf(ctx, policy))).To(BeEmpty())
+
+		By("marking the reports of a resource that has a new revision and says the same")
+		read, wrote = measure("1201 result(s) of 1 resource(s) in 3 report(s)", func() { service.touch(7) })
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 3}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Marks: 1}), "the digests of the reports add up: none is read, chunk 0 is marked")
+		Expect(rewritten(fifth, reportsOf(ctx, policy))).To(BeEmpty())
+	})
+
+	It("reads the findings of the resources that changed, and of no others, however many the policy selects", func(ctx SpecContext) {
+		policy, id := newPolicy(ctx, "many")
+		publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+
+		// Twenty resources: nineteen with three findings each and one with 600, which
+		// are two pages of findings and two reports.
+		const (
+			resources     = 20
+			small         = 3
+			large         = int64(105)
+			largeFindings = 600
+			other         = int64(110)
+		)
+		reported := make([]odgv2.ResourceReport, 0, resources)
+		findingID := int64(0)
+		for n := range resources {
+			resourceID := int64(101 + n)
+			count := small
+			if resourceID == large {
+				count = largeFindings
+			}
+			findings := make([]odgv2.Finding, 0, count)
+			for range count {
+				findingID++
+				findings = append(findings, vulnerability(tenant, findingID, "HIGH", 4))
+			}
+			report := resourceReport(tenant, resourceID, fmt.Sprintf("image-%d", n), "trivy")
+			report.Open = count
+			reported = append(reported, report)
+			service.setFindings(resourceID, findings...)
+		}
+		service.setReports(id, reported...)
+		const results = "657 result(s) of 20 resource(s) in 21 report(s)"
+
+		// measure runs a change of the service, gives the summary of the policy a new
+		// revision as the service does with it, waits until the reports follow and
+		// returns what that cost: requests to the service and requests to the cluster.
+		measure := func(change func()) (reads, calls) {
+			GinkgoHelper()
+			readBefore, clusterBefore := service.reads(), cluster.now()
+			change()
+			publishedAt(ctx, policy, service.change(id, expanded(odgv2.PolicySummary{Resources: resources, Artifacts: 1, Scanned: resources})), results)
+			after := service.reads()
+			return reads{ReportPages: after.ReportPages - readBefore.ReportPages, FindingPages: after.FindingPages - readBefore.FindingPages},
+				cluster.since(clusterBefore)
+		}
+		// queried returns the resources findings were asked for since it was called last.
+		seen := len(service.queriedResources())
+		queried := func() [][]int64 {
+			all := service.queriedResources()
+			defer func() { seen = len(all) }()
+			return all[seen:]
+		}
+		// holder returns the id of a finding the given report holds the result of.
+		holder := func(name string) int64 {
+			GinkgoHelper()
+			held := reportsOf(ctx, policy)[name].Results
+			Expect(held).NotTo(BeEmpty())
+			findingID, err := strconv.ParseInt(held[0].Properties[propertyID], 10, 64)
+			Expect(err).NotTo(HaveOccurred())
+			return findingID
+		}
+
+		By("publishing every resource the first time")
+		read, wrote := measure(func() {})
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 2}), "one query for the findings of the twenty resources, two pages")
+		Expect(wrote).To(Equal(calls{Lists: 1, Creates: resources + 1}))
+		Expect(queried()).To(HaveLen(1))
+		first := reportsOf(ctx, policy)
+		Expect(first).To(HaveLen(resources + 1))
+
+		By("reading only the findings of the one resource that changed, and writing only its report")
+		read, wrote = measure(func() { service.changeFinding(other, holder("many-110-0"), triaged) })
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 1}))
+		Expect(queried()).To(Equal([][]int64{{other}}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 1, Updates: 1}), "the mark comes with the write of chunk 0")
+
+		By("reading the findings of the large resource alone when it changed, and writing the one chunk")
+		read, wrote = measure(func() { service.changeFinding(large, holder("many-105-1"), triaged) })
+		Expect(read).To(Equal(reads{ReportPages: 1, FindingPages: 2}), "600 findings are two pages")
+		Expect(queried()).To(Equal([][]int64{{large}}))
+		Expect(wrote).To(Equal(calls{Lists: 1, Gets: 2, Updates: 1, Marks: 1}),
+			"its two chunks are read for what is in which, chunk 1 is written and chunk 0 marked with the revision")
+
+		By("reading no finding when the summary of the policy changed and no resource did")
+		read, wrote = measure(func() {})
+		Expect(read).To(Equal(reads{ReportPages: 1}))
+		Expect(queried()).To(BeEmpty())
+		Expect(wrote).To(Equal(calls{Lists: 1}))
+
+		// Whatever was written, the other resources were left alone throughout.
+		last := reportsOf(ctx, policy)
+		for name, report := range first {
+			if name == "many-110-0" || name == "many-105-0" || name == "many-105-1" {
+				continue
+			}
+			Expect(last[name].ResourceVersion).To(Equal(report.ResourceVersion), name)
+		}
 	})
 
 	It("reports what could not be found out, and deletes the reports of a resource that is no longer selected", func(ctx SpecContext) {
@@ -399,8 +508,8 @@ var _ = Describe("ScanPolicy reports", func() {
 		service.setReports(id, clean)
 		revision = service.change(id, expanded(scanned))
 		publishedAt(ctx, policy, revision, "0 result(s) of 1 resource(s) in 1 report(s)")
-		Expect(cluster.since(before)).To(Equal(calls{Lists: 1, Deletes: 2, Marks: 1}),
-			"the report of the resource that stays says the same, and is marked with the new revision")
+		Expect(cluster.since(before)).To(Equal(calls{Lists: 1, Deletes: 2}),
+			"the report of the resource that stays is left alone: its resource has the revision it is marked with")
 		Expect(reportsOf(ctx, policy)).To(And(HaveLen(1), HaveKey("states-23-0")))
 
 		By("deleting the reports with the ScanPolicy, which they name as their owner")
@@ -578,12 +687,20 @@ var _ = Describe("ScanPolicy reports", func() {
 		service.setScanners(
 			odgv2.Scanner{Name: "trivy", Healthy: true, Version: "0.76.2", DBUpdatedAt: &refreshed, FindingTypes: []string{"finding/vulnerability"}},
 			odgv2.Scanner{Name: "grype", Healthy: true, Version: "0.122.1", FindingTypes: []string{"finding/vulnerability"}},
+			// A scanner that pushes its reports, as the service lists it.
+			odgv2.Scanner{Name: "sast", Healthy: true, PushOnly: true, FindingTypes: []string{}},
 		)
 		Eventually(func(g Gomega, ctx context.Context) {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "odg-scanners"}, report)).To(Succeed())
-			g.Expect(report.Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 2}))
+			g.Expect(report.Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 2, Skip: 1}),
+				"a scanner that is never asked is neither healthy nor not: it is skipped")
 		}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
-		Expect(report.Results[1].Timestamp).To(Equal(since), "the scanner that did not change says so since the same time")
+		Expect(report.Results).To(HaveLen(3))
+		Expect(report.Results[1].Rule).To(Equal("sast"))
+		Expect(report.Results[1].Result).To(Equal(resultSkip))
+		Expect(report.Results[1].Properties).To(HaveKeyWithValue("push_only", "true"))
+		Expect(report.Results[2].Rule).To(Equal("trivy"))
+		Expect(report.Results[2].Timestamp).To(Equal(since), "the scanner that did not change says so since the same time")
 	})
 
 	Context("in a cluster that does not serve the OpenReports API", Ordered, func() {

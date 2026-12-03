@@ -30,6 +30,15 @@ type reporting struct {
 	// failing makes the reads of findings fail.
 	failing bool
 
+	// revisions counts, by resource id, how often what the fake says about a resource
+	// changed: its report, or its findings. A resource is reported with that number as
+	// its revision, as the service reports one: another one whenever a reader of the
+	// resource and its findings would see something else, and the same one whatever
+	// becomes of the summary of its policy or of the other resources.
+	revisions map[int64]int64
+	// said is the report of a resource as it was stored last, encoded, by resource id.
+	said map[int64]string
+
 	reportPages  int
 	findingPages int
 	scannerLists int
@@ -38,7 +47,31 @@ type reporting struct {
 }
 
 func newReporting() reporting {
-	return reporting{reports: map[string][]odgv2.ResourceReport{}, findings: map[int64][]odgv2.Finding{}}
+	return reporting{
+		reports: map[string][]odgv2.ResourceReport{}, findings: map[int64][]odgv2.Finding{},
+		revisions: map[int64]int64{}, said: map[int64]string{},
+	}
+}
+
+// revisionText is the revision of a resource whose state changed the given number of
+// times.
+func revisionText(changes int64) string {
+	return "r" + strconv.FormatInt(changes, 10)
+}
+
+// revisionOf returns the revision the resource is reported with at present.
+func (f *fakeService) revisionOf(resourceID int64) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return revisionText(f.reporting.revisions[resourceID])
+}
+
+// touch gives a resource a new revision without changing what is said about it: what
+// the service does for a change no result shows.
+func (f *fakeService) touch(resourceID int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reporting.revisions[resourceID]++
 }
 
 // reads is how often the fake was asked for what a publication reads.
@@ -59,17 +92,28 @@ func (f *fakeService) queriedResources() [][]int64 {
 	return slices.Clone(f.reporting.queried)
 }
 
-// setReports stores what a policy reports about its resources.
+// setReports stores what a policy reports about its resources. A resource whose report
+// says something else than the one stored for it before has a new revision.
 func (f *fakeService) setReports(id string, reports ...odgv2.ResourceReport) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i := range reports {
 		reports[i].PolicyID = id
+		reports[i].Revision = ""
+		encoded, err := json.Marshal(reports[i], runtime.JSONOptions)
+		if err != nil {
+			panic(err)
+		}
+		if resourceID := reports[i].ResourceID; f.reporting.said[resourceID] != string(encoded) {
+			f.reporting.said[resourceID] = string(encoded)
+			f.reporting.revisions[resourceID]++
+		}
 	}
 	f.reporting.reports[id] = reports
 }
 
-// setFindings stores the open findings of a resource.
+// setFindings stores the open findings of a resource, which has a new revision with
+// them.
 func (f *fakeService) setFindings(resourceID int64, findings ...odgv2.Finding) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -77,15 +121,18 @@ func (f *fakeService) setFindings(resourceID int64, findings ...odgv2.Finding) {
 		findings[i].ResourceID = resourceID
 	}
 	f.reporting.findings[resourceID] = findings
+	f.reporting.revisions[resourceID]++
 }
 
-// changeFinding changes one open finding of a resource.
+// changeFinding changes one open finding of a resource, which has a new revision with
+// it.
 func (f *fakeService) changeFinding(resourceID, findingID int64, change func(finding *odgv2.Finding)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i := range f.reporting.findings[resourceID] {
 		if f.reporting.findings[resourceID][i].ID == findingID {
 			change(&f.reporting.findings[resourceID][i])
+			f.reporting.revisions[resourceID]++
 			return
 		}
 	}
@@ -141,7 +188,11 @@ func (f *fakeService) ListResourceReports(w http.ResponseWriter, _ *http.Request
 		answer(w, http.StatusBadRequest, failure(odgv2.ErrorCodeInvalidArgument, err.Error()))
 		return
 	}
-	answer(w, http.StatusOK, odgv2.ResourceReportList{Reports: append([]odgv2.ResourceReport{}, page...), NextPageToken: next})
+	listed := slices.Clone(page)
+	for i := range listed {
+		listed[i].Revision = revisionText(f.reporting.revisions[listed[i].ResourceID])
+	}
+	answer(w, http.StatusOK, odgv2.ResourceReportList{Reports: append([]odgv2.ResourceReport{}, listed...), NextPageToken: next})
 }
 
 func (f *fakeService) QueryFindings(w http.ResponseWriter, r *http.Request) {

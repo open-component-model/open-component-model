@@ -244,9 +244,27 @@ RETURNING m.policy_id, m.claim_seq, m.dirty_at`, olderThan, limit, lease)
 // ClaimDirty; seenSeq is the Seq of that claim. With the summary it stores the
 // generation it was computed for (Policy.SummaryGeneration): the generation the policy
 // was last expanded at when the claim was made, which is before the summariser read
-// anything. Only a summary that differs from the stored one, or that is for another
-// generation, gets a new revision; it returns the revision the policy has afterwards
-// and whether it is new.
+// anything. It returns the revision the policy has afterwards and whether it is new.
+//
+// A new revision is what tells whoever follows the policies (ListPolicies with
+// SinceRevision) to read the policy and its resources again. It is given when the
+// summary differs from the stored one, when it is for another generation, and when a
+// resource of the policy changed in a way no summary shows: a summary counts, and a
+// rescoring that leaves every count and the worst severity alone, another due date,
+// other text of a finding or a scanner that failed beside one that succeeded changes
+// none of its numbers. For that the call reads the digest of the revisions of the
+// usages the policy selects (ResourcesDigest, over what PolicyResource.Revision is made
+// of) and stores it with the summary: another digest is another revision, whatever the
+// summary says. The digest leaves out what a revision of a resource leaves out, so a
+// re-match that reports what was reported before changes it as little.
+//
+// The digest is read here, after the claim, and not handed in: it costs five
+// statements over the usages of the policy, none of which reads a finding or an
+// assessment (about as much as reading what the summary is computed from), and nothing
+// is read for it when a policy is listed. Like the summary it
+// may be older than a change that is committed while it is read; that change marks the
+// summary again (everything that changes a UsageState does), and the digest is read
+// again for the claim that follows.
 //
 // The dirty mark is cleared only when no change marked the summary after the claim. A
 // mark that was set while the summariser computed survives: the policy stays dirty and
@@ -263,15 +281,21 @@ RETURNING m.policy_id, m.claim_seq, m.dirty_at`, olderThan, limit, lease)
 // that does nothing else.
 func (q Queries) SaveSummary(ctx context.Context, id string, summary jsontext.Value, seenSeq int64) (revision int64, changed bool, err error) {
 	err = q.undoable(ctx, func(q Queries) error {
+		// Before the row of the policy is locked: nothing waits for this read.
+		resources, err := q.resourcesDigest(ctx, id)
+		if err != nil {
+			return err
+		}
 		var claim, generation *int64
-		err := q.db.QueryRow(ctx, `
+		err = q.db.QueryRow(ctx, `
 			SELECT p.summary_revision, m.claim_seq, COALESCE(m.claim_generation, p.summary_generation),
 			       p.summary IS DISTINCT FROM $2::jsonb
 			       OR p.summary_generation IS DISTINCT FROM COALESCE(m.claim_generation, p.summary_generation)
+			       OR p.summary_resources IS DISTINCT FROM $3
 			FROM scan_policies p
 			LEFT JOIN summary_marks m ON m.policy_id = p.id AND m.claimed_until IS NOT NULL
 			WHERE p.id = $1 FOR NO KEY UPDATE OF p`,
-			id, []byte(summary)).Scan(&revision, &claim, &generation, &changed)
+			id, []byte(summary), resources).Scan(&revision, &claim, &generation, &changed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -286,8 +310,9 @@ func (q Queries) SaveSummary(ctx context.Context, id string, summary jsontext.Va
 				return err
 			}
 			err := q.db.QueryRow(ctx, `
-				UPDATE scan_policies SET summary = $2, summary_generation = $3, summary_revision = nextval('scan_policy_revision')
-				WHERE id = $1 RETURNING summary_revision`, id, []byte(summary), generation).Scan(&revision)
+				UPDATE scan_policies SET summary = $2, summary_generation = $3, summary_resources = $4,
+					summary_revision = nextval('scan_policy_revision')
+				WHERE id = $1 RETURNING summary_revision`, id, []byte(summary), generation, resources).Scan(&revision)
 			if err != nil {
 				return err
 			}

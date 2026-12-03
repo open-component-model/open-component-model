@@ -91,27 +91,36 @@ func crControlPlaneBinaries() string {
 	return dir
 }
 
-// crCounter counts the requests a client sends, by method, and how often it asked which
-// scan policies changed: the polls of the controller.
+// crCounter counts the requests a client sends, by method and by method and path, and
+// how often it asked which scan policies changed: the polls of the controller.
 type crCounter struct {
 	next http.RoundTripper
 
 	mu    sync.Mutex
 	calls map[string]int
+	paths map[string]int
 	polls int
 }
 
 func (c *crCounter) RoundTrip(req *http.Request) (*http.Response, error) {
 	c.mu.Lock()
 	if c.calls == nil {
-		c.calls = map[string]int{}
+		c.calls, c.paths = map[string]int{}, map[string]int{}
 	}
 	c.calls[req.Method]++
+	c.paths[req.Method+" "+req.URL.Path]++
 	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/scan-policies" {
 		c.polls++
 	}
 	c.mu.Unlock()
 	return c.next.RoundTrip(req)
+}
+
+// asked returns how many requests with the method were sent for the path.
+func (c *crCounter) asked(method, path string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.paths[method+" "+path]
 }
 
 // of returns how many requests with the method were sent.

@@ -554,7 +554,13 @@ type ScanFilter struct {
 
 const pageScans = "scans"
 
-// ListScans returns one page of the scan history matching the filter, newest first.
+// ListScans returns one page of the scan history matching the filter, newest first: in
+// the order of when each scan finished as its row says, the later one first, and of
+// scans that finished at the same instant the one with the higher id first. That time
+// is the one the scanner or an upload gave, and the clock of the database for a scan
+// without one, never a later one. It is not the order the scans were recorded in: an
+// upload or an import records scans of the past, and a clock that is set back stamps a
+// scan with an earlier time than the scan recorded before it.
 func (q Queries) ListScans(ctx context.Context, f ScanFilter, page Page) ([]Scan, string, error) {
 	var c conditions
 	visible := c.arg(f.Visible.arg())

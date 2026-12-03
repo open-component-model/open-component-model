@@ -1,0 +1,33 @@
+# Helm values that let the Trivy scanner fetch images by reference in the Open Delivery
+# Gear kind workflow, on top of hack/odg/values.yaml (task odg/kind/install FETCH=true, or
+# odg/kind/up FETCH=true). Off by default: the workflow then sends the scanner the content,
+# as a deployment does that sets neither switch.
+#
+# It takes both switches of the chart. The scanner is made able to fetch (fetch.enabled),
+# and the service is told to let it: by the entry of the scanner in its scan
+# configuration, which the chart generates without `fetch` and which is therefore written
+# out here as the chart generates it for these values, plus `fetch: reference`. The
+# entries of the other scanners are still generated.
+#
+# Whether a scan then is by reference is decided per resource; the reason content was
+# sent instead is in the details of the scan (`fetch_fallback`). The demo image is
+# referenced at its public registry, and the component version records its manifest
+# digest: with these values from the start, the scanner pulls it there, without a
+# credential (details `fetch: reference`). An image that was scanned before the switch
+# is not scanned again for it.
+odg:
+  scan:
+    scanners:
+      - name: trivy
+        endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080
+        concurrency: 2
+        timeout: 15m
+        fetch: reference
+  scanners:
+    trivy:
+      fetch:
+        enabled: true
+      # What the scanner is told about the registries it pulls from: the Secret of
+      # hack/odg/fetch.yaml, which the task applies.
+      ocmConfigSecretRef:
+        name: odg-scanner-ocmconfig

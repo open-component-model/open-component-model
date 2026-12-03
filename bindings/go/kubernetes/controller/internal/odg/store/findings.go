@@ -357,8 +357,11 @@ SELECT id, 'resolved' FROM resolved`, args...)
 // be compared finding by finding: the findings were changed by something else than a
 // report, so the hash of the last report no longer says what is stored. For the same
 // reason it counts the revision of their artifacts up: no scan says that the findings
-// changed, and whoever read them is to know ([PolicyResource.Revision]). The caller
-// holds the locks of the artifacts.
+// changed, and whoever read them is to know ([PolicyResource.Revision]). The summaries
+// of the policies that select a usage of one of the artifacts become stale with it,
+// whatever becomes of their counts: that is how a new revision of a resource reaches
+// whoever follows the policies (see SaveSummary). The caller holds the locks of the
+// artifacts.
 func (q Queries) forgetReports(ctx context.Context, findingIDs []int64) error {
 	if len(findingIDs) == 0 {
 		return nil
@@ -370,10 +373,18 @@ WHERE s.artifact_id = t.artifact_id AND s.scanner = t.datasource AND s.last_repo
 	if err != nil {
 		return err
 	}
-	_, err = q.db.Exec(ctx, `
+	rows, err := q.db.Query(ctx, `
 UPDATE artifacts a SET revision = a.revision + 1
-WHERE a.id IN (SELECT f.artifact_id FROM findings f WHERE f.id = ANY($1::bigint[]))`, findingIDs)
-	return err
+WHERE a.id IN (SELECT f.artifact_id FROM findings f WHERE f.id = ANY($1::bigint[]))
+RETURNING a.id`, findingIDs)
+	if err != nil {
+		return err
+	}
+	artifactIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	return q.mark(ctx, func(s *staleSummaries) { s.artifact(artifactIDs...) })
 }
 
 // FindingUpload is a single finding to store that does not come out of a scan report:

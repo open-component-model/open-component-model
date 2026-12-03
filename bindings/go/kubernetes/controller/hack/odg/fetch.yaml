@@ -1,0 +1,23 @@
+# What a release with hack/odg/values-fetch.yaml finds in the cluster (task
+# odg/kind/install FETCH=true applies it): the OCM configuration of a scanner that fetches
+# images itself. Development only, like the rest of the workflow.
+#
+# A scanner that fetches talks to registries on its own, with its own HTTP client
+# configuration: the service does not pass its own on. The registry container of the
+# workflow serves plain HTTP, which a client only speaks when it is told to; every other
+# registry stays on HTTPS with the certificates the image trusts. The chart takes this
+# configuration from a Secret (odg.scanners.<name>.ocmConfigSecretRef) because it may
+# hold what is to be kept; this one holds no secret.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: odg-scanner-ocmconfig
+  namespace: ocm-k8s-toolkit-system
+stringData:
+  .ocmconfig: |
+    type: generic.config.ocm.software/v1
+    configurations:
+      - type: http.config.ocm.software/v1alpha1
+        hosts:
+          "ocm-odg-registry:5000":
+            plainHTTP: true

@@ -210,8 +210,12 @@ paths:
         `since_revision` is how a client follows changes: it remembers the highest
         `summary_revision` it has seen and asks for the policies with a greater one. A
         revision is assigned whenever what a client shows of a policy changes (its summary,
-        `summary_generation`, `last_error`, `expanded_generation`), and revisions become
-        visible in their order, so nothing is missed.
+        `summary_generation`, `last_error`, `expanded_generation`) and whenever the
+        `revision` of one of the resources it selects is another one (see
+        `ResourceReport`), also when the summary counts the same as before. Revisions
+        become visible in their order, so nothing is missed: a client that keeps what it
+        read of the resources of a policy reads them again when the policy is listed
+        here, and of them those whose `revision` differs.
 
         Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
         request matches; `tenant` narrows the list to one tenant.
@@ -2129,8 +2133,9 @@ components:
           format: int64
           description: |
             Orders the policies by when their `summary`, `summary_generation`, `last_error`
-            or `expanded_generation` last changed; 0 before the first change (see
-            `listScanPolicies`)
+            or `expanded_generation` last changed, or the `revision` of one of the
+            resources they select (see `ResourceReport`), which need not change the
+            summary; 0 before the first change (see `listScanPolicies`)
         created_at: { type: string, format: date-time }
         updated_at:
           type: string
@@ -3132,8 +3137,10 @@ components:
         target:
           type: string
           description: |
-            The kind of input that was scanned: `sbom`, `oci_layout`, `archive` or `file`;
-            absent when nothing was scanned
+            The kind of input that was scanned: `sbom`, `oci_layout`, `archive` or `file`
+            for content the service handed to the scanner, `reference` for content the
+            scanner fetched itself from where the service told it to; absent when nothing
+            was scanned
           x-go-type-skip-optional-pointer: true
         scanner_version:
           type: string
@@ -3274,7 +3281,11 @@ components:
           x-go-type-skip-optional-pointer: true
         target_kinds:
           type: array
-          description: The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`), as it declared them last (see `finding_types`); absent means any
+          description: |
+            The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`,
+            and `reference` for a scanner that fetches the content itself), as it declared
+            them last (see `finding_types`); absent means any kind of content that is
+            handed to it, and never `reference`
           items: { type: string }
           x-go-type-skip-optional-pointer: true
         sbom_from:
@@ -3650,7 +3661,9 @@ components:
             `worst_severity` changes), per scanner the status of its last scan and the
             platforms it covered, and the tasks in state `failed`. A client that keeps
             what it read of a resource (`queryFindings` with its `resource_id`) reads it
-            again only when the revision differs.
+            again only when the revision differs. The policies that select the resource
+            get a new `summary_revision` whenever it does: `listScanPolicies` with
+            `since_revision` tells when to look.
 
             What only says that time has passed is not part of it: `finished_at`,
             `succeeded_at` and `db_updated_at` of a scan that reported what the scan before

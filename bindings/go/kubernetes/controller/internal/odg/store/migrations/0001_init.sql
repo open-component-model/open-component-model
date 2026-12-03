@@ -101,6 +101,7 @@ CREATE TABLE scan_policies (                             -- what to scan; API ob
   summary JSONB NOT NULL DEFAULT '{}',
   summary_revision BIGINT NOT NULL DEFAULT 0,
   summary_generation BIGINT NOT NULL DEFAULT 0,          -- the expanded_generation the stored summary was computed for (read when the summariser claimed it); 0 before the first summary
+  summary_resources BYTEA,                               -- ResourcesDigest of the usages the policy selected when the summary was saved: another one gives a new summary_revision although the summary says the same (SaveSummary); NULL before the first summary
   traceparent TEXT,                                      -- W3C traceparent of the last PUT; cleared by the expansion that picks it up
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),

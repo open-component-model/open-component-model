@@ -659,6 +659,48 @@ func BenchmarkSummarise(b *testing.B) {
 	}
 }
 
+// B17, the part the save adds: a summary of the policy that selects half of the
+// resources is saved the way a summariser saves it, and is no new one. What the save
+// costs is what it reads to know that: the digest of the revisions of the usages the
+// policy selects (store.ResourcesDigest), which is what gives a policy a new revision
+// for a change of a resource that no summary counts. With BenchmarkSummarise it is one
+// round of the summariser for the policy.
+//
+// Budget: with BenchmarkSummarise at most 400 ms.
+func BenchmarkSaveSummary(b *testing.B) {
+	scale := tier(b)
+	db, data := mutable(b, scale)
+	ctx := b.Context()
+	policy, err := db.Store.GetPolicy(ctx, data.BigPolicy)
+	require.NoError(b, err)
+	// claim marks the summary of the policy as dirty for longer than any other, and
+	// claims it.
+	claim := func() int64 {
+		db.Exec(b, `
+			INSERT INTO summary_marks AS m (policy_id, dirty_seq, dirty_at)
+			VALUES ($1, nextval('summary_mark_seq'), now() - interval '1 year')
+			ON CONFLICT (policy_id) DO UPDATE SET dirty_seq = nextval('summary_mark_seq'), dirty_at = EXCLUDED.dirty_at, claimed_until = NULL`,
+			data.BigPolicy)
+		claimed, err := db.Store.ClaimDirty(ctx, 0, 1, time.Hour)
+		if err != nil || len(claimed) != 1 || claimed[0].ID != data.BigPolicy {
+			b.Fatalf("claimed %v, error %v", claimed, err)
+		}
+		return claimed[0].Seq
+	}
+	// What other benchmarks left of the policy on this database is saved once, so that
+	// every save that is measured finds nothing new.
+	_, _, err = db.Store.SaveSummary(ctx, data.BigPolicy, policy.Summary, claim())
+	require.NoError(b, err)
+	for b.Loop() {
+		b.StopTimer()
+		seq := claim()
+		b.StartTimer()
+		if _, changed, err := db.Store.SaveSummary(ctx, data.BigPolicy, policy.Summary, seq); err != nil || changed {
+			b.Fatalf("a new revision: %t, error %v", changed, err)
+		}
+	}
+}
+
 // B15, the part of the store: putting another triage policy in force assesses every
 // pair again and changes each of them; the runner is killed once, after its first batch,
 // and another one finishes.

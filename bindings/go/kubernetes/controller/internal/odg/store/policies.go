@@ -59,7 +59,9 @@ type Policy struct {
 	// Summary is the summary the summariser computed, "{}" before the first.
 	Summary jsontext.Value
 	// SummaryRevision orders the policies by when what a client shows of them changed
-	// last: the summary or the expansion error. 0 before the first change.
+	// last: the summary, the expansion error, or a resource the policy selects, which
+	// need not change the summary (see SaveSummary and PolicyResource.Revision). 0
+	// before the first change.
 	SummaryRevision int64
 	// SummaryDirtyAt is since when the summary is out of date, nil when it is current
 	// (see MarkDirty and ClaimDirty).
@@ -203,8 +205,10 @@ func (q Queries) GetPolicy(ctx context.Context, id string) (*Policy, error) {
 
 // DeletePolicy marks the policy deleted and ends its references to resources; it returns
 // the resources whose reference ended. Every row stays: the policy can be put again, and
-// what was found for its resources is kept. ErrNotFound for a policy that does not exist
-// or is deleted already.
+// what was found for its resources is kept. The summaries of the other policies that
+// select one of those resources become stale: a resource says which policies select it
+// (PolicyResource.Revision). ErrNotFound for a policy that does not exist or is deleted
+// already.
 func (q Queries) DeletePolicy(ctx context.Context, id string) (ended []int64, err error) {
 	err = q.atomic(ctx, func(q Queries) error {
 		// Two statements on purpose: the first waits for a SetPolicyResources that holds
@@ -224,7 +228,10 @@ func (q Queries) DeletePolicy(ctx context.Context, id string) (ended []int64, er
 			return err
 		}
 		ended, err = pgx.CollectRows(rows, pgx.RowTo[int64])
-		return err
+		if err != nil {
+			return err
+		}
+		return q.mark(ctx, func(s *staleSummaries) { s.resource(ended...) })
 	})
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrNotFound

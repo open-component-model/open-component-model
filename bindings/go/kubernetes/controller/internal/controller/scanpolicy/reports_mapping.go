@@ -60,7 +60,9 @@ import (
 // # The ClusterReport of the scanners
 //
 // The ClusterReport odg-scanners has one result per scanner of the service: pass while
-// the scanner answers, fail with the reason while it does not.
+// the scanner answers, fail with the reason while it does not. A scanner that only
+// pushes its reports is never asked and has no health the service could tell: its
+// result is skip, and says so (see scannerResults).
 const (
 	// reportSource names the controller as the producer of a report.
 	reportSource = "odg"
@@ -198,16 +200,12 @@ func subject(finding *odgv2.Finding) (policy, rule, message string) {
 	return policy, rule, message
 }
 
-// justification returns why the finding was triaged as it is: the justification of the
-// decision that set its effective severity, "" when there is none to tell. A result
-// has it as the property "justification", and has no such property without one.
-//
-// The contract tells none yet: a finding names the rescoring that decides (rescoring_id)
-// and nothing of what it says. odgv2.Finding.Justification is to replace this, with
-// this function returning string(finding.Justification) and nothing else changing: the
-// justification a rescoring or an accepted external assessment gives, empty for none.
-func justification(_ *odgv2.Finding) string {
-	return ""
+// justification returns why the finding does not affect the resource: the justification
+// of the rescoring that decides its effective severity (odgv2.Finding.Justification),
+// "" when that gives none or nothing decides. A result has it as the property
+// "justification", and has no such property without one.
+func justification(finding *odgv2.Finding) string {
+	return string(finding.Justification)
 }
 
 // findingResult maps an open finding of a resource to a result.
@@ -414,6 +412,12 @@ func scopeOf(policy *v1alpha1.ScanPolicy) *corev1.ObjectReference {
 // scanner, sorted by its name. A result says since when it holds: the time of the
 // result that said the same before, in previous, and now for one that says something
 // new. So the report only changes when a scanner does.
+//
+// A scanner that only pushes its reports (odgv2.Scanner.PushOnly) is listed by the
+// service as healthy, for clients that would raise an alarm otherwise, and is never
+// asked: nothing is known of whether it works. Its result is skip, not pass, with the
+// property push_only. It is not left out: its findings name it as their source in the
+// reports of the resources, and whoever looks a source up here is to find it.
 func scannerResults(scanners []odgv2.Scanner, previous []openreportsv1alpha1.ReportResult, now time.Time) []openreportsv1alpha1.ReportResult {
 	before := make(map[string]*openreportsv1alpha1.ReportResult, len(previous))
 	for i := range previous {
@@ -441,9 +445,14 @@ func scannerResults(scanners []odgv2.Scanner, previous []openreportsv1alpha1.Rep
 		if len(scanner.FindingTypes) > 0 {
 			result.Properties["finding_types"] = strings.Join(scanner.FindingTypes, ",")
 		}
-		if scanner.Healthy {
+		switch {
+		case scanner.PushOnly:
+			result.Result, result.Scored = resultSkip, false
+			result.Properties["push_only"] = "true"
+			result.Description = "the scanner pushes its reports: the service never asks it, and tells nothing about its health"
+		case scanner.Healthy:
 			result.Description = "the scanner answers the service"
-		} else {
+		default:
 			result.Result, result.Severity = resultFail, severityHigh
 			result.Description = shorten(cmp.Or(scanner.LastError, "the scanner has not answered the service"), maxResultMessage)
 		}

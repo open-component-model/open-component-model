@@ -1347,7 +1347,9 @@ type ResourceReport struct {
 	// `worst_severity` changes), per scanner the status of its last scan and the
 	// platforms it covered, and the tasks in state `failed`. A client that keeps
 	// what it read of a resource (`queryFindings` with its `resource_id`) reads it
-	// again only when the revision differs.
+	// again only when the revision differs. The policies that select the resource
+	// get a new `summary_revision` whenever it does: `listScanPolicies` with
+	// `since_revision` tells when to look.
 	//
 	// What only says that time has passed is not part of it: `finished_at`,
 	// `succeeded_at` and `db_updated_at` of a scan that reported what the scan before
@@ -1460,8 +1462,10 @@ type Scan struct {
 	// SBOM for a scanner that only reads SBOMs).
 	Status ScanStatus `json:"status"`
 
-	// Target The kind of input that was scanned: `sbom`, `oci_layout`, `archive` or `file`;
-	// absent when nothing was scanned
+	// Target The kind of input that was scanned: `sbom`, `oci_layout`, `archive` or `file`
+	// for content the service handed to the scanner, `reference` for content the
+	// scanner fetched itself from where the service told it to; absent when nothing
+	// was scanned
 	Target string `json:"target,omitempty"`
 }
 
@@ -1539,8 +1543,9 @@ type ScanPolicy struct {
 	SummaryGeneration int64 `json:"summary_generation"`
 
 	// SummaryRevision Orders the policies by when their `summary`, `summary_generation`, `last_error`
-	// or `expanded_generation` last changed; 0 before the first change (see
-	// `listScanPolicies`)
+	// or `expanded_generation` last changed, or the `revision` of one of the
+	// resources they select (see `ResourceReport`), which need not change the
+	// summary; 0 before the first change (see `listScanPolicies`)
 	SummaryRevision int64 `json:"summary_revision"`
 
 	// Tenant The tenant the policy belongs to; it never changes. The resources it selects are of this tenant.
@@ -1760,7 +1765,10 @@ type Scanner struct {
 	// SucceededAt When it last answered the answering replica; null when it has not
 	SucceededAt *time.Time `json:"succeeded_at"`
 
-	// TargetKinds The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`), as it declared them last (see `finding_types`); absent means any
+	// TargetKinds The kinds of input the scanner accepts (`sbom`, `oci_layout`, `archive`, `file`,
+	// and `reference` for a scanner that fetches the content itself), as it declared
+	// them last (see `finding_types`); absent means any kind of content that is
+	// handed to it, and never `reference`
 	TargetKinds []string `json:"target_kinds,omitempty"`
 
 	// Version The version the scanner declared last, to the answering replica or, when it has
@@ -2717,8 +2725,12 @@ type ClientInterface interface {
 	// `since_revision` is how a client follows changes: it remembers the highest
 	// `summary_revision` it has seen and asks for the policies with a greater one. A
 	// revision is assigned whenever what a client shows of a policy changes (its summary,
-	// `summary_generation`, `last_error`, `expanded_generation`), and revisions become
-	// visible in their order, so nothing is missed.
+	// `summary_generation`, `last_error`, `expanded_generation`) and whenever the
+	// `revision` of one of the resources it selects is another one (see
+	// `ResourceReport`), also when the summary counts the same as before. Revisions
+	// become visible in their order, so nothing is missed: a client that keeps what it
+	// read of the resources of a policy reads them again when the policy is listed
+	// here, and of them those whose `revision` differs.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 	// request matches; `tenant` narrows the list to one tenant.
@@ -3951,8 +3963,12 @@ func (c *Client) ListResources(ctx context.Context, params *ListResourcesParams,
 // `since_revision` is how a client follows changes: it remembers the highest
 // `summary_revision` it has seen and asks for the policies with a greater one. A
 // revision is assigned whenever what a client shows of a policy changes (its summary,
-// `summary_generation`, `last_error`, `expanded_generation`), and revisions become
-// visible in their order, so nothing is missed.
+// `summary_generation`, `last_error`, `expanded_generation`) and whenever the
+// `revision` of one of the resources it selects is another one (see
+// `ResourceReport`), also when the summary counts the same as before. Revisions
+// become visible in their order, so nothing is missed: a client that keeps what it
+// read of the resources of a policy reads them again when the policy is listed
+// here, and of them those whose `revision` differs.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 // request matches; `tenant` narrows the list to one tenant.
@@ -7387,8 +7403,12 @@ type ClientWithResponsesInterface interface {
 	// `since_revision` is how a client follows changes: it remembers the highest
 	// `summary_revision` it has seen and asks for the policies with a greater one. A
 	// revision is assigned whenever what a client shows of a policy changes (its summary,
-	// `summary_generation`, `last_error`, `expanded_generation`), and revisions become
-	// visible in their order, so nothing is missed.
+	// `summary_generation`, `last_error`, `expanded_generation`) and whenever the
+	// `revision` of one of the resources it selects is another one (see
+	// `ResourceReport`), also when the summary counts the same as before. Revisions
+	// become visible in their order, so nothing is missed: a client that keeps what it
+	// read of the resources of a policy reads them again when the policy is listed
+	// here, and of them those whose `revision` differs.
 	//
 	// Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 	// request matches; `tenant` narrows the list to one tenant.
@@ -10907,8 +10927,12 @@ func (c *ClientWithResponses) ListResourcesWithResponse(ctx context.Context, par
 // `since_revision` is how a client follows changes: it remembers the highest
 // `summary_revision` it has seen and asks for the policies with a greater one. A
 // revision is assigned whenever what a client shows of a policy changes (its summary,
-// `summary_generation`, `last_error`, `expanded_generation`), and revisions become
-// visible in their order, so nothing is missed.
+// `summary_generation`, `last_error`, `expanded_generation`) and whenever the
+// `revision` of one of the resources it selects is another one (see
+// `ResourceReport`), also when the summary counts the same as before. Revisions
+// become visible in their order, so nothing is missed: a client that keeps what it
+// read of the resources of a policy reads them again when the policy is listed
+// here, and of them those whose `revision` differs.
 //
 // Roles: `reader`, `writer`, `admin`. Tenancy: policies whose tenant a pattern of the
 // request matches; `tenant` narrows the list to one tenant.

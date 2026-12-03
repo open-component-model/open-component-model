@@ -189,35 +189,35 @@ func TestNewReports(t *testing.T) {
 }
 
 // What decides whether the findings of a resource are read: the revision its reports
-// are marked with against the revision the resource has now, which today is the summary
-// revision of its policy.
+// are marked with against the revision the service reports the resource with now.
 func TestResourceChanged(t *testing.T) {
-	report := resourceReport(testTenant, 7, "image", "trivy")
 	marked := func(revision string) *chunkMeta {
 		meta := &chunkMeta{}
 		meta.SetAnnotations(map[string]string{annotationRevision: revision})
 		return meta
 	}
 
-	require.Equal(t, "4", resourceRevision(&report, 4), "today: the summary revision of the policy")
 	tests := []struct {
 		name     string
 		chunks   map[int]*chunkMeta
-		revision int64
+		revision string
 		want     bool
 	}{
-		{"published for the revision it has now", map[int]*chunkMeta{0: marked("4")}, 4, false},
-		{"published for another revision", map[int]*chunkMeta{0: marked("3")}, 4, true},
-		{"a revision is compared, not ordered", map[int]*chunkMeta{0: marked("5")}, 4, true},
-		{"published for revision 0, which a summary has before its first change", map[int]*chunkMeta{0: marked("0")}, 0, false},
-		{"the mark is that of chunk 0", map[int]*chunkMeta{0: marked("3"), 1: marked("4")}, 4, true},
-		{"reports without a mark", map[int]*chunkMeta{0: {}}, 0, true},
-		{"no reports in the cluster", nil, 4, true},
-		{"chunk 0 is gone", map[int]*chunkMeta{1: marked("4")}, 4, true},
+		{"published for the revision it has now", map[int]*chunkMeta{0: marked("4f0c")}, "4f0c", false},
+		{"published for another revision", map[int]*chunkMeta{0: marked("3a9e")}, "4f0c", true},
+		{"a revision is compared, not ordered", map[int]*chunkMeta{0: marked("5")}, "4", true},
+		{"the mark is that of chunk 0", map[int]*chunkMeta{0: marked("3a9e"), 1: marked("4f0c")}, "4f0c", true},
+		{"reports without a mark", map[int]*chunkMeta{0: {}}, "4f0c", true},
+		{"no reports in the cluster", nil, "4f0c", true},
+		{"chunk 0 is gone", map[int]*chunkMeta{1: marked("4f0c")}, "4f0c", true},
+		{"a service that tells no revision, and reports without a mark", map[int]*chunkMeta{0: {}}, "", true},
+		{"a service that tells no revision, and reports marked with none", map[int]*chunkMeta{0: marked("")}, "", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, resourceChanged(&report, tc.chunks, tc.revision))
+			report := resourceReport(testTenant, 7, "image", "trivy")
+			report.Revision = tc.revision
+			require.Equal(t, tc.want, resourceChanged(&report, tc.chunks))
 		})
 	}
 }
@@ -246,6 +246,15 @@ func TestPublishReadsTheFindingsOfChangedResourcesOnly(t *testing.T) {
 		}
 		return out
 	}
+	// current returns the revision the service reports the resources with, by the name
+	// of chunk 0 of each.
+	current := func(resourceIDs ...int64) map[string]string {
+		out := make(map[string]string, len(resourceIDs))
+		for _, resourceID := range resourceIDs {
+			out[reportName(policy.Name, resourceID, 0)] = f.service.revisionOf(resourceID)
+		}
+		return out
+	}
 	// queried returns the resources findings were asked for since it was called last.
 	seen := 0
 	queried := func() [][]int64 {
@@ -254,70 +263,71 @@ func TestPublishReadsTheFindingsOfChangedResourcesOnly(t *testing.T) {
 		return all[seen:]
 	}
 	// publish runs a publication and returns what it did and what it asked the cluster.
-	publish := func(revision int64, trusted bool) (published, calls) {
+	publish := func(trusted bool) (published, calls) {
 		t.Helper()
 		before := f.calls.now()
-		done, err := f.reports.publish(ctx, policy, id, revision, trusted)
+		done, err := f.reports.publish(ctx, policy, id, trusted)
 		r.NoError(err)
 		return done, f.calls.since(before)
 	}
 
 	// Nothing is known of the cluster: everything is read, written and marked.
-	done, asked := publish(5, false)
+	done, asked := publish(false)
 	r.Equal(published{resources: 2, reports: 2, results: 3, written: 2}, done)
 	r.Equal(calls{Lists: 1, Creates: 2}, asked, "the mark comes with the report: no write of its own")
-	r.Equal(map[string]string{"app-7-0": "5", "app-8-0": "5"}, marks())
+	r.Equal(current(7, 8), marks())
 	r.Equal([][]int64{{7, 8}}, queried())
 
 	// Every resource has the revision its reports are marked with: no finding is read,
 	// and the results are counted by what the reports say they hold.
-	done, asked = publish(5, true)
+	done, asked = publish(true)
 	r.Equal(published{resources: 2, reports: 2, results: 3}, done)
 	r.Equal(calls{Lists: 1}, asked)
 	r.Empty(queried())
 
-	// One resource was published for another revision: it is read, the other is not.
-	// Its reports say what they are to say, so that only the mark is written.
-	stale := &openreportsv1alpha1.Report{}
-	r.NoError(f.cluster.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "app-8-0"}, stale))
-	stale.Annotations[annotationRevision] = "4"
-	r.NoError(f.cluster.Update(ctx, stale))
-	done, asked = publish(5, true)
+	// One resource has a new revision, and its results say the same: an assessment
+	// changed that no result shows. It is read, the other is not. Its reports say what
+	// they are to say, so that only the mark is written.
+	f.service.touch(8)
+	done, asked = publish(true)
 	r.Equal(published{resources: 2, reports: 2, results: 3, marked: 1}, done)
 	r.Equal(calls{Lists: 1, Marks: 1}, asked, "its reports are not even read: their digests add up")
 	r.Equal([][]int64{{8}}, queried())
-	r.Equal(map[string]string{"app-7-0": "5", "app-8-0": "5"}, marks())
+	r.Equal(current(7, 8), marks())
 
 	// A resource the policy selects now has no reports: it is read, the others are not.
 	f.service.setReports(id, resourceReport(testTenant, 7, "image", "trivy"), resourceReport(testTenant, 8, "chart", "trivy"),
 		resourceReport(testTenant, 9, "sidecar", "trivy"))
-	done, asked = publish(5, true)
+	done, asked = publish(true)
 	r.Equal(published{resources: 3, reports: 3, results: 3, written: 1}, done)
 	r.Equal(calls{Lists: 1, Creates: 1}, asked)
 	r.Equal([][]int64{{9}}, queried())
 
-	// A new revision, which today is that of every resource of the policy: all are
-	// read. The one whose findings changed is written, with its mark; the others are
-	// marked.
+	// The findings of one resource changed: it has a new revision, is read and
+	// written, with its mark. The others are neither read nor written, although the
+	// summary of their policy has a new revision with it.
+	before := marks()
 	f.service.setFindings(7, vulnerability(testTenant, 1, "HIGH", 4))
-	done, asked = publish(6, true)
-	r.Equal(published{resources: 3, reports: 3, results: 2, written: 1, marked: 2}, done)
-	r.Equal(calls{Lists: 1, Gets: 1, Updates: 1, Marks: 2}, asked)
-	r.Equal([][]int64{{7, 8, 9}}, queried())
-	r.Equal(map[string]string{"app-7-0": "6", "app-8-0": "6", "app-9-0": "6"}, marks())
+	done, asked = publish(true)
+	r.Equal(published{resources: 3, reports: 3, results: 2, written: 1}, done)
+	r.Equal(calls{Lists: 1, Gets: 1, Updates: 1}, asked)
+	r.Equal([][]int64{{7}}, queried())
+	r.Equal(current(7, 8, 9), marks())
+	r.NotEqual(before["app-7-0"], marks()["app-7-0"])
 
 	// Reports that are not known to be those of a complete publication are compared
 	// with what they are to say, whatever they are marked with.
-	done, asked = publish(6, false)
+	done, asked = publish(false)
 	r.Equal(published{resources: 3, reports: 3, results: 2}, done)
 	r.Equal(calls{Lists: 1}, asked)
 	r.Equal([][]int64{{7, 8, 9}}, queried())
 
 	// A report that does not say how many results it holds is none to count by.
+	stale := &openreportsv1alpha1.Report{}
 	r.NoError(f.cluster.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "app-8-0"}, stale))
 	delete(stale.Annotations, annotationResults)
 	r.NoError(f.cluster.Update(ctx, stale))
-	done, _ = publish(6, true)
+	done, _ = publish(true)
 	r.Equal(published{resources: 3, reports: 3, results: 2, written: 1}, done)
 	r.Equal([][]int64{{8}}, queried())
 }
@@ -345,21 +355,23 @@ func TestPublishMarksAResourceLast(t *testing.T) {
 		vulnerability(testTenant, 1, "HIGH", 4), vulnerability(testTenant, 2, "HIGH", 4), vulnerability(testTenant, 3, "HIGH", 4),
 		vulnerability(testTenant, 4, "HIGH", 4), vulnerability(testTenant, 5, "HIGH", 4),
 	}
-	f.service.setReports(id, resourceReport(testTenant, 7, "image", "trivy"))
+	reported := resourceReport(testTenant, 7, "image", "trivy")
+	f.service.setReports(id, reported)
 	f.service.setFindings(7, findings...)
 
 	// The publication ends before the last chunk is written: chunk 0, which would
 	// carry the mark, is not there yet, and the resource counts as changed.
 	failing = "create app-7-2"
-	_, err := f.reports.publish(ctx, policy, id, 5, false)
+	_, err := f.reports.publish(ctx, policy, id, false)
 	r.ErrorContains(err, "failed to create report app-7-2")
 	r.Equal([]string{"create app-7-1", "create app-7-2"}, wrote())
 	chunks, _, err := f.reports.existing(ctx, policy)
 	r.NoError(err)
-	r.True(resourceChanged(nil, chunks[7], 5))
+	reported.Revision = f.service.revisionOf(7)
+	r.True(resourceChanged(&reported, chunks[7]))
 
 	failing = ""
-	done, err := f.reports.publish(ctx, policy, id, 5, true)
+	done, err := f.reports.publish(ctx, policy, id, true)
 	r.NoError(err)
 	r.Equal(published{resources: 1, reports: 3, results: 5, written: 2}, done)
 	r.Equal([]string{"create app-7-2", "create app-7-0"}, wrote())
@@ -367,18 +379,22 @@ func TestPublishMarksAResourceLast(t *testing.T) {
 	// A finding of the last chunk is gone, and with it the chunk: it is deleted before
 	// chunk 0 is marked with the new revision.
 	f.service.setFindings(7, findings[:4]...)
-	done, err = f.reports.publish(ctx, policy, id, 6, true)
+	done, err = f.reports.publish(ctx, policy, id, true)
 	r.NoError(err)
 	r.Equal(published{resources: 1, reports: 2, results: 4, deleted: 1, marked: 1}, done)
 	r.Equal([]string{"delete app-7-2", "mark app-7-0"}, wrote())
 
 	// A mark that could not be written leaves the old one: the resource is read again.
+	was := f.service.revisionOf(7)
+	f.service.touch(7)
 	failing = "mark app-7-0"
-	_, err = f.reports.publish(ctx, policy, id, 7, true)
+	_, err = f.reports.publish(ctx, policy, id, true)
 	r.ErrorContains(err, "failed to mark report app-7-0 with the revision it is published for")
 	chunks, _, err = f.reports.existing(ctx, policy)
 	r.NoError(err)
-	r.Equal("6", chunks[7][0].GetAnnotations()[annotationRevision])
+	r.Equal(was, chunks[7][0].GetAnnotations()[annotationRevision])
+	reported.Revision = f.service.revisionOf(7)
+	r.True(resourceChanged(&reported, chunks[7]))
 }
 
 func TestResultsOf(t *testing.T) {
@@ -602,7 +618,7 @@ func TestReportsRemove(t *testing.T) {
 		id := odgv2.PolicyID("kind", policy.Namespace, policy.Name)
 		f.service.setReports(id, resourceReport(testTenant, 7, "image", "trivy"), resourceReport(testTenant, 8, "chart", "trivy"))
 		f.service.setFindings(7, vulnerability(testTenant, 1, "HIGH", 4))
-		done, err := f.reports.publish(t.Context(), policy, id, 1, false)
+		done, err := f.reports.publish(t.Context(), policy, id, false)
 		require.NoError(t, err)
 		require.Equal(t, published{resources: 2, reports: 2, results: 1, written: 2}, done)
 	}

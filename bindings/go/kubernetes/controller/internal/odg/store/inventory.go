@@ -2,13 +2,10 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strconv"
 	"time"
@@ -116,12 +113,16 @@ type PolicyResource struct {
 	// leaves the revision as it is.
 	//
 	// No finding and no assessment is read for it. It is the hash of values the store
-	// keeps anyway or counts up where the change happens: the number of assessment runs
-	// that wrote an assessment of the usage (resource_summaries.revision), per scanner
-	// the last scan whose report said something else than the one before it
+	// keeps anyway or counts up where the change happens (see UsageState): the number of
+	// assessment runs that wrote an assessment of the usage (resource_summaries.revision),
+	// per scanner the last scan whose report said something else than the one before it
 	// (ArtifactScan.ChangedScanID) with its status and platforms, the number of times
 	// findings of the artifact were changed without a report (artifacts.revision), and
 	// the failed ones among the tasks.
+	//
+	// The summary of a policy gets a new revision whenever the revision of one of its
+	// resources is another one (see SaveSummary): whoever follows the summary revisions
+	// of the policies (ListPolicies with SinceRevision) learns of every change here.
 	Revision string
 }
 
@@ -279,7 +280,7 @@ WITH ins AS (
 	SELECT id FROM artifacts WHERE digest = $9::text AND $9::text <> ''
 	LIMIT 1
 ), old AS (
-	SELECT artifact_id FROM resources
+	SELECT artifact_id, link_error FROM resources
 	WHERE component_name = $1 AND component_version = $2 AND kind = $3 AND name = $4 AND type = $5
 	  AND version = $6 AND extra_identity_key = $8 AND tenant = $14
 ), up AS (
@@ -297,20 +298,24 @@ WITH ins AS (
 			ELSE COALESCE(EXCLUDED.artifact_id, resources.artifact_id) END,
 		link_error = CASE WHEN EXCLUDED.origin = 'policy' THEN EXCLUDED.link_error ELSE resources.link_error END,
 		origin = CASE WHEN EXCLUDED.origin = 'policy' THEN 'policy' ELSE resources.origin END
-	RETURNING id, artifact_id
+	RETURNING id, artifact_id, link_error
 )
-SELECT up.id, up.artifact_id, (SELECT artifact_id FROM old), (SELECT id FROM art) FROM up`
+SELECT up.id, up.artifact_id, (SELECT artifact_id FROM old), (SELECT id FROM art),
+       COALESCE(up.link_error <> (SELECT link_error FROM old), false) FROM up`
 
 	var ref ResourceRef
 	err = q.atomic(ctx, func(q Queries) error {
 		for range upsertRetries {
 			ref = ResourceRef{}
 			var before, artifact *int64
+			// refused says that the reason the usage is not linked for is another one
+			// than before, or that there is one now, or none any more.
+			var refused bool
 			err := q.db.QueryRow(ctx, statement,
 				r.ComponentName, r.ComponentVersion, r.EffectiveKind(), r.Name, r.Type, r.Version, extraIdentityJSON,
 				scan.NormaliseExtraIdentity(r.ExtraIdentity, false), r.Digest, r.LineageKey(),
 				[]byte(labels), []byte(repository), origin, tenant, refusal,
-			).Scan(&ref.ID, &ref.ArtifactID, &before, &artifact)
+			).Scan(&ref.ID, &ref.ArtifactID, &before, &artifact, &refused)
 			if err != nil {
 				return err
 			}
@@ -324,6 +329,9 @@ SELECT up.id, up.artifact_id, (SELECT artifact_id FROM old), (SELECT id FROM art
 			if ref.ArtifactChanged || ref.Unlinked {
 				q.stale.resource(ref.ID)
 				q.former.add(before)
+			} else if refused {
+				// Nothing to assess, and still something a reader of the usage sees.
+				q.stale.resource(ref.ID)
 			}
 			return nil
 		}
@@ -419,7 +427,9 @@ SELECT (SELECT id FROM art), EXISTS (SELECT 1 FROM old), EXISTS (SELECT 1 FROM u
 // ErrOtherTenant; the transaction stays usable.
 //
 // It returns the resources whose reference was started and those whose reference was
-// ended. When there are any, the summary of the policy becomes stale. Starting or ending
+// ended. When there are any, the summary of the policy becomes stale, and so do the
+// summaries of the other policies that select one of those resources: a resource says
+// which policies select it (PolicyResource.Revision). Starting or ending
 // a reference changes no assessment: rescorings apply to a usage by its tenant, not by
 // who selects it. (A usage the expansion linked to an artifact is assessed for that
 // reason, see UpsertResource; assessing a usage whose reference started is harmless.)
@@ -497,6 +507,8 @@ SELECT resource_id, false FROM ended`, policyID, resourceIDs)
 		}
 		if len(started)+len(ended) > 0 {
 			q.stale.policy(policyID)
+			q.stale.resource(started...)
+			q.stale.resource(ended...)
 		}
 		return nil
 	})
@@ -930,41 +942,25 @@ func (q Queries) policyResources(ctx context.Context, refs []policyResourceRow) 
 // revision returns the revision of the reference (PolicyResource.Revision) from what is
 // read of it and the two revisionCounters.
 func (r *PolicyResource) revision(artifactRevision, assessed int64) string {
-	h := sha256.New()
-	// Every text ends with a byte no text holds, so that no two different sets of values
-	// are written alike.
-	text := func(values ...string) {
-		for _, value := range values {
-			_, _ = io.WriteString(h, value)
-			_, _ = h.Write([]byte{0})
-		}
+	state := UsageState{
+		Digest: r.Digest, LinkError: r.LinkError,
+		FindingChanges: artifactRevision, Assessed: assessed,
+		Policies: r.Policies,
+		Scans:    make([]ScanOutcome, len(r.LastScans)),
 	}
-	number := func(values ...int64) {
-		for _, value := range values {
-			text(strconv.FormatInt(value, 10))
-		}
-	}
-	text("v1", r.Digest, r.LinkError)
-	number(artifactRevision, assessed, int64(len(r.Policies)))
-	text(r.Policies...)
-	number(int64(len(r.LastScans)))
 	for i := range r.LastScans {
 		s := &r.LastScans[i]
-		changed := int64(0)
+		state.Scans[i] = ScanOutcome{Scanner: s.Scanner, Status: s.Status, Platforms: s.Platforms}
 		if s.ChangedScanID != nil {
-			changed = *s.ChangedScanID
+			state.Scans[i].ChangedScanID = *s.ChangedScanID
 		}
-		text(s.Scanner, s.Status)
-		number(changed, int64(len(s.Platforms)))
-		text(s.Platforms...)
 	}
 	for i := range r.Tasks {
 		if t := &r.Tasks[i]; t.State == TaskFailed {
-			number(t.ID)
-			text(string(t.Kind), t.Scanner, t.LastError)
+			state.FailedTasks = append(state.FailedTasks, FailedTask{ID: t.ID, Kind: t.Kind, Scanner: t.Scanner, LastError: t.LastError})
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	return state.Revision()
 }
 
 // ListTenants returns every tenant something belongs to, sorted: the tenants of the scan

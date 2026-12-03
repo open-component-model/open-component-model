@@ -1000,8 +1000,10 @@ func (s *seed) loadSummaries(ctx context.Context, pool *pgxpool.Pool) (int64, er
 
 // loadPolicySummaries gives every policy the summary the summariser of the service
 // computes for it from what is seeded: its usages, each scanned once and with nothing
-// in the queue, and the summaries of their assessments. The revisions are those of
-// twenty summaries saved one after the other.
+// in the queue, and the summaries of their assessments. With the summary goes the
+// digest of the revisions of those usages, as the store reads it when it saves a
+// summary: a summary the service computes afterwards is no new one. The revisions are
+// those of twenty summaries saved one after the other.
 func (s *seed) loadPolicySummaries(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 	rows, err := pool.Query(ctx, `
 		SELECT resource_id, type, datasource, findings, open, worst_severity, worst_value, earliest_due
@@ -1019,6 +1021,25 @@ func (s *seed) loadPolicySummaries(ctx context.Context, pool *pgxpool.Pool) (int
 	}
 	if len(findings) != len(s.usages) {
 		return 0, fmt.Errorf("%d summaries of resources for %d resources", len(findings), len(s.usages))
+	}
+
+	// The policies that select a usage, in the order the database gives them.
+	rows, err = pool.Query(ctx, `
+		SELECT pr.resource_id, array_agg(pr.policy_id ORDER BY pr.policy_id)
+		FROM policy_resources pr WHERE pr.ended_at IS NULL GROUP BY pr.resource_id`)
+	if err != nil {
+		return 0, err
+	}
+	selecting := make(map[int][]string, len(s.usages))
+	var (
+		resourceID int
+		selectors  []string
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&resourceID, &selectors}, func() error {
+		selecting[resourceID] = slices.Clone(selectors)
+		return nil
+	}); err != nil {
+		return 0, err
 	}
 
 	selected := make([][]int, policies)
@@ -1043,8 +1064,25 @@ func (s *seed) loadPolicySummaries(ctx context.Context, pool *pgxpool.Pool) (int
 		if err != nil {
 			return saved, err
 		}
-		tag, err := pool.Exec(ctx, `UPDATE scan_policies SET summary = $2, summary_revision = $3, summary_generation = expanded_generation WHERE id = $1`,
-			policyID(p), summary, int64(p+1))
+		digest := store.ResourcesDigest(func(yield func(int64, string) bool) {
+			for _, j := range resources {
+				artifact := s.usages[j-1].artifact
+				state := store.UsageState{
+					Digest:   Digest(artifact),
+					Policies: selecting[j],
+					// The one scan of the artifact said something new: it is its own.
+					Scans: []store.ScanOutcome{{
+						Scanner: Scanner, Status: store.ScanSucceeded, ChangedScanID: int64(artifact), Platforms: s.platforms(artifact),
+					}},
+				}
+				if !yield(int64(j), state.Revision()) {
+					return
+				}
+			}
+		})
+		tag, err := pool.Exec(ctx, `
+			UPDATE scan_policies SET summary = $2, summary_revision = $3, summary_generation = expanded_generation, summary_resources = $4
+			WHERE id = $1`, policyID(p), summary, int64(p+1), digest)
 		if err != nil {
 			return saved, err
 		}

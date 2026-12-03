@@ -611,12 +611,32 @@ func Test_Integration_TasksAndScansMarkSummaries(t *testing.T) {
 			}))
 			app, err := db.Store.GetPolicy(ctx, "app")
 			require.NoError(t, err)
-			assert.Equal(t, []string{"app"}, marked(t, func(q store.Queries) error {
+			// The chart is a resource of two policies from here on, and says so: the
+			// summary of the policy that selected it before is stale as well.
+			assert.Equal(t, []string{"app", "charts"}, marked(t, func(q store.Queries) error {
 				_, _, err := q.SetPolicyResources(ctx, "app", app.Generation, []int64{img.ID, chart.ID})
 				return err
 			}))
 			assert.Empty(t, marked(t, func(q store.Queries) error {
 				_, _, err := q.SetPolicyResources(ctx, "app", app.Generation, []int64{img.ID, chart.ID})
+				return err
+			}))
+
+			// Why a usage is not linked is something its readers see, also when it was
+			// not linked before for another reason.
+			refuse := func(reason string) func(q store.Queries) error {
+				return func(q store.Queries) error {
+					_, err := q.UpsertRefusedResource(ctx, "", usage("1.0.0", "chart", 0), repository, nil, reason)
+					return err
+				}
+			}
+			assert.Equal(t, []string{"app", "charts"}, marked(t, refuse("the tenant may not read charts.example.org")), "the usage is unlinked")
+			assert.Equal(t, []string{"app", "charts"}, marked(t, refuse("the tenant may not read example.org")), "another reason")
+			assert.Empty(t, marked(t, refuse("the tenant may not read example.org")))
+
+			// A policy that is deleted no longer selects what others select too.
+			assert.Equal(t, []string{"charts"}, marked(t, func(q store.Queries) error {
+				_, err := q.DeletePolicy(ctx, "app")
 				return err
 			}))
 		})

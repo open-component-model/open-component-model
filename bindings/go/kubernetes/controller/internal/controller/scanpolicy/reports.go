@@ -63,12 +63,15 @@ var errNotServed = errors.New("the cluster does not serve " + openreportsv1alpha
 // # Writing little
 //
 // A publication reads the open findings of the resources of the policy that changed
-// since the publication before it, which today are all of them whenever the summary of
-// the policy has a new revision: the service has no sign of a change of one resource
-// yet (see resourceChanged). In the cluster it writes only what changed: every report
-// carries the digest of its content as an annotation, the reports of a resource whose
-// digests add up to what the service says now are not even read, and of a resource
-// that changed only the chunks that changed are written (see assign).
+// since the publication before it, and of no others: the service gives every resource a
+// revision that is another one exactly when a reader of the resource and its findings
+// would see something else, and chunk 0 of a resource is marked with the revision its
+// reports were published for (see resourceChanged). The service gives the summary of
+// the policy a new revision whenever one of those does, which is what has the
+// ScanPolicy reconciled. In the cluster a publication writes only what changed: every
+// report carries the digest of its content as an annotation, the reports of a resource
+// whose digests add up to what the service says now are not even read, and of a
+// resource that changed only the chunks that changed are written (see assign).
 //
 // # A cluster without the API, and one that does not answer for it
 //
@@ -201,7 +204,7 @@ func (p *published) add(other published) {
 type chunkMeta = metav1.PartialObjectMetadata
 
 // publish makes the reports of a ScanPolicy in the cluster say what the service says
-// about the scan policy with the given id, whose summary has the given revision.
+// about the scan policy with the given id.
 //
 // The findings are read for the resources that changed since their reports were
 // published (see resourceChanged). The reports of the others are neither read nor
@@ -209,7 +212,7 @@ type chunkMeta = metav1.PartialObjectMetadata
 // be trusted to be those of a complete publication for the ScanPolicy as it is now:
 // without trusted, every resource is read and its reports are compared with what they
 // are to say. The error matches errNotServed in a cluster that does not serve the API.
-func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id string, revision int64, trusted bool) (published, error) {
+func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id string, trusted bool) (published, error) {
 	var done published
 	if served, err := r.isServed(ctx); err != nil {
 		return done, err
@@ -238,7 +241,7 @@ func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id s
 			chunks := existing[report.ResourceID]
 			// Reports that do not say how many results they hold are none the
 			// controller wrote like this: they are read, and written anew.
-			if results, counted := resultsOf(chunks); trusted && counted && !resourceChanged(report, chunks, revision) {
+			if results, counted := resultsOf(chunks); trusted && counted && !resourceChanged(report, chunks) {
 				done.add(published{resources: 1, reports: len(chunks), results: results})
 				delete(existing, report.ResourceID)
 				continue
@@ -252,7 +255,7 @@ func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id s
 			}
 			for _, report := range batch {
 				results := slices.Concat(findings[report.ResourceID], scanStateResults(report))
-				one, err := r.publishResource(ctx, policy, report, resourceRevision(report, revision), results, existing[report.ResourceID])
+				one, err := r.publishResource(ctx, policy, report, results, existing[report.ResourceID])
 				if err != nil {
 					return done, fmt.Errorf("resource %d: %w", report.ResourceID, err)
 				}
@@ -280,30 +283,22 @@ func (r *Reports) publish(ctx context.Context, policy *v1alpha1.ScanPolicy, id s
 	return done, nil
 }
 
-// resourceRevision is what tells that a resource changed since its reports were
-// published. A publication writes it on chunk 0 of the resource (annotationRevision)
-// and compares it there the next time: it is opaque, and only ever compared for being
-// the same.
-//
-// Today it is the summary revision of the scan policy, which moves when the summary of
-// any resource of the policy does, so that all of them count as changed together.
-// odgv2.ResourceReport.Revision is to replace it, with this function returning
-// report.Revision and nothing else changing: a string that changes with the findings of
-// the resource, their assessments (also a rescoring that changes no count), due dates
-// and justifications, its scan state and the final state of its tasks, and with nothing
-// else. A publication then reads the findings of the resources that changed, and of no
-// others.
-func resourceRevision(_ *odgv2.ResourceReport, summaryRevision int64) string {
-	return strconv.FormatInt(summaryRevision, 10)
-}
-
 // resourceChanged decides whether the findings of a resource have to be read: whether
 // the service may say something else about the resource than what its reports in the
-// cluster, chunks, were written from. That is so when they are not marked with the
-// revision the resource has now (see resourceRevision), or when there are none.
-func resourceChanged(report *odgv2.ResourceReport, chunks map[int]*chunkMeta, summaryRevision int64) bool {
+// cluster, chunks, were written from.
+//
+// What tells is the revision of the resource (odgv2.ResourceReport.Revision): a text
+// that is another one whenever its findings, their assessments (also a rescoring that
+// changes no count), a due date or a justification, its scan state or the final state
+// of its tasks are, and that stays as it is through a scan that reports what was
+// reported before. It is opaque, and only ever compared for being the same. A
+// publication writes it on chunk 0 of the resource (annotationRevision) with the last
+// write for the resource; the resource changed when that mark is another one than the
+// revision it has now, or when there is none. A service that tells no revision tells
+// nothing to go by: the resource is read.
+func resourceChanged(report *odgv2.ResourceReport, chunks map[int]*chunkMeta) bool {
 	first, published := chunks[0]
-	return !published || first.GetAnnotations()[annotationRevision] != resourceRevision(report, summaryRevision)
+	return !published || report.Revision == "" || first.GetAnnotations()[annotationRevision] != report.Revision
 }
 
 // resultsOf adds up the results the reports of a resource hold, as their annotations
@@ -388,7 +383,6 @@ func (r *Reports) publishResource(
 	ctx context.Context,
 	policy *v1alpha1.ScanPolicy,
 	report *odgv2.ResourceReport,
-	revision string,
 	results []openreportsv1alpha1.ReportResult,
 	existing map[int]*chunkMeta,
 ) (published, error) {
@@ -433,7 +427,7 @@ func (r *Reports) publishResource(
 		}
 		if same && written == sum {
 			done.reports = len(existing)
-			marked, err := r.remember(ctx, existing[0], revision)
+			marked, err := r.remember(ctx, existing[0], report.Revision)
 			if marked {
 				done.marked++
 			}
@@ -476,7 +470,7 @@ func (r *Reports) publishResource(
 		desired.Summary = summarise(desired.Results, desired.Summary.Pass)
 		desired.Annotations[annotationDigest] = reportDigest(desired).String()
 		if chunk == 0 {
-			desired.Annotations[annotationRevision] = revision
+			desired.Annotations[annotationRevision] = report.Revision
 		}
 		done.reports++
 
@@ -526,7 +520,7 @@ func (r *Reports) publishResource(
 	if err != nil || unchanged == nil {
 		return done, err
 	}
-	marked, err := r.remember(ctx, unchanged, revision)
+	marked, err := r.remember(ctx, unchanged, report.Revision)
 	if marked {
 		done.marked++
 	}
@@ -1086,8 +1080,10 @@ func (r *Reconciler) publishReports(ctx context.Context, policy *v1alpha1.ScanPo
 	// The reports that are in the cluster can be trusted to be those of a complete
 	// publication when the object says that they were published for what it says now,
 	// and nothing since has cast doubt on them (see Reports.tick). Then a publication
-	// leaves alone what is marked with the revision it has now, and there is none to
-	// make at all while the summary has the revision they were published for.
+	// leaves alone the resources whose reports are marked with the revision they have
+	// now, and there is none to make at all while the summary has the revision they
+	// were published for: the service gives the summary a new one whenever a resource
+	// of the policy has a new one.
 	key := client.ObjectKeyFromObject(policy)
 	condition := status.FindCondition(policy, v1alpha1.ReportsPublishedCondition)
 	trusted := condition != nil && condition.Status == metav1.ConditionTrue &&
@@ -1096,7 +1092,7 @@ func (r *Reconciler) publishReports(ctx context.Context, policy *v1alpha1.ScanPo
 		return nil
 	}
 
-	done, err := r.Reports.publish(ctx, policy, remote.ID, remote.SummaryRevision, trusted)
+	done, err := r.Reports.publish(ctx, policy, remote.ID, trusted)
 	switch {
 	case errors.Is(err, errNotServed):
 		setReportsPublished(policy, metav1.ConditionFalse, v1alpha1.OpenReportsNotInstalledReason, err.Error())

@@ -394,14 +394,19 @@ in, so that the findings show up wherever those reports do:
   | `result` | `fail` while something is to be done; `skip` once the finding was triaged to a categorisation without value; `error` for a scan that failed or a resource that may not be read (`policy: scan`, the reason as `message`) |
   | `severity` | `critical`, `high`, `medium`, `low`, `info`: the effective categorisation, after triage |
   | `timestamp` | the day the finding was discovered |
-  | `properties` | `id`, `severity` and `effective_severity` (the categorisation ids), `due_date`, `digest`, `platforms`, `rescoring_id`, `triage_policy`, `tenant` |
+  | `properties` | `id`, `severity` and `effective_severity` (the categorisation ids), `due_date`, `digest`, `platforms`, `rescoring_id`, `justification` (why the finding does not affect the resource, when the rescoring that decides says so), `triage_policy`, `tenant` |
 
   A report holds at most `odg.openReports.maxResultsPerReport` results (500); a resource with
   more has several reports, its chunks. A result stays in its chunk, so a change of one
   finding writes one report. `summary` counts the results of that report; a scanner that
-  scanned the resource and has nothing open counts as one `pass` in chunk 0.
+  scanned the resource and has nothing open counts as one `pass` in chunk 0. The manager
+  reads the findings of a resource only when the service says that the resource changed
+  (also for a decision that changes no count), and leaves the reports of the others alone:
+  a scan that finds what was found before writes nothing.
 - **The `ClusterReport` `odg-scanners`**: one result per scanner of the service, `pass` while
-  it answers, `fail` with the reason while it does not.
+  it answers, `fail` with the reason while it does not, and `skip` for a scanner that only
+  pushes its reports (an entry of `odg.scan.scanners` without `endpoint`): the service never
+  asks it, so nothing is known of its health.
 
 ```console
 $ kubectl get reports -A
