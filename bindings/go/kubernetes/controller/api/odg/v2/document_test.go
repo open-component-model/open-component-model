@@ -67,6 +67,7 @@ func operations() []operation {
 		{"retryScanTask", http.MethodPost, "/api/v2/scan-tasks/{id}/retry", writers},
 		{"deleteScanTask", http.MethodDelete, "/api/v2/scan-tasks/{id}", writers},
 		{"listScans", http.MethodGet, "/api/v2/scans", readers},
+		{"getScanEvidence", http.MethodGet, "/api/v2/scans/{id}/evidence", readers},
 		{"ingestScanReport", http.MethodPost, "/api/v2/scan-reports", []string{scanner, admin}},
 		{"listScanners", http.MethodGet, "/api/v2/scanners", []string{reader, writer, admin, scanner}},
 		{"listTriagePolicies", http.MethodGet, "/api/v2/triage-policies", readers},

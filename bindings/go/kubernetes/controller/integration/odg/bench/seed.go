@@ -113,6 +113,9 @@ type Dataset struct {
 	// Advisories is the number of advisories the findings share: one per vulnerability,
 	// whatever the scale.
 	Advisories int
+	// Evidence is the number of documents of evidence: the report of the seeded scan
+	// of every artifact, as the store keeps it (the reports carry no SBOM documents).
+	Evidence int
 
 	Artifacts           int
 	Resources           int
@@ -204,6 +207,9 @@ type seed struct {
 	rows       []rescoringRow
 	// applicable is what assess collects the rescorings of a usage in.
 	applicable []triage.Rescoring
+	// evidence are the digests of the evidence of the seeded scans, by artifact (the
+	// first at index 0), once the evidence is loaded.
+	evidence [][]byte
 }
 
 // SeedOption changes what Seed loads.
@@ -330,6 +336,7 @@ func describe(scale Scale, now time.Time, opts ...SeedOption) (*seed, Dataset, e
 	d := Dataset{
 		Scale:                 scale,
 		Advisories:            cves,
+		Evidence:              s.artifacts,
 		Artifacts:             s.artifacts,
 		Resources:             len(s.usages),
 		Policies:              policies,
@@ -382,8 +389,10 @@ func describe(scale Scale, now time.Time, opts ...SeedOption) (*seed, Dataset, e
 // divides them, every assessment is what the active triage policy and the
 // seeded rescorings of the usage's tenant and of no tenant give, every usage has the
 // summary of its assessments and every policy the summary of its usages, every artifact
-// has a succeeded scan whose report hash is that of Report. With WithWriteback the
-// policy writes decisions back, and the states that sources are to hold are seeded too.
+// has a succeeded scan whose report hash is that of Report, and the scan has that
+// report as its evidence, in the documents the store keeps evidence as. With
+// WithWriteback the policy writes decisions back, and the states that sources are to
+// hold are seeded too.
 //
 // Monthly partitions are not created; call the store's EnsurePartitions first so that
 // the scan history lands in its month.
@@ -411,6 +420,7 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, scale Scale, opts ...SeedOpti
 		{"assessments", s.loadAssessments, d.Assessments},
 		{"source_writebacks", s.loadWritebacks, d.Writebacks},
 		{"resource_summaries", s.loadSummaries, d.Resources},
+		{"evidence", s.loadEvidence, d.Evidence},
 		{"scans", s.loadScans, d.Artifacts},
 		{"artifact_scans", s.loadArtifactScans, d.Artifacts},
 		{"summaries of scan_policies", s.loadPolicySummaries, d.Policies},
@@ -532,7 +542,12 @@ func report(i int, at time.Time) *scan.Report {
 		if p > 0 {
 			n -= secondPlatformLacks
 		}
-		result := scan.PlatformResult{Platform: platform, Vulnerabilities: make([]scan.VulnerabilityFinding, n)}
+		// The findings of artifacts repeat (every artifact has those of the one 2 000
+		// before it); the manifest of a platform is the artifact's own, so the report,
+		// and with it the evidence of the scan, is not another artifact's.
+		result := scan.PlatformResult{
+			Platform: platform, Digest: fmt.Sprintf("sha256:%032x%032x", p+1, i), Vulnerabilities: make([]scan.VulnerabilityFinding, n),
+		}
 		for k := range n {
 			result.Vulnerabilities[k] = vulnerability(i, k)
 		}
@@ -1045,16 +1060,36 @@ func (s *seed) platforms(i int) []string {
 	return []string{"linux/amd64"}
 }
 
+// loadEvidence stores the report of the seeded scan of every artifact as the store
+// stores the evidence of a scan (store.ReportEvidence), and remembers the digests for
+// the scans that reference them.
+func (s *seed) loadEvidence(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	s.evidence = make([][]byte, s.artifacts)
+	columns := []string{"digest", "kind", "media_type", "size", "content", "parts", "created_at"}
+	return copyRows(ctx, pool, "evidence", columns, s.artifacts, func(n int) ([]any, error) {
+		documents, err := store.ReportEvidence(report(n+1, s.now)).Documents()
+		if err != nil {
+			return nil, err
+		}
+		if len(documents) != 1 {
+			return nil, fmt.Errorf("the report of artifact %d is %d documents of evidence, expected the report alone", n+1, len(documents))
+		}
+		d := documents[0]
+		s.evidence[n] = d.Digest
+		return []any{d.Digest, d.Kind, d.MediaType, d.Size, d.Content, [][]byte{}, s.now}, nil
+	})
+}
+
 func (s *seed) loadScans(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 	columns := []string{
 		"id", "artifact_id", "scanner", "kind", "status", "target", "scanner_version", "db_updated_at", "platforms",
-		"cause", "started_at", "finished_at",
+		"cause", "started_at", "finished_at", "evidence_digest", "evidence_scan_id",
 	}
 	return copyRows(ctx, pool, "scans", columns, s.artifacts, func(n int) ([]any, error) {
 		i := n + 1
 		return []any{
 			int64(i), int64(i), Scanner, "content", "succeeded", string(scan.TargetKindOCILayout), "0.76.2",
-			s.now.Add(-6 * time.Hour), s.platforms(i), "expansion", s.now.Add(-time.Second), s.now,
+			s.now.Add(-6 * time.Hour), s.platforms(i), "expansion", s.now.Add(-time.Second), s.now, s.evidence[n], int64(i),
 		}, nil
 	})
 }
@@ -1062,7 +1097,7 @@ func (s *seed) loadScans(ctx context.Context, pool *pgxpool.Pool) (int64, error)
 func (s *seed) loadArtifactScans(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 	columns := []string{
 		"artifact_id", "scanner", "last_scan_id", "last_status", "last_finished_at", "last_db_updated_at",
-		"last_platforms", "last_report_hash", "last_succeeded_at", "last_changed_scan_id",
+		"last_platforms", "last_report_hash", "last_succeeded_at", "last_changed_scan_id", "last_evidence_digest",
 	}
 	return copyRows(ctx, pool, "artifact_scans", columns, s.artifacts, func(n int) ([]any, error) {
 		i := n + 1
@@ -1071,7 +1106,7 @@ func (s *seed) loadArtifactScans(ctx context.Context, pool *pgxpool.Pool) (int64
 			return nil, err
 		}
 		return []any{
-			int64(i), Scanner, int64(i), "succeeded", s.now, s.now.Add(-6 * time.Hour), s.platforms(i), hash[:], s.now, int64(i),
+			int64(i), Scanner, int64(i), "succeeded", s.now, s.now.Add(-6 * time.Hour), s.platforms(i), hash[:], s.now, int64(i), s.evidence[n],
 		}, nil
 	})
 }

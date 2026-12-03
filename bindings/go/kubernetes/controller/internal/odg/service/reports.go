@@ -56,7 +56,8 @@ func (s Reports) MayIngest(p auth.Principal) error {
 // known: what the scanner answered this process, and while it has not answered it
 // (the process started while the scanner was down), what is kept as its declaration
 // for all processes of the service. The artifact must be known. A report with a
-// finding the store cannot keep is refused as a whole.
+// finding the store cannot keep is refused as a whole. The report is kept as the
+// evidence of the scan, like the report of a scan the service asked for.
 func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (store.CommitScanResult, error) {
 	var none store.CommitScanResult
 	if err := s.MayIngest(p); err != nil {
@@ -104,6 +105,7 @@ func (s Reports) Ingest(ctx context.Context, p auth.Principal, in IngestInput) (
 		FindingTypes:   declared,
 		Partial:        in.Partial,
 		Actor:          p.Actor(),
+		Evidence:       store.ReportEvidence(in.Report),
 	})
 	// A report the store refuses for its content is the mistake of whoever pushed it.
 	var refused *store.ReportError

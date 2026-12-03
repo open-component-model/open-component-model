@@ -16,12 +16,23 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
 )
 
+// What one round of maintenance does about evidence.
+const (
+	// evidenceSweepBatch is how many documents of evidence one transaction looks at.
+	evidenceSweepBatch = 1000
+	// evidenceSweeps is how many such transactions a round runs at most, while each of
+	// them finds something to remove. A round that finds nothing costs one.
+	evidenceSweeps = 20
+)
+
 // maintain is one round of maintenance. Each task stands for itself: one that fails
 // does not keep the others from running, and each records when it last succeeded.
 //
 // Nothing here deletes what was scanned, found or decided: tasks go back to the queue,
 // login state that has expired goes, and history goes only as whole partitions and only
-// when a retention is configured.
+// when a retention is configured. What scanners delivered goes only when a retention
+// is configured for it, and only what the history that is kept and the state of the
+// artifacts no longer reference.
 func (s *Scheduler) maintain(ctx context.Context) error {
 	var errs []error
 	run := func(task string, do func() error) {
@@ -62,6 +73,27 @@ func (s *Scheduler) maintain(ctx context.Context) error {
 			}
 		}
 		return errors.Join(failed...)
+	})
+	// After the history: evidence that only dropped scans referenced can go.
+	run(telemetry.MaintenanceSweepEvidence, func() error {
+		var removed int
+		var size int64
+		for range evidenceSweeps {
+			// Without a retention nothing is removed: the store does nothing for zero.
+			swept, err := s.store.SweepEvidence(ctx, s.evidenceRetention, evidenceSweepBatch)
+			if err != nil {
+				return err
+			}
+			removed, size = removed+swept.Removed, size+swept.Bytes
+			if swept.Removed == 0 || swept.Complete {
+				break
+			}
+		}
+		if removed > 0 {
+			slog.InfoContext(ctx, "evidence older than the retention that nothing references any more was removed",
+				"retention", s.evidenceRetention.String(), "documents", removed, "bytes", size)
+		}
+		return nil
 	})
 	return errors.Join(errs...)
 }

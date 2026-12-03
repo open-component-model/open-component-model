@@ -170,6 +170,9 @@ func TestEveryMetricIsScrapedUnderTheNameTheChartUses(t *testing.T) {
 		{name: telemetry.MetricSourceSilentChanges, kind: counter, scraped: "ocm_system_ocm_k8s_toolkit_source_silent_changes_total"},
 		{name: telemetry.MetricSourceWritebacks, kind: counter, scraped: "ocm_system_ocm_k8s_toolkit_source_writebacks_total"},
 		{name: telemetry.MetricSourceWritebacksPending, kind: gauge, scraped: "ocm_system_ocm_k8s_toolkit_source_writebacks_pending"},
+		{name: telemetry.MetricEvidenceDocuments, kind: counter, scraped: "ocm_system_ocm_k8s_toolkit_evidence_documents_total"},
+		{name: telemetry.MetricEvidenceStored, unit: telemetry.UnitBytes, kind: counter, scraped: "ocm_system_ocm_k8s_toolkit_evidence_stored_bytes_total"},
+		{name: telemetry.MetricEvidenceSize, unit: telemetry.UnitBytes, kind: gauge, scraped: "ocm_system_ocm_k8s_toolkit_evidence_size_bytes"},
 	}
 
 	r := require.New(t)

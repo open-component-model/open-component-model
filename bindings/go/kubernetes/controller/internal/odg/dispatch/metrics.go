@@ -26,6 +26,8 @@ type metrics struct {
 	tasks           metric.Int64ObservableGauge
 	writebacks      metric.Int64Counter
 	unwritten       metric.Int64ObservableGauge
+	evidence        metric.Int64Counter
+	evidenceBytes   metric.Int64Counter
 
 	meter metric.Meter
 	// queue is what the gauge of the queue shows, and pending what the gauge of the
@@ -73,6 +75,12 @@ func newMetrics(d *Dispatcher) (*metrics, error) {
 	keep(err)
 	m.unwritten, err = meter.Int64ObservableGauge(telemetry.MetricSourceWritebacksPending,
 		metric.WithDescription("Triage states that are still to be written to the source of a scanner"))
+	keep(err)
+	m.evidence, err = meter.Int64Counter(telemetry.MetricEvidenceDocuments,
+		metric.WithDescription("Documents stored as the evidence of scans, by scanner"))
+	keep(err)
+	m.evidenceBytes, err = meter.Int64Counter(telemetry.MetricEvidenceStored, metric.WithUnit(telemetry.UnitBytes),
+		metric.WithDescription("Compressed size of the documents stored as the evidence of scans, by scanner"))
 	keep(err)
 
 	if err := errors.Join(errs...); err != nil {
@@ -166,4 +174,15 @@ func (m *metrics) externalChange(ctx context.Context, source string, change stor
 // silentChange counts a change a resync found that no change feed had announced.
 func (m *metrics) silentChange(ctx context.Context, scanner string) {
 	m.silentChanges.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.AttrScanner, scanner)))
+}
+
+// kept counts the documents a commit stored as the evidence of its scan, and their
+// compressed size. A scan whose report said what the one before it said stores none.
+func (m *metrics) kept(ctx context.Context, scanner string, documents int, bytes int64) {
+	if documents == 0 {
+		return
+	}
+	attributes := metric.WithAttributes(attribute.String(telemetry.AttrScanner, scanner))
+	m.evidence.Add(ctx, int64(documents), attributes)
+	m.evidenceBytes.Add(ctx, bytes, attributes)
 }

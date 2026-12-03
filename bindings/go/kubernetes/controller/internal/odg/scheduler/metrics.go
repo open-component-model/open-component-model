@@ -29,6 +29,7 @@ type metrics struct {
 	operationsAge metric.Float64ObservableGauge
 	defaultRows   metric.Int64ObservableGauge
 	stale         metric.Int64ObservableGauge
+	evidenceSize  metric.Int64ObservableGauge
 
 	meter metric.Meter
 	// state is what the gauges show. Every gauge reads it, and it is read from the
@@ -45,6 +46,7 @@ type gauges struct {
 	operationsAge map[store.OperationKind]float64
 	defaultRows   map[string]int64
 	stale         map[string]int64
+	evidenceSize  int64
 }
 
 type laneAge struct {
@@ -99,6 +101,9 @@ func newMetrics(s *Scheduler) (*metrics, error) {
 	m.stale, err = meter.Int64ObservableGauge(telemetry.MetricArtifactScansStale,
 		metric.WithDescription("Tracked artifacts a scanner with a resync interval has not read for twice that interval"))
 	keep(err)
+	m.evidenceSize, err = meter.Int64ObservableGauge(telemetry.MetricEvidenceSize, metric.WithUnit(telemetry.UnitBytes),
+		metric.WithDescription("Size of the stored evidence on disk, indexes included"))
+	keep(err)
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -132,8 +137,9 @@ func (m *metrics) observe() (func(), error) {
 		for scanner, artifacts := range state.stale {
 			observer.ObserveInt64(m.stale, artifacts, metric.WithAttributes(attribute.String(telemetry.AttrScanner, scanner)))
 		}
+		observer.ObserveInt64(m.evidenceSize, state.evidenceSize)
 		return nil
-	}, m.oldestPending, m.waveAge, m.expansionLag, m.dirtyAge, m.operationsAge, m.defaultRows, m.stale)
+	}, m.oldestPending, m.waveAge, m.expansionLag, m.dirtyAge, m.operationsAge, m.defaultRows, m.stale, m.evidenceSize)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +217,9 @@ func (s *Scheduler) readGauges(ctx context.Context) (*gauges, error) {
 		if state.stale[listed.Name], err = s.store.StaleScans(ctx, listed.Name, 2*listed.ResyncInterval); err != nil {
 			return nil, err
 		}
+	}
+	if state.evidenceSize, err = s.store.EvidenceSize(ctx); err != nil {
+		return nil, err
 	}
 	return state, nil
 }

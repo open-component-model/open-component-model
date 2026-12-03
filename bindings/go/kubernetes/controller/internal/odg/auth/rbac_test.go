@@ -76,7 +76,7 @@ func TestAuthRBACAgreesWithTheAPIContract(t *testing.T) {
 			})
 		}
 	}
-	require.Equal(t, 27, operations, "every operation of the contract was compared")
+	require.Equal(t, 28, operations, "every operation of the contract was compared")
 }
 
 func TestAuthRBACTable(t *testing.T) {

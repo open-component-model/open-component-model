@@ -148,6 +148,7 @@ var name = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 //	retention:
 //	  scans: 0s
 //	  events: 0s
+//	  evidence: 0s
 //	# Optional. Without it the scan policies of every tenant may read from everywhere
 //	# the service can.
 //	tenants:
@@ -185,8 +186,8 @@ type Config struct {
 	// Auth configures who may use the API.
 	Auth *Auth `json:"auth,omitzero"`
 
-	// Retention configures how long history is kept. Assessment data (findings,
-	// rescorings, assessments, SBOMs) is kept regardless.
+	// Retention configures how long history and evidence are kept. Assessment data
+	// (findings, rescorings, assessments, SBOMs) is kept regardless.
 	Retention *Retention `json:"retention,omitzero"`
 
 	// Tenants restrict where the scan policies of tenants may read from: the service
@@ -343,8 +344,8 @@ type Subject struct {
 	Name string `json:"name"`
 }
 
-// Retention configures how long history is kept. History is stored in monthly
-// partitions, and a partition is dropped as a whole once all of it is older.
+// Retention configures how long history and evidence are kept. History is stored in
+// monthly partitions, and a partition is dropped as a whole once all of it is older.
 //
 // +kubebuilder:object:generate=false
 // +k8s:deepcopy-gen=true
@@ -355,6 +356,14 @@ type Retention struct {
 
 	// Events is how long the event history is kept. Default: 0s, which means forever.
 	Events *typesv1.Duration `json:"events,omitzero"`
+
+	// Evidence is how long evidence, that is what scanners delivered, is kept at
+	// least. Evidence is removed when it is older than this and nothing references it
+	// any more: no scan of the history that is kept (Scans), and no artifact as the
+	// last report about it. It therefore takes effect together with a retention of
+	// the scans, and the evidence of what is still known about an artifact stays.
+	// Default: 0s, which means forever.
+	Evidence *typesv1.Duration `json:"evidence,omitzero"`
 }
 
 // Tenant restricts where the scan policies of the tenants it names may read from.
@@ -733,7 +742,8 @@ func (r *Retention) validate() error {
 	if r == nil {
 		return nil
 	}
-	return errors.Join(notNegative("retention.scans", r.Scans), notNegative("retention.events", r.Events))
+	return errors.Join(
+		notNegative("retention.scans", r.Scans), notNegative("retention.events", r.Events), notNegative("retention.evidence", r.Evidence))
 }
 
 // notNegative rejects a configured duration below zero.
@@ -869,6 +879,9 @@ func Merge(configs ...*Config) *Config {
 			if r.Events != nil {
 				merged.Retention.Events = r.Events
 			}
+			if r.Evidence != nil {
+				merged.Retention.Evidence = r.Evidence
+			}
 		}
 		if len(c.Tenants) > 0 {
 			merged.Tenants = make([]Tenant, len(c.Tenants))
@@ -938,5 +951,8 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Retention.Events == nil {
 		c.Retention.Events = typesv1.NewDuration(0)
+	}
+	if c.Retention.Evidence == nil {
+		c.Retention.Evidence = typesv1.NewDuration(0)
 	}
 }

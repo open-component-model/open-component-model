@@ -168,6 +168,11 @@ func (in *Retention) DeepCopyInto(out *Retention) {
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.Evidence != nil {
+		in, out := &in.Evidence, &out.Evidence
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	return
 }
 

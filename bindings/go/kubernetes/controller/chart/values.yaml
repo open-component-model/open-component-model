@@ -241,7 +241,8 @@ odg:
       sizeLimit: 20Gi
   # -- Body of the `odg.config.ocm.software` entry: `server`, `database`, `auth`, `retention`, `tenants`. `type` and `roles` are set by the chart, `server.bindAddress` defaults to `:8082`.
   # With authentication on, `server.baseURL` must be an `https://` URL (or name `localhost`), and every OIDC provider needs the redirect URI `<server.baseURL>/auth/oidc/callback/<provider name>` registered.
-  # `tenants` restricts where the scan policies of a tenant may read from: `[{pattern: "prod/team-a", repositories: [ghcr.io/acme, "*.pkg.dev/acme-prod"]}]`; a tenant no entry matches is not restricted
+  # `tenants` restricts where the scan policies of a tenant may read from: `[{pattern: "prod/team-a", repositories: [ghcr.io/acme, "*.pkg.dev/acme-prod"]}]`; a tenant no entry matches is not restricted.
+  # `retention` says how long history and evidence are kept, `0s` (the default) forever: `{scans: 2160h, events: 8760h, evidence: 2160h}`. `scans` and `events` drop whole months of the scan and event history. `evidence` removes what scanners delivered once it is older and neither a scan that is kept nor the last report about an artifact references it, so it takes effect only together with `scans`; findings, assessments and rescorings are never removed
   config: {}
   ## Example of odg.config, with the role bindings the clients of this chart need once authentication is on
   ## (the service-account issuer of the cluster as a provider; subjects are service accounts of the release namespace):

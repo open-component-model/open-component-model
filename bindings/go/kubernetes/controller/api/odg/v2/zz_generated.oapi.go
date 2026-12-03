@@ -519,7 +519,10 @@ type Event struct {
 	// `scan_task.priority_changed`, `scan_task.retried`, `scan_task.deleted`,
 	// `metadata.put`, `metadata.deleted`, `auth.login`, `auth.logout`,
 	// `operation.created`, `operation.finished` (data: `kind`, `subject`, `state`,
-	// `processed`, `total`, `error`). Kinds may be added.
+	// `processed`, `total`, `error`). About a scan (it names `digest`): `scan.evidence`
+	// (what the scanner delivered is referenced by the scan as its evidence; data:
+	// `scan_id`, `digest`, `media_type`, `size` and, when the report carried SBOM
+	// documents, `sboms`, their digests). Kinds may be added.
 	Kind string `json:"kind"`
 
 	// PolicyID The scan policy the event is about
@@ -1268,9 +1271,23 @@ type Scan struct {
 	Digest string `json:"digest"`
 
 	// Error Why the scan failed or was skipped; absent for a scan that succeeded
-	Error      string    `json:"error,omitempty"`
-	FinishedAt time.Time `json:"finished_at"`
-	ID         int64     `json:"id"`
+	Error string `json:"error,omitempty"`
+
+	// EvidenceDigest The digest of the evidence of the scan, what the scanner delivered, as
+	// `sha256:<hex>`: the SHA-256 of the document `getScanEvidence` returns for the
+	// scan. null for a scan without evidence: one that failed or was skipped, and an
+	// uploaded scan information. The digest stays when a retention has removed the
+	// document.
+	EvidenceDigest *string `json:"evidence_digest"`
+
+	// EvidenceScanID The scan the evidence was delivered for: the scan itself when its report said
+	// something else about the findings than the report before it, otherwise the last
+	// scan before it whose report did. Scans that follow each other with the same
+	// findings, as the scans of a re-match mostly do, share one evidence. null without
+	// evidence. The scan it names may be gone from the history.
+	EvidenceScanID *int64    `json:"evidence_scan_id"`
+	FinishedAt     time.Time `json:"finished_at"`
+	ID             int64     `json:"id"`
 
 	// Kind `content` and `match`: the scan of a task of that kind. `push`: a report a scanner
 	// pushed (`ingestScanReport`). `upload`: scan information uploaded through the legacy
@@ -1294,6 +1311,12 @@ type Scan struct {
 	// absent when nothing was scanned
 	Target string `json:"target,omitempty"`
 }
+
+// ScanEvidence The evidence of a scan: the report of the scanner in the form of the scanner
+// contract (its `ScanReport`), in the canonical form `getScanEvidence` describes. The
+// bytes are what the digest is the digest of; a client that checks the digest keeps
+// them as they are.
+type ScanEvidence = jsontext.Value
 
 // ScanKind `content` and `match`: the scan of a task of that kind. `push`: a report a scanner
 // pushed (`ingestScanReport`). `upload`: scan information uploaded through the legacy
@@ -1807,6 +1830,9 @@ type PageSize = int
 
 // PageToken defines model for PageToken.
 type PageToken = string
+
+// ScanID defines model for ScanID.
+type ScanID = int64
 
 // ScanPolicyID defines model for ScanPolicyID.
 type ScanPolicyID = string
@@ -2521,7 +2547,8 @@ type ClientInterface interface {
 	// committed like the report of a scan the service asked for, as a scan of kind `push`
 	// with the findings under the datasource `scanner`. The report has the form and the
 	// rules of the scanner contract (400 otherwise); its `target` is the kind of input
-	// the scanner worked on. The history names the principal that pushed it.
+	// the scanner worked on. The history names the principal that pushed it. The report
+	// is kept as the evidence of the scan (`getScanEvidence`).
 	//
 	// `scanner` must be the name of a scanner of the service configuration (400
 	// otherwise): the finding types that scanner declares are the ones the report speaks
@@ -2555,7 +2582,8 @@ type ClientInterface interface {
 	// committed like the report of a scan the service asked for, as a scan of kind `push`
 	// with the findings under the datasource `scanner`. The report has the form and the
 	// rules of the scanner contract (400 otherwise); its `target` is the kind of input
-	// the scanner worked on. The history names the principal that pushed it.
+	// the scanner worked on. The history names the principal that pushed it. The report
+	// is kept as the evidence of the scan (`getScanEvidence`).
 	//
 	// `scanner` must be the name of a scanner of the service configuration (400
 	// otherwise): the finding types that scanner declares are the ones the report speaks
@@ -2744,6 +2772,42 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/v2/scans (the `ListScans` operationId).
 	ListScans(ctx context.Context, params *ListScansParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetScanEvidence Read the evidence of a scan
+	//
+	// Returns what the scanner delivered for the scan, from which the findings of the scan
+	// were derived: its report in the form of the scanner contract (`ScanReport`),
+	// complete with the SBOM documents it carried. A report a scanner pushed is evidence
+	// like one the service asked for.
+	//
+	// The document is the report in its canonical form: the members the scanner contract
+	// defines, in the order of the contract, encoded without white space; the members of
+	// a map are in the order of their names. For a scanner service built with this
+	// project these are the bytes it answered with; for any other scanner it is the
+	// content of its answer in that notation, and a member the contract does not define
+	// is not part of it. The same report has the same document, and so the same digest,
+	// whether the service asked for it or the scanner pushed it.
+	//
+	// The SHA-256 of the returned bytes is the `evidence_digest` of the scan. The header
+	// `Repr-Digest` carries it as RFC 9530 writes a digest (`sha-256=:<base64>:`), the
+	// header `ETag` as the scan shows it (`"sha256:<hex>"`). A document is never changed:
+	// the same digest is always the same bytes.
+	//
+	// A scan whose report said about the findings what the report before it said has no
+	// document of its own: it is answered with the evidence of the last scan before it
+	// whose report said something else (its `evidence_scan_id`), which is where its
+	// findings come from. The times in the document (`started_at`, `finished_at`,
+	// `db_updated_at`) are then those of that scan; the scan itself has its own.
+	//
+	// 404 when the scan does not exist or has no evidence: a scan that failed or was
+	// skipped, an uploaded scan information, and a scan whose evidence a retention of the
+	// service has removed.
+	//
+	// Roles: `reader`, `writer`, `admin`. Tenancy: a resource with the artifact of the
+	// scan must be visible (404 otherwise).
+	//
+	// Corresponds with GET /api/v2/scans/{id}/evidence (the `GetScanEvidence` operationId).
+	GetScanEvidence(ctx context.Context, id ScanID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListTriagePolicies List the stored triage policies
 	//
@@ -3370,7 +3434,8 @@ func (c *Client) PutScanPolicy(ctx context.Context, id ScanPolicyID, body PutSca
 // committed like the report of a scan the service asked for, as a scan of kind `push`
 // with the findings under the datasource `scanner`. The report has the form and the
 // rules of the scanner contract (400 otherwise); its `target` is the kind of input
-// the scanner worked on. The history names the principal that pushed it.
+// the scanner worked on. The history names the principal that pushed it. The report
+// is kept as the evidence of the scan (`getScanEvidence`).
 //
 // `scanner` must be the name of a scanner of the service configuration (400
 // otherwise): the finding types that scanner declares are the ones the report speaks
@@ -3414,7 +3479,8 @@ func (c *Client) IngestScanReportWithBody(ctx context.Context, contentType strin
 // committed like the report of a scan the service asked for, as a scan of kind `push`
 // with the findings under the datasource `scanner`. The report has the form and the
 // rules of the scanner contract (400 otherwise); its `target` is the kind of input
-// the scanner worked on. The history names the principal that pushed it.
+// the scanner worked on. The history names the principal that pushed it. The report
+// is kept as the evidence of the scan (`getScanEvidence`).
 //
 // `scanner` must be the name of a scanner of the service configuration (400
 // otherwise): the finding types that scanner declares are the ones the report speaks
@@ -3704,6 +3770,52 @@ func (c *Client) ListScanners(ctx context.Context, reqEditors ...RequestEditorFn
 // Corresponds with GET /api/v2/scans (the `ListScans` operationId).
 func (c *Client) ListScans(ctx context.Context, params *ListScansParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListScansRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetScanEvidence Read the evidence of a scan
+//
+// Returns what the scanner delivered for the scan, from which the findings of the scan
+// were derived: its report in the form of the scanner contract (`ScanReport`),
+// complete with the SBOM documents it carried. A report a scanner pushed is evidence
+// like one the service asked for.
+//
+// The document is the report in its canonical form: the members the scanner contract
+// defines, in the order of the contract, encoded without white space; the members of
+// a map are in the order of their names. For a scanner service built with this
+// project these are the bytes it answered with; for any other scanner it is the
+// content of its answer in that notation, and a member the contract does not define
+// is not part of it. The same report has the same document, and so the same digest,
+// whether the service asked for it or the scanner pushed it.
+//
+// The SHA-256 of the returned bytes is the `evidence_digest` of the scan. The header
+// `Repr-Digest` carries it as RFC 9530 writes a digest (`sha-256=:<base64>:`), the
+// header `ETag` as the scan shows it (`"sha256:<hex>"`). A document is never changed:
+// the same digest is always the same bytes.
+//
+// A scan whose report said about the findings what the report before it said has no
+// document of its own: it is answered with the evidence of the last scan before it
+// whose report said something else (its `evidence_scan_id`), which is where its
+// findings come from. The times in the document (`started_at`, `finished_at`,
+// `db_updated_at`) are then those of that scan; the scan itself has its own.
+//
+// 404 when the scan does not exist or has no evidence: a scan that failed or was
+// skipped, an uploaded scan information, and a scan whose evidence a retention of the
+// service has removed.
+//
+// Roles: `reader`, `writer`, `admin`. Tenancy: a resource with the artifact of the
+// scan must be visible (404 otherwise).
+//
+// Corresponds with GET /api/v2/scans/{id}/evidence (the `GetScanEvidence` operationId).
+func (c *Client) GetScanEvidence(ctx context.Context, id ScanID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetScanEvidenceRequest(c.Server, id)
 	if err != nil {
 		return nil, err
 	}
@@ -5405,6 +5517,40 @@ func NewListScansRequest(server string, params *ListScansParams) (*http.Request,
 	return req, nil
 }
 
+// NewGetScanEvidenceRequest constructs an http.Request for the GetScanEvidence method
+func NewGetScanEvidenceRequest(server string, id ScanID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v2/scans/" + pathParam0 + "/evidence"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListTriagePoliciesRequest constructs an http.Request for the ListTriagePolicies method
 func NewListTriagePoliciesRequest(server string) (*http.Request, error) {
 	var err error
@@ -5932,7 +6078,8 @@ type ClientWithResponsesInterface interface {
 	// committed like the report of a scan the service asked for, as a scan of kind `push`
 	// with the findings under the datasource `scanner`. The report has the form and the
 	// rules of the scanner contract (400 otherwise); its `target` is the kind of input
-	// the scanner worked on. The history names the principal that pushed it.
+	// the scanner worked on. The history names the principal that pushed it. The report
+	// is kept as the evidence of the scan (`getScanEvidence`).
 	//
 	// `scanner` must be the name of a scanner of the service configuration (400
 	// otherwise): the finding types that scanner declares are the ones the report speaks
@@ -5966,7 +6113,8 @@ type ClientWithResponsesInterface interface {
 	// committed like the report of a scan the service asked for, as a scan of kind `push`
 	// with the findings under the datasource `scanner`. The report has the form and the
 	// rules of the scanner contract (400 otherwise); its `target` is the kind of input
-	// the scanner worked on. The history names the principal that pushed it.
+	// the scanner worked on. The history names the principal that pushed it. The report
+	// is kept as the evidence of the scan (`getScanEvidence`).
 	//
 	// `scanner` must be the name of a scanner of the service configuration (400
 	// otherwise): the finding types that scanner declares are the ones the report speaks
@@ -6167,6 +6315,44 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/v2/scans (the `ListScans` operationId).
 	ListScansWithResponse(ctx context.Context, params *ListScansParams, reqEditors ...RequestEditorFn) (*ListScansResponse, error)
+
+	// GetScanEvidenceWithResponse Read the evidence of a scan
+	//
+	// Returns what the scanner delivered for the scan, from which the findings of the scan
+	// were derived: its report in the form of the scanner contract (`ScanReport`),
+	// complete with the SBOM documents it carried. A report a scanner pushed is evidence
+	// like one the service asked for.
+	//
+	// The document is the report in its canonical form: the members the scanner contract
+	// defines, in the order of the contract, encoded without white space; the members of
+	// a map are in the order of their names. For a scanner service built with this
+	// project these are the bytes it answered with; for any other scanner it is the
+	// content of its answer in that notation, and a member the contract does not define
+	// is not part of it. The same report has the same document, and so the same digest,
+	// whether the service asked for it or the scanner pushed it.
+	//
+	// The SHA-256 of the returned bytes is the `evidence_digest` of the scan. The header
+	// `Repr-Digest` carries it as RFC 9530 writes a digest (`sha-256=:<base64>:`), the
+	// header `ETag` as the scan shows it (`"sha256:<hex>"`). A document is never changed:
+	// the same digest is always the same bytes.
+	//
+	// A scan whose report said about the findings what the report before it said has no
+	// document of its own: it is answered with the evidence of the last scan before it
+	// whose report said something else (its `evidence_scan_id`), which is where its
+	// findings come from. The times in the document (`started_at`, `finished_at`,
+	// `db_updated_at`) are then those of that scan; the scan itself has its own.
+	//
+	// 404 when the scan does not exist or has no evidence: a scan that failed or was
+	// skipped, an uploaded scan information, and a scan whose evidence a retention of the
+	// service has removed.
+	//
+	// Roles: `reader`, `writer`, `admin`. Tenancy: a resource with the artifact of the
+	// scan must be visible (404 otherwise).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v2/scans/{id}/evidence (the `GetScanEvidence` operationId).
+	GetScanEvidenceWithResponse(ctx context.Context, id ScanID, reqEditors ...RequestEditorFn) (*GetScanEvidenceResponse, error)
 
 	// ListTriagePoliciesWithResponse List the stored triage policies
 	//
@@ -8008,6 +8194,90 @@ func (r ListScansResponse) ContentType() string {
 	return ""
 }
 
+// GetScanEvidenceResponse200Headers the declared response headers of an HTTP 200 response for GetScanEvidence
+type GetScanEvidenceResponse200Headers struct {
+	ETag       *string
+	ReprDigest *string
+}
+
+type GetScanEvidenceResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ScanEvidence
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *InvalidArgument
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthenticated
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *PermissionDenied
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *Internal
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetScanEvidenceResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetScanEvidenceResponse) GetJSON200() *ScanEvidence {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r GetScanEvidenceResponse) GetJSON400() *InvalidArgument {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r GetScanEvidenceResponse) GetJSON401() *Unauthenticated {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r GetScanEvidenceResponse) GetJSON403() *PermissionDenied {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetScanEvidenceResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r GetScanEvidenceResponse) GetJSON500() *Internal {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r GetScanEvidenceResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetScanEvidenceResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetScanEvidenceResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetScanEvidenceResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListTriagePoliciesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -8688,7 +8958,8 @@ func (c *ClientWithResponses) PutScanPolicyWithResponse(ctx context.Context, id 
 // committed like the report of a scan the service asked for, as a scan of kind `push`
 // with the findings under the datasource `scanner`. The report has the form and the
 // rules of the scanner contract (400 otherwise); its `target` is the kind of input
-// the scanner worked on. The history names the principal that pushed it.
+// the scanner worked on. The history names the principal that pushed it. The report
+// is kept as the evidence of the scan (`getScanEvidence`).
 //
 // `scanner` must be the name of a scanner of the service configuration (400
 // otherwise): the finding types that scanner declares are the ones the report speaks
@@ -8728,7 +8999,8 @@ func (c *ClientWithResponses) IngestScanReportWithBodyWithResponse(ctx context.C
 // committed like the report of a scan the service asked for, as a scan of kind `push`
 // with the findings under the datasource `scanner`. The report has the form and the
 // rules of the scanner contract (400 otherwise); its `target` is the kind of input
-// the scanner worked on. The history names the principal that pushed it.
+// the scanner worked on. The history names the principal that pushed it. The report
+// is kept as the evidence of the scan (`getScanEvidence`).
 //
 // `scanner` must be the name of a scanner of the service configuration (400
 // otherwise): the finding types that scanner declares are the ones the report speaks
@@ -8994,6 +9266,50 @@ func (c *ClientWithResponses) ListScansWithResponse(ctx context.Context, params 
 		return nil, err
 	}
 	return ParseListScansResponse(rsp)
+}
+
+// GetScanEvidenceWithResponse Read the evidence of a scan
+//
+// Returns what the scanner delivered for the scan, from which the findings of the scan
+// were derived: its report in the form of the scanner contract (`ScanReport`),
+// complete with the SBOM documents it carried. A report a scanner pushed is evidence
+// like one the service asked for.
+//
+// The document is the report in its canonical form: the members the scanner contract
+// defines, in the order of the contract, encoded without white space; the members of
+// a map are in the order of their names. For a scanner service built with this
+// project these are the bytes it answered with; for any other scanner it is the
+// content of its answer in that notation, and a member the contract does not define
+// is not part of it. The same report has the same document, and so the same digest,
+// whether the service asked for it or the scanner pushed it.
+//
+// The SHA-256 of the returned bytes is the `evidence_digest` of the scan. The header
+// `Repr-Digest` carries it as RFC 9530 writes a digest (`sha-256=:<base64>:`), the
+// header `ETag` as the scan shows it (`"sha256:<hex>"`). A document is never changed:
+// the same digest is always the same bytes.
+//
+// A scan whose report said about the findings what the report before it said has no
+// document of its own: it is answered with the evidence of the last scan before it
+// whose report said something else (its `evidence_scan_id`), which is where its
+// findings come from. The times in the document (`started_at`, `finished_at`,
+// `db_updated_at`) are then those of that scan; the scan itself has its own.
+//
+// 404 when the scan does not exist or has no evidence: a scan that failed or was
+// skipped, an uploaded scan information, and a scan whose evidence a retention of the
+// service has removed.
+//
+// Roles: `reader`, `writer`, `admin`. Tenancy: a resource with the artifact of the
+// scan must be visible (404 otherwise).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v2/scans/{id}/evidence (the `GetScanEvidence` operationId).
+func (c *ClientWithResponses) GetScanEvidenceWithResponse(ctx context.Context, id ScanID, reqEditors ...RequestEditorFn) (*GetScanEvidenceResponse, error) {
+	rsp, err := c.GetScanEvidence(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetScanEvidenceResponse(rsp)
 }
 
 // ListTriagePoliciesWithResponse List the stored triage policies
@@ -10487,6 +10803,87 @@ func ParseListScansResponse(rsp *http.Response) (*ListScansResponse, error) {
 	return response, nil
 }
 
+// ParseGetScanEvidenceResponse parses an HTTP response from a GetScanEvidenceWithResponse call
+func ParseGetScanEvidenceResponse(rsp *http.Response) (*GetScanEvidenceResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetScanEvidenceResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ScanEvidence
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest InvalidArgument
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest PermissionDenied
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetScanEvidenceResponse200Headers
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		if values := rsp.Header.Values("Repr-Digest"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Repr-Digest", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ReprDigest = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseListTriagePoliciesResponse parses an HTTP response from a ListTriagePoliciesWithResponse call
 func ParseListTriagePoliciesResponse(rsp *http.Response) (*ListTriagePoliciesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -10672,6 +11069,9 @@ type ServerInterface interface {
 	// ListScans List executed scans
 	// (GET /api/v2/scans)
 	ListScans(w http.ResponseWriter, r *http.Request, params ListScansParams)
+	// GetScanEvidence Read the evidence of a scan
+	// (GET /api/v2/scans/{id}/evidence)
+	GetScanEvidence(w http.ResponseWriter, r *http.Request, id ScanID)
 	// ListTriagePolicies List the stored triage policies
 	// (GET /api/v2/triage-policies)
 	ListTriagePolicies(w http.ResponseWriter, r *http.Request)
@@ -11946,6 +12346,32 @@ func (siw *ServerInterfaceWrapper) ListScans(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// GetScanEvidence operation middleware
+func (siw *ServerInterfaceWrapper) GetScanEvidence(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ScanID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetScanEvidence(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListTriagePolicies operation middleware
 func (siw *ServerInterfaceWrapper) ListTriagePolicies(w http.ResponseWriter, r *http.Request) {
 
@@ -12124,6 +12550,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/v2/scan-tasks/{id}", wrapper.UpdateScanTask)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v2/scan-tasks/{id}/retry", wrapper.RetryScanTask)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/scans", wrapper.ListScans)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/scans/{id}/evidence", wrapper.GetScanEvidence)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v2/scan-reports", wrapper.IngestScanReport)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/scanners", wrapper.ListScanners)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v2/triage-policies", wrapper.ListTriagePolicies)

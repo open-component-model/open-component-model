@@ -182,7 +182,7 @@ func Test_Integration_Queue(t *testing.T) {
 			assert.True(c, ok)
 			assert.InDelta(c, 1, reaped, 0)
 		}, "the task that was taken back was not counted")
-		for _, task := range []string{"reap", "sweep_auth", "ensure_partitions", "drop_partitions"} {
+		for _, task := range []string{"reap", "sweep_auth", "ensure_partitions", "drop_partitions", "sweep_evidence"} {
 			at, ok := running.rtMetric("ocm_system_ocm_k8s_toolkit_maintenance_last_success_timestamp_seconds", "task", task)
 			assert.True(t, ok, task)
 			assert.Greater(t, at, float64(time.Now().Add(-time.Hour).Unix()), task)

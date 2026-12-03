@@ -336,8 +336,8 @@ func (e *apiEnv) apiReport(results ...scan.PlatformResult) *scan.Report {
 }
 
 // commit commits the report of a scanner for an artifact, as a dispatcher does for a
-// task of the given kind. types are the finding types the scanner reports; without any
-// it reports vulnerabilities.
+// task of the given kind: with the report as the evidence of the scan. types are the
+// finding types the scanner reports; without any it reports vulnerabilities.
 func (e *apiEnv) commit(scanner string, artifact int, kind store.ScanKind, report *scan.Report, types ...scan.FindingType) store.CommitScanResult {
 	e.t.Helper()
 	ctx := e.t.Context()
@@ -354,6 +354,7 @@ func (e *apiEnv) commit(scanner string, artifact int, kind store.ScanKind, repor
 	}
 	result, err := e.store.CommitScan(ctx, store.CommitScanParams{
 		ArtifactID: stored.ID, Scanner: scanner, Kind: kind, Cause: store.CauseExpansion, Report: report, FindingTypes: types,
+		Evidence: store.ReportEvidence(report),
 	})
 	require.NoError(e.t, err)
 	return result

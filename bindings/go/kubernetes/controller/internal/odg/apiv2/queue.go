@@ -1,8 +1,13 @@
 package apiv2
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/service"
@@ -173,6 +178,37 @@ func (a *API) ListScans(w http.ResponseWriter, r *http.Request, params odgv2.Lis
 		answer.Scans[i] = toScan(&scans[i])
 	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// GetScanEvidence serves getScanEvidence. The document is written as it is read from
+// the store and is not held as a whole.
+func (a *API) GetScanEvidence(w http.ResponseWriter, r *http.Request, id odgv2.ScanID) {
+	principal, ok := a.principal(w, r)
+	if !ok {
+		return
+	}
+	evidence, err := a.services.Scans.Evidence(r.Context(), principal, id)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	sum, err := hex.DecodeString(strings.TrimPrefix(evidence.Digest, "sha256:"))
+	if err != nil {
+		fail(w, r, fmt.Errorf("the digest %q of the evidence of scan %d: %w", evidence.Digest, id, err))
+		return
+	}
+	header := w.Header()
+	header.Set("Content-Type", "application/json")
+	header.Set("Content-Length", strconv.FormatInt(evidence.Size, 10))
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum)+":")
+	header.Set("ETag", `"`+evidence.Digest+`"`)
+	w.WriteHeader(http.StatusOK)
+	if err := a.services.Scans.WriteEvidence(r.Context(), evidence, w); err != nil {
+		// The status is sent. The answer ends short of the length it announced, which
+		// is what tells the client that it is not the document.
+		slog.ErrorContext(r.Context(), "the evidence of a scan could not be written", "scan", id, "digest", evidence.Digest, "error", err.Error())
+	}
 }
 
 // IngestScanReport serves ingestScanReport.

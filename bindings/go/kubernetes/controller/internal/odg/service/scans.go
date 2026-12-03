@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"time"
@@ -575,4 +576,29 @@ func (s Scans) List(ctx context.Context, p auth.Principal, f ScanFilter, page st
 		Visible: visible, Digest: f.Digest, Scanner: f.Scanner, From: f.From, To: f.To,
 	}, page)
 	return scans, next, badToken(err)
+}
+
+// Evidence returns the evidence of a scan of an artifact the principal sees: what the
+// scanner delivered, from which the findings of the scan were derived. WriteEvidence
+// writes its document.
+//
+// Not found is a scan that does not exist, one of an artifact the principal sees no
+// usage of, and one without evidence: a scan that failed or was skipped, uploaded scan
+// information, and a scan whose evidence the retention removed.
+func (s Scans) Evidence(ctx context.Context, p auth.Principal, scanID int64) (*store.StoredEvidence, error) {
+	_, visible, err := s.reading(ctx, p, readers)
+	if err != nil {
+		return nil, err
+	}
+	evidence, err := s.store.ScanEvidence(ctx, visible, scanID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, notFoundf("scan %d does not exist or has no evidence", scanID)
+	}
+	return evidence, err
+}
+
+// WriteEvidence writes the document of an evidence that Evidence returned to w, as it
+// is read from the store: the bytes the digest of the evidence is the digest of.
+func (s Scans) WriteEvidence(ctx context.Context, evidence *store.StoredEvidence, w io.Writer) error {
+	return s.store.WriteEvidence(ctx, evidence, w)
 }

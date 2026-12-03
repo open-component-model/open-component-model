@@ -90,7 +90,7 @@ func operations(t *testing.T) []string {
 			path = ""
 		}
 	}
-	require.Len(t, patterns, 27)
+	require.Len(t, patterns, 28)
 	return patterns
 }
 
@@ -102,7 +102,7 @@ func TestEveryOperationNeedsAPrincipal(t *testing.T) {
 		method, path, _ := strings.Cut(pattern, " ")
 		// Path parameters: a number where the contract wants one, a name elsewhere.
 		path = strings.NewReplacer("{id}/retry", "1/retry", "scan-tasks/{id}", "scan-tasks/1", "operations/{id}", "operations/1",
-			"{policy_id}/{resource_id}", "app/1", "{id}", "app", "{digest}", "sha256:00", "{hash}", "00").Replace(path)
+			"scans/{id}", "scans/1", "{policy_id}/{resource_id}", "app/1", "{id}", "app", "{digest}", "sha256:00", "{hash}", "00").Replace(path)
 		status, body := request(t, handler, method, path, `{}`)
 		require.Equal(t, http.StatusUnauthorized, status, "%s: %s", pattern, body)
 		assert.Equal(t, odgv2.ErrorCodeUnauthenticated, failure(t, body).Code, pattern)
@@ -429,7 +429,7 @@ func TestRequiredArraysAndObjectsAreNeverNull(t *testing.T) {
 
 	scanned := marshalled(t, toScan(&store.Scan{ID: 1, Digest: "sha256:00", Scanner: "trivy", Kind: store.ScanKindPush, Status: store.ScanSucceeded, StartedAt: at, FinishedAt: at}))
 	assert.JSONEq(t, `{"id":1,"digest":"sha256:00","scanner":"trivy","kind":"push","status":"succeeded","platforms":[],"db_updated_at":null,
-		"started_at":"2026-11-30T12:00:00Z","finished_at":"2026-11-30T12:00:00Z","details":{}}`, scanned)
+		"started_at":"2026-11-30T12:00:00Z","finished_at":"2026-11-30T12:00:00Z","details":{},"evidence_digest":null,"evidence_scan_id":null}`, scanned)
 
 	event := marshalled(t, toEvent(&service.Event{Event: store.Event{ID: 1, At: at, Kind: store.EventAuthLogin, Actor: "system"}}))
 	assert.JSONEq(t, `{"id":1,"at":"2026-11-30T12:00:00Z","kind":"auth.login","actor":"system","tenant":"","data":{}}`, event)

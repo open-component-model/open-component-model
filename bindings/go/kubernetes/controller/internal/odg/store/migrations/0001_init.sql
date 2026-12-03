@@ -4,7 +4,8 @@
 --   * Assessment data (artifacts, resources, findings, advisories, finding_lineage, rescorings, assessments,
 --     events, scans, SBOMs) is never deleted by application code. "Gone" is a timestamp
 --     (ended_at, resolved_at, revoked_at, deleted_at). Rows are deleted only from scan_tasks,
---     oidc_flows and refresh_tokens; retention drops whole monthly partitions of scans and events.
+--     oidc_flows and refresh_tokens, and from evidence by its retention; retention drops whole monthly
+--     partitions of scans and events.
 --   * The scan unit is the artifact digest. Findings are facts about an artifact; triage
 --     (rescorings, assessments) is about a usage (resources).
 --   * A usage belongs to exactly one tenant: the same resource of the same component version
@@ -53,9 +54,11 @@ CREATE TABLE artifact_scans (                            -- current scan state p
   last_succeeded_at TIMESTAMPTZ,                         -- when the last succeeded scan finished: an open finding of the scanner was seen then; NULL before the first
   last_changed_scan_id BIGINT,                           -- the last succeeded scan whose report differed from the one before it; equal to last_scan_id when the last scan changed something
   last_scanner_version TEXT NOT NULL DEFAULT '',         -- the version the scanner reported with the last scan, whatever it came to; '' when it gave none
+  last_evidence_digest BYTEA,                            -- evidence.digest of the report the scan last_changed_scan_id committed: what a later scan with an unchanged report references; NULL when that report was committed without evidence, and before the first report
   PRIMARY KEY (artifact_id, scanner)                     -- ArtifactScans, EnqueueMatchForScanner (keyset on artifact_id), TrackedDigests
 );
 CREATE INDEX artifact_scans_succeeded_idx ON artifact_scans (scanner, last_succeeded_at);   -- StaleScans: the artifacts a scanner never scanned successfully or last did long ago
+CREATE INDEX artifact_scans_evidence_idx ON artifact_scans (last_evidence_digest) WHERE last_evidence_digest IS NOT NULL;   -- SweepEvidence: evidence the scan state of an artifact names is kept
 CREATE TABLE resources (                                 -- a usage: one resource of one component version, in one tenant
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant TEXT NOT NULL DEFAULT '',                       -- the tenant the usage belongs to: that of the policies selecting it; '' for imports, and for uploads that name none. Never changes.
@@ -147,10 +150,45 @@ CREATE TABLE scans (                                     -- history of executed 
   finished_at TIMESTAMPTZ NOT NULL,
   details JSONB NOT NULL DEFAULT '{}',
   error TEXT,
+  evidence_digest BYTEA,                                 -- evidence.digest (kind 'report'): what the scanner delivered; NULL for a scan without report (failed, skipped, uploaded) and for a report that was committed without evidence. No foreign key: see evidence
+  evidence_scan_id BIGINT,                               -- the scan the evidence was delivered for: the scan itself when its report said something else than the one before it, otherwise the last scan before it whose report did (the times in the evidence are those of that scan); NULL without evidence
   PRIMARY KEY (id, finished_at)
 ) PARTITION BY RANGE (finished_at);
 CREATE TABLE scans_default PARTITION OF scans DEFAULT;
 CREATE INDEX scans_artifact_idx ON scans (artifact_id, scanner, finished_at DESC);   -- ListScans by digest and scanner, newest first
+CREATE INDEX scans_evidence_idx ON scans (evidence_digest) WHERE evidence_digest IS NOT NULL;   -- SweepEvidence: evidence a retained scan references is kept
+
+-- What scanners delivered, kept as it was received: the evidence the findings are derived from. A document is
+-- addressed by its content, the SHA-256 of its bytes, and stored once however many scans deliver it. A row is
+-- written once and never changed.
+--
+-- The evidence of a scan is its report in the form of the scanner contract (store.ReportEvidence says how the
+-- bytes come about). The SBOM documents a report carries are documents of their own (kind 'sbom'), which the
+-- report names in the order they stand in it: an SBOM is as large as the rest of a report or larger, and as
+-- a document of its own it is stored once for every report that carries it. The digest of a report is that of
+-- the whole report, with its SBOM documents in place, so whoever reads the evidence of a scan gets one
+-- document and can check it against the digest; what is stored as its content has the digests where the SBOM
+-- documents stand.
+--
+-- Evidence is referenced by the scans it was delivered for and by the scans after them whose report said the
+-- same (scans.evidence_digest), and by the scan state of the artifact (artifact_scans.last_evidence_digest).
+-- Neither is a foreign key: a scan whose report changed nothing writes no row here and reads none, and takes
+-- no lock on a row that the scans of a re-match wave share. Evidence that neither references any more is
+-- removed when a retention is configured (store.SweepEvidence): this is the one table besides the work queue
+-- and the login state that rows are deleted from.
+CREATE TABLE evidence (
+  digest BYTEA NOT NULL,                                 -- SHA-256 of the document; of a report: with its SBOM documents in place
+  kind TEXT NOT NULL CHECK (kind IN ('report','sbom')),  -- part of the key: nothing can stand for a document of the other kind by having its digest
+  media_type TEXT NOT NULL,                              -- 'application/vnd.ocm.software.odg.scan-report.v1+json'; of an SBOM the media type of its format
+  size BIGINT NOT NULL,                                  -- bytes of the document, uncompressed; of a report: with its SBOM documents in place
+  content BYTEA NOT NULL,                                -- gzip-compressed: an SBOM document as it is; a report with each SBOM document replaced by the JSON string "sha256:<hex of its digest>"
+  parts BYTEA[] NOT NULL DEFAULT '{}',                   -- of a report: the digests of its SBOM documents (kind 'sbom'), in the order they stand in it
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),         -- when the document was first delivered: what the retention counts from
+  PRIMARY KEY (digest, kind),                            -- CommitScan (insert-or-nothing), ScanEvidence, WriteEvidence, the walk of SweepEvidence
+  CHECK (kind = 'report' OR parts = '{}')
+);
+ALTER TABLE evidence ALTER COLUMN content SET STORAGE EXTERNAL;   -- compressed already: the database must not try again
+CREATE INDEX evidence_parts_idx ON evidence USING GIN (parts) WHERE parts <> '{}';   -- SweepEvidence: an SBOM document a stored report names is kept
 
 CREATE TABLE scan_tasks (                                -- the work queue; a finished task is deleted
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

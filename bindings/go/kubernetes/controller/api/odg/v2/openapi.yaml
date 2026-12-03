@@ -24,6 +24,10 @@ info:
       can be assessed differently in two resources, and each tenant has its own assessment
       of a finding of an artifact several tenants use. Where this API lists findings, an
       entry is one finding in one resource.
+    * The **evidence** of a scan is what the scanner delivered: its report in the form of
+      the scanner contract. Findings are derived from it. It belongs to the artifact, is
+      addressed by the SHA-256 of its content and is kept until a configured retention
+      removes it; no operation of this API changes or deletes it.
     * A **rescoring** is a triage decision of a person: findings with a subject get another
       severity in the usages its scope covers, among the usages of its tenant. A rescoring
       is revoked, never deleted.
@@ -831,6 +835,63 @@ paths:
         "401": { $ref: '#/components/responses/Unauthenticated' }
         "403": { $ref: '#/components/responses/PermissionDenied' }
         "500": { $ref: '#/components/responses/Internal' }
+  /api/v2/scans/{id}/evidence:
+    get:
+      operationId: getScanEvidence
+      tags: [scans]
+      summary: Read the evidence of a scan
+      description: |
+        Returns what the scanner delivered for the scan, from which the findings of the scan
+        were derived: its report in the form of the scanner contract (`ScanReport`),
+        complete with the SBOM documents it carried. A report a scanner pushed is evidence
+        like one the service asked for.
+
+        The document is the report in its canonical form: the members the scanner contract
+        defines, in the order of the contract, encoded without white space; the members of
+        a map are in the order of their names. For a scanner service built with this
+        project these are the bytes it answered with; for any other scanner it is the
+        content of its answer in that notation, and a member the contract does not define
+        is not part of it. The same report has the same document, and so the same digest,
+        whether the service asked for it or the scanner pushed it.
+
+        The SHA-256 of the returned bytes is the `evidence_digest` of the scan. The header
+        `Repr-Digest` carries it as RFC 9530 writes a digest (`sha-256=:<base64>:`), the
+        header `ETag` as the scan shows it (`"sha256:<hex>"`). A document is never changed:
+        the same digest is always the same bytes.
+
+        A scan whose report said about the findings what the report before it said has no
+        document of its own: it is answered with the evidence of the last scan before it
+        whose report said something else (its `evidence_scan_id`), which is where its
+        findings come from. The times in the document (`started_at`, `finished_at`,
+        `db_updated_at`) are then those of that scan; the scan itself has its own.
+
+        404 when the scan does not exist or has no evidence: a scan that failed or was
+        skipped, an uploaded scan information, and a scan whose evidence a retention of the
+        service has removed.
+
+        Roles: `reader`, `writer`, `admin`. Tenancy: a resource with the artifact of the
+        scan must be visible (404 otherwise).
+      x-odg-roles: [reader, writer, admin]
+      parameters:
+        - $ref: '#/components/parameters/ScanID'
+      responses:
+        "200":
+          description: The report the scanner delivered
+          headers:
+            Repr-Digest:
+              description: The SHA-256 of the document, as RFC 9530 writes it (`sha-256=:<base64>:`)
+              schema: { type: string }
+            ETag:
+              description: The digest of the document as `evidence_digest` shows it, in quotes
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanEvidence' }
+        "400": { $ref: '#/components/responses/InvalidArgument' }
+        "401": { $ref: '#/components/responses/Unauthenticated' }
+        "403": { $ref: '#/components/responses/PermissionDenied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "500": { $ref: '#/components/responses/Internal' }
   /api/v2/scan-reports:
     post:
       operationId: ingestScanReport
@@ -841,7 +902,8 @@ paths:
         committed like the report of a scan the service asked for, as a scan of kind `push`
         with the findings under the datasource `scanner`. The report has the form and the
         rules of the scanner contract (400 otherwise); its `target` is the kind of input
-        the scanner worked on. The history names the principal that pushed it.
+        the scanner worked on. The history names the principal that pushed it. The report
+        is kept as the evidence of the scan (`getScanEvidence`).
 
         `scanner` must be the name of a scanner of the service configuration (400
         otherwise): the finding types that scanner declares are the ones the report speaks
@@ -1253,6 +1315,12 @@ components:
       in: path
       required: true
       description: The id of the task
+      schema: { type: integer, format: int64 }
+    ScanID:
+      name: id
+      in: path
+      required: true
+      description: The id of the scan
       schema: { type: integer, format: int64 }
   responses:
     InvalidArgument:
@@ -1996,6 +2064,16 @@ components:
       additionalProperties: true
       x-go-type: jsontext.Value
       x-go-type-import: { path: encoding/json/jsontext }
+    ScanEvidence:
+      type: object
+      description: |
+        The evidence of a scan: the report of the scanner in the form of the scanner
+        contract (its `ScanReport`), in the canonical form `getScanEvidence` describes. The
+        bytes are what the digest is the digest of; a client that checks the digest keeps
+        them as they are.
+      additionalProperties: true
+      x-go-type: jsontext.Value
+      x-go-type-import: { path: encoding/json/jsontext }
     ComponentVersion:
       type: object
       required: [name]
@@ -2711,7 +2789,19 @@ components:
     Scan:
       type: object
       description: One executed scan of an artifact by a scanner
-      required: [id, digest, scanner, kind, status, platforms, db_updated_at, started_at, finished_at, details]
+      required:
+        - id
+        - digest
+        - scanner
+        - kind
+        - status
+        - platforms
+        - db_updated_at
+        - started_at
+        - finished_at
+        - details
+        - evidence_digest
+        - evidence_scan_id
       properties:
         id: { type: integer, format: int64 }
         digest:
@@ -2757,6 +2847,25 @@ components:
           type: string
           description: Why the scan failed or was skipped; absent for a scan that succeeded
           x-go-type-skip-optional-pointer: true
+        evidence_digest:
+          type: string
+          nullable: true
+          description: |
+            The digest of the evidence of the scan, what the scanner delivered, as
+            `sha256:<hex>`: the SHA-256 of the document `getScanEvidence` returns for the
+            scan. null for a scan without evidence: one that failed or was skipped, and an
+            uploaded scan information. The digest stays when a retention has removed the
+            document.
+        evidence_scan_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            The scan the evidence was delivered for: the scan itself when its report said
+            something else about the findings than the report before it, otherwise the last
+            scan before it whose report did. Scans that follow each other with the same
+            findings, as the scans of a re-match mostly do, share one evidence. null without
+            evidence. The scan it names may be gone from the history.
     ScanList:
       type: object
       required: [scans, next_page_token]
@@ -2956,7 +3065,10 @@ components:
             `scan_task.priority_changed`, `scan_task.retried`, `scan_task.deleted`,
             `metadata.put`, `metadata.deleted`, `auth.login`, `auth.logout`,
             `operation.created`, `operation.finished` (data: `kind`, `subject`, `state`,
-            `processed`, `total`, `error`). Kinds may be added.
+            `processed`, `total`, `error`). About a scan (it names `digest`): `scan.evidence`
+            (what the scanner delivered is referenced by the scan as its evidence; data:
+            `scan_id`, `digest`, `media_type`, `size` and, when the report carried SBOM
+            documents, `sboms`, their digests). Kinds may be added.
         actor:
           type: string
           description: Who did it, the id of a user, `scanner/<name>` or `system`

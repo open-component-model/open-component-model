@@ -325,7 +325,7 @@ func toTasks(tasks []service.Task) []odgv2.ScanTask {
 }
 
 func toScan(s *store.Scan) odgv2.Scan {
-	return odgv2.Scan{
+	listed := odgv2.Scan{
 		ID:             s.ID,
 		Digest:         s.Digest,
 		Scanner:        s.Scanner,
@@ -340,7 +340,12 @@ func toScan(s *store.Scan) odgv2.Scan {
 		FinishedAt:     s.FinishedAt,
 		Details:        object(s.Details),
 		Error:          s.Error,
+		EvidenceScanID: s.EvidenceScanID,
 	}
+	if s.EvidenceDigest != "" {
+		listed.EvidenceDigest = &s.EvidenceDigest
+	}
+	return listed
 }
 
 func toScanner(s *service.Scanner) odgv2.Scanner {

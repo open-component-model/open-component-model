@@ -2,6 +2,8 @@ package bench
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"maps"
@@ -385,7 +387,7 @@ func Test_Integration_Seed(t *testing.T) {
 		"policy_resources": data.PolicyResources, "findings": data.Findings, "finding_lineage": data.Findings,
 		"assessments": data.Assessments, "rescorings": data.Rescorings, "artifact_scans": data.Artifacts,
 		"scans": data.Artifacts, "triage_policies": 1, "resource_summaries": data.Resources,
-		"advisories": data.Advisories,
+		"advisories": data.Advisories, "evidence": data.Evidence,
 	}
 	for _, table := range slices.Sorted(maps.Keys(tables)) {
 		got := count("SELECT count(*) FROM " + table)
@@ -399,6 +401,9 @@ func Test_Integration_Seed(t *testing.T) {
 			storetest.Value[string](t, db, `SELECT pg_size_pretty(pg_total_relation_size($1::regclass))`, table),
 			count("SELECT avg(pg_column_size(data))::int FROM "+table))
 	}
+	t.Logf("evidence           %s with indexes, %d documents of %d bytes on average, %d compressed",
+		storetest.Value[string](t, db, `SELECT pg_size_pretty(pg_total_relation_size('evidence'))`),
+		count(`SELECT count(*) FROM evidence`), count(`SELECT avg(size)::int FROM evidence`), count(`SELECT avg(octet_length(content))::int FROM evidence`))
 	t.Logf("database           %s", storetest.Value[string](t, db, `SELECT pg_size_pretty(pg_database_size(current_database()))`))
 	t.Logf("%d advisories are referenced, each by the findings of %d artifacts on average",
 		count(`SELECT count(DISTINCT advisory_ref) FROM findings`),
@@ -465,6 +470,13 @@ func Test_Integration_Seed(t *testing.T) {
 			WHERE a.datasource <> f.datasource OR NOT a.advisory_id = ANY(f.subject_ids) OR a.data->>'cve' <> a.advisory_id`, 0},
 		"advisories that are stored twice": {`
 			SELECT count(*) FROM (SELECT 1 FROM advisories GROUP BY datasource, advisory_id, data HAVING count(*) > 1) x`, 0},
+		"documents of evidence": {`SELECT count(*) FROM evidence WHERE kind = 'report' AND parts = '{}'`, data.Evidence},
+		"scans whose evidence is not stored": {`
+			SELECT count(*) FROM scans s WHERE s.evidence_scan_id IS DISTINCT FROM s.id OR NOT EXISTS (
+				SELECT 1 FROM evidence e WHERE e.digest = s.evidence_digest AND e.kind = 'report')`, 0},
+		"artifacts whose scan state names other evidence than their last scan": {`
+			SELECT count(*) FROM artifact_scans a JOIN scans s ON s.id = a.last_scan_id
+			WHERE a.last_evidence_digest IS DISTINCT FROM s.evidence_digest`, 0},
 		"assessments made under another policy than the active one": {`
 			SELECT count(*) FROM assessments
 			WHERE triage_policy <> (SELECT value->>'hash' FROM settings WHERE key = 'active_triage_policy')`, 0},
@@ -550,8 +562,10 @@ func Test_Integration_Seed(t *testing.T) {
 	// the finding and the advisory: every finding reads as the report has it, and with
 	// the hash of the last report forgotten, so that the report of an artifact is
 	// compared finding by finding, the store has neither a finding nor an advisory to
-	// write.
-	seededFindings, seededAdvisories := versionsOf("findings"), versionsOf("advisories")
+	// write. The same holds for the evidence: the report of the seeded scan is stored as
+	// the store stores what a scanner delivered, so the store finds the document it
+	// would store, and a report that says the same references it.
+	seededFindings, seededAdvisories, seededEvidence := versionsOf("findings"), versionsOf("advisories"), versionsOf("evidence")
 	for _, i := range []int{1, 4, data.Artifacts} {
 		observations, _, err := triage.Observations(data.Report(i))
 		require.NoError(t, err)
@@ -562,20 +576,33 @@ func Test_Integration_Seed(t *testing.T) {
 			require.NoError(t, json.Unmarshal(stored.Data, &read))
 			require.Equal(t, o.Data, read, "finding %s of artifact %d", o.Key, i)
 		}
+		digest, err := store.ReportEvidence(data.Report(i)).Digest()
+		require.NoError(t, err)
+		seeded, err := db.Store.ScanEvidence(ctx, store.AllTenants(), int64(i))
+		require.NoError(t, err)
+		assert.Equal(t, digest, seeded.Digest, "the evidence of the seeded scan of artifact %d", i)
+		sum := sha256.New()
+		require.NoError(t, db.Store.WriteEvidence(ctx, seeded, sum))
+		assert.Equal(t, digest, "sha256:"+hex.EncodeToString(sum.Sum(nil)), "the document that is read is the one the digest names")
+
 		db.Exec(t, `UPDATE artifact_scans SET last_report_hash = NULL WHERE artifact_id = $1`, i)
 		for _, unchanged := range []bool{false, true} {
+			report := data.Report(i)
 			res, err := db.Store.CommitScan(ctx, store.CommitScanParams{
-				ArtifactID: int64(i), Scanner: Scanner, Kind: store.ScanKindMatch, Cause: store.CauseRematch, Report: data.Report(i),
-				FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+				ArtifactID: int64(i), Scanner: Scanner, Kind: store.ScanKindMatch, Cause: store.CauseRematch, Report: report,
+				FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability}, Evidence: store.ReportEvidence(report),
 			})
 			require.NoError(t, err)
 			assert.Equal(t, unchanged, res.Unchanged, "the first report is compared finding by finding, the second by its hash")
 			assert.Zero(t, res.Opened+res.Changed+res.Reopened+res.Resolved, "the store stores a seeded finding otherwise")
 			assert.Zero(t, res.Assessed.Changed)
+			assert.Equal(t, digest, res.EvidenceDigest)
+			assert.Zero(t, res.EvidenceStored, "the store stores a document of its own otherwise")
 		}
 	}
 	assert.Equal(t, seededFindings, versionsOf("findings"), "the store writes no finding again")
 	assert.Equal(t, seededAdvisories, versionsOf("advisories"), "the store writes no advisory again")
+	assert.Equal(t, seededEvidence, versionsOf("evidence"), "the store writes no evidence again")
 
 	// The sequences follow the copied ids: the store can go on writing.
 	ref, err := db.Store.UpsertResource(ctx, "", scan.Resource{

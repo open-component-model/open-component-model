@@ -108,6 +108,13 @@ func advisoryVersions(tb testing.TB, db *storetest.DB) string {
 	return storetest.Value[string](tb, db, `SELECT count(*)::text || ':' || COALESCE(max(xmin::text::bigint), 0)::text FROM advisories`)
 }
 
+// evidenceVersions is a fingerprint of the evidence that changes when a document is
+// written.
+func evidenceVersions(tb testing.TB, db *storetest.DB) string {
+	tb.Helper()
+	return storetest.Value[string](tb, db, `SELECT count(*)::text || ':' || COALESCE(max(xmin::text::bigint), 0)::text FROM evidence`)
+}
+
 // The database of B10 (e): one artifact that ten thousand resources are, of a thousand
 // components in ten versions each, with 200 findings. It is a database of its own, so
 // that the two million assessments do not change what the other benchmarks measure, and
@@ -222,41 +229,54 @@ type committing struct {
 	scanner string
 }
 
+// params are the parameters of a commit as the dispatcher makes it: with the report as
+// the evidence of the scan.
 func (c committing) params(artifactID int64, kind store.ScanKind, report *scan.Report, task *store.TaskLease) store.CommitScanParams {
 	return store.CommitScanParams{
 		ArtifactID: artifactID, Scanner: c.scanner, Kind: kind, Cause: store.CauseRematch, Report: report, Task: task,
-		FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability},
+		FindingTypes: []scan.FindingType{scan.FindingTypeVulnerability}, Evidence: store.ReportEvidence(report),
 	}
 }
 
-// unchanged is B10 (a): a report of 200 findings that says what the last one said.
+// unchanged is B10 (a): a report of 200 findings that says what the last one said. It
+// has other times than the last one, as the report of every re-match has, and so is
+// another document; the scan references the evidence of the first report and stores
+// none.
 func (c committing) unchanged(b *testing.B) {
 	db, ctx := c.db, b.Context()
 	artifactID := freshArtifact(b, db, c.data)
 	salt := benchSequence.Add(1)
-	_, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindContent, syntheticReport(salt, 200, false, 0), nil))
+	first, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindContent, syntheticReport(salt, 200, false, 0), nil))
 	require.NoError(b, err)
+	require.Equal(b, 1, first.EvidenceStored)
 	before := rowVersions(b, db, artifactID)
 	advisories := advisoryVersions(b, db)
+	evidence := evidenceVersions(b, db)
 	events := storetest.Value[int](b, db, `SELECT count(*) FROM events`)
 
-	written := 0
+	written, stored := 0, 0
 	for b.Loop() {
 		b.StopTimer()
 		task := heldTask(b, db, c.scanner, store.TaskMatch, artifactID)
 		report := syntheticReport(salt, 200, false, 0)
 		b.StartTimer()
 		res, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindMatch, report, task))
-		if err != nil || !res.Unchanged {
-			b.Fatalf("unchanged %t, error %v", res.Unchanged, err)
+		if err != nil || !res.Unchanged || res.EvidenceDigest != first.EvidenceDigest {
+			b.Fatalf("unchanged %t, evidence %q instead of %q, error %v", res.Unchanged, res.EvidenceDigest, first.EvidenceDigest, err)
 		}
 		written += res.Opened + res.Changed + res.Reopened + res.Resolved
+		stored += res.EvidenceStored
 	}
 	b.StopTimer()
 	require.Equal(b, before, rowVersions(b, db, artifactID), "no finding row is written")
 	require.Equal(b, advisories, advisoryVersions(b, db), "no advisory is written")
+	require.Equal(b, evidence, evidenceVersions(b, db), "no evidence is written")
 	require.Equal(b, events, storetest.Value[int](b, db, `SELECT count(*) FROM events`), "no event is written")
+	require.Equal(b, b.N, storetest.Value[int](b, db,
+		`SELECT count(*) FROM scans WHERE artifact_id = $1 AND id <> $2 AND evidence_scan_id = $2`, artifactID, first.ScanID),
+		"every scan references the evidence of the first")
 	b.ReportMetric(float64(written)/float64(b.N), "finding_rows/op")
+	b.ReportMetric(float64(stored)/float64(b.N), "evidence_rows/op")
 }
 
 // fresh is B10 (b) and (c): a report of n findings for an artifact that had none, every
@@ -286,20 +306,35 @@ func (c committing) known(b *testing.B, n int) {
 func (c committing) first(b *testing.B, n int, salt func() int64) (artifactID int64) {
 	b.Helper()
 	db, ctx := c.db, b.Context()
-	written := 0
+	var written, stored int
+	var compressed, size int64
 	for b.Loop() {
 		b.StopTimer()
 		artifactID = freshArtifact(b, db, c.data)
 		task := heldTask(b, db, c.scanner, store.TaskContent, artifactID)
 		report := syntheticReport(salt(), n, false, 0)
+		params := c.params(artifactID, store.ScanKindContent, report, task)
 		b.StartTimer()
-		res, err := db.Store.CommitScan(ctx, c.params(artifactID, store.ScanKindContent, report, task))
-		if err != nil || res.Opened != n || res.Assessed.Changed != int64(n*usagesPerArtifact) {
-			b.Fatalf("opened %d, assessed %d, error %v", res.Opened, res.Assessed.Changed, err)
+		res, err := db.Store.CommitScan(ctx, params)
+		if err != nil || res.Opened != n || res.Assessed.Changed != int64(n*usagesPerArtifact) || res.EvidenceStored != 1 {
+			b.Fatalf("opened %d, assessed %d, stored %d documents of evidence, error %v", res.Opened, res.Assessed.Changed, res.EvidenceStored, err)
 		}
 		written += res.Opened + res.Changed + res.Reopened + res.Resolved
+		stored += res.EvidenceStored
+		compressed += res.EvidenceBytes
+		b.StopTimer()
+		// Built once, by the commit: this reads what it built.
+		documents, err := params.Evidence.Documents()
+		if err != nil {
+			b.Fatal(err)
+		}
+		size += documents[0].Size
+		b.StartTimer()
 	}
 	b.ReportMetric(float64(written)/float64(b.N), "finding_rows/op")
+	b.ReportMetric(float64(stored)/float64(b.N), "evidence_rows/op")
+	b.ReportMetric(float64(size)/float64(b.N), "evidence_B/op")
+	b.ReportMetric(float64(compressed)/float64(b.N), "evidence_stored_B/op")
 	return artifactID
 }
 
@@ -340,9 +375,13 @@ func (c committing) manyUsages(b *testing.B, artifactID, salt int64) {
 // B10: committing the report of a scan.
 //
 // Budgets: (a) a report of 200 findings that says what the last one said in at most 3 ms
-// and without writing a finding row or an advisory; (b) 200 new findings in at most
-// 60 ms; (c) 5 000 new findings in at most 1.2 s; (d) the same findings on other
-// platforms: the rows written are the findings that changed.
+// and without writing a finding row, an advisory or evidence; (b) 200 new findings in
+// at most 60 ms; (c) 5 000 new findings in at most 1.2 s; (d) the same findings on
+// other platforms: the rows written are the findings that changed.
+//
+// Every report is committed as the dispatcher commits it, with the report as the
+// evidence of the scan: a report that says something new is put into its canonical form,
+// compressed and stored inside the commit, which (b) and (c) include.
 //
 // The new findings of (b) and (c) are of vulnerabilities nobody reported before: each
 // commit stores as many advisories as findings, which is the most it can have to store.
@@ -402,6 +441,31 @@ func BenchmarkCommitScan(b *testing.B) {
 		many := artifactWithManyUsages(b, false)
 		committing{db: many.db, scanner: many.scanner}.manyUsages(b, many.artifact, many.salt)
 	})
+}
+
+// BenchmarkReportEvidence is what a commit spends, inside its transaction, on putting a
+// report that says something new into the documents it is kept as: the canonical form,
+// its digest and its compression. It is the part of B10 (b) to (d) that the evidence
+// store adds, apart from the statement that stores the document; a report that says
+// what the one before it said is never built. It needs no database.
+func BenchmarkReportEvidence(b *testing.B) {
+	tier(b)
+	for _, n := range []int{200, 5000} {
+		b.Run("findings="+strconv.Itoa(n), func(b *testing.B) {
+			report := syntheticReport(benchSequence.Add(1), n, false, 0)
+			var size, stored int64
+			for b.Loop() {
+				documents, err := store.ReportEvidence(report).Documents()
+				if err != nil {
+					b.Fatal(err)
+				}
+				size, stored = documents[0].Size, int64(len(documents[0].Content))
+			}
+			b.SetBytes(size)
+			b.ReportMetric(float64(size), "evidence_B/op")
+			b.ReportMetric(float64(stored), "evidence_stored_B/op")
+		})
+	}
 }
 
 // writebackSource is the entry of the triage policy of the benchmarks that run with

@@ -41,6 +41,12 @@ const (
 	// the source of a finding (RecordWritebacks). It is about the finding and its
 	// artifact; data: source, status, comment, previous_status.
 	EventSourceWritebackWritten = "source_writeback.written"
+	// EventScanEvidence: a scan whose report said something else than the one before
+	// it references what the scanner delivered as its evidence (CommitScan with
+	// evidence). It is about the scan and its artifact; data: scan_id, digest,
+	// media_type, size and, when the report carried SBOM documents, sboms (their
+	// digests).
+	EventScanEvidence = "scan.evidence"
 )
 
 // ActorSystem is the actor of an event the service caused itself.

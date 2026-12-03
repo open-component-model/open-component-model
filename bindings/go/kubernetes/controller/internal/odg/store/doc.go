@@ -43,8 +43,9 @@
 // the schema, or run as several transactions, or must be the transaction that takes a
 // lock first, and cannot take part in a caller's transaction: [Store.Migrate],
 // [Store.EnsurePartitions], [Store.EnsurePartitionsRange],
-// [Store.DropExpiredPartitions], [Store.RunActivation], [Store.EnsureTriagePolicy],
-// [Store.RecordScannerDeclaration] and [Store.SetScannerWriteback].
+// [Store.DropExpiredPartitions], [Store.SweepEvidence], [Store.RunActivation],
+// [Store.EnsureTriagePolicy], [Store.RecordScannerDeclaration] and
+// [Store.SetScannerWriteback].
 //
 // # Locks
 //
@@ -75,7 +76,24 @@
 //     usage to an end takes it together with the artifacts the usages are linked to,
 //     in the one order. Until then a report committed for the artifact may still
 //     assess the usage; after it none does.
-//  4. Advisories: the rows of the advisories that findings the transaction stores
+//  4. Evidence: the documents the report a transaction commits is kept as, that is
+//     the report and the SBOM documents it carries ([Queries.CommitScan] with
+//     evidence), taken by one statement in the order of their digests. A document is a
+//     row the scans of every artifact share: it is addressed by its content, written
+//     once and never changed. The statement takes each document as it finds it: one
+//     that is not stored is inserted; one that is stored is locked against being
+//     removed, and left as it is; one that another transaction is inserting, or that
+//     the retention is removing, is waited for and then locked or inserted. Whoever is
+//     waited for is past this place, and takes only locks that follow it from then on;
+//     whoever waits holds only locks that precede it, and its own documents, which
+//     sort before the one it waits for. Two commits that bring the same document
+//     therefore run one after the other where they meet and never wait for each
+//     other. The retention ([Store.SweepEvidence]) waits for no document: it locks
+//     what it may remove and leaves out what is locked, in a transaction that takes no
+//     other lock of this list. A commit whose report says what the report before it
+//     said takes no document: it references the one the scan state of its artifact
+//     names, which is kept for as long as the state names it.
+//  5. Advisories: the rows of the advisories that findings the transaction stores
 //     reference and that are not stored yet ([Queries.CommitScan],
 //     [Queries.UpsertFindings]), inserted by one statement in the order of datasource,
 //     id and content hash. An advisory is a row many artifacts share, so it is written
@@ -89,39 +107,39 @@
 //     advisories, which sort before the one it waits for. Two commits that bring the
 //     same new advisories therefore run one after the other where they meet and never
 //     wait for each other, and commits whose advisories are stored do not meet at all.
-//  5. The triage lock: shared by a transaction that assesses, exclusive for one that
+//  6. The triage lock: shared by a transaction that assesses, exclusive for one that
 //     creates or revokes a rescoring or puts a triage policy in force. A transaction
-//     that takes it exclusively holds none of the locks 1 to 4; it then writes
+//     that takes it exclusively holds none of the locks 1 to 5; it then writes
 //     rescorings and the setting that names the policy in force.
-//  6. First discoveries (finding_lineage), in the order of their keys.
-//  7. Assessments, in the order of resource and finding.
-//  8. Summaries of resources (resource_summaries): the rows of the usages whose
+//  7. First discoveries (finding_lineage), in the order of their keys.
+//  8. Assessments, in the order of resource and finding.
+//  9. Summaries of resources (resource_summaries): the rows of the usages whose
 //     assessments the transaction wrote, in the order of resource, finding type and
 //     datasource. Whatever assesses takes them itself, with one statement, after its
 //     last assessment is written and before anything below.
-//  9. States to write back (source_writebacks): the rows of the findings the
+//  10. States to write back (source_writebacks): the rows of the findings the
 //     transaction assessed whose source the triage policy writes decisions back to, in
 //     the order of the finding ids. Whatever assesses takes them itself, after the
 //     summaries; [Queries.RecordWritebacks] takes the rows of the states it records as
 //     its first lock.
-//  10. The write-back lock: shared by a transaction that enqueues write-back tasks for
+//  11. The write-back lock: shared by a transaction that enqueues write-back tasks for
 //     states that became pending, or ends a failed one that has nothing left to write
 //     (whatever assesses, [Queries.RecordWritebacks], the transaction that puts a
 //     triage policy in force).
-//  11. Tasks of the write-back lane ([Queries.ClaimWriteback],
+//  12. Tasks of the write-back lane ([Queries.ClaimWriteback],
 //     [Queries.RecordWritebacks] and the store itself when a state becomes pending), in
 //     the order of scanner and artifact. Of the two tasks a scanner can have for an
 //     artifact, a transaction that deals with both takes the write-back task first.
 //     The statement that removes failed tasks which have nothing left to write comes
 //     after the one that asks for tasks, and waits for nobody: a task whose row
 //     another transaction holds is skipped.
-//  12. Tasks of the work queue that scan or resolve ([Queries.Enqueue], [Queries.Fail],
+//  13. Tasks of the work queue that scan or resolve ([Queries.Enqueue], [Queries.Fail],
 //     [Queries.Release], [Queries.FinishTask] and the others that change a task). A
 //     statement that touches several tasks does so in the order of scanner and artifact.
-//  13. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
-//  14. The lock that orders summary revisions ([Queries.SaveSummary],
+//  14. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
+//  15. The lock that orders summary revisions ([Queries.SaveSummary],
 //     [Queries.FinishExpansion]).
-//  15. The marks of stale summaries, in the order of the policy ids.
+//  16. The marks of stale summaries, in the order of the policy ids.
 //
 // The store sees to the last step itself. Whatever a transaction does that makes policy
 // summaries stale (see Summaries below) is collected, and the marks are written by one
@@ -176,7 +194,8 @@
 // opposite order. A transaction that assesses more than once takes the summaries of
 // resources and the states to write back each time: in order each time, but not over
 // all of them. A transaction that stores findings more than once inserts advisories each
-// time: in order each time, but not over all of them. And a caller can
+// time, and one that commits more than one report takes the documents of its evidence
+// each time: in order each time, but not over all of them. And a caller can
 // break the order. For these cases, and for nothing else, [Store.InTx] and every method
 // that begins a transaction of its own run a transaction again that PostgreSQL ended as
 // the victim of a deadlock, a bounded number of times: a deadlock costs time and is
@@ -337,15 +356,53 @@
 // generation or a later one, and a reader that waits for the summary of a changed spec
 // waits for this number to reach the generation.
 //
+// # Evidence
+//
+// What a scanner delivered is kept as the evidence of the scan it delivered it for: the
+// report in the form of the scanner contract, in its canonical form ([ReportEvidence]
+// says what that is), which is the answer of a scanner service of this module byte for
+// byte, and the same content in one notation for any other scanner. A report a scanner
+// pushes is evidence like one the service asked for. Findings are derived from the
+// report; the evidence is what they can be checked against.
+//
+// A document of evidence is addressed by its content, the SHA-256 of its bytes, stored
+// compressed and stored once, whichever scans deliver it. The SBOM documents a report
+// carries are documents of their own, which the stored report names by their digests:
+// an SBOM is often larger than the rest of the report, and as a document of its own it
+// is stored once for all reports that carry it. The digest of a report is that of the
+// whole report, with its SBOM documents in place, and reading the evidence of a scan
+// ([Queries.ScanEvidence], [Queries.WriteEvidence]) gives that one document. The SBOMs
+// that scans are matched against (artifact_sboms, [Queries.PutSBOM]) are kept apart from
+// this: they are what is known about the artifact now and are replaced, where evidence
+// is what was delivered then.
+//
+// A commit keeps evidence when it is given some ([CommitScanParams.Evidence]) and its
+// report says something else than the report before it (another triage.ReportHash; the
+// first report, a partial one and the one after a failure always do). The scan then
+// references the evidence as its own ([Scan.EvidenceDigest], [Scan.EvidenceScanID]),
+// the scan state of the artifact names it, and the history records it
+// ([EventScanEvidence]). A report that says what the one before it said, the steady
+// state of every re-match, differs from it in its times at most: nothing is stored for
+// it, and its scan references the evidence of the scan that last said something else,
+// which is what its findings are derived from. The row of the scan says whose evidence
+// that is, and has the times and the database state of its own scan as before. A scan
+// that failed or was skipped, and uploaded scan information, have no evidence.
+//
 // # What is never deleted
 //
-// Rows are deleted from the work queue (scan_tasks) and from the two tables of login
-// state (oidc_flows, refresh_tokens), nowhere else. Everything that describes what was
-// scanned, found and decided stays; "gone" is a timestamp (ended, resolved, revoked,
-// deleted). The states to write back are kept as well, also those of a source the
-// policy in force no longer writes to, and so are advisories, also those no finding
-// references any more. Retention is the explicit dropping of whole
-// monthly partitions of the scan and event history ([Store.DropExpiredPartitions]).
+// Rows are deleted from the work queue (scan_tasks), from the two tables of login
+// state (oidc_flows, refresh_tokens), and from the evidence by its retention, nowhere
+// else. Everything that describes what was scanned, found and decided stays; "gone" is
+// a timestamp (ended, resolved, revoked, deleted). The states to write back are kept as
+// well, also those of a source the policy in force no longer writes to, and so are
+// advisories, also those no finding references any more. Retention is explicit and of
+// two kinds: the dropping of whole monthly partitions of the scan and event history
+// ([Store.DropExpiredPartitions]), and the removal of evidence that is older than its
+// retention and that neither a scan of the history nor the scan state of an artifact
+// references any more ([Store.SweepEvidence]). Evidence therefore goes after the scans
+// that delivered and referenced it are dropped and a later report has taken its place;
+// the evidence of what is still the last report of an artifact stays. No call of an API
+// removes evidence. With no retention configured nothing of either is removed.
 //
 // # Tenants
 //
@@ -362,10 +419,11 @@
 //
 // What is the tenant's own, per usage: its assessments, the summaries of them
 // (resource_summaries), and the events about them, which carry the tenant of the usage.
-// What is shared is everything of the artifact: its scan state and scans, its SBOMs, its
-// findings, what their source says about them and what it is to hold (which is decided
-// over the usages of every tenant, see Write-back), and its tasks. An artifact is scanned
-// once however many tenants use it, and a report is assessed for every usage of the
+// What is shared is everything of the artifact: its scan state and scans with their
+// evidence, its SBOMs, its findings, what their source says about them and what it is to
+// hold (which is decided over the usages of every tenant, see Write-back), and its
+// tasks. An artifact is scanned once however many tenants use it, and a report is
+// assessed for every usage of the
 // artifact, of every tenant ([Queries.ArtifactTenants] names them: who a write to what
 // belongs to the artifact concerns). First discoveries (finding_lineage) are kept by the
 // lineage of a usage, which has no tenant: a finding that was discovered for a resource
@@ -382,8 +440,9 @@
 //
 // A read shows what its [Tenants] may see: a usage, its assessments and the events about
 // it by the tenant of the usage, whatever policy references it or once did; what belongs
-// to an artifact (scans, tasks, the events of its findings) when a usage of the artifact
-// is seen, where a task that resolves a resource is seen with that resource; a policy by
+// to an artifact (scans and their evidence, tasks, the events of its findings) when a
+// usage of the artifact is seen, where a task that resolves a resource is seen with
+// that resource; a policy by
 // its tenant; a rescoring by its tenant, and one of the empty tenant whenever any tenant
 // is seen, because it decides the findings of all of them. A caller that reads for a
 // principal with a reading role asks for the rescorings of the empty tenant and the

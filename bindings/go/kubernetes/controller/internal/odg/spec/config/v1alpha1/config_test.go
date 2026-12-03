@@ -46,7 +46,7 @@ func minimalDefaults() *odgspec.Config {
 		},
 		Database:  &odgspec.Database{Host: "odg-postgres", Port: 5432, Name: "odg", SSLMode: "require", MaxConns: 16},
 		Auth:      &odgspec.Auth{Disabled: new(false), SessionMaxAge: typesv1.NewDuration(24 * time.Hour)},
-		Retention: &odgspec.Retention{Scans: typesv1.NewDuration(0), Events: typesv1.NewDuration(0)},
+		Retention: &odgspec.Retention{Scans: typesv1.NewDuration(0), Events: typesv1.NewDuration(0), Evidence: typesv1.NewDuration(0)},
 	}
 }
 
@@ -130,6 +130,7 @@ configurations:
     retention:
       scans: 2160h
       events: 8760h
+      evidence: 4320h
     tenants:
       - pattern: "prod/team-a"
         repositories: [ghcr.io/acme, "*.pkg.dev/acme-prod", "REGISTRY.example.org:5000"]
@@ -167,7 +168,9 @@ configurations:
 						},
 					},
 				}
-				c.Retention = &odgspec.Retention{Scans: typesv1.NewDuration(2160 * time.Hour), Events: typesv1.NewDuration(8760 * time.Hour)}
+				c.Retention = &odgspec.Retention{
+					Scans: typesv1.NewDuration(2160 * time.Hour), Events: typesv1.NewDuration(8760 * time.Hour), Evidence: typesv1.NewDuration(4320 * time.Hour),
+				}
 				// The patterns stay as they are written; an empty list is kept, it allows nothing.
 				c.Tenants = []odgspec.Tenant{
 					{Pattern: "prod/team-a", Repositories: []string{"ghcr.io/acme", "*.pkg.dev/acme-prod", "REGISTRY.example.org:5000"}},
@@ -205,6 +208,7 @@ configurations:
           clientID: other
     retention:
       scans: 24h
+      evidence: 72h
     tenants:
       - {pattern: "a/.*", repositories: [ghcr.io/a]}
       - {pattern: "b/.*", repositories: [ghcr.io/b]}
@@ -248,7 +252,9 @@ configurations:
 						{Name: "other", Issuer: "https://other.example.org", ClientID: "other", Audiences: []string{"other"}, Scopes: []string{"openid", "email", "profile"}},
 					},
 				}
-				c.Retention = &odgspec.Retention{Scans: typesv1.NewDuration(24 * time.Hour), Events: typesv1.NewDuration(48 * time.Hour)}
+				c.Retention = &odgspec.Retention{
+					Scans: typesv1.NewDuration(24 * time.Hour), Events: typesv1.NewDuration(48 * time.Hour), Evidence: typesv1.NewDuration(72 * time.Hour),
+				}
 				c.Tenants = []odgspec.Tenant{{Pattern: "c/.*", Repositories: []string{"ghcr.io/c"}}}
 			},
 		},
@@ -365,6 +371,11 @@ func TestLookupConfigRejects(t *testing.T) {
 			name:    "a negative retention",
 			yaml:    entry(scheduler + database + "    retention: {events: -1h}\n"),
 			wantErr: "invalid value for retention.events: -1h0m0s",
+		},
+		{
+			name:    "a negative retention of evidence",
+			yaml:    entry(scheduler + database + "    retention: {evidence: -1h}\n"),
+			wantErr: "invalid value for retention.evidence: -1h0m0s",
 		},
 		{
 			name:    "an empty session key",

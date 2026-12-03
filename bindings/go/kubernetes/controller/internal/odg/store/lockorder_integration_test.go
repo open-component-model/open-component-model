@@ -431,6 +431,85 @@ func Test_Integration_LockOrder(t *testing.T) {
 		assert.Equal(t, artifacts, count(t, db, `SELECT min(n) FROM (SELECT count(*) AS n FROM findings GROUP BY advisory_ref) x`),
 			"and shares it with the finding of every other artifact")
 	})
+
+	t.Run("reports for several artifacts bring the same evidence while the retention removes what nothing references", func(t *testing.T) {
+		t.Parallel()
+		db := newTriageDB(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		const artifacts = 6
+		ids := make([]int64, artifacts)
+		resources := make([]int64, artifacts)
+		for n := range ids {
+			ref := upsert(t, db, usage("1.0.0", "img-"+strconv.Itoa(n), n+1))
+			ids[n], resources[n] = *ref.ArtifactID, ref.ID
+		}
+		selected(t, db, "app", "", resources...)
+
+		// Two reports take turns. Each is a report and two SBOM documents, one of which
+		// both carry; every scanner delivers the same bytes, so all commits of a round
+		// bring the same three documents, and new advisories with them every time the
+		// findings are new.
+		const shared = `{"bomFormat":"CycloneDX","components":[{"name":"openssl"}]}`
+		reports := [2]func(round int) *scan.Report{}
+		for variant := range reports {
+			reports[variant] = func(round int) *scan.Report {
+				report := reportOf(
+					result("linux/amd64", vuln("openssl", "CVE-of-"+strconv.Itoa(variant), 9.8)),
+					result("linux/arm64", vuln("zlib", "CVE-of-"+strconv.Itoa(variant), 5)))
+				report.Results[0].SBOM = &scan.SBOM{Format: scan.SBOMFormatCycloneDX, Document: []byte(shared)}
+				report.Results[1].SBOM = &scan.SBOM{
+					Format: scan.SBOMFormatCycloneDX, Document: []byte(`{"bomFormat":"CycloneDX","serialNumber":"` + strconv.Itoa(variant) + `"}`),
+				}
+				if round < 2 {
+					return report
+				}
+				// From the third round on a report also has what only its round has.
+				report.Details = map[string]string{"round": strconv.Itoa(round % 7)}
+				return report
+			}
+		}
+
+		for round := range lockOrderRounds {
+			// What the rounds before left is referenced by nothing any more, and old: the
+			// retention may remove it, while the commits of this round deliver documents
+			// of it again.
+			db.Exec(t, `UPDATE scans SET evidence_digest = NULL, evidence_scan_id = NULL WHERE evidence_digest IS NOT NULL`)
+			db.Exec(t, `UPDATE artifact_scans SET last_evidence_digest = NULL`)
+			db.Exec(t, `UPDATE evidence SET created_at = created_at - interval '2 days'`)
+
+			report := reports[round%2](round)
+			fns := make([]func() error, 0, artifacts+1)
+			for n := range artifacts {
+				fns = append(fns, func() error {
+					res, err := db.Store.CommitScan(ctx, store.CommitScanParams{
+						ArtifactID: ids[n], Scanner: trivy, Kind: store.ScanKindMatch, Report: report, FindingTypes: vulnerabilities,
+						Evidence: store.ReportEvidence(report),
+					})
+					if err == nil && (res.Unchanged || res.EvidenceDigest == "") {
+						err = fmt.Errorf("artifact %d: the report was committed without evidence", n)
+					}
+					return err
+				})
+			}
+			fns = append(fns, func() error {
+				_, err := db.Store.SweepEvidence(ctx, 24*time.Hour, 1000)
+				return err
+			})
+			require.NoError(t, race(fns...), "round %d", round)
+
+			// Every scan of the round references a report that is stored, with the SBOM
+			// documents it names.
+			require.Equal(t, artifacts, count(t, db, `
+				SELECT count(*) FROM scans s JOIN evidence e ON e.digest = s.evidence_digest AND e.kind = 'report'
+				WHERE s.evidence_scan_id = s.id AND cardinality(e.parts) = 2 AND NOT EXISTS (
+					SELECT 1 FROM unnest(e.parts) AS p(digest)
+					WHERE NOT EXISTS (SELECT 1 FROM evidence b WHERE b.digest = p.digest AND b.kind = 'sbom'))`), "round %d", round)
+			require.Equal(t, 1, count(t, db, `SELECT count(DISTINCT last_evidence_digest) FROM artifact_scans`), "round %d", round)
+		}
+		assert.Zero(t, db.Store.Retried(), "a transaction was the victim of a deadlock")
+		assert.Positive(t, count(t, db, `SELECT count(*) FROM evidence`))
+	})
 }
 
 // A deadlock that happens all the same, because a caller takes locks in another order

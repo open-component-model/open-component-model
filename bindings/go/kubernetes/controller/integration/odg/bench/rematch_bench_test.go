@@ -184,7 +184,8 @@ func startDispatcher(tb testing.TB, configPath string) (stop func() error) {
 // answers with the report that is stored already; two dispatcher processes with sixteen
 // workers each work the wave off.
 //
-// Budget: at least 400 artifacts/s, and no finding row written.
+// Budget: at least 400 artifacts/s, no finding row written, and no evidence stored: the
+// scan of an unchanged re-match references the evidence of the seeded scan.
 func BenchmarkRematchWave(b *testing.B) {
 	scale := tier(b)
 	db, data := mutable(b, scale)
@@ -212,7 +213,8 @@ func BenchmarkRematchWave(b *testing.B) {
 	// the id of the transaction that wrote it.
 	const versions = `SELECT count(*)::text || ':' || COALESCE(max(xmin::text::bigint), 0)::text FROM findings`
 	findings := storetest.Value[string](b, db, versions)
-	events := storetest.Value[int64](b, db, `SELECT count(*) FROM events WHERE kind LIKE 'finding.%' OR kind LIKE 'assessment.%'`)
+	events := storetest.Value[int64](b, db, `SELECT count(*) FROM events WHERE kind LIKE 'finding.%' OR kind LIKE 'assessment.%' OR kind = 'scan.evidence'`)
+	evidence := evidenceVersions(b, db)
 
 	var artifacts int64
 	var measured time.Duration
@@ -239,9 +241,19 @@ func BenchmarkRematchWave(b *testing.B) {
 
 	require.Equal(b, artifacts, scanner.scans.Load(), "every artifact was matched once per wave")
 	require.Equal(b, findings, storetest.Value[string](b, db, versions), "no finding row is written")
-	require.Equal(b, events, storetest.Value[int64](b, db, `SELECT count(*) FROM events WHERE kind LIKE 'finding.%' OR kind LIKE 'assessment.%'`),
-		"no event about a finding is written")
+	require.Equal(b, events, storetest.Value[int64](b, db, `SELECT count(*) FROM events WHERE kind LIKE 'finding.%' OR kind LIKE 'assessment.%' OR kind = 'scan.evidence'`),
+		"no event about a finding or about evidence is written")
 	require.Zero(b, storetest.Value[int64](b, db, `SELECT count(*) FROM scans WHERE cause = 'rematch' AND status <> 'succeeded'`))
+	require.Equal(b, evidence, evidenceVersions(b, db), "no evidence is written")
+	// The scans of the wave are those of the seeded scanner (the other benchmarks of
+	// the database commit for a scanner of their own). The seeded scan of an artifact
+	// has the id of the artifact.
+	require.Zero(b, storetest.Value[int64](b, db, `
+		SELECT count(*) FROM scans s WHERE s.scanner = $1 AND s.cause = 'rematch' AND (
+			s.evidence_scan_id IS DISTINCT FROM s.artifact_id OR s.evidence_digest IS DISTINCT FROM
+				(SELECT seeded.evidence_digest FROM scans seeded WHERE seeded.id = s.artifact_id))`, Scanner),
+		"every scan of a wave references the evidence of the seeded scan")
 	b.ReportMetric(float64(artifacts)/measured.Seconds(), "artifacts/s")
 	b.ReportMetric(0, "finding_rows/op")
+	b.ReportMetric(0, "evidence_rows/op")
 }

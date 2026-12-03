@@ -407,7 +407,8 @@ func sbomFormat(mediaType string) string {
 	return ""
 }
 
-// commit commits the report of the task's scan, which ends the task.
+// commit commits the report of the task's scan, which ends the task. The report, as
+// the scanner delivered it, is kept as the evidence of the scan.
 func (d *Dispatcher) commit(r *run, report *scan.Report) error {
 	task := r.task
 	ctx, cancel := r.settling(max(2*d.lease, minCommitTimeout))
@@ -422,6 +423,7 @@ func (d *Dispatcher) commit(r *run, report *scan.Report) error {
 		Report:         report,
 		FindingTypes:   r.capabilities.FindingTypes,
 		Task:           &store.TaskLease{ID: task.ID, Owner: d.owner},
+		Evidence:       store.ReportEvidence(report),
 	})
 	if err != nil {
 		return fmt.Errorf("committing the report: %w", err)
@@ -429,6 +431,7 @@ func (d *Dispatcher) commit(r *run, report *scan.Report) error {
 	d.supplied(ctx, r)
 
 	d.metrics.scanned(ctx, r, store.ScanSucceeded)
+	d.metrics.kept(ctx, task.Scanner, result.EvidenceStored, result.EvidenceBytes)
 	for _, change := range result.ExternalChanges {
 		d.metrics.externalChange(ctx, task.Scanner, change)
 	}

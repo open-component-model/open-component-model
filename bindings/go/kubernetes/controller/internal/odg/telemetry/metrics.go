@@ -78,7 +78,8 @@ const (
 	// MetricMaintenanceLastSuccessTimestamp is when a maintenance task last succeeded, in
 	// seconds since the Unix epoch.
 	// Gauge, unit [UnitSeconds]; attribute task ([MaintenanceReap],
-	// [MaintenanceSweepAuth], [MaintenanceEnsurePartitions], [MaintenanceDropPartitions]).
+	// [MaintenanceSweepAuth], [MaintenanceEnsurePartitions], [MaintenanceDropPartitions],
+	// [MaintenanceSweepEvidence]).
 	// The attribute is not named "job": Prometheus renames a scraped label of that name.
 	// Recorded by the scheduler.
 	// Scraped as ocm_system_ocm_k8s_toolkit_maintenance_last_success_timestamp_seconds.
@@ -145,10 +146,34 @@ const (
 	// Observable gauge, no unit; attribute scanner. Recorded by the dispatcher.
 	// Scraped as ocm_system_ocm_k8s_toolkit_source_writebacks_pending.
 	MetricSourceWritebacksPending = metricPrefix + "source_writebacks_pending"
+
+	// MetricEvidenceDocuments counts the documents that were stored as the evidence of
+	// scans: the reports of scanners whose findings differed from those of the report
+	// before, and the SBOM documents they carried, as far as they were not stored
+	// already.
+	// Counter, no unit; attribute scanner. Recorded by the dispatcher; a report a
+	// scanner pushes is committed by the API and not counted.
+	// Scraped as ocm_system_ocm_k8s_toolkit_evidence_documents_total.
+	MetricEvidenceDocuments = metricPrefix + "evidence_documents"
+
+	// MetricEvidenceStored is the compressed size of the documents
+	// [MetricEvidenceDocuments] counts.
+	// Counter, unit [UnitBytes]; attribute scanner. Recorded by the dispatcher.
+	// Scraped as ocm_system_ocm_k8s_toolkit_evidence_stored_bytes_total.
+	MetricEvidenceStored = metricPrefix + "evidence_stored"
+
+	// MetricEvidenceSize is the size of all stored evidence on disk, its indexes
+	// included, whoever delivered it.
+	// Observable gauge, unit [UnitBytes]; no attributes. Recorded by the scheduler.
+	// Scraped as ocm_system_ocm_k8s_toolkit_evidence_size_bytes.
+	MetricEvidenceSize = metricPrefix + "evidence_size"
 )
 
 // UnitSeconds is the unit of every duration, age and timestamp metric.
 const UnitSeconds = "s"
+
+// UnitBytes is the unit of every size metric.
+const UnitBytes = "By"
 
 // Attribute keys of the metrics.
 const (
@@ -182,6 +207,7 @@ const (
 	MaintenanceSweepAuth        = "sweep_auth"
 	MaintenanceEnsurePartitions = "ensure_partitions"
 	MaintenanceDropPartitions   = "drop_partitions"
+	MaintenanceSweepEvidence    = "sweep_evidence"
 )
 
 // Values of [AttrReason].

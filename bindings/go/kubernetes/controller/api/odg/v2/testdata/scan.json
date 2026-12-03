@@ -12,5 +12,7 @@
   "started_at": "2026-12-01T10:14:00Z",
   "finished_at": "2026-12-01T10:15:00Z",
   "details": {"unrated_vulnerabilities": "4"},
-  "error": "scanner answered 500"
+  "error": "scanner answered 500",
+  "evidence_digest": "sha256:cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34",
+  "evidence_scan_id": 5077
 }

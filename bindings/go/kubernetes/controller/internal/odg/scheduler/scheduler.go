@@ -162,6 +162,9 @@ type Scheduler struct {
 	// retention is for how long the history of a partitioned table is kept; zero keeps
 	// it for ever.
 	retention map[string]time.Duration
+	// evidenceRetention is for how long evidence that nothing references any more is
+	// kept; zero keeps it for ever.
+	evidenceRetention time.Duration
 
 	o       Options
 	metrics *metrics
@@ -205,6 +208,9 @@ func newScheduler(rt *server.Runtime, o Options) (*Scheduler, error) {
 		}
 		if retention.Events != nil {
 			s.retention[store.TableEvents] = time.Duration(*retention.Events)
+		}
+		if retention.Evidence != nil {
+			s.evidenceRetention = time.Duration(*retention.Evidence)
 		}
 	}
 	for _, name := range s.scanners.Names() {

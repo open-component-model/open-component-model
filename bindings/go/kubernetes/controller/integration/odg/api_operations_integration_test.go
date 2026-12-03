@@ -18,6 +18,7 @@ import (
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
+	servicev1 "ocm.software/open-component-model/bindings/go/scan/service/v1"
 )
 
 // Test_Integration_APIDocument pins that the service serves the contract it was built
@@ -51,6 +52,10 @@ type apiWorld struct {
 	// taskA and taskB are the tasks of the artifacts of the two resources, resolveA the
 	// task that resolves lateA.
 	taskA, taskB, resolveA int64
+	// scanA and scanB are the scans of the artifacts of the two resources, reportA and
+	// reportB what their scanner delivered.
+	scanA, scanB     int64
+	reportA, reportB *scan.Report
 }
 
 const (
@@ -74,8 +79,9 @@ func startAPIWorld(t *testing.T) *apiWorld {
 	a := w.expand(apiPolicyA, "", apiResource(apiComponentA, "1.0.0", "img", "1.0.0", 1), apiResource(apiComponentA, "1.0.0", "late", "1.0.0", 0))
 	b := w.expand(apiPolicyB, "", apiResource(apiComponentB, "1.0.0", "img", "1.0.0", 2))
 	w.resourceA, w.lateA, w.resourceB = a[0], a[1], b[0]
-	w.commit("trivy", 1, store.ScanKindContent, w.critical())
-	w.commit("trivy", 2, store.ScanKindContent, w.critical())
+	w.reportA, w.reportB = w.critical(), w.critical()
+	w.scanA = w.commit("trivy", 1, store.ScanKindContent, w.reportA).ScanID
+	w.scanB = w.commit("trivy", 2, store.ScanKindContent, w.reportB).ScanID
 
 	w.rescoringA = w.rescore(w.admin, apiTenantA, odgv2.RescoringScopeComponent, odgv2.RescoringResource{ComponentName: apiComponentA}, "HIGH")
 	w.rescoringB = w.rescore(w.admin, apiTenantB, odgv2.RescoringScopeComponent, odgv2.RescoringResource{ComponentName: apiComponentB}, "HIGH")
@@ -403,6 +409,18 @@ func Test_Integration_APIOperations(t *testing.T) {
 			}),
 		},
 		{
+			id: "getScanEvidence",
+			happy: get("reader-a", fmt.Sprintf("/api/v2/scans/%d/evidence", w.scanA), http.StatusOK, func(body []byte) {
+				report := apiDecoded[servicev1.ScanReport](t, body)
+				require.Len(t, report.Results, 1)
+				assert.Len(t, report.Results[0].Findings, 1)
+				assert.NotNil(t, report.Results[0].Sbom, "with the SBOM document the scanner delivered")
+			}),
+			invalid:  get("", "/api/v2/scans/first/evidence", http.StatusBadRequest, nil),
+			missing:  get("", "/api/v2/scans/987654321/evidence", http.StatusNotFound, nil),
+			isolated: get("reader-a", fmt.Sprintf("/api/v2/scans/%d/evidence", w.scanB), http.StatusNotFound, nil),
+		},
+		{
 			id: "ingestScanReport",
 			happy: func() apiCall {
 				return apiCall{principal: "scanner", method: http.MethodPost, path: "/api/v2/scan-reports", body: w.pushed("trivy", 1), status: http.StatusAccepted}
@@ -579,7 +597,7 @@ func Test_Integration_APIOperations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`(?m)^\s+operationId: (\w+)$`).FindAllSubmatch(odgv2.Spec, -1) {
 		contract = append(contract, string(match[1]))
 	}
-	require.Len(t, contract, 27)
+	require.Len(t, contract, 28)
 	slices.Sort(contract)
 	slices.Sort(walked)
 	assert.Equal(t, contract, walked)
