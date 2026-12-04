@@ -72,9 +72,10 @@ unlimited) so one invocation covers the whole delivery graph.
 
 ### Deliberately unopinionated
 
-The command is **metadata-only**: it reads manifests and annotations but never fetches document
-blobs and never verifies a signature. Everything it needs to identify and classify an attestation
-is in the metadata layer.
+The table and tree views are **metadata-only**: they read manifests and annotations, never fetch
+document blobs, and never verify a signature. Everything they need to identify and classify an
+attestation is in the metadata layer. The `json` and `yaml` views fetch each matching document and
+print its decoded payload.
 
 It is also **deliberately non-classifying**. The `TYPE` column shows the raw type signal exactly as
 the tool that attached it wrote it: the in-toto predicate type (e.g.
