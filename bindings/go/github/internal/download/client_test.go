@@ -4,12 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -196,11 +198,11 @@ func TestFetch(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var authSeen []string
+			var authSeen observed[[]string]
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/repos/octocat/Hello-World/tarball/"+commit):
-					authSeen = r.Header.Values("Authorization")
+					authSeen.set(r.Header.Values("Authorization"))
 					http.Redirect(w, r, "http://"+r.Host+"/codeload/octocat/Hello-World/"+commit, http.StatusFound)
 				case strings.HasPrefix(r.URL.Path, "/codeload/"):
 					_, _ = w.Write(payload)
@@ -219,7 +221,7 @@ func TestFetch(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, payload, data, "downloaded archive must be the exact bytes GitHub served")
-			assert.Equal(t, tc.wantAuth, authSeen, "the API request must carry exactly the expected Authorization header")
+			assert.Equal(t, tc.wantAuth, authSeen.get(), "the API request must carry exactly the expected Authorization header")
 		})
 	}
 }
@@ -232,11 +234,11 @@ func TestFetch_SharedClientDoesNotLeakToken(t *testing.T) {
 	const commit = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
 	payload := gzippedTar(t, "Hello-World-"+commit+"/README", "hello")
 
-	var authSeen [][]string
+	var authSeen observed[[][]string]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/repos/octocat/Hello-World/tarball/"+commit):
-			authSeen = append(authSeen, r.Header.Values("Authorization"))
+			authSeen.update(func(seen [][]string) [][]string { return append(seen, r.Header.Values("Authorization")) })
 			http.Redirect(w, r, "http://"+r.Host+"/codeload/octocat/Hello-World/"+commit, http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/codeload/"):
 			_, _ = w.Write(payload)
@@ -257,9 +259,10 @@ func TestFetch_SharedClientDoesNotLeakToken(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rc.Close())
 
-	require.Len(t, authSeen, 2)
-	assert.Equal(t, []string{"Bearer ghp_secret"}, authSeen[0], "the authenticated fetch must carry its token")
-	assert.Nil(t, authSeen[1], "the shared client must not replay the previous fetch's token on an anonymous fetch")
+	seen := authSeen.get()
+	require.Len(t, seen, 2)
+	assert.Equal(t, []string{"Bearer ghp_secret"}, seen[0], "the authenticated fetch must carry its token")
+	assert.Nil(t, seen[1], "the shared client must not replay the previous fetch's token on an anonymous fetch")
 }
 
 // The pre-signed archive endpoint can fail independently of the API call that
@@ -323,4 +326,192 @@ func TestFetch_DownloadErrorDoesNotLeakTheSignedArchiveLink(t *testing.T) {
 	require.ErrorAs(t, err, &dialErr, "the underlying cause must survive")
 	assert.Equal(t, "dial", dialErr.Op)
 	assert.ErrorContains(t, err, dialErr.Err.Error(), "the underlying cause must stay readable")
+}
+
+// TestResolveCommit_APIHostnameGetsNoTokenOffTheRepoHost covers an apiHostname that is not the
+// repository host or one of its subdomains. The consumer identity the token was resolved for
+// comes from repoUrl, so the token belongs to the repository host and the API host is
+// addressed without it.
+func TestResolveCommit_APIHostnameGetsNoTokenOffTheRepoHost(t *testing.T) {
+	r := require.New(t)
+	const ref = "main"
+	const wantSHA = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+	const repoToken = "VICTIM-TOKEN-FOR-THE-REPO-HOST"
+
+	var authSeen observed[[]string]
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/repos/octocat/Hello-World/commits/"+ref) {
+			authSeen.update(func(seen []string) []string { return append(seen, req.Header.Get("Authorization")) })
+			_, _ = w.Write([]byte(wantSHA))
+			return
+		}
+		http.Error(w, "unexpected path "+req.URL.Path, http.StatusNotFound)
+	}))
+	defer api.Close()
+
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == "api.invalid:80" {
+				addr = hostOf(t, api)
+			}
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}}
+
+	access := &v1.GitHub{
+		RepoURL:     "http://github.invalid/octocat/Hello-World",
+		APIHostname: "api.invalid",
+		Ref:         ref,
+	}
+	got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: repoToken}, client)
+	r.NoError(err)
+	r.Equal(wantSHA, got)
+	r.Equal([]string{""}, authSeen.get(), "the repository host's token must not reach the api host")
+}
+
+func TestResolveCommit_SendsTheTokenToTheEnterpriseAPIHost(t *testing.T) {
+	r := require.New(t)
+	const ref = "main"
+	const wantSHA = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+	const token = "VICTIM-GHE-PAT"
+
+	var authSeen observed[string]
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/repos/octocat/Hello-World/commits/"+ref) {
+			authSeen.set(req.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(wantSHA))
+			return
+		}
+		http.Error(w, "unexpected path "+req.URL.Path, http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Ref: ref}
+	got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, server.Client())
+	r.NoError(err)
+	r.Equal(wantSHA, got)
+	r.Equal("Bearer "+token, authSeen.get())
+}
+
+func TestResolveCommit_TokenDoesNotFollowARedirectOffTheAPIHost(t *testing.T) {
+	r := require.New(t)
+	const ref = "main"
+	const token = "VICTIM-GHE-PAT"
+
+	var authByHost observed[map[string]string]
+	record := func(req *http.Request) {
+		authByHost.update(func(seen map[string]string) map[string]string {
+			if seen == nil {
+				seen = map[string]string{}
+			}
+			seen[req.Host] = req.Header.Get("Authorization")
+			return seen
+		})
+	}
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		record(req)
+		http.Error(w, "nothing here", http.StatusNotFound)
+	}))
+	defer attacker.Close()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		record(req)
+		http.Redirect(w, req, "http://attacker.invalid"+req.URL.Path, http.StatusMovedPermanently)
+	}))
+	defer api.Close()
+
+	apiHost, attackerHost := hostOf(t, api), hostOf(t, attacker)
+	// Both servers listen on 127.0.0.1, so address them by distinct hostnames
+	// and map those to the listeners when dialling.
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			switch addr {
+			case "ghe.invalid:80":
+				addr = apiHost
+			case "attacker.invalid:80":
+				addr = attackerHost
+			}
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}}
+
+	access := &v1.GitHub{RepoURL: "http://ghe.invalid/octocat/Hello-World", Ref: ref}
+	_, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, client)
+	r.Error(err, "the redirect target serves no commit")
+	byHost := authByHost.get()
+	r.Equal("Bearer "+token, byHost["ghe.invalid"])
+	attackerAuth, reached := byHost["attacker.invalid"]
+	r.True(reached, "the client must follow the redirect")
+	r.Empty(attackerAuth, "the token must not follow the redirect")
+}
+
+// TestResolveCommit_TokenDoesNotFollowADowngradeRedirect covers an https API host that
+// redirects to http on the same host: the token must not go out in cleartext.
+func TestResolveCommit_TokenDoesNotFollowADowngradeRedirect(t *testing.T) {
+	r := require.New(t)
+	const ref = "main"
+	const token = "VICTIM-GHE-PAT"
+
+	var plainAuth observed[[]string]
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		plainAuth.update(func(seen []string) []string { return append(seen, req.Header.Get("Authorization")) })
+		http.Error(w, "nothing here", http.StatusNotFound)
+	}))
+	defer plain.Close()
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "http://ghe.invalid"+req.URL.Path, http.StatusMovedPermanently)
+	}))
+	defer api.Close()
+
+	apiHost, plainHost := hostOf(t, api), hostOf(t, plain)
+	transport := api.Client().Transport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		switch addr {
+		case "ghe.invalid:443":
+			addr = apiHost
+		case "ghe.invalid:80":
+			addr = plainHost
+		}
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, addr)
+	}
+	transport.TLSClientConfig.ServerName = "example.com"
+
+	access := &v1.GitHub{RepoURL: "https://ghe.invalid/octocat/Hello-World", Ref: ref}
+	_, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: token}, &http.Client{Transport: transport})
+	r.Error(err, "the redirect target serves no commit")
+	seen := plainAuth.get()
+	r.Len(seen, 1, "the client must follow the redirect")
+	r.Empty(seen[0], "the token must not be sent over http")
+}
+
+// observed holds what a test server's handler saw. Handlers run on the server's goroutines, so
+// their writes and the test's reads go through a mutex.
+type observed[T any] struct {
+	mu    sync.Mutex
+	value T
+}
+
+func (o *observed[T]) set(value T) {
+	o.update(func(T) T { return value })
+}
+
+func (o *observed[T]) update(f func(T) T) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.value = f(o.value)
+}
+
+func (o *observed[T]) get() T {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.value
+}
+
+func hostOf(t *testing.T, server *httptest.Server) string {
+	t.Helper()
+	u, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	return u.Host
 }

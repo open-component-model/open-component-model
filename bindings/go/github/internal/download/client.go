@@ -54,28 +54,30 @@ func ownerRepo(u *url.URL, repoURL string) (owner, repo string, err error) {
 // falls back to an unauthenticated request. The fallback is silent, so a token
 // that never reached the client makes a private repository answer 404 rather
 // than an auth error.
-func clientFor(gitHub *v1.GitHub, u *url.URL, credentials *credsv1.GitHubCredentials, httpClient *http.Client) (*github.Client, error) {
+//
+// The token is served per host by credentialSource instead of being handed to
+// go-github, which attaches it to whatever host the client ends up addressing.
+func clientFor(gitHub *v1.GitHub, u *url.URL, creds *credsv1.GitHubCredentials, httpClient *http.Client) (*github.Client, error) {
 	if httpClient == nil {
 		httpClient = defaultHTTPClient()
 	}
-	// WithHTTPClient copies the supplied client before NewClient wraps its
-	// Transport for auth, so the shared, pooled client stays untouched and a
-	// token cannot leak across downloads (TestFetch_SharedClientDoesNotLeakToken
-	// pins this against future go-github bumps).
-	opts := []github.ClientOptionsFunc{github.WithHTTPClient(httpClient)}
-	if credentials != nil && credentials.Token != "" {
-		opts = append(opts, github.WithAuthToken(credentials.Token))
-	}
 
+	var enterpriseURLs []github.ClientOptionsFunc
 	if gitHub.APIHostname != "" || u.Hostname() != "github.com" {
 		enterpriseHost := gitHub.APIHostname
 		if enterpriseHost == "" {
 			enterpriseHost = u.Host
 		}
 		base := (&url.URL{Scheme: u.Scheme, Host: enterpriseHost}).String()
-		opts = append(opts, github.WithEnterpriseURLs(base, base))
+		enterpriseURLs = append(enterpriseURLs, github.WithEnterpriseURLs(base, base))
 	}
 
+	// WithHTTPClient copies the supplied client, so the shared, pooled client
+	// stays untouched and a token cannot leak across downloads
+	// (TestFetch_SharedClientDoesNotLeakToken pins this against future
+	// go-github bumps).
+	client := ocmhttp.WithCredentialSource(httpClient, credentialSource(u, creds))
+	opts := append([]github.ClientOptionsFunc{github.WithHTTPClient(client)}, enterpriseURLs...)
 	gh, err := github.NewClient(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("error building github client for %q: %w", gitHub.RepoURL, err)
@@ -83,10 +85,28 @@ func clientFor(gitHub *v1.GitHub, u *url.URL, credentials *credsv1.GitHubCredent
 	return gh, nil
 }
 
+// credentialSource serves the token the caller resolved to the repository host
+// and its subdomains only: the consumer identity comes from repoUrl, and the
+// public API lives on api.github.com while the token is configured for
+// github.com. Any other host — an APIHostname override elsewhere, or a
+// redirect target — is addressed unauthenticated.
+func credentialSource(u *url.URL, creds *credsv1.GitHubCredentials) ocmhttp.CredentialSource {
+	var token ocmhttp.Credential
+	if creds != nil && creds.Token != "" {
+		token = ocmhttp.BearerToken(creds.Token)
+	}
+	return func(_ context.Context, target *url.URL) (ocmhttp.Credential, error) {
+		if ocmhttp.BoundToHost(u, target) {
+			return token, nil
+		}
+		return nil, nil
+	}
+}
+
 // ResolveCommit resolves the access's git reference (a branch, tag, or fully
 // qualified ref like refs/heads/main) to its full commit SHA via the GitHub
 // REST API. credentials and httpClient may be nil; see clientFor.
-func ResolveCommit(ctx context.Context, gitHub *v1.GitHub, credentials *credsv1.GitHubCredentials, httpClient *http.Client) (string, error) {
+func ResolveCommit(ctx context.Context, gitHub *v1.GitHub, creds *credsv1.GitHubCredentials, httpClient *http.Client) (string, error) {
 	u, err := parseRepoURL(gitHub.RepoURL)
 	if err != nil {
 		return "", err
@@ -95,7 +115,7 @@ func ResolveCommit(ctx context.Context, gitHub *v1.GitHub, credentials *credsv1.
 	if err != nil {
 		return "", err
 	}
-	gh, err := clientFor(gitHub, u, credentials, httpClient)
+	gh, err := clientFor(gitHub, u, creds, httpClient)
 	if err != nil {
 		return "", err
 	}
@@ -113,7 +133,7 @@ func ResolveCommit(ctx context.Context, gitHub *v1.GitHub, credentials *credsv1.
 //
 // The same client serves the API call and the archive download; the link is a
 // short-lived, pre-signed URL that needs no auth.
-func fetch(ctx context.Context, gitHub *v1.GitHub, credentials *credsv1.GitHubCredentials, httpClient *http.Client) (io.ReadCloser, error) {
+func fetch(ctx context.Context, gitHub *v1.GitHub, creds *credsv1.GitHubCredentials, httpClient *http.Client) (io.ReadCloser, error) {
 	if httpClient == nil {
 		httpClient = defaultHTTPClient()
 	}
@@ -125,7 +145,7 @@ func fetch(ctx context.Context, gitHub *v1.GitHub, credentials *credsv1.GitHubCr
 	if err != nil {
 		return nil, err
 	}
-	gh, err := clientFor(gitHub, u, credentials, httpClient)
+	gh, err := clientFor(gitHub, u, creds, httpClient)
 	if err != nil {
 		return nil, err
 	}
