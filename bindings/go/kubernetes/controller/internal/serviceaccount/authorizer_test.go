@@ -149,6 +149,18 @@ func TestAuthorizeConfigs(t *testing.T) {
 	}
 }
 
+func TestStrictReviewsTheDefaultServiceAccount(t *testing.T) {
+	r := require.New(t)
+	recorded := &reviews{}
+	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded, false, Fallback(true))
+
+	err := authorizer.AuthorizeConfigs(t.Context(), component(""), []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", "team-b")})
+
+	r.ErrorContains(err, "service account team-a/default may not get it in namespace team-b")
+	r.Equal([]string{"team-b"}, recorded.namespaces)
+	r.Empty(Fallback(false), "without strict an object that names no service account is not reviewed")
+}
+
 func TestAuthorizeConfigsReportsEvaluationErrors(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{evaluationError: "webhook unavailable"}

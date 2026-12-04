@@ -55,7 +55,8 @@ type ComponentSpec struct {
 	// propagated from the Repository. Configuration in the same
 	// namespace is only reviewed if the controller is started with --review-same-namespace-config.
 	// If empty, the configuration is read with the controller's own permissions and is not reviewed. Leaving it
-	// empty is deprecated: a future release reviews the default service account of the namespace instead.
+	// empty is deprecated: a future release reviews the default service account of the namespace instead, as the
+	// controller already does if started with --strict-config-access.
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 

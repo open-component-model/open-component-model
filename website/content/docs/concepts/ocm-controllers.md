@@ -214,7 +214,8 @@ fails, the object is not ready with reason `GetConfigurationFailed`.
   reviews the `default` service account of the namespace instead, so set `spec.serviceAccountName` on every object
   that reads from another namespace, see
   [Grant Service Accounts Access to Cross-Namespace OCM Configuration]({{< relref "docs/changelog/migrate-to-service-account-config-access.md" >}}).
-  Every pod that names no service account runs as `default`, so prefer a dedicated service account.
+  Every pod that names no service account runs as `default`, so prefer a dedicated service account. To review
+  `default` already now, turn on [strict mode](#strict-mode).
 - **The access review doesn't change anything:** the controller never acts as the service account to read
   configuration. It only asks the API server "can this service account read this object?".
 - **`NamespacedDeployer`:** its service account also applies and prunes, and needs `list` and `watch` on every kind it
@@ -225,13 +226,24 @@ fails, the object is not ready with reason `GetConfigurationFailed`.
 Reviews run on every reconcile, but the controller does not watch RBAC. A new `Role` or `RoleBinding` takes effect on
 the next retry, which backs off up to 5 minutes. Grant access before you create the object to avoid the wait.
 
+### Strict Mode
+
+As long as the fallback exists, an object without a service account still reads another namespace's configuration
+through the controller. To close that now, set the Helm value `manager.configAccess.strict` to `true`, which starts
+the controller with `--strict-config-access`. The controller then reviews an object without `spec.serviceAccountName`
+as the `default` service account of its namespace, which a future release does for every installation.
+
+An object that reads from another namespace without a grant is then not ready with reason `GetConfigurationFailed`.
+[Migrate your objects]({{< relref "docs/changelog/migrate-to-service-account-config-access.md" >}}) before you turn
+it on.
+
 ### Review the Same Namespace
 
 Trusting the namespace means that whoever may create an OCM object in a namespace can make the controller use the
 `Secrets` of that namespace. To review those references as well, set the Helm value
 `manager.configAccess.reviewSameNamespace` to `true`, which starts the controller with
 `--review-same-namespace-config`. The service account then needs `get` on the configuration in its own namespace too.
-An object without a service account is not reviewed here either, as long as the deprecated fallback exists.
+An object without a service account is not reviewed here either, unless [strict mode](#strict-mode) is on.
 
 The review checks the service account, not the user who created the object. Whoever may create an OCM object in a
 namespace can name any service account of that namespace in `spec.serviceAccountName`, and so use whatever that

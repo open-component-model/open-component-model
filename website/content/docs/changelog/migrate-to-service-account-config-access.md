@@ -19,7 +19,9 @@ reference into another namespace only if that service account may `get` it, see
 
 An object without a service account keeps reading with the controller's permissions. This fallback is deprecated. A
 future release reviews the `default` service account of the object's namespace instead, and an object without a grant
-is then no longer ready and reports `GetConfigurationFailed`. Set a service account before that release.
+is then no longer ready and reports `GetConfigurationFailed`. Set a service account before that release. To remove
+the fallback now, turn on [strict mode]({{< relref "docs/concepts/ocm-controllers.md#strict-mode" >}}) once your
+objects are migrated.
 
 A `NamespacedDeployer` has no fallback. It is reviewed from this release on, as the service account it impersonates.
 
@@ -127,6 +129,21 @@ secrets "registry-credentials" is forbidden: service account my-team/ocm-reader 
 The controller does not watch RBAC. An object that was not ready becomes ready on its next retry, at most 5 minutes
 later. Grant access before you set the service account to avoid the wait.
 
+### Turn on strict mode (optional)
+
+Once every listed object has a service account, remove the fallback to the controller's
+permissions for the whole installation:
+
+```bash
+helm upgrade ocm-k8s-toolkit "oci://ghcr.io/open-component-model/kubernetes/controller/chart" \
+  --namespace ocm-k8s-toolkit-system \
+  --reuse-values \
+  --set manager.configAccess.strict=true
+```
+
+The controller then reviews an object without `spec.serviceAccountName` as the `default` service account of its
+namespace, which is what a future release does without the value.
+
 ## Troubleshooting
 
 ### Symptom: `failed to get service account`
@@ -143,6 +160,14 @@ object's own namespace as well.
 
 **Fix:** Grant the service account `get` on that configuration too, or turn the value off, see
 [Review the Same Namespace]({{< relref "docs/concepts/ocm-controllers.md#review-the-same-namespace" >}}).
+
+### Symptom: an object without a service account reports `service account my-team/default may not get it`
+
+**Cause:** The controller runs with `manager.configAccess.strict`, so it reviews the `default` service account for
+an object without `spec.serviceAccountName`.
+
+**Fix:** Set a service account with a grant on the object, or turn the value off, see
+[Strict Mode]({{< relref "docs/concepts/ocm-controllers.md#strict-mode" >}}).
 
 ### Symptom: the `Deployer` still reads configuration from other namespaces
 

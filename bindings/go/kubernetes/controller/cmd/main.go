@@ -103,6 +103,7 @@ func main() {
 		enableDeployer                 bool
 		enableNamespacedDeployer       bool
 		reviewSameNamespaceConfig      bool
+		strictConfigAccess             bool
 	)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metric endpoint binds to. "+
@@ -172,9 +173,14 @@ func main() {
 	flag.BoolVar(&reviewSameNamespaceConfig, "review-same-namespace-config", false,
 		"Review OCM configuration in the namespace of an object against its service account as well. "+
 			"By default only configuration in other namespaces is reviewed. "+
-			"An object without spec.serviceAccountName is not reviewed, except a NamespacedDeployer, "+
-			"which is reviewed as the default service account it impersonates. "+
+			"An object without spec.serviceAccountName is not reviewed unless --strict-config-access is set, "+
+			"except a NamespacedDeployer, which is reviewed as the default service account it impersonates. "+
 			"The cluster-scoped Deployer has no service account and is never reviewed.")
+	flag.BoolVar(&strictConfigAccess, "strict-config-access", false,
+		"Review the default service account of the namespace for an object without spec.serviceAccountName. "+
+			"By default such an object is not reviewed and reads OCM configuration from any namespace with the "+
+			"controller's permissions, which is deprecated. A future release always reviews it. "+
+			"A NamespacedDeployer is reviewed as the default service account either way.")
 
 	opts := zap.Options{
 		Development: true,
@@ -322,6 +328,7 @@ func main() {
 			NewPluginManager:          newPluginManager,
 			RateLimit:                 repositoryRateLimit,
 			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
+			StrictConfigAccess:        strictConfigAccess,
 		},
 		Resolver: resolver,
 	}).SetupWithManager(ctx, mgr, repositoryConcurrency); err != nil {
@@ -336,6 +343,7 @@ func main() {
 			NewPluginManager:          newPluginManager,
 			RateLimit:                 componentRateLimit,
 			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
+			StrictConfigAccess:        strictConfigAccess,
 		},
 		Resolver: resolver,
 	}).SetupWithManager(ctx, mgr, componentConcurrency); err != nil {
@@ -351,6 +359,7 @@ func main() {
 			NewPluginManager:          newPluginManager,
 			RateLimit:                 resourceRateLimit,
 			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
+			StrictConfigAccess:        strictConfigAccess,
 		},
 		Resolver: resolver,
 	}).SetupWithManager(ctx, mgr, resourceConcurrency); err != nil {
@@ -366,6 +375,7 @@ func main() {
 			NewPluginManager:          newPluginManager,
 			RateLimit:                 replicationRateLimit,
 			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
+			StrictConfigAccess:        strictConfigAccess,
 		},
 		Resolver:         resolver,
 		RepositoryScheme: ocirepository.Scheme,
@@ -382,6 +392,7 @@ func main() {
 			NewPluginManager:          newPluginManager,
 			RateLimit:                 discoveryRateLimit,
 			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
+			StrictConfigAccess:        strictConfigAccess,
 		},
 	}).SetupWithManager(ctx, mgr, discoveryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Discovery")
@@ -412,6 +423,7 @@ func main() {
 				NewPluginManager:          newPluginManager,
 				RateLimit:                 d.rateLimit,
 				ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
+				StrictConfigAccess:        strictConfigAccess,
 			},
 			Namespaced:           d.namespaced,
 			DownloadCache:        downloadCache,

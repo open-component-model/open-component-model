@@ -475,7 +475,7 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --enable-namespaced-deployer=false
 
-  - it: reviews same-namespace configuration only on request
+  - it: reviews same-namespace configuration and the default service account only on request
     # Simulates helm upgrade --reuse-values from a release that predates the block.
     set:
       manager.configAccess: null
@@ -483,6 +483,17 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --review-same-namespace-config
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --strict-config-access
+
+  - it: passes the strict config access flag
+    set:
+      manager.configAccess.strict: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --strict-config-access
 
   - it: passes the same-namespace review flag
     set:

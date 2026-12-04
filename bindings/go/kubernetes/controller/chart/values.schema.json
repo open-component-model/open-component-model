@@ -72,6 +72,9 @@
                     "properties": {
                         "reviewSameNamespace": {
                             "type": "boolean"
+                        },
+                        "strict": {
+                            "type": "boolean"
                         }
                     }
                 },

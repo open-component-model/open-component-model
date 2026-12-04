@@ -30,6 +30,16 @@ func Name(name string) string {
 	return name
 }
 
+// Fallback returns the service account that is reviewed for an object that names none: DefaultName if strict, and none
+// otherwise, which leaves such an object to the controller's own permissions.
+func Fallback(strict bool) string {
+	if strict {
+		return DefaultName
+	}
+
+	return ""
+}
+
 // Username defines the user for the service account to check.
 func Username(namespace, name string) string {
 	return fmt.Sprintf("system:serviceaccount:%s:%s", namespace, name)
@@ -173,7 +183,8 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 	if name == "" {
 		// Kept for a deprecation period, so that objects predating the service account do not break on upgrade.
 		log.FromContext(ctx).Info("deprecated: spec.serviceAccountName is empty, so access is not reviewed and the " +
-			"controller's permissions apply; a future release reviews the default service account of the namespace")
+			"controller's permissions apply; a future release reviews the default service account of the namespace, " +
+			"as --strict-config-access does now")
 
 		return nil
 	}

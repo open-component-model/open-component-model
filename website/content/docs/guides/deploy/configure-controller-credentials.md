@@ -168,7 +168,8 @@ spec:
 ```
 
 The secret sits in the namespace of the `Repository`, so by default the controller reads it without further RBAC. A
-secret in another namespace needs a grant as soon as the `Repository` names a service account, see
+secret in another namespace needs a grant as soon as the `Repository` names a service account or the controller
+runs in strict mode, see
 [Configuration Access]({{< relref "docs/concepts/ocm-controllers.md#configuration-access" >}}).
 
 Apply the resource:
