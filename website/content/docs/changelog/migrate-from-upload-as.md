@@ -506,7 +506,9 @@ OCI manifest. A local blob that is not an OCI manifest fails with
 **Fix:** Narrow `match`, e.g. add
 `&& (resource.access.isType("OCIImage") || (resource.access.isType("Helm") && has(resource.access.helmRepository) && resource.access.helmRepository.startsWith("oci://")))`.
 `isType("Helm")` alone still selects HTTP(S) charts. With the `oci://` check
-they fall through to the local blob uploader.
+the OCI uploader skips them. A later local blob uploader entry, or
+`--copy-resources`, then copies them as local blobs. Without one they stay by
+reference.
 
 ### Symptom: `imageReference does not evaluate`
 
