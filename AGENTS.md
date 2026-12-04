@@ -79,6 +79,7 @@ Read a package's `doc.go` (if present) and `README.md` before changing it.
   Bad:   ci: fix workflow              (use chore:)
   ```
 
+- **Labels are derived, not set by hand**: after the `Pull Request` workflow finishes, `.github/workflows/label-pr.yaml` reconciles `kind/*`, `area/*`, `size/*` and `component/github-actions` from the PR title, its line count and its changed paths — a manual one of those is removed again on the next title edit or push. Every other label (`do-not-merge`, `lifecycle/*`, …) is left untouched.
 - **Keep a PR focused** — one logical change. `bindings/go` is the only buildable Go module; CI selects work by path filters, not by module.
 - **Commit body says *why*** (motivation, root cause), not *what* — the diff shows what. Don't list changed files.
 - After push verify CI: `gh pr checks <number>` (`--watch` to block). Don't claim green without evidence.

@@ -1,0 +1,70 @@
+name: Label PR
+
+# Labels are repository state, so applying them needs a write token, which a
+# pull_request workflow never gets for forks. Instead of pull_request_target
+# (blocked by default in public repositories since 2026-12-02), this workflow
+# runs after the Pull Request workflow in the base repository's context: it
+# checks out the default branch only and reads the pull request through the
+# API, so no pull request code or configuration is executed here.
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] intentional: no PR code is checked out or executed, only the API is read
+    workflows: ["Pull Request"]
+    types:
+      - completed
+
+permissions: {}
+
+jobs:
+  label:
+    name: Label PR from title, size and paths
+    if: github.event.workflow_run.event == 'pull_request'
+    permissions:
+      pull-requests: write
+    runs-on: ubuntu-26.04-arm
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: 'false'
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          # Allowed types are the ones verified in pull-request.yaml; every type
+          # listed there needs an entry here or its PRs stay unlabeled.
+          TYPE_TO_LABEL: |
+            {
+              "feat":["kind/feature"],
+              "fix":["kind/bugfix"],
+              "chore":["kind/chore"],
+              "refactor":["kind/chore"],
+              "docs":["kind/chore","area/documentation"],
+              "test":["kind/chore","area/quality"],
+              "perf":["kind/chore","area/quality"],
+              "revert":["kind/chore"]
+            }
+          SCOPE_TO_LABEL: |
+            {
+              "deps":["kind/dependency"]
+            }
+          BREAKING_CHANGE_LABEL: "!BREAKING-CHANGE!"
+          # Buckets are matched in order against additions + deletions; the last
+          # one carries no maxSize and catches everything above.
+          SIZE_LABELS: |
+            [
+              {"label":"size/xs","maxSize":10},
+              {"label":"size/s","maxSize":100},
+              {"label":"size/m","maxSize":500},
+              {"label":"size/l","maxSize":10000},
+              {"label":"size/xl"}
+            ]
+          # Label -> path prefixes of changed files, for what a Conventional
+          # Commit type or scope cannot express.
+          PATH_TO_LABEL: |
+            {
+              "component/github-actions":[".github/"]
+            }
+        with:
+          script: |
+            const script = await import('${{ github.workspace }}/.github/scripts/label-pr.js');
+            await script.default({ github, context, core });
