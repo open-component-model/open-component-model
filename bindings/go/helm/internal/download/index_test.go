@@ -7,22 +7,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
-	helmrepo "helm.sh/helm/v4/pkg/repo/v1"
 )
 
-func chartVersion(version string) *helmrepo.ChartVersion {
-	return &helmrepo.ChartVersion{Metadata: &chartv2.Metadata{APIVersion: "v2", Name: "mychart", Version: version}}
+func chartVersion(version string) *ChartVersion {
+	return &ChartVersion{Name: "mychart", Version: version}
 }
 
-func indexWith(versions ...string) *helmrepo.IndexFile {
-	index := helmrepo.NewIndexFile()
-	entries := make(helmrepo.ChartVersions, 0, len(versions))
+func indexWith(versions ...string) *Index {
+	entries := make([]*ChartVersion, 0, len(versions))
 	for _, version := range versions {
 		entries = append(entries, chartVersion(version))
 	}
-	index.Entries["mychart"] = entries
-	return index
+	return &Index{APIVersion: "v1", Entries: map[string][]*ChartVersion{"mychart": entries}}
 }
 
 func TestChartVersionFromIndex(t *testing.T) {
@@ -30,7 +26,7 @@ func TestChartVersionFromIndex(t *testing.T) {
 
 	for _, tc := range []struct {
 		name        string
-		index       *helmrepo.IndexFile
+		index       *Index
 		chart       string
 		version     string
 		wantVersion string
@@ -139,9 +135,9 @@ func TestChartVersionFromIndex(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// LoadIndexFile sorts and defaults entries; do the same so the "newest" selection
-			// matches what a repository index yields in practice.
-			tc.index.SortEntries()
+			// ParseIndex sorts the entries; do the same so the "newest" selection matches
+			// what a repository index yields in practice.
+			tc.index.sort()
 
 			cv, err := ChartVersionFromIndex(tc.index, tc.chart, tc.version)
 			if tc.wantErr != "" {
@@ -156,10 +152,10 @@ func TestChartVersionFromIndex(t *testing.T) {
 		})
 	}
 
-	t.Run("entries without metadata are skipped", func(t *testing.T) {
+	t.Run("empty entries are skipped", func(t *testing.T) {
 		t.Parallel()
-		index := helmrepo.NewIndexFile()
-		index.Entries["mychart"] = helmrepo.ChartVersions{nil, {}, chartVersion("1.0.0")}
+		index := indexWith()
+		index.Entries["mychart"] = []*ChartVersion{nil, {}, chartVersion("1.0.0")}
 
 		cv, err := ChartVersionFromIndex(index, "mychart", "1.0.0")
 		require.NoError(t, err)
@@ -171,8 +167,8 @@ func TestChartVersionFromIndex(t *testing.T) {
 
 	t.Run("an index entry carrying no usable version reports none", func(t *testing.T) {
 		t.Parallel()
-		index := helmrepo.NewIndexFile()
-		index.Entries["mychart"] = helmrepo.ChartVersions{{Metadata: &chartv2.Metadata{Name: "mychart"}}}
+		index := indexWith()
+		index.Entries["mychart"] = []*ChartVersion{{Name: "mychart"}}
 
 		_, err := ChartVersionFromIndex(index, "mychart", "1.0.0")
 		require.ErrorContains(t, err, "(available: none)")
@@ -190,4 +186,61 @@ func TestChartVersionFromIndex(t *testing.T) {
 		available := err.Error()[strings.Index(err.Error(), "(available: ")+len("(available: "):]
 		assert.Equal(t, strings.Join(versions[:maxReportedVersions], ", ")+" and 5 more)", available)
 	})
+}
+
+func TestParseIndex(t *testing.T) {
+	t.Parallel()
+
+	const yamlIndex = `apiVersion: v1
+entries:
+  mychart:
+  - name: mychart
+    version: 1.2.0
+    urls: [charts/mychart-1.2.0.tgz]
+  - name: mychart
+    version: not-a-version
+  - name: mychart
+    version: 1.10.0-rc.1
+  - name: mychart
+    version: 1.9.0
+    digest: abc
+    urls: [charts/mychart-1.9.0.tgz]
+`
+	const jsonIndex = `{"apiVersion":"v1","entries":{"mychart":[
+		{"name":"mychart","version":"1.2.0","urls":["charts/mychart-1.2.0.tgz"]},
+		{"name":"mychart","version":"not-a-version"},
+		{"name":"mychart","version":"1.10.0-rc.1"},
+		{"name":"mychart","version":"1.9.0","digest":"abc","urls":["charts/mychart-1.9.0.tgz"]}]}}`
+
+	for name, data := range map[string]string{"yaml": yamlIndex, "json": jsonIndex} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := require.New(t)
+			index, err := ParseIndex([]byte(data))
+			r.NoError(err)
+
+			var versions []string
+			for _, cv := range index.Entries["mychart"] {
+				versions = append(versions, cv.Version)
+			}
+			r.Equal([]string{"1.10.0-rc.1", "1.9.0", "1.2.0", "not-a-version"}, versions, "newest first, unparsable last")
+
+			// An unversioned request takes the newest release, as helm does: no pre-release.
+			cv, err := ChartVersionFromIndex(index, "mychart", "")
+			r.NoError(err)
+			r.Equal(&ChartVersion{Name: "mychart", Version: "1.9.0", Digest: "abc", URLs: []string{"charts/mychart-1.9.0.tgz"}}, cv)
+		})
+	}
+
+	for name, tc := range map[string]struct{ data, wantErr string }{
+		"empty":         {"", "empty index.yaml file"},
+		"no apiVersion": {"entries: {}\n", "no API version specified"},
+		"no YAML":       {"entries: [", "yaml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ParseIndex([]byte(tc.data))
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }
