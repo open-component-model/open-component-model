@@ -27,6 +27,8 @@ If you already use SLSA tooling, the SLSA Verification Summary Attestation (VSA)
 
 An OCM component can [carry SBOMs listing every dependency]({{< relref "2026-07-28-shipping-sboms-with-your-components" >}}) and VEX documents stating whether a specific software product is actually affected by a known vulnerability. The pipeline gathers those attestations, runs scanners, applies Rego policies, and attests the verdict back into the component.
 
+> **Note:** The commands and scripts below are illustrative. They omit error handling, exit-code checks, scanner failure modes, and edge cases such as missing reports or partial scans silently producing a passing token. The [example repository](https://github.com/ChrisSchneider/ocm-svr-example) is a proof-of-concept; production use requires additional robustness.
+
 ```mermaid
 flowchart LR
     OCM_IN["OCM Component\nnginx, kubectl, Helm chart\n+ SBOM & VEX"]
@@ -127,7 +129,7 @@ The podinfo Helm chart and kubectl pass cleanly. nginx 1.14.2 is an old version 
 
 ### 4. Build the SVR predicate and attach it as an OCI referrer
 
-The pipeline reads the conftest results and builds the SVR predicate. `properties` lists the check tokens that passed; on a component that passes only some checks, only those tokens appear:
+The pipeline reads the conftest results and builds the SVR predicate. `properties` lists the check tokens that passed; all checks pass on a clean component:
 
 ```json
 {
@@ -141,7 +143,7 @@ The pipeline reads the conftest results and builds the SVR predicate. `propertie
     ]
   },
   "timeCreated": "2026-11-26T10:14:00Z",
-  "properties": ["OCM_SCAN_HELM_NO_PRIVILEGED"]
+  "properties": ["OCM_SCAN_NO_CRITICAL_OPEN", "OCM_SCAN_HELM_NO_PRIVILEGED"]
 }
 ```
 
@@ -157,7 +159,7 @@ cosign attest \
     localhost:5001/component-descriptors/hackathon.ocm.software/example:1.0.0
 ```
 
-If you're integrating with SLSA tooling, you can additionally attach a VSA. The same policy outcome maps into `verificationResult` and `verifiedLevels`:
+If you're integrating with SLSA tooling, attach a VSA alongside the SVR. The VSA's `verifiedLevels` field is designed for exactly this combination: SLSA build levels and custom verification tokens sit side by side in the same array:
 
 ```json
 {
@@ -170,8 +172,8 @@ If you're integrating with SLSA tooling, you can additionally attach a VSA. The 
     "uri": "policies/",
     "digest": {"sha256": "37e...h18"}
   },
-  "verificationResult": "FAILED",
-  "verifiedLevels": ["SLSA_BUILD_LEVEL...", "OCM_SCAN_HELM_NO_PRIVILEGED"]
+  "verificationResult": "PASSED",
+  "verifiedLevels": ["SLSA_BUILD_LEVEL_...", "OCM_SCAN_NO_CRITICAL_OPEN", "OCM_SCAN_HELM_NO_PRIVILEGED"]
 }
 ```
 
@@ -193,9 +195,8 @@ Because the attestation is an OCI referrer on the component descriptor, any tool
 cosign verify-attestation \
     --key cosign.pub \
     --type "https://in-toto.io/attestation/svr/v0.2" \
-    localhost:5001/component-descriptors/hackathon.ocm.software/example:1.0.0
-# then inspect the properties:
-jq '.payload | @base64d | fromjson | .predicate.properties'
+    localhost:5001/component-descriptors/hackathon.ocm.software/example:1.0.0 \
+  | jq '.payload | @base64d | fromjson | .predicate.properties'
 ```
 
 The signed attestation closes the loop for deployment gates. The same artifact does double duty for compliance teams: the `properties` tokens that gate a deployment are also machine-readable evidence that specific security controls were checked. The next section shows how to surface that evidence in a format auditors can consume.
