@@ -7,6 +7,8 @@ tags: ["supply-chain", "security", "cli", "attestation"]
 draft: false
 ---
 
+Two new experimental commands — `ocm get attestations` and `ocm download attestation` — let you inspect and fetch the security evidence attached to any OCM component in one query. `ocm get attestations` queries every attachment channel and lists what it finds; `ocm download attestation` retrieves the actual documents once you know what is there.
+
 ## The Gap
 
 An [earlier post]({{< relref "2026-07-28-shipping-sboms-with-your-components" >}}) described how SBOMs can travel
@@ -30,7 +32,7 @@ be attached to the same image. Before this work, no single query could surface a
 
 ---
 
-## What We Built
+## `ocm get attestations` and `ocm download attestation`
 
 `ocm get attestations` is a supply-chain inspector. Point it at a component version and it queries
 every attachment channel, merges the results, and lists what it finds.
@@ -56,7 +58,7 @@ ocm get attestations ghcr.io/acme//acme.org/app:1.0.0 --recursive -o widetree
 ocm get attestations ghcr.io/acme//acme.org/app:1.0.0 --type sbom --type vex -o json
 ```
 
-### Three sources, one answer
+### Three attachment channels merged per resource
 
 Per resource the command merges attestations from all three channels and deduplicates them:
 
@@ -70,7 +72,7 @@ Per resource the command merges attestations from all three channels and dedupli
 For multi-component products, `--recursive` follows `componentReferences` to any depth (`-1` for
 unlimited) so one invocation covers the whole delivery graph.
 
-### Deliberately unopinionated
+### No fixed type vocabulary: raw signals and alias-based filtering
 
 The table and tree views are **metadata-only**: they read manifests and annotations, never fetch
 document blobs, and never verify a signature. Everything they need to identify and classify an
