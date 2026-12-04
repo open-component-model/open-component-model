@@ -139,14 +139,14 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	}
 	if filepath.Base(savedPath) == unnamedChart {
 		// Give the file the name a pull by tag would have; the provenance file lists that name.
-		if savedPath, err = renameChart(savedPath, filepath.Join(chartDir, chart.Name+"-"+chart.Version+".tgz")); err != nil {
+		if savedPath, err = renameChart(savedPath, filepath.Join(chartDir, chart.Name()+"-"+chart.Metadata.Version+".tgz")); err != nil {
 			return nil, err
 		}
 	}
 
 	result = &internal.ChartData{
-		Name:     chart.Name,
-		Version:  chart.Version,
+		Name:     chart.Name(),
+		Version:  chart.Metadata.Version,
 		ChartDir: chartDir,
 	}
 

@@ -196,5 +196,5 @@ func readChartMetadata(ctx context.Context, chartArchive blob.ReadOnlyBlob) (nam
 	if err != nil {
 		return "", "", fmt.Errorf("failed loading downloaded chart to read metadata: %w", err)
 	}
-	return chart.Name, chart.Version, nil
+	return chart.Name(), chart.Metadata.Version, nil
 }

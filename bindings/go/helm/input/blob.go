@@ -146,8 +146,8 @@ func newReadOnlyChart(path, workingDir, tmpDirBase string) (result *ReadOnlyChar
 	}
 
 	result = &ReadOnlyChart{
-		Name:    chart.Name,
-		Version: chart.Version,
+		Name:    chart.Name(),
+		Version: chart.Metadata.Version,
 	}
 
 	if fi.IsDir() {
@@ -159,7 +159,7 @@ func newReadOnlyChart(path, workingDir, tmpDirBase string) (result *ReadOnlyChar
 
 		// Package the chart as a tgz archive. If the chart is named bar, with version 1.0.0,
 		// this will generate <tmpDir>/bar-1.0.0.tgz
-		path, err = chartfile.Package(path, chart, tmpDir)
+		path, err = chartfile.Package(chart, tmpDir)
 		if err != nil {
 			return nil, fmt.Errorf("error saving archived chart to directory %q: %w", tmpDir, err)
 		}
