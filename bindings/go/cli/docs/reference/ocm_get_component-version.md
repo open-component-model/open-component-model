@@ -40,6 +40,26 @@ Two forms are accepted, each with sha256 or sha512:
 
 If no type is given, the repository path is interpreted based on introspection and heuristics.
 
+When the reference is a repository (no component), every component in the repository is listed. Components
+that cannot be read (for example missing pull permission or an unsupported descriptor schema) are reported
+and skipped; the command still succeeds unless no component can be read.
+
+The output format decides how much is fetched:
+  table: the COMPONENT and VERSION columns, read from the tags only. For each component it lists
+    the tags and checks each tag for the OCM annotation with one manifest request; --latest checks every
+    tag. No descriptor is fetched. The table has no PROVIDER column.
+  yaml, json, ndjson, tree, widetree: in addition fetch the descriptor of every selected version, as before.
+--recursive also fetches descriptors and walks the component references.
+
+To list only the component names of a repository (no versions), use "ocm get components <repository>".
+
+Without -o, the default depends on the reference: a listing (a repository reference, or repo//component
+without a version) uses the table, while a pinned reference (repo//component:version or @digest) and
+--recursive show the tree, because the descriptors are fetched anyway. An explicit -o always wins.
+
+A pinned reference always fetches the descriptor, because that is how it checks the version exists and
+verifies the digest.
+
 
 ```
 ocm get component-version {reference} [flags]
@@ -55,6 +75,14 @@ get cv ./path/to/ctf//ocm.software/cli:0.12.0
 get cv ./path/to/ctf/component-descriptors/ocm.software/cli:0.12.0
 get cv ghcr.io/open-component-model//ocm.software/cli@sha256:<oci-digest>
 get cv ghcr.io/open-component-model//ocm.software/cli:0.12.0@jsonNormalisation.v4alpha3+sha256:<signed-digest>
+
+Listing components of a repository (no component in the reference):
+
+get components ghcr.io/open-component-model                  # component names only (fastest, one catalog request)
+get cvs ghcr.io/open-component-model                         # COMPONENT and VERSION table (from the tags)
+get cvs ghcr.io/open-component-model --latest
+get cvs ghcr.io/open-component-model -o yaml                 # descriptors
+get cv ghcr.io/open-component-model//ocm.software/cli        # versions of one component
 
 Listing many component versions:
 
@@ -86,8 +114,13 @@ repository is deprecated and fails without it (see https://ocm.software/docs/cha
                               (must be one of [live static]) (default static)
   -h, --help[=true|false]     help for component-version
       --latest[=true|false]   if set, only the latest version of the component is returned
-  -o, --output enum           output format of the component descriptors
-                              (must be one of [json ndjson table tree widetree yaml]) (default tree)
+  -o, --output enum           output format:
+                                table: COMPONENT and VERSION, read from the tags; no descriptor fetch
+                                yaml, json, ndjson, tree, widetree: fetch the descriptor of every selected version
+                              Without -o, a listing (a repository reference, or repo//component without a version) uses table, while a
+                              pinned reference (repo//component:version or @digest) and --recursive use tree. An explicit -o always wins.
+                              To list only the component names, use "ocm get components <repository>".
+                              (must be one of [json ndjson table tree widetree yaml]) (default table)
       --recursive int[=-1]    depth of recursion for resolving referenced component versions (0=none, -1=unlimited, >0=levels (not implemented yet))
 ```
 

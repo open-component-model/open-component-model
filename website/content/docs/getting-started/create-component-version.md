@@ -346,9 +346,9 @@ ocm get cv ./transport-archive//github.com/acme.org/helloworld
 Output:
 
 ```text
-COMPONENT                      │ VERSION │ PROVIDER
-───────────────────────────────┼─────────┼──────────
-github.com/acme.org/helloworld │ 1.0.0   │ acme.org
+ COMPONENT                      │ VERSION
+────────────────────────────────┼─────────
+ github.com/acme.org/helloworld │ 1.0.0
 ```
 {{< /step >}}
 
@@ -380,9 +380,9 @@ ocm get cv ./transport-archive
 Output:
 
 ```text
-COMPONENT                      │ VERSION │ PROVIDER
-───────────────────────────────┼─────────┼──────────
-github.com/acme.org/helloworld │ 1.0.0   │ acme.org
+ COMPONENT                      │ VERSION
+────────────────────────────────┼─────────
+ github.com/acme.org/helloworld │ 1.0.0
 ```
 
 #### View the component descriptor
@@ -431,10 +431,12 @@ ocm get cv ghcr.io/open-component-model//ocm.software/cli
 Output:
 
 ```text
- NESTING  COMPONENT         VERSION      PROVIDER      IDENTITY
- ├─       ocm.software/cli  0.21.0-rc.1  ocm.software  name=ocm.software/cli,version=0.21.0-rc.1
- ├─       ocm.software/cli  0.20.0-rc.1  ocm.software  name=ocm.software/cli,version=0.20.0-rc.1
- ├─       ocm.software/cli  0.19.1       ocm.software  name=ocm.software/cli,version=0.19.1
+ COMPONENT        │ VERSION
+──────────────────┼─────────────
+ ocm.software/cli │ 0.27.0-rc.1
+                  │ 0.26.0
+                  │ 0.26.0-rc.1
+                  │ ...
 ```
 
 #### Get a specific version
@@ -446,8 +448,9 @@ ocm get cv ghcr.io/open-component-model//ocm.software/cli:0.12.0
 Output:
 
 ```text
- NESTING  COMPONENT         VERSION  PROVIDER      IDENTITY
- └─       ocm.software/cli  0.12.0   ocm.software  name=ocm.software/cli,version=0.12.0
+ NESTING  COMPONENT                                     VERSION  PROVIDER      IDENTITY
+          ghcr.io/open-component-model (OCIRepository)
+    └─    ocm.software/cli                              0.12.0   ocm.software  name=ocm.software/cli,version=0.12.0
 ```
 
 #### View the full component descriptor

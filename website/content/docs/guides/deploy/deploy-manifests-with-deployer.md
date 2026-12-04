@@ -192,7 +192,8 @@ ocm get cv $OCM_REPO//ocm.software/ocm-k8s-toolkit/simple:1.0.0
 
 ```text
  NESTING  COMPONENT                            VERSION  PROVIDER      IDENTITY
- └─       ocm.software/ocm-k8s-toolkit/simple  1.0.0    ocm.software  name=ocm.software/ocm-k8s-toolkit/simple,version=1.0.0
+          $OCM_REPO (OCIRepository)
+    └─    ocm.software/ocm-k8s-toolkit/simple  1.0.0    ocm.software  name=ocm.software/ocm-k8s-toolkit/simple,version=1.0.0
 ```
 </details>
 {{< /step >}}

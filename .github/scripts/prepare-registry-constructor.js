@@ -236,7 +236,7 @@ function verifyComponent(core, repository, componentName, version) {
     core.info(`Verifying component: ${componentName}:${version}`);
 
     runOcmCommand(core, [
-        "get component",
+        "get cv",
         `--config "/.ocmconfig"`,
         `"${repository}//${componentName}:${version}"`,
     ]);
