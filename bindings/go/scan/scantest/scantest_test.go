@@ -1,7 +1,9 @@
 package scantest
 
 import (
+	"bytes"
 	"context"
+	"debug/elf"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"ocm.software/open-component-model/bindings/go/blob/direct"
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/clitool"
 	"ocm.software/open-component-model/bindings/go/scan/cyclonedx"
@@ -39,6 +42,7 @@ type fakeScanner struct {
 	forgetful         bool // matching an sbom finds less than the content scan
 	sbomForSBOM       bool // an sbom in the result of an sbom target
 	oneSBOM           bool // an sbom for only one of the images
+	blind             bool // the inventory of a file has nothing in it
 
 	// unattributed is no fault: the scanner cannot tell platforms apart and gives one
 	// result without a platform for an sbom target, as the contract allows.
@@ -60,7 +64,7 @@ func (s *fakeScanner) Capabilities(context.Context) (scan.Capabilities, error) {
 		DBUpdatedAt:   fakeDBUpdatedAt,
 		FindingTypes:  []scan.FindingType{scan.FindingTypeVulnerability, fakeFindingType},
 		ResourceTypes: []string{"ociImage", "sbom"},
-		TargetKinds:   []scan.TargetKind{scan.TargetKindSBOM, scan.TargetKindOCILayout},
+		TargetKinds:   []scan.TargetKind{scan.TargetKindSBOM, scan.TargetKindOCILayout, scan.TargetKindFile},
 	}
 	if s.noName {
 		declared.Name = ""
@@ -98,6 +102,9 @@ func (s *fakeScanner) Scan(ctx context.Context, req scan.Request) (*scan.Report,
 			// The inventory of an image: generated, different for every platform.
 			if inventory, err = cyclonedx.StripVulnerabilities(benchdata.CycloneDX(30+10*i, 0)); err != nil {
 				return nil, err
+			}
+			if s.blind && unit.Kind == scan.TargetKindFile {
+				inventory = []byte(`{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[]}`)
 			}
 			if !s.oneSBOM || i == 0 {
 				result.SBOM = &scan.SBOM{Format: scan.SBOMFormatCycloneDX, Document: inventory}
@@ -196,10 +203,31 @@ func readFile(path string) ([]byte, error) {
 }
 
 func TestRunPassesForAConformingScanner(t *testing.T) {
+	fixtures := NewFixtures(t)
+	fixtures.Executable = Executable(t)
 	Run(t, func(t *testing.T) scan.Scanner {
 		t.Helper()
 		return &fakeScanner{tempDir: t.TempDir()}
-	}, NewFixtures(t))
+	}, fixtures)
+}
+
+// TestExecutable: what is built is a program for linux/amd64 on every host, and it is
+// the same content on every read.
+func TestExecutable(t *testing.T) {
+	program := Executable(t)
+	for range 2 {
+		reader, err := program.ReadCloser()
+		require.NoError(t, err)
+		content, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.NoError(t, reader.Close())
+
+		file, err := elf.NewFile(bytes.NewReader(content))
+		require.NoError(t, err)
+		require.Equal(t, elf.ET_EXEC, file.Type)
+		require.Equal(t, elf.EM_X86_64, file.Machine)
+		require.NotNil(t, file.Section(".go.buildinfo"), "a tool finds the module and the Go version of the program here")
+	}
 }
 
 func TestRunPassesForAScannerThatCannotAttributeFindings(t *testing.T) {
@@ -275,6 +303,8 @@ func failuresOf(t *testing.T, check func(t testingT)) string {
 // the rule the check stands for, and passes for one that keeps it.
 func TestChecksFail(t *testing.T) {
 	fixtures := NewFixtures(t)
+	// The fake does not read programs: any content stands for one.
+	fixtures.Executable = direct.NewFromBytes([]byte("\x7fELF"))
 	tests := []struct {
 		name    string
 		faulty  fakeScanner
@@ -364,6 +394,12 @@ func TestChecksFail(t *testing.T) {
 			faulty:  fakeScanner{oneSBOM: true},
 			check:   func(t testingT, s scan.Scanner, _ string) { checkRematch(t, s, fixtures) },
 			wantMsg: "either every result of a content scan has an sbom or none has",
+		},
+		{
+			name:    "an executable with an empty inventory",
+			faulty:  fakeScanner{blind: true},
+			check:   func(t testingT, s scan.Scanner, _ string) { checkExecutable(t, s, fixtures) },
+			wantMsg: "the inventory of an executable is empty",
 		},
 	}
 	for _, tt := range tests {

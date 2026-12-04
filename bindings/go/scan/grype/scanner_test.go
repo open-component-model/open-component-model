@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/scan/clitool"
 	"ocm.software/open-component-model/bindings/go/scan/fetch"
 	grypev1alpha1 "ocm.software/open-component-model/bindings/go/scan/grype/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/scan/internal/benchdata"
@@ -75,10 +77,13 @@ func onlyInInventory(vulnerability scan.VulnerabilityFinding) bool {
 
 func TestConformance(t *testing.T) {
 	f := useFake(t)
+	fixtures := scantest.NewFixtures(t)
+	// The fake does not read programs: any content stands for one.
+	fixtures.Executable = direct.NewFromBytes([]byte("\x7fELF"))
 	scantest.Run(t, func(t *testing.T) scan.Scanner {
 		t.Helper()
 		return f.ready()
-	}, scantest.NewFixtures(t))
+	}, fixtures)
 }
 
 // TestConformanceOfAScannerThatFetches: the contract holds for a scanner that fetches
@@ -136,12 +141,10 @@ func TestScanOCILayoutTakesTheInventoryOfEveryImageAndMatchesIt(t *testing.T) {
 	r.Equal(f.built, report.DBUpdatedAt.UTC())
 	r.False(report.StartedAt.Before(before))
 	r.False(report.FinishedAt.Before(report.StartedAt))
-	// One vulnerability per image has no rating at all and is counted, not reported:
-	// once per image, although grype ran twice on it.
-	r.Equal(map[string]string{scan.DetailUnratedVulnerabilities: "2"}, report.Details)
 
 	r.Len(report.Results, 2)
 	rematch := scan.Target{Kind: scan.TargetKindSBOM}
+	inventoried := 0
 	for i, result := range report.Results {
 		// Platform and digest are those of the index descriptor.
 		r.Equal(description.Images[i].Platform, result.Platform)
@@ -157,6 +160,7 @@ func TestScanOCILayoutTakesTheInventoryOfEveryImageAndMatchesIt(t *testing.T) {
 		components, ok := sbom["components"].([]any)
 		r.True(ok)
 		r.NotEmpty(components)
+		inventoried += len(components)
 		rematch.Parts = append(rematch.Parts, scan.Part{
 			Platform:  result.Platform,
 			MediaType: repository.MediaTypeCycloneDXJSON,
@@ -185,6 +189,13 @@ func TestScanOCILayoutTakesTheInventoryOfEveryImageAndMatchesIt(t *testing.T) {
 			r.Equal("AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", vulnerability.CVSSVector)
 		}
 	}
+	// One vulnerability per image has no rating at all and is counted, not reported:
+	// once per image, although grype ran twice on it. The components of the two
+	// inventories are counted together.
+	r.Equal(map[string]string{
+		scan.DetailUnratedVulnerabilities: "2",
+		clitool.DetailComponents:          strconv.Itoa(inventoried),
+	}, report.Details)
 	f.requireEmptyTemp()
 
 	// Scanning the inventories later gives what the scan of the images gave.
@@ -194,7 +205,8 @@ func TestScanOCILayoutTakesTheInventoryOfEveryImageAndMatchesIt(t *testing.T) {
 	for i := range report.Results {
 		r.Equal(keys(report.Results[i]), keys(matched.Results[i]))
 	}
-	r.Equal(report.Details, matched.Details)
+	// The inventories are the caller's now: their components are not counted again.
+	r.Equal(map[string]string{scan.DetailUnratedVulnerabilities: "2"}, matched.Details)
 }
 
 func TestScanSBOMRunsGrypeOncePerDocument(t *testing.T) {

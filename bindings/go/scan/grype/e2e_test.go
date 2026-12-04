@@ -91,6 +91,8 @@ func TestRealGrype(t *testing.T) {
 	if len(layouts) > 0 {
 		fixtures.Layout = layouts[0]
 	}
+	// A real program: the suite checks that its inventory is not empty.
+	fixtures.Executable = scantest.Executable(t)
 	scantest.Run(t, func(*testing.T) scan.Scanner { return scanner }, fixtures)
 
 	for i, content := range layouts {

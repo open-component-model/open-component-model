@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -301,6 +300,9 @@ func (s *Scanner) Capabilities(context.Context) (scan.Capabilities, error) {
 // the registry; a reference by URL after it was fetched. The report then names the
 // target kind reference, and its results are those the content would have.
 //
+// The details of the report are those of [clitool.Details]: for a scan of content, the
+// number of components in the inventories Trivy took, also when it is zero.
+//
 // The error matches [scan.ErrUnsupported] for a target kind that does not exist, and for
 // a reference target without a fetcher, and [ErrNotReady] without databases. A run of
 // trivy that fails or exceeds the timeout of [WithTimeout] fails the scan with a
@@ -346,8 +348,8 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 		report.Results = append(report.Results, result)
 		unrated += skipped
 	}
-	if unrated > 0 {
-		report.Details = map[string]string{scan.DetailUnratedVulnerabilities: strconv.Itoa(unrated)}
+	if report.Details, err = clitool.Details(report.Results, unrated); err != nil {
+		return nil, fmt.Errorf("trivy: %w", err)
 	}
 	report.FinishedAt = time.Now()
 	return report, nil

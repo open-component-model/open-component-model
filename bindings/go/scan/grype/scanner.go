@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -275,6 +274,9 @@ func (s *Scanner) units(ctx context.Context, target scan.Target) ([]clitool.Unit
 // inventory, which becomes the SBOM of the result, and the second matches that
 // inventory, which gives the findings of the result.
 //
+// The details of the report are those of [clitool.Details]: for a scan of content, the
+// number of components in the inventories Grype took, also when it is zero.
+//
 // The error matches [scan.ErrUnsupported] for a target kind that does not exist, and for
 // a reference target without a fetcher, [ErrNotReady] without a usable database and
 // [scan.ErrFetch] when the content of a reference could not be fetched. A run of grype
@@ -319,8 +321,8 @@ func (s *Scanner) Scan(ctx context.Context, req scan.Request) (*scan.Report, err
 		report.Results = append(report.Results, result)
 		unrated += skipped
 	}
-	if unrated > 0 {
-		report.Details = map[string]string{scan.DetailUnratedVulnerabilities: strconv.Itoa(unrated)}
+	if report.Details, err = clitool.Details(report.Results, unrated); err != nil {
+		return nil, fmt.Errorf("grype: %w", err)
 	}
 	report.FinishedAt = time.Now()
 	return report, nil

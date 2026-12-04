@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -341,6 +342,9 @@ func fakeAnalyseLayers(dir, cacheDir string, memory bool) error {
 	return nil
 }
 
+// fakeRootfsInventory is the inventory of a directory or of a file. As the real tool,
+// the fake takes a file for a program only when it has an executable bit: a file
+// without one is scanned without complaint and has nothing in it.
 func fakeRootfsInventory(path string) ([]fakeComponent, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -349,6 +353,8 @@ func fakeRootfsInventory(path string) ([]fakeComponent, error) {
 	kind := "file"
 	if info.IsDir() {
 		kind = "dir"
+	} else if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+		return nil, nil
 	}
 	purl := "pkg:golang/example.org/" + kind + "@v1.0.0"
 	return []fakeComponent{{Ref: purl, Type: "library", Name: "example.org/" + kind, Version: "v1.0.0", PURL: purl}}, nil

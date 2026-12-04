@@ -13,6 +13,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob/direct"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/scan/clitool"
 	"ocm.software/open-component-model/bindings/go/scan/service"
 )
 
@@ -167,6 +168,29 @@ func checkLayoutTarget(t testingT, scanner scan.Scanner, f Fixtures) *scan.Repor
 		require.NotEmpty(t, result.Platform, "result %d: the platform of an image comes from the layout", i)
 	}
 	return report
+}
+
+// checkExecutable has the scanner scan a program as a file target: a scanner that takes
+// inventories has to find something in it.
+func checkExecutable(t testingT, scanner scan.Scanner, f Fixtures) {
+	t.Helper()
+	declared := capabilities(t, scanner)
+	report, err := scanner.Scan(t.Context(), request(declared, scan.Target{
+		Kind:  scan.TargetKindFile,
+		Parts: []scan.Part{{Content: f.Executable}},
+	}))
+	require.NoError(t, err)
+	checkReport(t, declared, scan.TargetKindFile, report)
+
+	require.Len(t, report.Results, 1, "a file is one unit")
+	sbom := report.Results[0].SBOM
+	if sbom == nil || sbom.Format != scan.SBOMFormatCycloneDX {
+		// A scanner that takes no inventory says nothing that could be empty.
+		return
+	}
+	components, err := clitool.Components(sbom.Document)
+	require.NoError(t, err)
+	require.Positive(t, components, "the inventory of an executable is empty: the scanner did not look at the program")
 }
 
 // checkReport checks what holds for every report.

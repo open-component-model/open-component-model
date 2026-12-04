@@ -43,8 +43,15 @@ type Unit struct {
 //   - sbom: one file per part, in part order.
 //   - oci_layout: the layout unpacked once; one unit per image, sorted by platform,
 //     attestation manifests left out.
-//   - archive: the unpacked archive as one directory.
-//   - file: the file.
+//   - archive: the unpacked archive as one directory. Its files have the permission
+//     bits the archive gives them (see [ocilayout.Extract]): a program that was packed
+//     without an executable bit stays without one.
+//   - file: the file, marked executable for its owner. A file target is most often one
+//     program, and nothing of the resource says whether it is one; tools that take the
+//     inventory of programs look only at files with an executable bit (Trivy), and
+//     would report a program without it as scanned, with nothing in it. The file is
+//     never run: the bit is a statement to the tool, and costs nothing for a file that
+//     is no program.
 //
 // cleanup removes everything Units created and is never nil; after an error there is
 // nothing left to remove. The error matches [scan.ErrUnsupported] for a kind Units does
@@ -94,7 +101,7 @@ func Units(ctx context.Context, t scan.Target, tempDir string, opts ...ocilayout
 	case scan.TargetKindSBOM:
 		for i, part := range t.Parts {
 			path := filepath.Join(dir, "sbom-"+strconv.Itoa(i)+".json")
-			if err := writeFile(ctx, path, part.Content); err != nil {
+			if err := writeFile(ctx, path, part.Content, documentMode); err != nil {
 				return nil, nil, fmt.Errorf("lay out sbom part %d: %w", i, err)
 			}
 			units = append(units, Unit{Kind: t.Kind, Platform: part.Platform, Path: path, Activate: inactive})
@@ -115,7 +122,7 @@ func Units(ctx context.Context, t scan.Target, tempDir string, opts ...ocilayout
 		units = []Unit{{Kind: t.Kind, Platform: t.Parts[0].Platform, Path: path, Activate: inactive}}
 	case scan.TargetKindFile:
 		path := filepath.Join(dir, "content")
-		if err := writeFile(ctx, path, t.Parts[0].Content); err != nil {
+		if err := writeFile(ctx, path, t.Parts[0].Content, programMode); err != nil {
 			return nil, nil, fmt.Errorf("lay out file: %w", err)
 		}
 		units = []Unit{{Kind: t.Kind, Platform: t.Parts[0].Platform, Path: path, Activate: inactive}}
@@ -145,8 +152,17 @@ func LayoutUnits(path string) ([]Unit, error) {
 	return units, nil
 }
 
-// writeFile writes content to the new file path.
-func writeFile(ctx context.Context, path string, content blob.ReadOnlyBlob) (err error) {
+// The modes of the files Units writes. Both are for the owner alone.
+const (
+	// documentMode is the mode of an SBOM document: it is read.
+	documentMode os.FileMode = 0o600
+	// programMode is the mode of the file of a file target: read, and marked as what a
+	// tool may take for a program. Nothing here executes the file.
+	programMode os.FileMode = 0o500
+)
+
+// writeFile writes content to the new file path and leaves it with mode.
+func writeFile(ctx context.Context, path string, content blob.ReadOnlyBlob, mode os.FileMode) (err error) {
 	source, err := content.ReadCloser()
 	if err != nil {
 		return err
@@ -158,14 +174,21 @@ func writeFile(ctx context.Context, path string, content blob.ReadOnlyBlob) (err
 		return err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	file, err := root.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := root.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, documentMode)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 
-	_, err = blob.CopyReader(file, contextReader{ctx: ctx, reader: source})
-	return err
+	if _, err = blob.CopyReader(file, contextReader{ctx: ctx, reader: source}); err != nil {
+		return err
+	}
+	if mode == documentMode {
+		return nil
+	}
+	// Set on the written file rather than asked for at its creation: a creation mode
+	// is cut by the umask of the process.
+	return file.Chmod(mode)
 }
 
 // contextReader fails once its context is done, so that a long copy ends with it.

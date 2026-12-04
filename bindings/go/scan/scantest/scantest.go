@@ -23,6 +23,11 @@ type Fixtures struct {
 	// Layout is an OCI image layout as tar with exactly two images and one attestation
 	// manifest.
 	Layout blob.ReadOnlyBlob
+	// Executable is a program as it is the content of a resource of type executable:
+	// one file, statically linked, as [Executable] builds one. It is optional: without
+	// it the check that needs it is skipped. [NewFixtures] leaves it unset, because a
+	// real tool needs a real program and building one takes a compiler.
+	Executable blob.ReadOnlyBlob
 }
 
 // NewFixtures returns generated fixtures: two CycloneDX inventories and a layout in the
@@ -72,6 +77,10 @@ func NewFixtures(tb testing.TB) Fixtures {
 //     from a registry in the test process (fetchtest), on a loopback address and
 //     without TLS: the scanner under test must be made to read such a registry in the
 //     clear (fetch.WithPlainHTTP).
+//   - A file target that is a program ([Fixtures.Executable]) gives one result; a
+//     scanner that takes an inventory of content has at least one component in it. A
+//     program is never empty: an empty inventory says that the scanner did not look,
+//     and is reported as a successful scan of something without findings.
 //
 // Checks that need a target kind the scanner does not accept are skipped. What a scanner
 // that writes assessments back has to keep beyond this is checked by [RunWriter].
@@ -110,6 +119,13 @@ func Run(t *testing.T, newScanner func(t *testing.T) scan.Scanner, f Fixtures) {
 			t.Skip("the scanner does not accept both oci_layout and sbom targets")
 		}
 		checkRematch(t, scanner, f)
+	})
+	t.Run("file target of an executable", func(t *testing.T) {
+		scanner := newScanner(t)
+		if f.Executable == nil || !capabilities(t, scanner).AcceptsTarget(scan.TargetKindFile) {
+			t.Skip("the fixtures have no executable, or the scanner does not accept file targets")
+		}
+		checkExecutable(t, scanner, f)
 	})
 	t.Run("reference target", func(t *testing.T) {
 		scanner := newScanner(t)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob/direct"
 	ocilayoutspec "ocm.software/open-component-model/bindings/go/oci/spec/layout"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/scan/clitool"
 	"ocm.software/open-component-model/bindings/go/scan/scantest"
 )
 
@@ -97,7 +99,52 @@ func TestRealTrivy(t *testing.T) {
 	if len(layouts) > 0 {
 		fixtures.Layout = layouts[0]
 	}
+	// A real program: the suite checks that its inventory is not empty.
+	fixtures.Executable = scantest.Executable(t)
 	scantest.Run(t, func(*testing.T) scan.Scanner { return scanner }, fixtures)
+
+	// The program as a file, and in an archive that says it is one: Trivy takes a file
+	// for a program only when it has an executable bit, and finds the module of the
+	// program and the standard library it was built with.
+	reader, err := fixtures.Executable.ReadCloser()
+	require.NoError(t, err)
+	program, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	archive := func(mode int64) blob.ReadOnlyBlob {
+		var buffer bytes.Buffer
+		tarred := tar.NewWriter(&buffer)
+		require.NoError(t, tarred.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "bin/program", Mode: mode, Size: int64(len(program))}))
+		_, err := tarred.Write(program)
+		require.NoError(t, err)
+		require.NoError(t, tarred.Close())
+		return direct.NewFromBytes(buffer.Bytes(), direct.WithMediaType("application/x-tar"))
+	}
+	for _, target := range []scan.Target{
+		{Kind: scan.TargetKindFile, Parts: []scan.Part{{Content: fixtures.Executable}}},
+		{Kind: scan.TargetKindArchive, Parts: []scan.Part{{Content: archive(0o755)}}},
+	} {
+		report, err := scanner.Scan(t.Context(), scan.Request{Resource: resource, Target: target})
+		require.NoError(t, err)
+		require.Len(t, report.Results, 1)
+		require.NotNil(t, report.Results[0].SBOM)
+		inventory := string(report.Results[0].SBOM.Document)
+		require.Contains(t, inventory, `"stdlib"`, "%s target", target.Kind)
+		require.Contains(t, inventory, "example.org/scantest/program", "%s target", target.Kind)
+		components, err := strconv.Atoi(report.Details[clitool.DetailComponents])
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, components, 2, "%s target", target.Kind)
+		t.Logf("a program as %s target: %d components", target.Kind, components)
+	}
+	// Packed without an executable bit, the program is none to Trivy. That is what the
+	// archive says, and is not changed here; the scan says that it looked at nothing.
+	report, err := scanner.Scan(t.Context(), scan.Request{
+		Resource: resource,
+		Target:   scan.Target{Kind: scan.TargetKindArchive, Parts: []scan.Part{{Content: archive(0o644)}}},
+	})
+	require.NoError(t, err)
+	t.Logf("a program in an archive without its executable bit: %s components", report.Details[clitool.DetailComponents])
+	require.Contains(t, report.Details, clitool.DetailComponents)
 
 	for i, content := range layouts {
 		report, err := scanner.Scan(t.Context(), scan.Request{

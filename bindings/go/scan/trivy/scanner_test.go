@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/scan/clitool"
 	"ocm.software/open-component-model/bindings/go/scan/fetch"
 	"ocm.software/open-component-model/bindings/go/scan/internal/benchdata"
 	"ocm.software/open-component-model/bindings/go/scan/scantest"
@@ -52,10 +54,14 @@ func scanFlags(timeout, cacheDir string) []string {
 
 func TestConformance(t *testing.T) {
 	f := useFake(t)
+	fixtures := scantest.NewFixtures(t)
+	// The fake takes a file for a program by its executable bit alone, as the real tool
+	// does before it reads it.
+	fixtures.Executable = direct.NewFromBytes([]byte("\x7fELF"))
 	scantest.Run(t, func(t *testing.T) scan.Scanner {
 		t.Helper()
 		return f.ready()
-	}, scantest.NewFixtures(t))
+	}, fixtures)
 }
 
 // TestConformanceOfAScannerThatFetches: the contract holds for a scanner that fetches
@@ -101,10 +107,9 @@ func TestScanOCILayoutRunsTrivyOncePerImage(t *testing.T) {
 	r.Equal(fakeBuilt, report.DBUpdatedAt.UTC())
 	r.False(report.StartedAt.Before(before))
 	r.False(report.FinishedAt.Before(report.StartedAt))
-	// One vulnerability per image has no rating at all and is counted, not reported.
-	r.Equal(map[string]string{scan.DetailUnratedVulnerabilities: "2"}, report.Details)
 
 	r.Len(report.Results, 2)
+	inventoried := 0
 	for i, result := range report.Results {
 		// Platform and digest are those of the index descriptor.
 		r.Equal(description.Images[i].Platform, result.Platform)
@@ -120,6 +125,7 @@ func TestScanOCILayoutRunsTrivyOncePerImage(t *testing.T) {
 		components, ok := sbom["components"].([]any)
 		r.True(ok)
 		r.NotEmpty(components)
+		inventoried += len(components)
 
 		for _, vulnerability := range result.Vulnerabilities {
 			r.Contains(vulnerability.PackageName, description.Images[i].Digest[7:15], "the findings of an image are its own")
@@ -134,6 +140,12 @@ func TestScanOCILayoutRunsTrivyOncePerImage(t *testing.T) {
 		}
 	}
 	r.NotEmpty(append(report.Results[0].Vulnerabilities, report.Results[1].Vulnerabilities...))
+	// One vulnerability per image has no rating at all and is counted, not reported; the
+	// components of the two inventories are counted together.
+	r.Equal(map[string]string{
+		scan.DetailUnratedVulnerabilities: "2",
+		clitool.DetailComponents:          strconv.Itoa(inventoried),
+	}, report.Details)
 	f.requireEmptyTemp()
 }
 
@@ -211,9 +223,36 @@ func TestScanArchiveAndFileRunTrivyRootfs(t *testing.T) {
 				want = "example.org/dir"
 			}
 			r.Contains(string(report.Results[0].SBOM.Document), want)
+			r.Equal("1", report.Details[clitool.DetailComponents])
 			f.requireEmptyTemp()
 		})
 	}
+}
+
+// A scan that succeeds without having found anything to look at says so: its inventory
+// has no components, and the details of the report count them.
+func TestAScanOfContentWithoutComponentsSaysSo(t *testing.T) {
+	r := require.New(t)
+	f := useFake(t)
+	scanner := f.ready()
+	t.Setenv(fakeOutput, `{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}`)
+
+	report, err := scanner.Scan(t.Context(), scan.Request{
+		Resource: resource,
+		Target:   scan.Target{Kind: scan.TargetKindFile, Parts: []scan.Part{{Content: direct.NewFromBytes([]byte("no program"))}}},
+	})
+	r.NoError(err)
+	r.Len(report.Results, 1)
+	r.NotNil(report.Results[0].SBOM)
+	r.Equal(map[string]string{clitool.DetailComponents: "0"}, report.Details)
+
+	// An SBOM that is matched is the caller's inventory: nothing is counted.
+	report, err = scanner.Scan(t.Context(), scan.Request{
+		Resource: resource,
+		Target:   scan.Target{Kind: scan.TargetKindSBOM, Parts: scantest.NewFixtures(t).SBOMParts[:1]},
+	})
+	r.NoError(err)
+	r.Nil(report.Details)
 }
 
 func TestAFailingUnitFailsTheScan(t *testing.T) {
