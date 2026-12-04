@@ -446,6 +446,12 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 		}
 		return nil, nil
 	case *helmv1.Helm:
+		if isHTTPHelmChart(acc) {
+			if err := processHTTPHelm(resource, id, val, tgd, toSpec, resourceTransformIDs, i); err != nil {
+				return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
+			}
+			return httpHelmFileExpressions(id, resourceID), nil
+		}
 		if err := processHelm(resource, id, val, tgd, toSpec, resourceTransformIDs, i, ""); err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
 		}
@@ -557,8 +563,8 @@ func (u *unmatchedResources) report(ctx context.Context) error {
 	return nil
 }
 
-// helmFileExpressions returns the CEL spec-field expressions of the file buffers a Helm
-// chart transfer produces (see processHelm), for cleanup.
+// helmFileExpressions returns the CEL spec-field expressions of the file buffers an oci://
+// Helm chart transfer produces (see processHelm), for cleanup.
 func helmFileExpressions(id, resourceID string) []string {
 	convertResourceID := fmt.Sprintf("%sConvert%s", id, resourceID)
 	return []string{
@@ -566,6 +572,18 @@ func helmFileExpressions(id, resourceID string) []string {
 		// provFile is optional; cleanup transformer skips empty URIs.
 		fmt.Sprintf("${%s.spec.?provFile}", convertResourceID),
 		fmt.Sprintf("${%sAdd%s.spec.file}", id, resourceID),
+	}
+}
+
+// httpHelmFileExpressions returns the CEL expressions of the file buffers an HTTP Helm chart
+// transfer produces (see processHTTPHelm), for cleanup. The Add spec holds the chart file. No
+// step consumes the provenance file, so it is read from the Get output; the Add spec
+// reference still orders the cleanup after the Add step.
+func httpHelmFileExpressions(id, resourceID string) []string {
+	return []string{
+		fmt.Sprintf("${%sAdd%s.spec.file}", id, resourceID),
+		// provFile is optional; cleanup transformer skips empty URIs.
+		fmt.Sprintf("${%sGet%s.output.?provFile}", id, resourceID),
 	}
 }
 

@@ -35,7 +35,8 @@ var _ digestprocessor.BuiltinDigestProcessorPlugin = (*DigestProcessor)(nil)
 
 // DigestProcessor resolves digests for Helm chart access types.
 // For HTTP/S repositories it fetches the repository index.yaml and extracts the chart digest.
-// For OCI repositories it resolves the OCI manifest digest.
+// For OCI repositories it resolves the OCI manifest digest. An existing genericBlobDigest/v1 that
+// is not the manifest digest is checked against the digest of the chart .tgz, as OCM v1 records it.
 type DigestProcessor struct {
 	tempFolder string
 	httpConfig *httpv1alpha1.Config
@@ -121,6 +122,14 @@ func (p *DigestProcessor) ProcessResourceDigest(
 			return nil, fmt.Errorf("error constructing chart reference: %w", err)
 		}
 		resolvedDigest, err = download.ResolveOCIManifestDigest(ctx, ref, ociCreds, p.httpConfig)
+		if err == nil && mayRecordChartArchive(resource.Digest, resolvedDigest) {
+			// OCM v1 records genericBlobDigest/v1 of the chart .tgz for an oci:// chart, OCM v2
+			// historically the manifest digest under the same label. Only the value tells them apart.
+			var layerDigest godigest.Digest
+			if layerDigest, err = download.ResolveOCIChartLayerDigest(ctx, ref, ociCreds, p.httpConfig); err == nil && layerDigest.Encoded() == resource.Digest.Value {
+				resolvedDigest, normalisation = layerDigest, genericBlobDigestV1
+			}
+		}
 	} else {
 		var helmCreds *helmcredsv1.HelmHTTPCredentials
 		if credentials != nil {
@@ -326,6 +335,13 @@ func parseDigest(raw string) (godigest.Digest, error) {
 	// Bare hex string — assume SHA-256
 	d := godigest.NewDigestFromEncoded(godigest.SHA256, raw)
 	return d, d.Validate()
+}
+
+// mayRecordChartArchive reports whether the digest of an oci:// chart may be the digest of its
+// chart .tgz: it is labelled genericBlobDigest/v1 and is not the manifest digest.
+func mayRecordChartArchive(recorded *runtime.Digest, manifest godigest.Digest) bool {
+	return recorded != nil && recorded.NormalisationAlgorithm == genericBlobDigestV1 &&
+		recorded.Value != "" && recorded.Value != manifest.Encoded()
 }
 
 func applyDigest(target *runtime.Digest, d godigest.Digest, normalisation string) error {

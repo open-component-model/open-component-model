@@ -27,7 +27,10 @@ directly addressable and pullable with standard OCI tools.
 ```yaml
 match: >-
   target.type == "OCIRepository"
-  && (resource.access.isType(["OCIImage", "Helm", "relativeOciReference"])
+  && (resource.access.isType(["OCIImage", "relativeOciReference"])
+    || (resource.access.isType("Helm")
+      && has(resource.access.helmRepository)
+      && resource.access.helmRepository.startsWith("oci://"))
     || (resource.access.isType("LocalBlob")
       && has(resource.access.mediaType)
       && (isOCIManifest(resource.access.mediaType)
@@ -37,18 +40,23 @@ match: >-
 
 The OCI uploader selects, on OCI registry targets only:
 
-| Source access type                      | Selected when                                                          | Name used in the default `imageReference`                                                                                                                   |
-| --------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OCIImage` (all aliases)                | always                                                                 | `resource.access.toOCI().repository` + tag. E.g. `ghcr.io/org/image:v1` → `org/image:v1` (registry and digest dropped).                                     |
-| `Helm`                                  | always                                                                 | Helm repository URL path + chart name, tagged with version. E.g. `https://stefanprodan.github.io/podinfo`, chart `podinfo:6.5.0` → `podinfo/podinfo:6.5.0`. |
-| `LocalBlob`                             | `isOCIManifest` or `isArtifactSetMediaType`; has `referenceName`       | `resource.access.referenceName` verbatim (whatever it contains, including host/port/digest). E.g. `ghcr.io/org/image:v1` → `ghcr.io/org/image:v1`.          |
-| `relativeOciReference` (both spellings) | always                                                                 | `resource.access.reference` verbatim (a registry-relative repository path, tag/digest preserved). E.g. `ocm/value:v2.0` → `ocm/value:v2.0`.                 |
-| anything else (Wget, S3, GitHub, …)     | never                                                                  | —                                                                                                                                                           |
+| Source access type                      | Selected when                                                          | Name used in the default `imageReference`                                                                                                                           |
+| --------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OCIImage` (all aliases)                | always                                                                 | `resource.access.toOCI().repository` + tag. E.g. `ghcr.io/org/image:v1` → `org/image:v1` (registry and digest dropped).                                             |
+| `Helm`                                  | `helmRepository` starts with `oci://`                                  | Helm repository URL path + chart name, tagged with version. E.g. `oci://ghcr.io/stefanprodan/charts`, chart `podinfo:6.5.0` → `stefanprodan/charts/podinfo:6.5.0`.  |
+| `LocalBlob`                             | `isOCIManifest` or `isArtifactSetMediaType`; has `referenceName`       | `resource.access.referenceName` verbatim (whatever it contains, including host/port/digest). E.g. `ghcr.io/org/image:v1` → `ghcr.io/org/image:v1`.                  |
+| `relativeOciReference` (both spellings) | always                                                                 | `resource.access.reference` verbatim (a registry-relative repository path, tag/digest preserved). E.g. `ocm/value:v2.0` → `ocm/value:v2.0`.                         |
+| anything else (Wget, S3, GitHub, …)     | never                                                                  | —                                                                                                                                                                   |
+
+The default `match` skips an HTTP(S) Helm chart. If a later local blob
+uploader selects it, for example with `--copy-resources`, the chart is copied
+as its `.tgz` and keeps its digest, so signatures stay valid. If no uploader
+selects it, the chart stays by reference.
 
 This is exactly the scope of the deprecated `--upload-as ociArtifact`. An explicit
-`match` may select only resources the OCI uploader can upload: OCI images, Helm
-charts, and local blobs holding an OCI manifest/index or a legacy OCM artifact
-set. Accepted media types are listed under
+`match` may select only resources the OCI uploader can upload: OCI images,
+`oci://` Helm charts, and local blobs holding an OCI manifest/index or a legacy
+OCM artifact set. Accepted media types are listed under
 [`isOCIManifest`]({{< relref "docs/reference/configuration/transfer-configuration/cel-expressions.md#isocimanifest" >}})
 and
 [`isArtifactSetMediaType`]({{< relref "docs/reference/configuration/transfer-configuration/cel-expressions.md#isartifactsetmediatype" >}}).
@@ -82,9 +90,9 @@ starts with the same target prefix,
       + (resource.access.toOCI().tag == "" ? "" : ":" + resource.access.toOCI().tag)}
   ```
 
-- **Helm chart**: the path of `helmRepository` (empty segments dropped) plus the
+- **Helm chart** (`oci://` repository only): the path of `helmRepository` (empty segments dropped) plus the
   chart name, tagged with `version` or the part after `:` in `helmChart`. E.g.
-  `https://stefanprodan.github.io/podinfo` + `podinfo:6.5.0` → `<target>/podinfo/podinfo:6.5.0`.
+  `oci://ghcr.io/stefanprodan/charts` + `podinfo:6.5.0` → `<target>/stefanprodan/charts/podinfo:6.5.0`.
 
   ```yaml
   imageReference: |-

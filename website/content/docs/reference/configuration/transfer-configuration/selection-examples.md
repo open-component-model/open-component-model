@@ -18,7 +18,7 @@ resources:
 | -------- | ------------------------------------------------------------------------------------------------------------ |
 | `app`    | `ociArtifact/v1` `imageReference: ghcr.io/acme/app:1.0.0`; label `{name: ocm.software/transfer, value: oci}` |
 | `nginx`  | `ociArtifact/v1` `imageReference: docker.io/library/nginx:1.25`                                              |
-| `chart`  | `helm/v1` `helmRepository: https://charts.acme.io/stable`, `helmChart: app`, `version: 1.0.0`                |
+| `chart`  | `helm/v1` `helmRepository: oci://charts.acme.io/stable`, `helmChart: app`, `version: 1.0.0`                  |
 | `bundle` | `LocalBlob/v1` `mediaType: application/vnd.oci.image.manifest.v1+json`, `referenceName: acme/bundle:1.0.0`   |
 | `notes`  | `LocalBlob/v1` `mediaType: text/plain`                                                                       |
 | `docs`   | `Wget/v1` `url: https://docs.acme.io/guide.tar`                                                              |
@@ -67,7 +67,11 @@ configurations:
         + resource.access.toOCI().repository
         + (resource.access.toOCI().tag == "" ? "" : ":" + resource.access.toOCI().tag)}
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
-    match: target.type == "OCIRepository" && resource.access.isType("Helm")
+    match: >-
+      target.type == "OCIRepository"
+      && resource.access.isType("Helm")
+      && has(resource.access.helmRepository)
+      && resource.access.helmRepository.startsWith("oci://")
     # imageReference omitted: the Helm default applies
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
     match: >-

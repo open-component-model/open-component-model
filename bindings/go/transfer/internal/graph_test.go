@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v4/pkg/registry"
 
 	v4alpha1 "ocm.software/open-component-model/bindings/go/descriptor/normalisation/json/v4alpha1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -312,16 +313,100 @@ func TestBuildGraphDefinition_HelmResource(t *testing.T) {
 	sourceRepo := testOCIRepo("ghcr.io/source")
 	targetRepo := testOCIRepo("ghcr.io/target")
 	desc := testDescriptor("ocm.software/test", "1.0.0",
-		[]descriptor.Resource{helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")}, nil)
+		[]descriptor.Resource{helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", "my-chart")}, nil)
 	resolver := testResolverFor("ocm.software/test", "1.0.0", sourceRepo, desc)
 	roots := testTransferRoots("ocm.software/test", "1.0.0", targetRepo, resolver)
 
 	tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, withLocalBlobUploader())
 	require.NoError(t, err)
 
-	assert.Len(t, tgd.Transformations, 5)
-	assert.Equal(t, helmv1alpha1.GetHelmChartV1alpha1, tgd.Transformations[0].Type)
-	assert.Equal(t, helmv1alpha1.ConvertHelmToOCIV1alpha1, tgd.Transformations[1].Type)
+	require.Equal(t, []runtime.Type{helmv1alpha1.GetHelmChartV1alpha1, helmv1alpha1.ConvertHelmToOCIV1alpha1, ociv1alpha1.OCIAddLocalResourceV1alpha1, ociv1alpha1.OCIAddComponentVersionV1alpha1, FileCleanupVersionedType},
+		transformationTypes(tgd))
+}
+
+// TestBuildGraphDefinition_HTTPHelmResourceAddSpec checks that the Add step of an HTTP chart
+// reads the tgz the Get step buffered and keeps the recorded digest. It covers the local blob
+// path alone and behind an OCI uploader, whose default match skips the chart.
+func TestBuildGraphDefinition_HTTPHelmResourceAddSpec(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		uploaders []transferv1alpha1.UploaderConfig
+	}{
+		{name: "local blob uploader", uploaders: withLocalBlobUploader()},
+		{name: "OCI uploader, then local blob uploader", uploaders: withLocalBlobUploader(ociUploaders()...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			desc := testDescriptor("ocm.software/test", "1.0.0",
+				[]descriptor.Resource{helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")}, nil)
+			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
+			roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
+
+			tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, tc.uploaders)
+			r.NoError(err)
+			r.Equal([]runtime.Type{helmv1alpha1.GetHelmChartV1alpha1, ociv1alpha1.OCIAddLocalResourceV1alpha1, ociv1alpha1.OCIAddComponentVersionV1alpha1, FileCleanupVersionedType},
+				transformationTypes(tgd))
+
+			getID := tgd.Transformations[0].ID
+			add := tgd.Transformations[1]
+			file, ok := add.Spec.Data["file"].(map[string]any)
+			r.True(ok, "add spec must carry a file spec")
+			r.Equal(fmt.Sprintf("${%s.output.chartFile.uri}", getID), file["uri"])
+			r.Equal(registry.ChartLayerMediaType, file["mediaType"], "the copied tgz must carry the helm chart media type")
+			resource, ok := add.Spec.Data["resource"].(map[string]any)
+			r.True(ok, "add spec must carry a resource")
+			access, ok := resource["access"].(map[string]any)
+			r.True(ok, "add resource must carry an access")
+			r.NotContains(access, "referenceName", "a tgz is not an OCI artifact and has no reference name")
+			r.Equal(fmt.Sprintf("${has(%s.output.resource.digest) ? %s.output.resource.digest : null}", getID, getID), resource["digest"])
+			r.Equal([]string{fmt.Sprintf("${%s.spec.file}", add.ID), fmt.Sprintf("${%s.output.?provFile}", getID)},
+				cleanupFileExpressions(t, findCleanupTransformation(tgd)),
+				"cleanup must remove the buffered chart tgz and the optional prov file")
+		})
+	}
+}
+
+// TestBuildGraphDefinition_HTTPHelmResourceDigestGuard checks the digest guard for an HTTP
+// chart. A digest with a normalisation other than genericBlobDigest/v1 fails the build,
+// complete or not. A complete one would be kept without a check, so the copy would carry a
+// digest that does not match its blob. An incomplete one would fail only after the
+// download. Two digests must build: a genericBlobDigest/v1 digest (the signed case) and a
+// digest without a normalisation, which the local blob store completes.
+func TestBuildGraphDefinition_HTTPHelmResourceDigestGuard(t *testing.T) {
+	const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	ociDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: sha}
+	genericDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}
+	noNormalisationDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", Value: sha}
+	incompleteOCIDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1"}
+	for _, tc := range []struct {
+		name      string
+		uploaders []transferv1alpha1.UploaderConfig
+		digest    *descriptor.Digest
+		// wantErr is empty when the build must succeed.
+		wantErr string
+	}{
+		{name: "rejects oci digest", uploaders: withLocalBlobUploader(), digest: ociDigest, wantErr: "ociArtifactDigest/v1"},
+		{name: "rejects incomplete oci digest", uploaders: withLocalBlobUploader(), digest: incompleteOCIDigest, wantErr: "ociArtifactDigest/v1"},
+		{name: "accepts generic digest", uploaders: withLocalBlobUploader(), digest: genericDigest},
+		{name: "accepts digest without normalisation", uploaders: withLocalBlobUploader(), digest: noNormalisationDigest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			chart := helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")
+			chart.Digest = tc.digest
+			desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{chart}, nil)
+			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
+			roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
+
+			_, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, tc.uploaders)
+			if tc.wantErr == "" {
+				r.NoError(err)
+				return
+			}
+			r.ErrorContains(err, "my-chart")
+			r.ErrorContains(err, tc.wantErr)
+		})
+	}
 }
 
 func TestBuildGraphDefinition_GitHubResource(t *testing.T) {
@@ -852,7 +937,7 @@ func TestBuildGraphDefinition_CleanupReferencesConvertAndAddSpec_Helm(t *testing
 	sourceRepo := testOCIRepo("ghcr.io/source")
 	targetRepo := testOCIRepo("ghcr.io/target")
 	desc := testDescriptor("ocm.software/test", "1.0.0",
-		[]descriptor.Resource{helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")}, nil)
+		[]descriptor.Resource{helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", "my-chart")}, nil)
 	resolver := testResolverFor("ocm.software/test", "1.0.0", sourceRepo, desc)
 	roots := testTransferRoots("ocm.software/test", "1.0.0", targetRepo, resolver)
 

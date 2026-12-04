@@ -70,7 +70,9 @@ How the graph is built:
     2. CTFAddComponentVersion -> OCIAddComponentVersion
     3. Transfer{OCI,CTF}LocalBlobTo{OCI,CTF}LocalBlob (local blobs, streamed)
     4. TransferOCIArtifactTo{OCI,CTF}LocalBlob (local blob uploader), or TransferOCIArtifact (OCI uploader)
-    5. GetHelmChart -> ConvertHelmToOCI -> OCIAddLocalResource / AddOCIArtifact (OCI uploader)
+    5. Helm charts, by source:
+       - OCI registry (oci://):    GetHelmChart -> ConvertHelmToOCI -> OCIAddLocalResource / AddOCIArtifact (OCI uploader)
+       - Helm repo (http(s)://):   GetHelmChart -> OCIAddLocalResource (the chart tgz is copied as is to keep its digest)
     6. DownloadWgetResource / DownloadS3Resource -> OCIAddLocalResource
     7. GetGitResource -> OCIAddLocalResource, or GetGitResource / OCIGetLocalResource -> AddGitResource (Git uploader)
 
@@ -100,7 +102,7 @@ transfer component-version ctf::./my-archive//ocm.software/mycomponent ghcr.io/m
 # Transfer only the latest version
 transfer component-version ctf::./my-archive//ocm.software/mycomponent ghcr.io/my-org/ocm --latest
 
-# Upload OCI images, Helm charts and OCI-manifest local blobs as separate OCI artifacts and copy
+# Upload OCI images, oci:// Helm charts and OCI-manifest local blobs as separate OCI artifacts and copy
 # every other resource as a local blob. With ./.ocmconfig in the working directory (merged with
 # your other OCM configuration files) containing:
 #   type: generic.config.ocm.software/v1

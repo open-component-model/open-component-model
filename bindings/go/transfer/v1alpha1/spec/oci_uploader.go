@@ -24,8 +24,9 @@ const (
   + (resource.access.toOCI().tag == "" ? "" : ":" + resource.access.toOCI().tag)}`
 
 	// DefaultOCIImageReferenceHelm names a Helm chart by the path of its repository URL and
-	// the chart name, tagged with the chart version: https://charts.example/stable with chart
-	// app and version 1.0.0 becomes <target>/stable/app:1.0.0.
+	// the chart name, tagged with the chart version: oci://charts.example/stable with chart
+	// app and version 1.0.0 becomes <target>/stable/app:1.0.0. It applies only to charts in
+	// an oci:// repository; the OCI uploader does not upload a chart from an HTTP(S) repository.
 	DefaultOCIImageReferenceHelm = "${" + ociTargetPrefix + ` + (url(resource.access.helmRepository).path.split("/") + [resource.access.helmChart.split(":")[0]]).filter(s, s != "").join("/")
   + (has(resource.access.version) && resource.access.version != ""
     ? ":" + resource.access.version
@@ -43,12 +44,15 @@ const (
 )
 
 // DefaultOCIUploaderMatch is the match an [OCIUploaderConfig] uses when none is set: OCI
-// registry targets only; OCI images, Helm charts, and local blobs that hold an OCI
-// manifest or legacy artifact set and have a referenceName.
+// registry targets only; OCI images, Helm charts from oci:// repositories, and local blobs
+// that hold an OCI manifest or legacy artifact set and have a referenceName.
 //
 // Writing it explicitly into a config is equivalent to omitting match.
 const DefaultOCIUploaderMatch = `target.type == "OCIRepository"
-  && (resource.access.isType(["OCIImage", "Helm", "relativeOciReference"])
+  && (resource.access.isType(["OCIImage", "relativeOciReference"])
+    || (resource.access.isType("Helm")
+      && has(resource.access.helmRepository)
+      && resource.access.helmRepository.startsWith("oci://"))
     || (resource.access.isType("LocalBlob")
       && has(resource.access.mediaType)
       && (isOCIManifest(resource.access.mediaType)
@@ -66,7 +70,8 @@ func init() {
 // OCI artifacts during transfer. It is carried as an entry inside the central generic
 // configuration (generic.config.ocm.software/v1), as a sibling of [Config], and
 // extracted with [LookupUploaderConfigs]. Each entry is an independent rule; entries
-// are not merged.
+// are not merged. Only oci:// Helm charts are uploaded; selecting an HTTP(S) Helm chart
+// fails the transfer.
 //
 // The uploader handles the resources its match selects; without match it uses
 // [DefaultOCIUploaderMatch]. ImageReference is a CEL template; when omitted, the default

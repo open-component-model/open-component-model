@@ -34,7 +34,7 @@ func examplesResources() []descriptor.Resource {
 	return []descriptor.Resource{
 		app,
 		ociImageResource("nginx", "1.0.0", "docker.io/library/nginx:1.25"),
-		helmResource("chart", "1.0.0", "https://charts.acme.io/stable", "app"),
+		helmResource("chart", "1.0.0", "oci://charts.acme.io/stable", "app"),
 		bundle,
 		localBlobResource("notes", "1.0.0"),
 		wgetResource("docs", "1.0.0", "https://docs.acme.io/guide.tar"),
@@ -96,7 +96,7 @@ func completeExampleResources() []descriptor.Resource {
 		ociImageResource("base-os-image", "1.0.0", "ghcr.io/acme/base-os:1.2"),
 		wgetResource("docs", "1.0.0", "https://docs.example.com/demo/guide.tar"),
 		ociImageResource("app-image", "1.0.0", "ghcr.io/acme/app:1.0.0"),
-		helmResource("chart", "1.0.0", "https://charts.acme.io/stable", "app"),
+		helmResource("chart", "1.0.0", "oci://charts.acme.io/stable", "app"),
 		config,
 		githubResource("sources", "1.0.0", "https://github.com/open-component-model/open-component-model", "f58349914e3c775747dc1ee9af1bc83db4652266"),
 		{
@@ -195,7 +195,11 @@ configurations:
     imageReference: |-
 %s
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
-    match: target.type == "OCIRepository" && resource.access.isType("Helm")
+    match: >-
+      target.type == "OCIRepository"
+      && resource.access.isType("Helm")
+      && has(resource.access.helmRepository)
+      && resource.access.helmRepository.startsWith("oci://")
     imageReference: |-
 %s
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
