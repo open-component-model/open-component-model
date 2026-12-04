@@ -7,12 +7,25 @@ import (
 	"maps"
 
 	v1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
+	"ocm.software/open-component-model/bindings/go/dag"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 // resolveFromGraph resolves credentials for a given identity by traversing the graph.
 // Returns a runtime.Typed credential stored on the matching node.
 func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity) (runtime.Typed, error) {
+	vertex, err := g.matchAnyNode(identity)
+	if err != nil {
+		return nil, err
+	}
+	return g.resolveVertex(ctx, vertex, identity)
+}
+
+// resolveVertex resolves credentials for identity from the given vertex. Plugin edges
+// are followed by vertex ID: the edge already names its target, and matching the child
+// identity again could select a different, earlier consumer entry. A target without a
+// consumer entry of its own has no credentials, so its plugin receives none.
+func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], identity runtime.Identity) (runtime.Typed, error) {
 	// Check for cancellation to exit early
 	select {
 	case <-ctx.Done():
@@ -20,18 +33,20 @@ func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity)
 	default:
 	}
 
-	vertex, err := g.matchAnyNode(identity)
-	if err != nil {
-		return nil, err
-	}
-
-	// Leaf node: return the credentials directly.
-	creds, cached := g.getCredentials(vertex.ID)
-	if cached {
+	// Leaf node: return the configured credentials directly.
+	if creds, configured := g.getCredentials(vertex.ID); configured {
 		return creds, nil
 	}
 
 	node := identity.String()
+
+	// A plugin result is only reused for the identity it was resolved for, because the
+	// plugin receives the requesting identity.
+	if node == vertex.ID {
+		if creds, cached := g.getResolved(node); cached {
+			return creds, nil
+		}
+	}
 
 	// Non–leaf node: recursively resolve each child and merge the results.
 	var resolved []runtime.Typed
@@ -39,11 +54,15 @@ func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity)
 		if edgeAttributes["kind"] == "cyclic-only" {
 			continue
 		}
-		childID, ok := g.getIdentity(edgeID)
+		childVertex, ok := g.getVertex(edgeID)
 		if !ok {
 			return nil, fmt.Errorf("no credentials for node %q available: child node %q not found", vertex.ID, edgeID)
 		}
-		childCredentials, err := g.resolveFromGraph(ctx, childID)
+		childID, ok := g.getIdentity(edgeID)
+		if !ok {
+			return nil, fmt.Errorf("no credentials for node %q available: child node %q has no identity", vertex.ID, edgeID)
+		}
+		childCredentials, err := g.resolveVertex(ctx, childVertex, childID)
 		if err != nil {
 			return nil, err
 		}
@@ -68,7 +87,12 @@ func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity)
 		return nil, fmt.Errorf("merging credentials for node %q: %w", node, err)
 	}
 
-	g.setCredentials(node, merged)
+	// Cache the result only for the vertex's own identity. A different identity may
+	// name another vertex, and the plugin result for one identity is not valid for
+	// another.
+	if node == vertex.ID {
+		g.setResolved(node, merged)
+	}
 
 	return merged, nil
 }
