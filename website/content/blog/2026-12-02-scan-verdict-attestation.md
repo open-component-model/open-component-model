@@ -42,7 +42,7 @@ flowchart LR
 
 ### 1. Download the SBOMs and VEX documents from the component
 
-Gathering SBOMs and VEX documents from the component before scanning is [covered in a companion post]({{< relref "2026-11-25-inspecting-attestations-with-ocm" >}}). OCM stores SBOMs and VEX as `intoto` resources; download resources and attestations by type:
+Gathering SBOMs and VEX documents from the component before scanning is covered in a companion post. OCM stores SBOMs and VEX as `intoto` resources; download resources and attestations by type:
 
 ```bash
 # Download component resources (Helm charts, images, binaries)
