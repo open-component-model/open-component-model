@@ -19,7 +19,7 @@ The [in-toto Simple Verification Result (SVR)](https://github.com/in-toto/attest
 
 SVR records the verdict — which checks passed. The in-toto ecosystem also defines predicates for the raw scanner output: the [Vulnerability attestation](https://github.com/in-toto/attestation/blob/main/spec/predicates/vulns_02.md) captures CVE findings per scanner run, and the [Test Result](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md) predicate captures individual test outcomes. These sit a layer below SVR and provide the underlying evidence if you need to audit the raw data rather than just the verdict.
 
-If you already use SLSA tooling, the SLSA Verification Summary Attestation (VSA) is a complement: its `verificationResult: PASSED/FAILED` field is more explicit, and SVR property tokens can map into VSA's `verifiedLevels`. The tradeoff is that VSA is primarily designed around SLSA build-level claims rather than arbitrary scan policies.
+If you already use [SLSA](https://slsa.dev/) tooling, the SLSA Verification Summary Attestation (VSA) is a complement: its `verificationResult: PASSED/FAILED` field is more explicit, and SVR property tokens can map into VSA's `verifiedLevels`. The tradeoff is that VSA is primarily designed around SLSA build-level claims rather than arbitrary scan policies.
 
 ---
 
