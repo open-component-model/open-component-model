@@ -261,7 +261,7 @@ func TestVerify_ReusesVerifiedBlob(t *testing.T) {
 		v := verified.New(src, verified.Metadata{Digest: digest.FromString("other"), Size: blob.SizeUnknown})
 
 		_, err := Verify(t.Context(), generic(expected), v)
-		r.ErrorContains(err, "digest mismatch")
+		r.ErrorIs(err, verified.ErrDigestMismatch)
 		r.Zero(src.opened, "two digests of one algorithm must be compared without reading")
 	})
 
