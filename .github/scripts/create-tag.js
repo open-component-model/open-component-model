@@ -121,8 +121,8 @@ function tagAtCommit({ core, tag, commit, message, execGit }) {
 // --------------------------
 
 /**
- * Create RC tags for the unified release: the canonical v0.X.Y-rc.N tag and
- * any number of side tags (e.g. bindings/go/v0.X.Y-rc.N) all pointing at HEAD.
+ * Create RC tags for the unified release: the canonical vX.Y.Z-rc.N tag and
+ * any number of side tags (e.g. bindings/go/vX.Y.Z-rc.N) all pointing at HEAD.
  *
  * Expects env vars:
  *   CANONICAL_TAG Required. The user-facing release tag (e.g. "v0.7.0-rc.1").
@@ -155,7 +155,7 @@ export async function createRcTags({ core, execGit = defaultExecGit }) {
 // --------------------------
 
 /**
- * Promote RC commit to final release tags: the canonical v0.X.Y plus any side
+ * Promote RC commit to final release tags: the canonical vX.Y.Z plus any side
  * tags supplied. All point at the RC tag's commit.
  *
  * Expects env vars:

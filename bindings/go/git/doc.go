@@ -119,5 +119,11 @@
 // # Wire types
 //
 // The access scheme registers Git/v1, Git, git, git/v1alpha1 and Git/v1alpha1.
+// OCM v1 builds a files-only archive for git, git/v1alpha1 and Git/v1alpha1 and keeps it so
+// recorded digests stay valid. It carries file owners, so v2 cannot reproduce it. For Git and
+// Git/v1, OCM v1 builds the same archive as v2 since v0.56.
+// A digest mismatch on reading a download of a legacy type names the legacy access type. v2 also records digests
+// for these types and cannot tell them from v1 ones, so the error notes that the content may
+// simply not match.
 // The input scheme registers Git/v1, Git, git and git/v1, matching the input types OCM v1 accepted.
 package git

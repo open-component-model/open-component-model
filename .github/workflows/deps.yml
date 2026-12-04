@@ -19,7 +19,7 @@ on:
     branches:
       - main
     paths:
-      - .github/renovate.json5
+      - .deps.yaml
       - .github/workflows/deps.yml
 
 # Write-enabled runs (schedule, push, dispatch) queue in one group: two of them
@@ -36,10 +36,8 @@ permissions:
   contents: read
 
 env:
-  # Compatibility mode: deps translates the Renovate config in memory instead of
-  # reading a .deps.yaml, so .github/renovate.json5 stays the single source of
-  # truth. A Renovate file name here turns --renovate on.
-  DEPS_CONFIG: .github/renovate.json5
+  # The configuration is .deps.yaml in the repository root, which deps reads by
+  # default; only the schedule-time override comes from the workflow.
   DEPS_SCHEDULE_TIME: ${{ inputs.scheduleTime }}
 
 jobs:
@@ -80,9 +78,9 @@ jobs:
           token: ${{ steps.generate_token.outputs.token || secrets.GITHUB_TOKEN }}
 
       - name: Run
-        uses: jakobmoellerdev/deps@a5f74e601e82dc6d693504ec39a20e309bc5fc43 # v0.18.2
+        uses: open-component-model/deps@b2020d102843965db5f6f5f3a8a5cf6125483e11 # v0.20.0
         with:
-          version: v0.18.2
+          version: v0.20.0
           token: ${{ steps.generate_token.outputs.token || secrets.GITHUB_TOKEN }}
           # Pull requests only check that the config still resolves and what it would do.
           dry-run: ${{ (github.event_name == 'pull_request' || inputs.dryRun) && 'true' || 'false' }}
