@@ -57,8 +57,8 @@
     "typescript-eslint": "8.74.0"
   },
   "overrides": {
-    "adm-zip": "0.6.1",
-    "minimatch@<11.0.1": "11.0.9",
+    "adm-zip@<0.6.1": "0.6.1",
+    "tar@<8.0.2": "8.0.2",
     "eslint-config-developit": {
       "eslint-plugin-compat": {
         "eslint": "$eslint"
