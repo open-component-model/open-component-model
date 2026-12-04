@@ -24,7 +24,7 @@ OCM now uses the first matching entry in config order. You can read the result d
 
 - OCM checks the consumer entries in config order and uses the first entry that matches. Put specific entries before general entries.
 - If more than one configuration file defines credentials, the entries of a file that loads later come first. A later file therefore still overrides an earlier one.
-- If an earlier entry matches the identity of a later entry, OCM logs a warning, because the later entry is never selected for its own identity. If both entries have the same identity, OCM ignores that identity in the later entry. The other identities of the later entry still apply.
+- If an earlier entry matches the identity of a later entry, OCM logs a warning, because the later entry is never selected for its own identity. If both entries have the same identity, OCM ignores that identity in the later entry without a warning, because that is how a configuration that loads later overrides an earlier one. The other identities of the later entry still apply.
 
 For the complete matching rules, see [Credential Resolution]({{< docref "docs/concepts/credential-resolution.md" >}}).
 
@@ -43,14 +43,11 @@ ocm get config
 
 The output shows the effective credential configuration with the consumers in lookup order. The consumers of the file that loads last come first.
 
-### 2. Find shadowed and duplicate entries
+### 2. Find shadowed entries
 
-Run a command that needs credentials, for example `ocm get cv` for a component in a protected registry. OCM logs warnings at the default log level:
+Run a command that needs credentials, for example `ocm get cv` for a component in a protected registry. OCM logs a warning at the default log level for each identity that "is shadowed by an earlier entry" and names the earlier entry that hides it. Each warning points to one of the cases in the next step.
 
-- A message that an identity "is shadowed by an earlier entry" names the earlier entry that hides it.
-- A message that an identity "is configured more than once" names the later entry in which OCM ignores that identity.
-
-Each warning points to one of the cases in the next step.
+An identity that occurs in more than one entry is not reported: OCM takes it from the first entry, which is the documented way to override an earlier configuration file. Run `ocm get config` from step 1 to see which entry that is.
 
 ### 3. Fix each affected entry
 
@@ -146,7 +143,7 @@ consumers:
 | --- | --- | --- |
 | `ghcr.io/any/repo` | `my-user` with `new-token` (fields merged) | only `new-token`, no username |
 
-Before, OCM merged the properties of all entries with the same identity. Now the CWD entry replaces the global entry completely, and OCM logs a warning about the duplicate identity. **Fix:** put all properties into the entry that should win.
+Before, OCM merged the properties of all entries with the same identity. Now the CWD entry replaces the global entry completely. **Fix:** put all properties into the entry that should win.
 
 #### Typed and untyped credentials for the same identity
 
@@ -182,7 +179,7 @@ OCM logs a shadowing warning for the `my-org/team/*` entry. **Fix:** put the `my
 
 ### 4. Check the result
 
-Run `ocm get config` and the command from step 2 again. The consumers are in the order that you want, and OCM logs no shadowing warnings. A duplicate warning stays for each identity that you configure more than once on purpose, for example in a configuration file that overrides an earlier one. To remove the warning, remove the entry that does not win.
+Run `ocm get config` and the command from step 2 again. The consumers are in the order that you want, and OCM logs no shadowing warnings.
 
 ## Related documentation
 

@@ -12,8 +12,8 @@ import (
 func Test_matchAnyNode_ExactMatch(t *testing.T) {
 	dag := newSyncedDag()
 	id := runtime.Identity{"type": "OCIRegistry", "hostname": "docker.io"}
-	require.NoError(t, dag.addIdentity(id))
-	dag.setOrder(id.String(), 0)
+	_, err := dag.addConsumer(id)
+	require.NoError(t, err)
 
 	vertex, err := dag.matchAnyNode(id)
 	require.NoError(t, err)
@@ -23,8 +23,8 @@ func Test_matchAnyNode_ExactMatch(t *testing.T) {
 func Test_matchAnyNode_WildcardMatch(t *testing.T) {
 	dag := newSyncedDag()
 	wildcard := runtime.Identity{"type": "OCIRegistry", "hostname": "docker.io", "path": "my-org/*"}
-	require.NoError(t, dag.addIdentity(wildcard))
-	dag.setOrder(wildcard.String(), 0)
+	_, err := dag.addConsumer(wildcard)
+	require.NoError(t, err)
 
 	specific := runtime.Identity{"type": "OCIRegistry", "hostname": "docker.io", "path": "my-org/my-repo"}
 	vertex, err := dag.matchAnyNode(specific)
@@ -41,11 +41,10 @@ func Test_matchAnyNode_NotFound(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoDirectCredentials)
 }
 
-func Test_matchAnyNode_OverlappingEntriesAreDeterministic(t *testing.T) {
-	// A hostname-only identity and the same host scoped to an explicit port, both in
-	// one consumer entry, match an https path-bearing lookup on port 443. The vertices
-	// live in a Go map, so without an explicit selection the result follows map
-	// iteration order.
+func Test_matchAnyNode_FirstConsumerInLookupOrderWins(t *testing.T) {
+	// A hostname-only identity and the same host scoped to an explicit port both match
+	// an https path-bearing lookup on port 443. The lookup order decides which one is
+	// selected, in either direction.
 	hostnameOnly := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io"}
 	portScoped := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "port": "443"}
 	lookup := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "scheme": "https", "port": "443", "path": "org/repo"}
@@ -55,98 +54,49 @@ func Test_matchAnyNode_OverlappingEntriesAreDeterministic(t *testing.T) {
 	require.True(t, lookup.Match(hostnameOnly), "lookup must match the hostname-only entry")
 	require.True(t, lookup.Match(portScoped), "lookup must match the port-scoped entry")
 
-	want := min(hostnameOnly.String(), portScoped.String())
-	for _, order := range [][]runtime.Identity{{hostnameOnly, portScoped}, {portScoped, hostnameOnly}} {
-		// A fresh map per run gives a fresh iteration order.
-		for range 50 {
-			dag := newSyncedDag()
-			for _, id := range order {
-				require.NoError(t, dag.addIdentity(id))
-				dag.setOrder(id.String(), 0)
-			}
-			vertex, err := dag.matchAnyNode(lookup)
-			require.NoError(t, err)
-			assert.Equal(t, want, vertex.ID)
-		}
-	}
-}
-
-func Test_matchAnyNode_PrefersFirstConfigEntry(t *testing.T) {
-	// Two overlapping entries with a config position: the first entry wins, whatever
-	// the lexical order of the IDs.
-	glob := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/*"}
-	literal := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/r*"}
-	lookup := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/repo"}
-	require.True(t, lookup.Match(glob))
-	require.True(t, lookup.Match(literal))
-
 	for _, tc := range []struct {
 		name  string
 		first runtime.Identity
 		last  runtime.Identity
 	}{
-		{"lexically smaller entry first", glob, literal},
-		{"lexically larger entry first", literal, glob},
+		{"hostname-only entry first", hostnameOnly, portScoped},
+		{"port-scoped entry first", portScoped, hostnameOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for range 50 {
-				dag := newSyncedDag()
-				require.NoError(t, dag.addIdentity(tc.first))
-				require.NoError(t, dag.addIdentity(tc.last))
-				dag.setOrder(tc.first.String(), 0)
-				dag.setOrder(tc.last.String(), 1)
-
-				vertex, err := dag.matchAnyNode(lookup)
+			dag := newSyncedDag()
+			for _, identity := range []runtime.Identity{tc.first, tc.last} {
+				_, err := dag.addConsumer(identity)
 				require.NoError(t, err)
-				assert.Equal(t, tc.first.String(), vertex.ID)
 			}
+
+			vertex, err := dag.matchAnyNode(lookup)
+			require.NoError(t, err)
+			assert.Equal(t, tc.first.String(), vertex.ID)
 		})
 	}
 }
 
-func Test_matchAnyNode_IgnoresVertexWithoutConfigPosition(t *testing.T) {
-	// A vertex without a config position (for example the target of a plugin edge) is
-	// never selected, even if its ID sorts first.
-	unordered := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "*/*"}
-	ordered := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/*"}
+func Test_matchAnyNode_IgnoresVertexThatIsNoConsumer(t *testing.T) {
+	// A vertex that no consumer entry configures, such as the target of a plugin edge,
+	// is never selected, even though it matches and was added first.
+	target := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "*/*"}
+	consumer := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/*"}
 	lookup := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "my-org/repo"}
-	require.Less(t, unordered.String(), ordered.String(), "test premise: unordered ID sorts first")
-
-	for range 50 {
-		dag := newSyncedDag()
-		require.NoError(t, dag.addIdentity(unordered))
-		require.NoError(t, dag.addIdentity(ordered))
-		dag.setOrder(ordered.String(), 0)
-
-		vertex, err := dag.matchAnyNode(lookup)
-		require.NoError(t, err)
-		assert.Equal(t, ordered.String(), vertex.ID)
-	}
+	require.True(t, lookup.Match(target), "test premise: the lookup matches the plugin edge target")
 
 	dag := newSyncedDag()
-	require.NoError(t, dag.addIdentity(unordered))
-	_, err := dag.matchAnyNode(lookup)
+	require.NoError(t, dag.addIdentity(target))
+	_, err := dag.addConsumer(consumer)
+	require.NoError(t, err)
+
+	vertex, err := dag.matchAnyNode(lookup)
+	require.NoError(t, err)
+	assert.Equal(t, consumer.String(), vertex.ID)
+
+	withoutConsumer := newSyncedDag()
+	require.NoError(t, withoutConsumer.addIdentity(target))
+	_, err = withoutConsumer.matchAnyNode(lookup)
 	require.ErrorIs(t, err, ErrNoDirectCredentials)
-}
-
-func Test_setOrder_KeepsLowestPosition(t *testing.T) {
-	dag := newSyncedDag()
-	id := runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io"}
-	require.NoError(t, dag.addIdentity(id))
-
-	dag.setOrder(id.String(), 2)
-	dag.setOrder(id.String(), 5)
-	v, ok := dag.getVertex(id.String())
-	require.True(t, ok)
-	assert.Equal(t, 2, v.Attributes[attributeOrder])
-
-	dag.setOrder(id.String(), 1)
-	assert.Equal(t, 1, v.Attributes[attributeOrder])
-
-	// An unknown ID is ignored.
-	dag.setOrder("unknown", 1)
-	_, ok = dag.getVertex("unknown")
-	assert.False(t, ok)
 }
 
 func Test_addIdentity_StoresAndRetrieves(t *testing.T) {

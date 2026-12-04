@@ -1,11 +1,8 @@
 package credentials
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"sync"
 
 	"ocm.software/open-component-model/bindings/go/dag"
@@ -20,8 +17,6 @@ const (
 	// identity. It is kept apart from the configured credentials, because a plugin
 	// result is only valid for the identity it was resolved for.
 	attributeResolved = "attributes.ocm.software/resolved-credentials"
-	// attributeOrder is the position of the consumer entry in the merged credential config.
-	attributeOrder = "attributes.ocm.software/order"
 )
 
 // ErrNoDirectCredentials is returned when a node in the graph does not have any directly
@@ -38,6 +33,17 @@ func newSyncedDag() *syncedDag {
 type syncedDag struct {
 	dagMu sync.RWMutex
 	dag   *dag.DirectedAcyclicGraph[string]
+	// lookup holds the configured consumer entries in config order and is the order in
+	// which matchAnyNode searches. A vertex that is not in it, such as the target of a
+	// plugin edge, is never selected by a lookup.
+	lookup []lookupEntry
+}
+
+// lookupEntry is the identity of a configured consumer entry and the ID of the vertex
+// that carries its credentials.
+type lookupEntry struct {
+	identity runtime.Identity
+	node     string
 }
 
 func (g *syncedDag) getVertex(id string) (v *dag.Vertex[string], ok bool) {
@@ -47,102 +53,48 @@ func (g *syncedDag) getVertex(id string) (v *dag.Vertex[string], ok bool) {
 	return v, ok
 }
 
-func (g *syncedDag) getIdentity(id string) (runtime.Identity, bool) {
-	v, ok := g.getVertex(id)
+// attributeOf reads a vertex attribute. Attributes are written while credentials
+// resolve, so reads are guarded as well.
+func attributeOf[T any](g *syncedDag, id, attribute string) (value T, ok bool) {
+	g.dagMu.RLock()
+	defer g.dagMu.RUnlock()
+	v, ok := g.dag.Vertices[id]
 	if !ok {
-		return nil, false
+		return value, false
 	}
-	identity, ok := v.Attributes[attributeIdentity].(runtime.Identity)
-	return identity, ok
+	value, ok = v.Attributes[attribute].(T)
+	return value, ok
+}
+
+// setAttribute writes a vertex attribute. An unknown vertex is ignored.
+func (g *syncedDag) setAttribute(id, attribute string, value any) {
+	g.dagMu.Lock()
+	defer g.dagMu.Unlock()
+	v, ok := g.dag.Vertices[id]
+	if !ok {
+		return
+	}
+	v.Attributes[attribute] = value
+}
+
+func (g *syncedDag) getIdentity(id string) (runtime.Identity, bool) {
+	return attributeOf[runtime.Identity](g, id, attributeIdentity)
 }
 
 func (g *syncedDag) getCredentials(id string) (runtime.Typed, bool) {
-	v, ok := g.getVertex(id)
-	if !ok {
-		return nil, false
-	}
-	credentials, ok := v.Attributes[attributeCredentials].(runtime.Typed)
-	return credentials, ok
-}
-
-func (g *syncedDag) getResolved(id string) (runtime.Typed, bool) {
-	v, ok := g.getVertex(id)
-	if !ok {
-		return nil, false
-	}
-	g.dagMu.RLock()
-	defer g.dagMu.RUnlock()
-	credentials, ok := v.Attributes[attributeResolved].(runtime.Typed)
-	return credentials, ok
-}
-
-func (g *syncedDag) setResolved(id string, credentials runtime.Typed) {
-	g.dagMu.Lock()
-	defer g.dagMu.Unlock()
-	v, ok := g.dag.Vertices[id]
-	if !ok {
-		return
-	}
-	v.Attributes[attributeResolved] = credentials
+	return attributeOf[runtime.Typed](g, id, attributeCredentials)
 }
 
 func (g *syncedDag) setCredentials(id string, credentials runtime.Typed) {
-	g.dagMu.Lock()
-	defer g.dagMu.Unlock()
-	v, ok := g.dag.Vertices[id]
-	if !ok {
-		return
-	}
-	v.Attributes[attributeCredentials] = credentials
+	g.setAttribute(id, attributeCredentials, credentials)
 }
 
-// setOrder records the position of the consumer entry that configured the vertex. The
-// lowest position is kept, because the first matching entry wins.
-func (g *syncedDag) setOrder(id string, order int) {
-	g.dagMu.Lock()
-	defer g.dagMu.Unlock()
-	v, ok := g.dag.Vertices[id]
-	if !ok {
-		return
-	}
-	if existing, ok := v.Attributes[attributeOrder].(int); ok && existing <= order {
-		return
-	}
-	v.Attributes[attributeOrder] = order
+func (g *syncedDag) getResolved(id string) (runtime.Typed, bool) {
+	return attributeOf[runtime.Typed](g, id, attributeResolved)
 }
 
-// orderedIdentity is the identity of a configured consumer vertex with its position in
-// the merged credential config.
-type orderedIdentity struct {
-	order    int
-	identity runtime.Identity
-}
-
-// orderedIdentities returns the identities of all vertices that have a config position,
-// sorted by position and then by ID.
-func (g *syncedDag) orderedIdentities() []orderedIdentity {
-	g.dagMu.RLock()
-	defer g.dagMu.RUnlock()
-
-	var result []orderedIdentity
-	for _, v := range g.dag.Vertices {
-		order, ok := v.Attributes[attributeOrder].(int)
-		if !ok {
-			continue
-		}
-		identity, ok := v.Attributes[attributeIdentity].(runtime.Identity)
-		if !ok {
-			continue
-		}
-		result = append(result, orderedIdentity{order: order, identity: identity})
-	}
-	slices.SortFunc(result, func(a, b orderedIdentity) int {
-		if c := cmp.Compare(a.order, b.order); c != 0 {
-			return c
-		}
-		return strings.Compare(a.identity.String(), b.identity.String())
-	})
-	return result
+func (g *syncedDag) setResolved(id string, credentials runtime.Typed) {
+	g.setAttribute(id, attributeResolved, credentials)
 }
 
 func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error {
@@ -151,35 +103,33 @@ func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error
 	return g.dag.AddEdge(from, to, attributes...)
 }
 
-// matchAnyNode returns the vertex of the first consumer entry in the merged credential
-// config whose identity matches the provided identity, using the Identity.Match method.
-// Merging prepends the configs that load later, so their entries come first. Vertices
-// without a config position, such as the targets of plugin edges, are never selected.
-// If more than one identity of the same entry matches, the smallest ID wins; all
-// identities of an entry have the same credentials.
+// addConsumer adds the identity of a consumer entry to the graph and appends it to the
+// lookup order. Callers pass the identities in config order, with the ones that an
+// earlier entry already configures removed.
+func (g *syncedDag) addConsumer(identity runtime.Identity) (string, error) {
+	if err := g.addIdentity(identity); err != nil {
+		return "", err
+	}
+	node := identity.String()
+	g.dagMu.Lock()
+	defer g.dagMu.Unlock()
+	g.lookup = append(g.lookup, lookupEntry{identity: identity, node: node})
+	return node, nil
+}
+
+// matchAnyNode returns the vertex of the first consumer entry in lookup order whose
+// identity matches the provided identity, using the Identity.Match method. Merging the
+// credential configs prepends the consumers of a config that loads later, so the config
+// that loads last is searched first.
 func (g *syncedDag) matchAnyNode(identity runtime.Identity) (*dag.Vertex[string], error) {
 	g.dagMu.RLock()
 	defer g.dagMu.RUnlock()
-
-	var best *dag.Vertex[string]
-	bestOrder := 0
-	for _, vertex := range g.dag.Vertices {
-		order, ok := vertex.Attributes[attributeOrder].(int)
-		if !ok {
-			continue
-		}
-		existing, ok := vertex.Attributes[attributeIdentity].(runtime.Identity)
-		if !ok || !identity.Match(existing) {
-			continue
-		}
-		if best == nil || order < bestOrder || (order == bestOrder && vertex.ID < best.ID) {
-			best, bestOrder = vertex, order
+	for _, entry := range g.lookup {
+		if identity.Match(entry.identity) {
+			return g.dag.Vertices[entry.node], nil
 		}
 	}
-	if best == nil {
-		return nil, fmt.Errorf("failed to match any node: %w", ErrNoDirectCredentials)
-	}
-	return best, nil
+	return nil, fmt.Errorf("failed to match any node: %w", ErrNoDirectCredentials)
 }
 
 // addIdentity ensures that a given identity is represented as a vertex in the graph.
