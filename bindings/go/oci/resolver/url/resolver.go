@@ -35,24 +35,27 @@ func New(opts ...Option) (*CachingResolver, error) {
 	if resolver.baseURL == "" {
 		return nil, fmt.Errorf("base URL must be set")
 	}
-	resolver.flightScope = flightScope(resolver.httpConfig)
+	scope, err := flightScope(resolver.httpConfig)
+	if err != nil {
+		return nil, err
+	}
+	resolver.flightScope = scope
 
 	return resolver, nil
 }
 
 // flightScope identifies cfg, so that only stores with an equal HTTP configuration,
 // and with it equal timeouts, wait for each other's upstream calls in a shared cache.
-func flightScope(cfg *httpv1alpha1.Config) string {
+func flightScope(cfg *httpv1alpha1.Config) (string, error) {
 	if cfg == nil {
-		return ""
+		return "", nil
 	}
 	data, err := json.Marshal(cfg, runtime.JSONOptions)
 	if err != nil {
-		// Never shared: an address is unique to this configuration.
-		return fmt.Sprintf("%p", cfg)
+		return "", fmt.Errorf("failed to derive the flight scope from the HTTP configuration: %w", err)
 	}
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(sum[:8]), nil
 }
 
 // CachingResolver is a Resolver that resolves references to URLs for Component Versions and Resources.

@@ -3,48 +3,84 @@ package cache
 import (
 	"context"
 	"errors"
-
-	"golang.org/x/sync/singleflight"
+	"sync"
 )
 
-// shareFlight collapses concurrent calls for key into one call of lead and
-// reports whether its result was shared. The call belongs to the caller
-// that started it: lead must run under the ctx of that caller, so a stalled
-// upstream never outlives its caller. Every other caller waits under its own
-// ctx and starts over if the call ended because its owner left.
-func shareFlight(ctx context.Context, sf *singleflight.Group, key string, lead func() (any, error)) (any, bool, error) {
-	for {
-		ch := sf.DoChan(key, func() (any, error) {
-			v, err := lead()
-			if err != nil && ctx.Err() != nil {
-				return nil, &ownerLeftError{err: err}
-			}
-			return v, err
-		})
-		select {
-		case <-ctx.Done():
-			// The call outlasted a whole deadline and its owner may have
-			// none, so the next caller must not join it.
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				sf.Forget(key)
-			}
-			return nil, false, ctx.Err()
-		case res := <-ch:
-			var left *ownerLeftError
-			if !errors.As(res.Err, &left) {
-				return res.Val, res.Shared, res.Err
-			}
-			if ctx.Err() != nil {
-				return nil, false, left.err
-			}
-		}
+// flightGroup collapses concurrent calls for a key into one flight. A flight is
+// canceled when its last waiter leaves, so a stalled upstream never outlives its callers.
+type flightGroup struct {
+	mu      sync.Mutex
+	flights map[string]*flight
+}
+
+// flight is one shared call and the callers waiting for it.
+type flight struct {
+	cancel  context.CancelFunc
+	waiters int
+	shared  bool
+	done    chan struct{}
+	val     any
+	err     error
+}
+
+// do returns the result of the flight for key, starting one with fn if there is none, and
+// reports whether the result was shared. fn gets the values of ctx, not its cancellation.
+func (g *flightGroup) do(ctx context.Context, key string, fn func(context.Context) (any, error)) (any, bool, error) {
+	g.mu.Lock()
+	f, joined := g.flights[key]
+	if !joined {
+		f = g.start(ctx, key, fn)
+	}
+	f.waiters++
+	f.shared = f.shared || joined
+	g.mu.Unlock()
+
+	select {
+	case <-f.done:
+		return f.val, f.shared, f.err
+	case <-ctx.Done():
+		g.leave(key, f, errors.Is(ctx.Err(), context.DeadlineExceeded))
+		return nil, false, ctx.Err()
 	}
 }
 
-// ownerLeftError is the result of a shared call that ended because the
-// context of the caller that started it did.
-type ownerLeftError struct{ err error }
+// start runs fn as the flight for key. The caller holds g.mu.
+func (g *flightGroup) start(ctx context.Context, key string, fn func(context.Context) (any, error)) *flight {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	f := &flight{cancel: cancel, done: make(chan struct{})}
+	if g.flights == nil {
+		g.flights = make(map[string]*flight)
+	}
+	g.flights[key] = f
+	go func() {
+		defer close(f.done)
+		defer cancel()
+		f.val, f.err = fn(ctx)
+		g.mu.Lock()
+		g.forget(key, f)
+		g.mu.Unlock()
+	}()
+	return f
+}
 
-func (e *ownerLeftError) Error() string { return e.err.Error() }
+// leave takes one waiter off f. A waiter whose deadline passed also forgets f: the
+// waiters left may have no deadline, so the next caller must not join a call that may be stalled.
+func (g *flightGroup) leave(key string, f *flight, deadlineExceeded bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	f.waiters--
+	if f.waiters == 0 {
+		f.cancel()
+	}
+	if f.waiters == 0 || deadlineExceeded {
+		g.forget(key, f)
+	}
+}
 
-func (e *ownerLeftError) Unwrap() error { return e.err }
+// forget keeps later callers from joining f. The caller holds g.mu.
+func (g *flightGroup) forget(key string, f *flight) {
+	// A newer flight may have taken the key since f was forgotten.
+	if g.flights[key] == f {
+		delete(g.flights, key)
+	}
+}

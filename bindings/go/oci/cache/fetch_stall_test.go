@@ -63,9 +63,9 @@ func requireOneDeadlineExceeded(t *testing.T, errs []error, msg string) {
 	require.ErrorIs(t, errs[0], context.DeadlineExceeded)
 }
 
-// A flight that stalls must end with the caller that started it, so that
-// the retry of that caller reaches upstream again.
-func TestCache_Fetch_StalledFlightEndsWithItsOwner(t *testing.T) {
+// A flight that stalls must end with the last caller waiting for it, so
+// that the retry of that caller reaches upstream again.
+func TestCache_Fetch_StalledFlightEndsWithItsLastWaiter(t *testing.T) {
 	c := newTestCache(t, Options{})
 	synctest.Test(t, func(t *testing.T) {
 		base := newFakeReadOnly()
@@ -106,7 +106,7 @@ func TestCache_Fetch_StalledOwnerWithoutDeadlineDoesNotHoldOthers(t *testing.T) 
 }
 
 // Callers whose deadlines overlap must not keep a stalled flight alive
-// between them.
+// between them: each of them waits for it once.
 func TestCache_Fetch_OverlappingDeadlinesDoNotKeepStalledFlightAlive(t *testing.T) {
 	c := newTestCache(t, Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -122,14 +122,14 @@ func TestCache_Fetch_OverlappingDeadlinesDoNotKeepStalledFlightAlive(t *testing.
 		wg.Wait()
 
 		requireOneDeadlineExceeded(t, first, "the caller that started the stalled flight fails once")
-		assert.Empty(t, second, "a caller that outlives the stalled flight takes over")
+		requireOneDeadlineExceeded(t, second, "the caller that joined the stalled flight fails once")
 		assert.EqualValues(t, 1, base.fetches.Load())
 	})
 }
 
-// Callers that outlive the owner of their flight must start over together,
-// with a single upstream fetch.
-func TestCache_Fetch_WaitersTakeOverTogetherWhenOwnerLeaves(t *testing.T) {
+// A flight must outlive the caller that started it while others wait for
+// it: they are served by its one upstream fetch.
+func TestCache_Fetch_FlightOutlivesTheCallerThatStartedIt(t *testing.T) {
 	c := newTestCache(t, Options{})
 	synctest.Test(t, func(t *testing.T) {
 		base := newFakeReadOnly()
@@ -244,9 +244,9 @@ func TestReferenceCache_Resolve_WaiterKeepsItsOwnDeadline(t *testing.T) {
 	})
 }
 
-// Callers that outlive the owner of their resolve must not inherit its
-// cancellation: they start over together, with a single upstream resolve.
-func TestReferenceCache_Resolve_WaitersTakeOverTogetherWhenOwnerLeaves(t *testing.T) {
+// A resolve must outlive the caller that started it while others wait for
+// it: they are served by its one upstream resolve.
+func TestReferenceCache_Resolve_ResolveOutlivesTheCallerThatStartedIt(t *testing.T) {
 	c := newTestRefCache(t, Options{})
 	synctest.Test(t, func(t *testing.T) {
 		ref, err := properties.NewReference("ghcr.io/ns:owner-left")

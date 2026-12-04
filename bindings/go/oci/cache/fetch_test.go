@@ -366,8 +366,8 @@ func TestCache_Fetch_CanceledLeaderFollowerStillReceives(t *testing.T) {
 	require.ErrorIs(t, leaderErr, context.Canceled, "leader must return its cancellation")
 	t.Log("leader returned context.Canceled — its fetch ended with it")
 
-	// Start the follower; it joins the ending flight and starts over, or
-	// starts its own flight right away — either way it must succeed.
+	// The leader was the last waiter of its flight, so the follower
+	// starts a flight of its own.
 	type fetchResult struct {
 		data []byte
 		err  error
