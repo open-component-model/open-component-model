@@ -2,7 +2,7 @@
 
 * **Status**: proposed
 * **Deciders**: OCM maintainers (TBD)
-* **Date**: 2026-12-04
+* **Date**: 2026-12-04  <!-- updated after the 2026-12-04 TOI threat-model design meeting -->
 
 This document is an **addendum to the [OCM Security Assurance Case](../security/assurance-case.md)**,
 extending it to cover **TOI (Tiny OCM Installer)**: the `ocm bootstrap` capability that runs
@@ -86,9 +86,12 @@ TOI-specific.
   same supply chain as any other OCM artifact.
 - (TOI) The container runtime (`docker`/`podman` on the user's PATH, or a user-supplied shim)
   is installed and trusted by the user; TOI relies on it as provided.
-- (TOI) The user runs `ocm bootstrap` with their own OS privileges and accepts that both the
-  transform plugin and the executor run with those privileges — the same posture as every
-  other OCM plugin (see Trust Boundary 3).
+- (TOI) The user runs `ocm bootstrap` with their own OS privileges. The executor and the
+  transform plugin run with those privileges, as every OCM plugin does (see Trust Boundary 3) —
+  BUT, unlike an ordinary plugin the user explicitly chose to install, a TOI transform plugin
+  is named by the component and would otherwise be executed **implicitly** by `bootstrap`. TOI
+  therefore does NOT assume the user silently accepts that execution: it gates the transform
+  plugin behind an explicit opt-in and a configuration allow-list (see T9 and R11).
 - (TOI) Parameter data supplied by the user is **data, not code**; credential material
   supplied by the user is sensitive.
 
@@ -221,9 +224,11 @@ constrain it.
 | 📜 **V1 BASELINE (descriptive — not a v2 mitigation):** templating runs in-process via spiff/dynaml — a YAML-oriented expression language plus two registered credential functions (`getCredentials`/`hasCredentials`), not an arbitrary scripting runtime — so blast radius is bounded by spiff's capabilities. Templates/`templateLibraries` are implementor-authored, fetched from the component version. | v1 `api/ocm/tools/toi/install/action.go` (`ProcessConfig`, `ExecuteAction`), `install/functions.go` |
 | 📜 **V1 BASELINE (descriptive — not a v2 mitigation) — where transform definitions come from, and that user input is itself a template.** The `configTemplate`, executor template, `parameterMapping`, and `templateLibraries` are all **implementor-authored**. Faithful to v1, however, the **user's parameters are NOT inert data**: `ProcessConfig` merges them into the cascade as a spiff **stub** (`spiff.CascadeWith` with `TemplateData`/`StubData`), so user-supplied content is itself a template the engine **evaluates** host-side and may carry dynaml expressions. Thus two parties feed the host-side engine: the implementor (the dominant, logic-bearing templates) and the user (parameters, evaluated as a template). The user content is schema-validated (JSON-schema) around the cascade, which bounds but does not eliminate its expressive power. | v1 `api/ocm/tools/toi/install/action.go` (`ProcessConfig`, lines ~227-285: `TemplateData`/`StubData`/`CascadeWith`); user params merged as a stub |
 | **Same execution model as every OCM plugin (no new mechanism).** The v2 transform runs as an ordinary plugin: a separate host **process** (`os/exec`) over UDS/localhost TCP — NOT a container/namespace, with the user's privileges. Process separation gives fault/memory isolation only. Any objection to this posture is a **plugin-system-wide** matter (T8), not a TOI-specific delta. | `bindings/go/plugin/manager/registries/plugins/process.go` (`cmd *exec.Cmd`), `.../registries/*/registry.go` (`plugin.Cmd.Start()`); [ADR-0001](./0001_plugins.md); [Secure Design — Plugin Isolation](../security/secure-design.md#plugin-isolation) |
-| **Primary mitigation = informed consent (disclosure).** `ocm describe` discloses which resources and which transform plugin a `toiPackage` will use, so the user can review the implementor code before running it, and warns when the component is unsigned or the executor/transform resources are unpinned. | ADR 0035+N (forthcoming, [PR #4467](https://github.com/open-component-model/open-component-model/pull/4467)); [Requirements for ADR 0035+N](#requirements-for-adr-0035n--bringing-toi-tiny-ocm-installer-to-ocm-v2) (R1) |
+| **Implied plugin execution is the TOI-specific delta.** Outside TOI the user EXPLICITLY chooses to install a plugin; with TOI the transform plugin is named by the component, so running `bootstrap` would otherwise execute it **implicitly**. This implied execution — not the plugin mechanism itself (T8) — is what makes host-side code execution a TOI concern. | [ADR-0001](./0001_plugins.md); [Secure Design — Plugin Isolation](../security/secure-design.md#plugin-isolation) |
+| **Primary mitigation = explicit opt-in + allow-list (NOT disclosure alone).** The user MUST opt in before a TOI transform plugin runs, and the OCM configuration MUST enumerate which plugins are permitted to perform bootstrapping; a plugin absent from that allow-list is refused. This turns the implicit, arbitrary host-side execution into an alert-then-opt-in decision (the "app permission" model, not the "assume all user privileges" model). It is the bare-minimum control; the OCM core is expected to provide a fuller plugin-privilege opt-in model (up to container isolation) that TOI consumes — see R11 and Residual Risks TOI-R1. | ADR 0035+N (forthcoming, [PR #4467](https://github.com/open-component-model/open-component-model/pull/4467)); [Requirements for ADR 0035+N](#requirements-for-adr-0035n--bringing-toi-tiny-ocm-installer-to-ocm-v2) (R11) |
+| **Supporting control = informed consent (disclosure).** `ocm describe` discloses which resources and which transform plugin a `toiPackage` will use, so the user can review the implementor code before opting in, and warns when the component is unsigned or the executor/transform resources are unpinned. Disclosure SUPPORTS the opt-in above; on its own it is NOT an adequate control for arbitrary host-side execution. | ADR 0035+N (forthcoming, [PR #4467](https://github.com/open-component-model/open-component-model/pull/4467)); [Requirements for ADR 0035+N](#requirements-for-adr-0035n--bringing-toi-tiny-ocm-installer-to-ocm-v2) (R1) |
 | **Optional: executor-does-templating (no host-side transform).** When no `transform` is declared, **ZERO transforms take place**: the user input is validated against the package `configScheme` and then passed through **verbatim** as `/toi/inputs/parameters` — no transform plugin or engine runs host-side, and the user input is NOT template-evaluated (contrast R9). Implementors who want the executor container to be the only place their logic runs pass transform resources under `/toi/inputs` and render inside the container. The plugin path and this no-transform path **coexist**. | ADR 0035+N (forthcoming, [PR #4467](https://github.com/open-component-model/open-component-model/pull/4467)); [Requirements for ADR 0035+N](#requirements-for-adr-0035n--bringing-toi-tiny-ocm-installer-to-ocm-v2) (R4) |
-| **vs v1:** authorship NO CHANGE (implementor-controlled in both; user input is a template in both — see R9); location NO CHANGE (host-side, pre-container in both); blast radius POTENTIAL INCREASE (a v2 transform plugin could embed a general engine vs spiff's bounded DSL) — a function of which plugin the implementor ships, bounded by disclosure + integrity (T12). | See Residual Risks TOI-R1; [Requirements for ADR 0035+N](#requirements-for-adr-0035n--bringing-toi-tiny-ocm-installer-to-ocm-v2) (R9) |
+| **vs v1:** authorship NO CHANGE (implementor-controlled in both; user input is a template in both — see R9); location NO CHANGE (host-side, pre-container in both); blast radius POTENTIAL INCREASE (a v2 transform plugin could embed a general engine vs spiff's bounded DSL) — a function of which plugin the implementor ships, bounded by explicit opt-in + allow-list (R11), disclosure (R1), and integrity (T12). | See Residual Risks TOI-R1; [Requirements for ADR 0035+N](#requirements-for-adr-0035n--bringing-toi-tiny-ocm-installer-to-ocm-v2) (R9) |
 
 ### T10: Credential Placement by the Implementor
 
@@ -271,7 +276,7 @@ discovery, unencrypted plugin IPC, etc. — still apply and are **⭐ COPIED** b
 
 | Risk | Description | Current Status |
 |------|-------------|----------------|
-| TOI-R1: Transform-plugin blast radius | A v2 `toi_config_transform` plugin could embed a general templating/scripting engine with file/env/exec access, exceeding v1 spiff's bounded DSL. It runs as a host process with the user's privileges (process isolation only), exactly like every other OCM plugin. | Inherits the plugin system's posture (T8) — NOT a TOI-specific isolation regression. Bounded by disclosure (R1) + integrity (R3), and avoidable via the no-transform / executor-does-templating path (R4). |
+| TOI-R1: Transform-plugin blast radius | A v2 `toi_config_transform` plugin could embed a general templating/scripting engine with file/env/exec access, exceeding v1 spiff's bounded DSL. It runs as a host process with the user's privileges (process isolation only), exactly like every other OCM plugin. | Inherits the plugin system's posture (T8) — NOT a TOI-specific isolation regression. The TOI-specific delta is that the plugin runs **implicitly**, so TOI gates it behind an explicit opt-in + a configuration allow-list of bootstrap-permitted plugins (R11, the bare minimum), supported by disclosure (R1) and integrity (R3), and avoidable via the no-transform / executor-does-templating path (R4). The OCM core is EXPECTED to provide a general plugin-privilege opt-in model (up to container isolation) that TOI will consume; designing that mechanism is out of scope for this ADR. |
 | TOI-R2: Host-resident secrets | Rendered params, inline-credential `ocmconfig`, the CTF, and output files are materialized on the host. | Addressed by explicit file hygiene defaults + cleanup (R7) and by named-pipe streaming of secret-bearing inputs, which the core always does (R8). Residual: secrets still transit process memory / kernel buffers (not files) — inherent, same as v1. |
 | TOI-R3: Integrity before execution | Running an executor with credentials against unverified/unpinned code. | Addressed by verify-by-default with the signature-subsumes-pinning hierarchy and unsigned-fallback pinning (R3); disclosed by describe (R1). Residual: a user may opt out (warned). |
 | TOI-R4: Failed-run residue on the host | Keeping v1's "leave container on failure" behavior leaves the container and its copied-in secret inputs on the host. | Make it opt-in and documented, consistent with v1's `CLEANUP_CONTAINERS` (R7). |
@@ -286,9 +291,15 @@ discovery, unencrypted plugin IPC, etc. — still apply and are **⭐ COPIED** b
   the container client is leaner (exec `docker`/`podman`, no in-process moby) with
   direct-exec argv (no `sh -c`) narrowing shell-injection surface; disclosure via describe
   (T9/T10/T12).
+- **New v2 control:** because the transform plugin would run **implicitly** (named by the
+  component, not explicitly installed by the user), v2 gates it behind an explicit opt-in plus
+  a configuration allow-list of plugins permitted to perform bootstrapping (R11). This is the
+  bare minimum; the OCM core is expected to grow a general plugin-privilege opt-in model (up to
+  container isolation) that TOI consumes.
 - **Potential increase:** transform-engine blast radius MAY exceed spiff's if an implementor
-  ships a powerful engine (TOI-R1) — a plugin-system-wide property, bounded by review +
-  integrity, and avoidable via the no-transform / executor-does-templating path.
+  ships a powerful engine (TOI-R1) — a plugin-system-wide property, bounded by the opt-in +
+  allow-list (R11), review + integrity, and avoidable via the no-transform /
+  executor-does-templating path.
 
 ## Requirements for ADR 0035+N — "Bringing TOI (Tiny OCM Installer) to OCM v2"
 
@@ -447,6 +458,36 @@ back to a `0600` local file (a platform fallback, not a user option); FIFOs are
 single-reader/single-use (a file is required if an input is read more than once); and all FIFOs and goroutines MUST be torn down
 deterministically on every exit path. This reduces files-at-rest exposure only — secrets
 still transit process memory and kernel pipe buffers.
+
+### R11 — Opt-in and privilege gating for the TOI transform plugin (serves T9, T8; captures the 2026-12-04 design meeting)
+
+Unlike an ordinary OCM plugin, which the user **explicitly** chooses to install, a TOI
+transform plugin is named by the component version and would otherwise be executed
+**implicitly** when the user runs `ocm bootstrap`. Because that execution is implied rather
+than user-chosen, TOI MUST NOT run it silently. This requirement adopts the alert-then-opt-in
+model (the "app asks for the permissions it needs" posture) over the "an installer assumes all
+of the user's privileges" posture.
+
+1. **Opt-in requirement.** Before a TOI transform plugin is loaded or executed, the user MUST
+   explicitly opt in to running it. `bootstrap` MUST NOT execute an implied transform plugin
+   without that opt-in.
+2. **Bare minimum — configuration allow-list.** The OCM configuration MUST be able to state
+   which plugins are permitted to perform bootstrapping. A transform plugin that is not on the
+   allow-list MUST be refused, even if the component names it. This is the minimum acceptable
+   control; doing nothing (silent implicit execution) is explicitly rejected.
+3. **Expectation on OCM core.** A plugin privilege system is **plugin-system-wide**, not
+   TOI-specific — the absence of one is a property of the whole plugin framework, and if
+   solved it should be solved for all plugins, not only those used by TOI. TOI therefore does
+   not invent its own isolation mechanism; it records the EXPECTATION that OCM core will
+   provide a model by which the user opts in to granting a plugin the privileges it needs. The
+   available options form a spectrum, from the allow-list above (bare minimum) through to
+   running the plugin under container isolation with fine-grained, user-granted privileges
+   (most secure). The concrete mechanism is to be designed separately; this ADR only requires
+   that TOI consume it once it exists and apply the opt-in + allow-list in the interim.
+
+These obligations do not shift the templating design (the transform path and the no-transform
+path of R4 are unchanged); they gate WHETHER and under WHAT privileges an implied transform
+plugin may run.
 
 ## References
 
