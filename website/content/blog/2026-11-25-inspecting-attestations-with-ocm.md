@@ -7,7 +7,7 @@ tags: ["supply-chain", "security", "cli", "attestation"]
 draft: false
 ---
 
-Two new experimental commands — `ocm get attestations` and `ocm download attestation` — let you inspect and fetch the security evidence attached to any OCM component in one query. `ocm get attestations` queries every attachment channel and lists what it finds; `ocm download attestation` retrieves the actual documents once you know what is there.
+Two new experimental commands, `ocm get attestations` and `ocm download attestation`, let you inspect and fetch the security evidence attached to any OCM component in one query. `ocm get attestations` queries every attachment channel and lists what it finds. `ocm download attestation` retrieves the actual documents once you know what is there.
 
 ## The Gap
 
