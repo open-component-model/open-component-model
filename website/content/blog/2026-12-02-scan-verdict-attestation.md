@@ -9,7 +9,7 @@ draft: false
 
 Scanner output lives in DevOps tooling. Policy verdicts live in security reviews. Every consumer downstream decides independently whether to trust the result — unless you sign the verdict and ship it with the component.
 
-This post shows how to take scan findings, run them through automated Rego policies, and write the result into a signed attestation that travels with the OCM component. The team that built the component runs the checks, signs the results, and ships them alongside the software. Any downstream consumer, another team, a deployment pipeline, an auditor, can read and verify the verdict. This evidence also helps a compliance team: by mapping it to OSCAL controls, every pipeline run produces machine-processable audit input and reduces manual work.
+This post shows how to take scan findings, run them through automated Rego policies, and write the result into a signed attestation that travels with the OCM component. The team that built the component runs the checks, signs the results, and ships them alongside the software. Any downstream consumer, another team, a deployment pipeline, an auditor, can read and verify the verdict. This evidence also helps a compliance team: by mapping it to [OSCAL](https://pages.nist.gov/OSCAL/) (Open Security Controls Assessment Language) controls (see [*From signed verdict to compliance evidence*](#from-signed-verdict-to-compliance-evidence) below), every pipeline run produces machine-processable audit input and reduces manual work.
 
 ---
 
@@ -55,17 +55,14 @@ ocm download attestation localhost:5001//hackathon.ocm.software/example:1.0.0 --
 ocm download attestation localhost:5001//hackathon.ocm.software/example:1.0.0 --all-resources --type vex
 ```
 
-VEX files downloaded here are passed to Trivy in the scan step so not-affected findings are suppressed before they reach the policy layer.
-
 ### 2. Run Trivy and Kubescape, suppress VEX-triaged findings
 
-Trivy scans each SBOM for CVEs, with the corresponding VEX file suppressing not-affected findings before they reach the normaliser:
+Trivy scans each SBOM for CVEs:
 
 ```bash
 trivy sbom \
   --format sarif \
   --no-progress \
-  --vex attestations/kubectl-vex.json \
   --output kubectl.sarif.json \
   attestations/kubectl-sbom.cdx.json
 ```
@@ -78,7 +75,8 @@ kubescape scan podinfo-chart/ \
   --output podinfo-chart.sarif
 ```
 
-All scanner output is normalised to a shared `NormalizedFinding` JSON schema before the policy step.
+All scanner output is normalised to a shared `NormalizedFinding` JSON schema before the policy step. The downloaded VEX files are used by the normaliser to annotate findings with their triage status.
+
 
 ### 3. Rego policy gates on `triage == null` and `triage == "affected"`
 
