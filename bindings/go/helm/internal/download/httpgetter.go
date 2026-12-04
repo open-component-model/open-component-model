@@ -21,6 +21,23 @@ const provSuffix = ".prov"
 // opposed to a failure to store one it did serve.
 var errNoRemoteProvenance = errors.New("no provenance file in repository")
 
+// errLocalWrite marks a failure of the local file a download is written to, so that it is
+// not mistaken for the remote side not having the file.
+var errLocalWrite = errors.New("writing the downloaded file failed")
+
+// localFile tags the write errors of the file a download is stored in.
+type localFile struct {
+	io.Writer
+}
+
+func (l localFile) Write(p []byte) (int, error) {
+	n, err := l.Writer.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("%w: %w", errLocalWrite, err)
+	}
+	return n, nil
+}
+
 // httpGetter fetches the files of one HTTP/S Helm repository.
 type httpGetter struct {
 	client *http.Client
@@ -74,10 +91,11 @@ func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bo
 		// not an error. Failing to store one it does have is: the chart would be returned
 		// unverified.
 		err := writeFile(target+provSuffix, func(w io.Writer) error {
-			if err := g.get(ctx, href+provSuffix, w); err != nil {
-				return fmt.Errorf("%w: %w", errNoRemoteProvenance, err)
+			err := g.get(ctx, href+provSuffix, localFile{w})
+			if err == nil || errors.Is(err, errLocalWrite) {
+				return err
 			}
-			return nil
+			return fmt.Errorf("%w: %w", errNoRemoteProvenance, err)
 		})
 		switch {
 		case errors.Is(err, errNoRemoteProvenance):

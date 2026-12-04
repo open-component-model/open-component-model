@@ -2,6 +2,7 @@ package download
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -101,4 +102,16 @@ func TestHTTPGetter_Download(t *testing.T) {
 		_, err := g.download(t.Context(), srv.URL+"/charts/signed-1.0.0.tgz", dir, true)
 		r.ErrorContains(err, "error storing provenance file")
 	})
+
+	t.Run("a failure of the local file is not a missing provenance file", func(t *testing.T) {
+		r := require.New(t)
+		err := g.get(t.Context(), srv.URL+"/charts/signed-1.0.0.tgz.prov", localFile{failingWriter{}})
+		r.ErrorIs(err, errLocalWrite)
+		r.NotErrorIs(err, errNoRemoteProvenance)
+	})
 }
+
+// failingWriter stands for the local file whose writes fail, e.g. on a full disk.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
