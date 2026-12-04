@@ -3,6 +3,7 @@ package chartfile_test
 import (
 	"archive/tar"
 	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -118,6 +119,36 @@ func TestPackage(t *testing.T) {
 	r.Equal(meta, repackaged)
 }
 
+// TestPackage_PackagedSubchart checks that a chart packaged in charts/ is archived as it is
+// and that helm reads it as a dependency of the packaged chart. Helm's own packaging unpacked
+// such a subchart and wrote it back from its chart model.
+func TestPackage_PackagedSubchart(t *testing.T) {
+	r := require.New(t)
+	dir := filepath.Join(t.TempDir(), "parent")
+	r.NoError(os.MkdirAll(filepath.Join(dir, "charts"), 0o700))
+	r.NoError(os.WriteFile(filepath.Join(dir, chartfile.Name), []byte("apiVersion: v2\nname: parent\nversion: 1.0.0\n"), 0o600))
+	subchart, err := os.ReadFile(filepath.Join(testdata, "mychart-0.1.0.tgz"))
+	r.NoError(err)
+	r.NoError(os.WriteFile(filepath.Join(dir, "charts", "mychart-0.1.0.tgz"), subchart, 0o600))
+
+	meta, err := chartfile.Load(dir)
+	r.NoError(err)
+	archive, err := chartfile.Package(dir, meta, t.TempDir())
+	r.NoError(err)
+	r.Equal([]string{
+		"parent/Chart.yaml",
+		"parent/charts/mychart-0.1.0.tgz",
+	}, entryNames(t, archive))
+	r.Equal(subchart, entryData(t, archive, "parent/charts/mychart-0.1.0.tgz"))
+
+	chart, err := loader.Load(archive)
+	r.NoError(err)
+	dependencies := chart.Dependencies()
+	r.Len(dependencies, 1)
+	r.Equal("mychart", dependencies[0].Name())
+	r.Equal("0.1.0", dependencies[0].Metadata.Version)
+}
+
 func TestPackage_FailureLeavesNoArchive(t *testing.T) {
 	r := require.New(t)
 	dir := t.TempDir()
@@ -152,4 +183,26 @@ func entryNames(t *testing.T, archive string) []string {
 		names = append(names, hdr.Name)
 	}
 	return names
+}
+
+func entryData(t *testing.T, archive, name string) []byte {
+	t.Helper()
+	file, err := os.Open(archive)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+	unzipped, err := gzip.NewReader(file)
+	require.NoError(t, err)
+	for tr := tar.NewReader(unzipped); ; {
+		hdr, err := tr.Next()
+		if err != nil {
+			break
+		}
+		if hdr.Name == name {
+			data, err := io.ReadAll(tr)
+			require.NoError(t, err)
+			return data
+		}
+	}
+	t.Fatalf("%s is not in %s", name, archive)
+	return nil
 }
