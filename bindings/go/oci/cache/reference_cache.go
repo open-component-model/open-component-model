@@ -18,7 +18,6 @@ import (
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"golang.org/x/sync/singleflight"
 
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -102,7 +101,7 @@ type ReferenceCache struct {
 
 	// sf collapses concurrent upstream resolves for the same
 	// (namespace, reference) into a single round-trip.
-	sf singleflight.Group
+	sf flightGroup
 }
 
 // referenceKey is the in-memory LRU key. Splitting namespace and
@@ -235,7 +234,8 @@ func (c *ReferenceCache) Lookup(ref properties.Reference) (ociImageSpecV1.Descri
 // Resolve consults the reference cache before delegating to upstream.
 // On miss it calls upstream.Resolve and, on success, records the
 // (namespace, reference) → descriptor mapping (in-memory + on disk).
-// Errors are returned unchanged and not cached. Under
+// Errors are returned unchanged and not cached. A collapsed resolve ends
+// when the last caller waiting for it leaves. Under
 // [RemotePolicyAlways] concurrent calls are not collapsed: every caller
 // resolves against its own upstream.
 //
@@ -243,6 +243,11 @@ func (c *ReferenceCache) Lookup(ref properties.Reference) (ociImageSpecV1.Descri
 // is supported: the call falls straight through to upstream so
 // resolver decorators can compose without nil-checks.
 func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref properties.Reference) (ociImageSpecV1.Descriptor, error) {
+	return c.resolve(ctx, "", upstream, ref)
+}
+
+// resolve is [ReferenceCache.Resolve] for a caller of a flight scope, see [WithFlightScope].
+func (c *ReferenceCache) resolve(ctx context.Context, scope string, upstream Resolver, ref properties.Reference) (ociImageSpecV1.Descriptor, error) {
 	if c == nil {
 		return upstream.Resolve(ctx, ref.GetReference())
 	}
@@ -268,7 +273,7 @@ func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref pro
 	}
 	// Collapse concurrent misses (or calls that must reach upstream) for
 	// the same key into one upstream round-trip.
-	v, err, _ := c.sf.Do(k.namespace+"\x00"+ref.GetReference(), func() (any, error) {
+	v, _, err := c.sf.do(ctx, scope+"\x00"+k.namespace+"\x00"+ref.GetReference(), func(ctx context.Context) (any, error) {
 		if servableFromCache {
 			if v, ok := c.lru.Get(k); ok {
 				return v.Descriptor, nil

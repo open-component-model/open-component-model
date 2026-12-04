@@ -16,7 +16,6 @@ import (
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -75,7 +74,7 @@ type BlobCache struct {
 	// and descriptors, bounded by [Options.MaxBlobSize]), the shared
 	// result is buffered in memory and each waiter is served its own
 	// reader over those bytes.
-	sf singleflight.Group
+	sf flightGroup
 }
 
 // NewBlobCache constructs a [BlobCache]. [Options.Dir] is required;
@@ -234,11 +233,18 @@ func (c *BlobCache) populate(ctx context.Context, dgst digest.Digest, size int64
 //
 // Concurrent Fetches for the same digest are collapsed via
 // singleflight into a single upstream.Fetch; every caller receives an
-// independent reader over identical bytes. Under [RemotePolicyAlways]
+// independent reader over identical bytes. The shared fetch ends when the
+// last caller waiting for it leaves, and a caller whose deadline passes
+// keeps later callers from joining it. Under [RemotePolicyAlways]
 // every caller proves access with its own upstream: a cache hit requires
 // that its repository served the blob before and that Exists passes, and
 // any other call is not collapsed but fetched by the caller itself.
 func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
+	return c.fetch(ctx, "", upstream, target)
+}
+
+// fetch is [BlobCache.Fetch] for a caller of a flight scope, see [WithFlightScope].
+func (c *BlobCache) fetch(ctx context.Context, scope string, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
 	if c == nil || !c.Accept(target) {
 		return upstream.Fetch(ctx, target)
 	}
@@ -264,53 +270,42 @@ func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, targ
 	// bytes are hashed against target.Digest before we ever put them
 	// on disk. The verified bytes are then persisted (best-effort) and
 	// every waiter is served an independent reader over that copy.
-	//
-	// We use DoChan instead of Do so that each caller can return on its
-	// own context cancellation while the shared fetch continues for any
-	// remaining waiters. The fetch itself runs under context.Background
-	// so it is not tied to any single caller's lifetime.
-	//
-	// Trade-off: if every caller cancels before the fetch completes the
-	// upstream round-trip continues to completion with no one to receive
-	// the result. For this cache (small manifests, bounded by
-	// MaxBlobSize, registry upstreams with their own timeouts) that is
-	// acceptable. A ref-counted shared context that cancels when the
-	// last waiter leaves would be the more principled alternative.
-	fetchCtx := context.Background()
-	ch := c.sf.DoChan(target.Digest.String(), func() (any, error) {
-		// singleflight only collapses calls that overlap in time: a caller
-		// whose lookup above missed just before the previous flight
-		// populated the cache, but whose DoChan arrives after that flight
-		// returned, would otherwise start a second upstream fetch.
-		if f := c.cached(fetchCtx, target); f != nil {
-			data, rerr := io.ReadAll(f)
-			_ = f.Close()
-			if rerr == nil {
-				return data, nil
-			}
-			c.logger.DebugContext(ctx, "blobcache: read cached file failed, falling through",
-				slog.String("digest", target.Digest.String()), slog.String("err", rerr.Error()))
-		}
-		c.logger.Debug("blobcache: singleflight leader: starting upstream fetch",
-			slog.String("digest", target.Digest.String()))
-		return c.fetchAndPopulate(fetchCtx, upstream, target)
+	v, shared, err := c.sf.do(ctx, scope+"\x00"+target.Digest.String(), func(ctx context.Context) (any, error) {
+		return c.lead(ctx, upstream, target)
 	})
-	select {
-	case <-ctx.Done():
-		c.logger.DebugContext(ctx, "blobcache: caller canceled while waiting for fetch",
-			slog.String("digest", target.Digest.String()),
-			slog.String("err", ctx.Err().Error()))
-		return nil, ctx.Err()
-	case res := <-ch:
-		if res.Err != nil {
-			return nil, res.Err
+	if err != nil {
+		if ctx.Err() != nil {
+			c.logger.DebugContext(ctx, "blobcache: caller canceled while waiting for fetch",
+				slog.String("digest", target.Digest.String()),
+				slog.String("err", ctx.Err().Error()))
 		}
-		if res.Shared {
-			c.logger.DebugContext(ctx, "blobcache: singleflight: result shared across concurrent callers",
-				slog.String("digest", target.Digest.String()))
-		}
-		return io.NopCloser(bytes.NewReader(res.Val.([]byte))), nil
+		return nil, err
 	}
+	if shared {
+		c.logger.DebugContext(ctx, "blobcache: singleflight: result shared across concurrent callers",
+			slog.String("digest", target.Digest.String()))
+	}
+	return io.NopCloser(bytes.NewReader(v.([]byte))), nil
+}
+
+// lead runs the shared fetch of target against the upstream of the caller that started it.
+func (c *BlobCache) lead(ctx context.Context, upstream content.ReadOnlyStorage, target ociImageSpecV1.Descriptor) ([]byte, error) {
+	// singleflight only collapses calls that overlap in time: a caller
+	// whose lookup missed just before the previous flight populated the
+	// cache, but whose call arrives after that flight returned, would
+	// otherwise start a second upstream fetch.
+	if f := c.cached(ctx, target); f != nil {
+		data, rerr := io.ReadAll(f)
+		_ = f.Close()
+		if rerr == nil {
+			return data, nil
+		}
+		c.logger.DebugContext(ctx, "blobcache: read cached file failed, falling through",
+			slog.String("digest", target.Digest.String()), slog.String("err", rerr.Error()))
+	}
+	c.logger.DebugContext(ctx, "blobcache: singleflight leader: starting upstream fetch",
+		slog.String("digest", target.Digest.String()))
+	return c.fetchAndPopulate(ctx, upstream, target)
 }
 
 // fetchAlways serves target under [RemotePolicyAlways]. A hit is only served if

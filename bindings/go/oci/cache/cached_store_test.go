@@ -217,6 +217,14 @@ func TestWrap_BothCachesWrap(t *testing.T) {
 	assert.Same(t, rc, wrapped.ReferenceCache)
 }
 
+func TestWrap_FlightScope(t *testing.T) {
+	c := newTestCache(t, Options{})
+	got := Wrap(&remotestore.RemoteStore{Repository: &remote.Repository{}}, c, nil, WithFlightScope("scope"))
+	wrapped, ok := got.(*CachedStore)
+	require.True(t, ok)
+	assert.Equal(t, "scope", wrapped.FlightScope)
+}
+
 // plainHTTPRepo builds a *remote.Repository pointed at srv over plain
 // HTTP with the standard "<addr>/test-repo" reference.
 func plainHTTPRepo(t *testing.T, srv *httptest.Server) *remote.Repository {

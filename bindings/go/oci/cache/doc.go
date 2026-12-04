@@ -72,7 +72,8 @@
 //     singleflight into a single upstream round-trip; the shared
 //     bytes are then persisted to disk (best-effort) and each waiter
 //     is served its own reader over identical content because the
-//     digest is the cache key.
+//     digest is the cache key. The round-trip ends when the last
+//     caller waiting for it leaves.
 //
 // Integrity:
 //
