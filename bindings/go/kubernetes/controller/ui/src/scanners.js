@@ -102,6 +102,24 @@ export const askedScanners = (scanners) => {
 
 
 /**
+ * The name of the scanner the monitoring page is about: the one its address names (`requested`),
+ * whether or not there is such a scanner. An address that names none shows the first scanner
+ * the service asks for scans, by name, since those have tasks to monitor; a service that only
+ * has scanners that push shows the first of them. `undefined` while there is nothing to show:
+ * the scanners are not known (yet), or there is none.
+ */
+export const monitoredScanner = ({
+  requested,
+  scanners,
+}) => {
+  if (requested) return requested
+  if (!scanners) return undefined
+
+  return scannerNames(askedScanners(scanners))[0] ?? scannerNames(scanners)[0]
+}
+
+
+/**
  * Whether the scanner scans the artefact. A scanner that declares no resource types scans every
  * type; one that only pushes its reports is never asked to scan anything.
  */

@@ -194,7 +194,7 @@ func validUUID(s string) bool {
 // decision that was made. Whoever takes decisions from clients, which send one again
 // when they are not sure it arrived, calls CreateRescoringOnce.
 func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescoring, error) {
-	rescoring, _, err := q.createRescoring(ctx, in, false)
+	rescoring, _, err := q.createRescoring(ctx, in, unlessNothing, nil)
 	return rescoring, err
 }
 
@@ -212,11 +212,99 @@ func (q Queries) CreateRescoring(ctx context.Context, in NewRescoring) (*Rescori
 // calls for the same decision at the same time, one creates and the other one returns
 // what the first created.
 func (q Queries) CreateRescoringOnce(ctx context.Context, in NewRescoring) (rescoring *Rescoring, created bool, err error) {
-	return q.createRescoring(ctx, in, true)
+	return q.createRescoring(ctx, in, unlessSame, nil)
 }
 
-// createRescoring is CreateRescoring, and with once CreateRescoringOnce.
-func (q Queries) createRescoring(ctx context.Context, in NewRescoring, once bool) (*Rescoring, bool, error) {
+// Decision is what a rescoring says about findings: where, and what becomes of them.
+// Who says it, when, in which words and how it came in are not part of it, and neither
+// is a deadline.
+type Decision struct {
+	Tenant      string
+	FindingType scan.FindingType
+	// Scope is where it applies. Of its coordinates those count that a scope of its
+	// kind binds.
+	Scope         triage.RescoringScope
+	Severity      string
+	Justification triage.Justification
+}
+
+// Decides reports whether the rescoring says d about every one of the findings, each
+// given by its subject (triage.FindingSubject): it is of that tenant and finding type,
+// has that scope with everything such a scope binds, that severity and that
+// justification, and is about each of the findings (triage.Subject.Matches). A rescoring
+// can be about a finding without having the subject a rescoring made from that finding
+// has: one that names a package by its name is about the findings of the package that
+// carry a package URL as well. Without a finding it decides nothing.
+//
+// Whether the rescoring is in force is not looked at.
+func (r *Rescoring) Decides(d Decision, findings []triage.Subject) bool {
+	if len(findings) == 0 || r.Tenant != d.Tenant || r.FindingType != d.FindingType ||
+		r.Severity != d.Severity || r.Justification != d.Justification {
+		return false
+	}
+	a, b := r.Scope, d.Scope
+	rank := triage.Rank(a.Scope)
+	switch {
+	case a.Scope != b.Scope:
+		return false
+	case rank >= triage.Rank(triage.ScopeComponent) && a.ComponentName != b.ComponentName:
+		return false
+	case rank >= triage.Rank(triage.ScopeArtefact) &&
+		(a.ResourceName != b.ResourceName || a.ExtraIdentityKey != b.ExtraIdentityKey || a.Kind != b.Kind):
+		return false
+	case rank >= triage.Rank(triage.ScopeSingle) &&
+		(a.ResourceVersion != b.ResourceVersion || a.ComponentVersion != b.ComponentVersion):
+		return false
+	}
+	for _, finding := range findings {
+		if !r.Subject.Matches(finding) {
+			return false
+		}
+	}
+	return true
+}
+
+// CreateRescoringUnlessDecided is CreateRescoring for a decision that is taken over
+// from elsewhere, a statement of a VEX document for example, for the findings it was
+// matched to, each given by its subject: when a rescoring in force decides these
+// findings that way already (Rescoring.Decides, with the tenant, finding type, scope,
+// severity and justification of in), that one is returned, the newest of several,
+// created is false, and nothing is written, no event either.
+//
+// Other than for CreateRescoringOnce, the origin and the comment of the rescoring in
+// force make no difference, nor do a processing time and a due date: a decision that a
+// person made by hand is not made again because a document says the same in other
+// words. Its subject need not be the one of in either, as long as it is about every
+// one of the findings. At least one finding is required.
+//
+// The look and the creation are one step, as for CreateRescoringOnce.
+func (q Queries) CreateRescoringUnlessDecided(
+	ctx context.Context, in NewRescoring, findings []triage.Subject,
+) (rescoring *Rescoring, created bool, err error) {
+	if len(findings) == 0 {
+		return nil, false, errors.New("creating a rescoring: no finding is given that it would decide")
+	}
+	return q.createRescoring(ctx, in, unlessDecided, findings)
+}
+
+// existingRule says which rescoring in force stands in for one that is to be created.
+type existingRule int
+
+const (
+	// unlessNothing: none, the rescoring is created whatever is stored (CreateRescoring).
+	unlessNothing existingRule = iota
+	// unlessSame: one that says the same in the same words (CreateRescoringOnce).
+	unlessSame
+	// unlessDecided: one that decides the given findings the same way
+	// (CreateRescoringUnlessDecided).
+	unlessDecided
+)
+
+// createRescoring is CreateRescoring, CreateRescoringOnce or, with the findings the
+// decision is taken for, CreateRescoringUnlessDecided.
+func (q Queries) createRescoring(
+	ctx context.Context, in NewRescoring, unless existingRule, findings []triage.Subject,
+) (*Rescoring, bool, error) {
 	invalid := func(err error) (*Rescoring, bool, error) {
 		return nil, false, fmt.Errorf("creating a rescoring: %w", err)
 	}
@@ -318,23 +406,9 @@ func (q Queries) createRescoring(ctx context.Context, in NewRescoring, once bool
 			bound(triage.ScopeArtefact, in.Scope.Kind, true),
 			in.Severity, in.Comment, seconds, due, string(in.Justification), origin,
 		}
-		if once {
-			// The newest of several, which there can be from before decisions were
-			// stored once: it is the one that decides among them.
-			rescoring, err = one(q.db.QueryRow(ctx, `
-SELECT `+rescoringColumns+` FROM rescorings rs
-WHERE rs.revoked_at IS NULL AND rs.tenant = $1 AND rs.finding_type = $2 AND rs.subject_key = $3
-  AND rs.subject_ids @> $4::text[] AND rs.subject_ids <@ $4::text[] AND rs.scope = $5
-  AND rs.component_name IS NOT DISTINCT FROM $6::text AND rs.resource_name IS NOT DISTINCT FROM $7::text
-  AND rs.extra_identity_key IS NOT DISTINCT FROM $8::text AND rs.resource_version IS NOT DISTINCT FROM $9::text
-  AND rs.component_version IS NOT DISTINCT FROM $10::text AND rs.artefact_kind IS NOT DISTINCT FROM $11::text
-  AND rs.severity = $12 AND COALESCE(rs.comment, '') = $13::text
-  AND rs.allowed_processing_time_seconds IS NOT DISTINCT FROM $14::bigint AND rs.due_date IS NOT DISTINCT FROM $15::date
-  AND COALESCE(rs.justification, '') = $16::text AND rs.origin = $17
-ORDER BY rs.created_at DESC, rs.id DESC LIMIT 1`, coordinates...), scanRescoring)
-			if err != nil || rescoring != nil {
-				return err
-			}
+		rescoring, err = q.standIn(ctx, unless, &in, coordinates, findings)
+		if err != nil || rescoring != nil {
+			return err
 		}
 		rescoring, err = one(q.db.QueryRow(ctx, `
 INSERT INTO rescorings AS rs (tenant, finding_type, subject_key, subject_ids, scope, component_name, resource_name,
@@ -369,6 +443,58 @@ RETURNING `+rescoringColumns,
 		return nil, false, fmt.Errorf("creating a rescoring of %s: %w", in.FindingType, err)
 	}
 	return rescoring, created, nil
+}
+
+// standIn returns the rescoring in force that stands in for the one that is to be
+// created, by the rule the caller goes by; nil when there is none, and always for
+// unlessNothing. coordinates are the columns of the rescoring to create that say what
+// it says, as createRescoring inserts them. Of several the newest is returned, which
+// there can be from before decisions were stored once: it is the one that decides among
+// them. The caller holds the triage lock.
+func (q Queries) standIn(
+	ctx context.Context, unless existingRule, in *NewRescoring, coordinates []any, findings []triage.Subject,
+) (*Rescoring, error) {
+	switch unless {
+	case unlessSame:
+		return one(q.db.QueryRow(ctx, `
+SELECT `+rescoringColumns+` FROM rescorings rs
+WHERE rs.revoked_at IS NULL AND rs.tenant = $1 AND rs.finding_type = $2 AND rs.subject_key = $3
+  AND rs.subject_ids @> $4::text[] AND rs.subject_ids <@ $4::text[] AND rs.scope = $5
+  AND rs.component_name IS NOT DISTINCT FROM $6::text AND rs.resource_name IS NOT DISTINCT FROM $7::text
+  AND rs.extra_identity_key IS NOT DISTINCT FROM $8::text AND rs.resource_version IS NOT DISTINCT FROM $9::text
+  AND rs.component_version IS NOT DISTINCT FROM $10::text AND rs.artefact_kind IS NOT DISTINCT FROM $11::text
+  AND rs.severity = $12 AND COALESCE(rs.comment, '') = $13::text
+  AND rs.allowed_processing_time_seconds IS NOT DISTINCT FROM $14::bigint AND rs.due_date IS NOT DISTINCT FROM $15::date
+  AND COALESCE(rs.justification, '') = $16::text AND rs.origin = $17
+ORDER BY rs.created_at DESC, rs.id DESC LIMIT 1`, coordinates...), scanRescoring)
+	case unlessDecided:
+		// The ids narrow the look to rescorings that can be about one of the findings;
+		// whether one decides them all is said by Decides.
+		var ids []string
+		for _, finding := range findings {
+			ids = append(ids, finding.IDs...)
+		}
+		rows, err := q.db.Query(ctx, `
+SELECT `+rescoringColumns+` FROM rescorings rs
+WHERE rs.revoked_at IS NULL AND rs.tenant = $1 AND rs.finding_type = $2 AND rs.subject_ids && $3::text[]
+  AND rs.scope = $4 AND rs.severity = $5
+ORDER BY rs.created_at DESC, rs.id DESC`, in.Tenant, in.FindingType, ids, in.Scope.Scope, in.Severity)
+		candidates, err := collect(rows, err, scanRescoring)
+		if err != nil {
+			return nil, err
+		}
+		decision := Decision{
+			Tenant: in.Tenant, FindingType: in.FindingType, Scope: in.Scope, Severity: in.Severity, Justification: in.Justification,
+		}
+		for i := range candidates {
+			if candidates[i].Decides(decision, findings) {
+				return &candidates[i], nil
+			}
+		}
+		return nil, nil
+	default:
+		return nil, nil
+	}
 }
 
 func (q Queries) appendRescoringEvent(ctx context.Context, kind string, r *Rescoring, actor string) error {

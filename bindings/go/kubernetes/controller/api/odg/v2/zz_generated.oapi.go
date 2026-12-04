@@ -1987,13 +1987,15 @@ type VEXDocument = jsontext.Value
 
 // VEXImportResult defines model for VEXImportResult.
 type VEXImportResult struct {
-	// Created The number of rescorings the request created
+	// Created The number of rescorings the request created. Each is named as `created` by
+	// exactly one statement: the first that led to it.
 	Created int `json:"created"`
 
 	// DocumentID What the document calls itself (`@id` of an OpenVEX document, the serial number of a CycloneDX one); absent when it says nothing
 	DocumentID string `json:"document_id,omitempty"`
 
-	// Existing The number of rescorings statements led to that were in force already
+	// Existing The number of rescorings statements led to that were in force before the
+	// request, each counted once, however many statements led to it
 	Existing int `json:"existing"`
 
 	// PolicyID The scan policy the document was imported for
@@ -2022,7 +2024,10 @@ type VEXOutcome string
 
 // VEXRescoring A rescoring a statement of an imported VEX document led to
 type VEXRescoring struct {
-	// Created The request created it; false for one that was in force already and says the same
+	// Created The request created it, and this statement is the first of the document that
+	// led to it. False for one that was in force already and decides the findings
+	// the same way: before the request, or since an earlier statement of the
+	// document.
 	Created bool `json:"created"`
 
 	// ID The id of the rescoring
@@ -2966,9 +2971,19 @@ type ClientInterface interface {
 	//   author, and the instant of the statement as `created_at` (now when that lies
 	//   in the future or is unknown). It applies, is revoked and is written back to
 	//   the source of a finding like any rescoring.
-	// * A rescoring that is in force already for the tenant, with the same subject,
-	//   scope, severity, justification and comment and the origin `vex`, is not
-	//   created again: importing a document twice creates nothing the second time.
+	// * Nothing is created for findings that are decided that way already. When a
+	//   rescoring in force of the tenant has the scope, the severity and the
+	//   justification of the one a statement leads to, and is about the findings the
+	//   statement was matched to, the statement is answered with that rescoring
+	//   (`created: false`). Who made it and how makes no difference, and neither does
+	//   its comment: one made by hand counts like one that was imported, also when it
+	//   names the package by its name where the import would name it by its package
+	//   URL. So importing a document twice creates nothing the second time, and
+	//   importing what `exportScanPolicy` wrote for the same policy creates nothing at
+	//   all. A statement that gives another justification, or none, than the rescoring
+	//   in force still becomes a rescoring, and so does one for a finding that was
+	//   rescored to another severity. Several statements that say the same about the
+	//   same findings become one rescoring, with the comment of the first.
 	//
 	// The answer lists, for every statement of the document in its order, what became
 	// of it. All rescorings of a request are created in one transaction, or none.
@@ -3022,9 +3037,19 @@ type ClientInterface interface {
 	//   author, and the instant of the statement as `created_at` (now when that lies
 	//   in the future or is unknown). It applies, is revoked and is written back to
 	//   the source of a finding like any rescoring.
-	// * A rescoring that is in force already for the tenant, with the same subject,
-	//   scope, severity, justification and comment and the origin `vex`, is not
-	//   created again: importing a document twice creates nothing the second time.
+	// * Nothing is created for findings that are decided that way already. When a
+	//   rescoring in force of the tenant has the scope, the severity and the
+	//   justification of the one a statement leads to, and is about the findings the
+	//   statement was matched to, the statement is answered with that rescoring
+	//   (`created: false`). Who made it and how makes no difference, and neither does
+	//   its comment: one made by hand counts like one that was imported, also when it
+	//   names the package by its name where the import would name it by its package
+	//   URL. So importing a document twice creates nothing the second time, and
+	//   importing what `exportScanPolicy` wrote for the same policy creates nothing at
+	//   all. A statement that gives another justification, or none, than the rescoring
+	//   in force still becomes a rescoring, and so does one for a finding that was
+	//   rescored to another severity. Several statements that say the same about the
+	//   same findings become one rescoring, with the comment of the first.
 	//
 	// The answer lists, for every statement of the document in its order, what became
 	// of it. All rescorings of a request are created in one transaction, or none.
@@ -3078,9 +3103,19 @@ type ClientInterface interface {
 	//   author, and the instant of the statement as `created_at` (now when that lies
 	//   in the future or is unknown). It applies, is revoked and is written back to
 	//   the source of a finding like any rescoring.
-	// * A rescoring that is in force already for the tenant, with the same subject,
-	//   scope, severity, justification and comment and the origin `vex`, is not
-	//   created again: importing a document twice creates nothing the second time.
+	// * Nothing is created for findings that are decided that way already. When a
+	//   rescoring in force of the tenant has the scope, the severity and the
+	//   justification of the one a statement leads to, and is about the findings the
+	//   statement was matched to, the statement is answered with that rescoring
+	//   (`created: false`). Who made it and how makes no difference, and neither does
+	//   its comment: one made by hand counts like one that was imported, also when it
+	//   names the package by its name where the import would name it by its package
+	//   URL. So importing a document twice creates nothing the second time, and
+	//   importing what `exportScanPolicy` wrote for the same policy creates nothing at
+	//   all. A statement that gives another justification, or none, than the rescoring
+	//   in force still becomes a rescoring, and so does one for a finding that was
+	//   rescored to another severity. Several statements that say the same about the
+	//   same findings become one rescoring, with the comment of the first.
 	//
 	// The answer lists, for every statement of the document in its order, what became
 	// of it. All rescorings of a request are created in one transaction, or none.
@@ -3134,9 +3169,19 @@ type ClientInterface interface {
 	//   author, and the instant of the statement as `created_at` (now when that lies
 	//   in the future or is unknown). It applies, is revoked and is written back to
 	//   the source of a finding like any rescoring.
-	// * A rescoring that is in force already for the tenant, with the same subject,
-	//   scope, severity, justification and comment and the origin `vex`, is not
-	//   created again: importing a document twice creates nothing the second time.
+	// * Nothing is created for findings that are decided that way already. When a
+	//   rescoring in force of the tenant has the scope, the severity and the
+	//   justification of the one a statement leads to, and is about the findings the
+	//   statement was matched to, the statement is answered with that rescoring
+	//   (`created: false`). Who made it and how makes no difference, and neither does
+	//   its comment: one made by hand counts like one that was imported, also when it
+	//   names the package by its name where the import would name it by its package
+	//   URL. So importing a document twice creates nothing the second time, and
+	//   importing what `exportScanPolicy` wrote for the same policy creates nothing at
+	//   all. A statement that gives another justification, or none, than the rescoring
+	//   in force still becomes a rescoring, and so does one for a finding that was
+	//   rescored to another severity. Several statements that say the same about the
+	//   same findings become one rescoring, with the comment of the first.
 	//
 	// The answer lists, for every statement of the document in its order, what became
 	// of it. All rescorings of a request are created in one transaction, or none.
@@ -4295,9 +4340,19 @@ func (c *Client) ExportScanPolicy(ctx context.Context, id ScanPolicyID, params *
 //     author, and the instant of the statement as `created_at` (now when that lies
 //     in the future or is unknown). It applies, is revoked and is written back to
 //     the source of a finding like any rescoring.
-//   - A rescoring that is in force already for the tenant, with the same subject,
-//     scope, severity, justification and comment and the origin `vex`, is not
-//     created again: importing a document twice creates nothing the second time.
+//   - Nothing is created for findings that are decided that way already. When a
+//     rescoring in force of the tenant has the scope, the severity and the
+//     justification of the one a statement leads to, and is about the findings the
+//     statement was matched to, the statement is answered with that rescoring
+//     (`created: false`). Who made it and how makes no difference, and neither does
+//     its comment: one made by hand counts like one that was imported, also when it
+//     names the package by its name where the import would name it by its package
+//     URL. So importing a document twice creates nothing the second time, and
+//     importing what `exportScanPolicy` wrote for the same policy creates nothing at
+//     all. A statement that gives another justification, or none, than the rescoring
+//     in force still becomes a rescoring, and so does one for a finding that was
+//     rescored to another severity. Several statements that say the same about the
+//     same findings become one rescoring, with the comment of the first.
 //
 // The answer lists, for every statement of the document in its order, what became
 // of it. All rescorings of a request are created in one transaction, or none.
@@ -4361,9 +4416,19 @@ func (c *Client) ImportVEXWithBody(ctx context.Context, id ScanPolicyID, params 
 //     author, and the instant of the statement as `created_at` (now when that lies
 //     in the future or is unknown). It applies, is revoked and is written back to
 //     the source of a finding like any rescoring.
-//   - A rescoring that is in force already for the tenant, with the same subject,
-//     scope, severity, justification and comment and the origin `vex`, is not
-//     created again: importing a document twice creates nothing the second time.
+//   - Nothing is created for findings that are decided that way already. When a
+//     rescoring in force of the tenant has the scope, the severity and the
+//     justification of the one a statement leads to, and is about the findings the
+//     statement was matched to, the statement is answered with that rescoring
+//     (`created: false`). Who made it and how makes no difference, and neither does
+//     its comment: one made by hand counts like one that was imported, also when it
+//     names the package by its name where the import would name it by its package
+//     URL. So importing a document twice creates nothing the second time, and
+//     importing what `exportScanPolicy` wrote for the same policy creates nothing at
+//     all. A statement that gives another justification, or none, than the rescoring
+//     in force still becomes a rescoring, and so does one for a finding that was
+//     rescored to another severity. Several statements that say the same about the
+//     same findings become one rescoring, with the comment of the first.
 //
 // The answer lists, for every statement of the document in its order, what became
 // of it. All rescorings of a request are created in one transaction, or none.
@@ -4427,9 +4492,19 @@ func (c *Client) ImportVEX(ctx context.Context, id ScanPolicyID, params *ImportV
 //     author, and the instant of the statement as `created_at` (now when that lies
 //     in the future or is unknown). It applies, is revoked and is written back to
 //     the source of a finding like any rescoring.
-//   - A rescoring that is in force already for the tenant, with the same subject,
-//     scope, severity, justification and comment and the origin `vex`, is not
-//     created again: importing a document twice creates nothing the second time.
+//   - Nothing is created for findings that are decided that way already. When a
+//     rescoring in force of the tenant has the scope, the severity and the
+//     justification of the one a statement leads to, and is about the findings the
+//     statement was matched to, the statement is answered with that rescoring
+//     (`created: false`). Who made it and how makes no difference, and neither does
+//     its comment: one made by hand counts like one that was imported, also when it
+//     names the package by its name where the import would name it by its package
+//     URL. So importing a document twice creates nothing the second time, and
+//     importing what `exportScanPolicy` wrote for the same policy creates nothing at
+//     all. A statement that gives another justification, or none, than the rescoring
+//     in force still becomes a rescoring, and so does one for a finding that was
+//     rescored to another severity. Several statements that say the same about the
+//     same findings become one rescoring, with the comment of the first.
 //
 // The answer lists, for every statement of the document in its order, what became
 // of it. All rescorings of a request are created in one transaction, or none.
@@ -4493,9 +4568,19 @@ func (c *Client) ImportVEXWithApplicationVexPlusJSONBody(ctx context.Context, id
 //     author, and the instant of the statement as `created_at` (now when that lies
 //     in the future or is unknown). It applies, is revoked and is written back to
 //     the source of a finding like any rescoring.
-//   - A rescoring that is in force already for the tenant, with the same subject,
-//     scope, severity, justification and comment and the origin `vex`, is not
-//     created again: importing a document twice creates nothing the second time.
+//   - Nothing is created for findings that are decided that way already. When a
+//     rescoring in force of the tenant has the scope, the severity and the
+//     justification of the one a statement leads to, and is about the findings the
+//     statement was matched to, the statement is answered with that rescoring
+//     (`created: false`). Who made it and how makes no difference, and neither does
+//     its comment: one made by hand counts like one that was imported, also when it
+//     names the package by its name where the import would name it by its package
+//     URL. So importing a document twice creates nothing the second time, and
+//     importing what `exportScanPolicy` wrote for the same policy creates nothing at
+//     all. A statement that gives another justification, or none, than the rescoring
+//     in force still becomes a rescoring, and so does one for a finding that was
+//     rescored to another severity. Several statements that say the same about the
+//     same findings become one rescoring, with the comment of the first.
 //
 // The answer lists, for every statement of the document in its order, what became
 // of it. All rescorings of a request are created in one transaction, or none.
@@ -7714,9 +7799,19 @@ type ClientWithResponsesInterface interface {
 	//   author, and the instant of the statement as `created_at` (now when that lies
 	//   in the future or is unknown). It applies, is revoked and is written back to
 	//   the source of a finding like any rescoring.
-	// * A rescoring that is in force already for the tenant, with the same subject,
-	//   scope, severity, justification and comment and the origin `vex`, is not
-	//   created again: importing a document twice creates nothing the second time.
+	// * Nothing is created for findings that are decided that way already. When a
+	//   rescoring in force of the tenant has the scope, the severity and the
+	//   justification of the one a statement leads to, and is about the findings the
+	//   statement was matched to, the statement is answered with that rescoring
+	//   (`created: false`). Who made it and how makes no difference, and neither does
+	//   its comment: one made by hand counts like one that was imported, also when it
+	//   names the package by its name where the import would name it by its package
+	//   URL. So importing a document twice creates nothing the second time, and
+	//   importing what `exportScanPolicy` wrote for the same policy creates nothing at
+	//   all. A statement that gives another justification, or none, than the rescoring
+	//   in force still becomes a rescoring, and so does one for a finding that was
+	//   rescored to another severity. Several statements that say the same about the
+	//   same findings become one rescoring, with the comment of the first.
 	//
 	// The answer lists, for every statement of the document in its order, what became
 	// of it. All rescorings of a request are created in one transaction, or none.
@@ -7770,9 +7865,19 @@ type ClientWithResponsesInterface interface {
 	//   author, and the instant of the statement as `created_at` (now when that lies
 	//   in the future or is unknown). It applies, is revoked and is written back to
 	//   the source of a finding like any rescoring.
-	// * A rescoring that is in force already for the tenant, with the same subject,
-	//   scope, severity, justification and comment and the origin `vex`, is not
-	//   created again: importing a document twice creates nothing the second time.
+	// * Nothing is created for findings that are decided that way already. When a
+	//   rescoring in force of the tenant has the scope, the severity and the
+	//   justification of the one a statement leads to, and is about the findings the
+	//   statement was matched to, the statement is answered with that rescoring
+	//   (`created: false`). Who made it and how makes no difference, and neither does
+	//   its comment: one made by hand counts like one that was imported, also when it
+	//   names the package by its name where the import would name it by its package
+	//   URL. So importing a document twice creates nothing the second time, and
+	//   importing what `exportScanPolicy` wrote for the same policy creates nothing at
+	//   all. A statement that gives another justification, or none, than the rescoring
+	//   in force still becomes a rescoring, and so does one for a finding that was
+	//   rescored to another severity. Several statements that say the same about the
+	//   same findings become one rescoring, with the comment of the first.
 	//
 	// The answer lists, for every statement of the document in its order, what became
 	// of it. All rescorings of a request are created in one transaction, or none.
@@ -7826,9 +7931,19 @@ type ClientWithResponsesInterface interface {
 	//   author, and the instant of the statement as `created_at` (now when that lies
 	//   in the future or is unknown). It applies, is revoked and is written back to
 	//   the source of a finding like any rescoring.
-	// * A rescoring that is in force already for the tenant, with the same subject,
-	//   scope, severity, justification and comment and the origin `vex`, is not
-	//   created again: importing a document twice creates nothing the second time.
+	// * Nothing is created for findings that are decided that way already. When a
+	//   rescoring in force of the tenant has the scope, the severity and the
+	//   justification of the one a statement leads to, and is about the findings the
+	//   statement was matched to, the statement is answered with that rescoring
+	//   (`created: false`). Who made it and how makes no difference, and neither does
+	//   its comment: one made by hand counts like one that was imported, also when it
+	//   names the package by its name where the import would name it by its package
+	//   URL. So importing a document twice creates nothing the second time, and
+	//   importing what `exportScanPolicy` wrote for the same policy creates nothing at
+	//   all. A statement that gives another justification, or none, than the rescoring
+	//   in force still becomes a rescoring, and so does one for a finding that was
+	//   rescored to another severity. Several statements that say the same about the
+	//   same findings become one rescoring, with the comment of the first.
 	//
 	// The answer lists, for every statement of the document in its order, what became
 	// of it. All rescorings of a request are created in one transaction, or none.
@@ -7882,9 +7997,19 @@ type ClientWithResponsesInterface interface {
 	//   author, and the instant of the statement as `created_at` (now when that lies
 	//   in the future or is unknown). It applies, is revoked and is written back to
 	//   the source of a finding like any rescoring.
-	// * A rescoring that is in force already for the tenant, with the same subject,
-	//   scope, severity, justification and comment and the origin `vex`, is not
-	//   created again: importing a document twice creates nothing the second time.
+	// * Nothing is created for findings that are decided that way already. When a
+	//   rescoring in force of the tenant has the scope, the severity and the
+	//   justification of the one a statement leads to, and is about the findings the
+	//   statement was matched to, the statement is answered with that rescoring
+	//   (`created: false`). Who made it and how makes no difference, and neither does
+	//   its comment: one made by hand counts like one that was imported, also when it
+	//   names the package by its name where the import would name it by its package
+	//   URL. So importing a document twice creates nothing the second time, and
+	//   importing what `exportScanPolicy` wrote for the same policy creates nothing at
+	//   all. A statement that gives another justification, or none, than the rescoring
+	//   in force still becomes a rescoring, and so does one for a finding that was
+	//   rescored to another severity. Several statements that say the same about the
+	//   same findings become one rescoring, with the comment of the first.
 	//
 	// The answer lists, for every statement of the document in its order, what became
 	// of it. All rescorings of a request are created in one transaction, or none.
@@ -11305,9 +11430,19 @@ func (c *ClientWithResponses) ExportScanPolicyWithResponse(ctx context.Context, 
 //     author, and the instant of the statement as `created_at` (now when that lies
 //     in the future or is unknown). It applies, is revoked and is written back to
 //     the source of a finding like any rescoring.
-//   - A rescoring that is in force already for the tenant, with the same subject,
-//     scope, severity, justification and comment and the origin `vex`, is not
-//     created again: importing a document twice creates nothing the second time.
+//   - Nothing is created for findings that are decided that way already. When a
+//     rescoring in force of the tenant has the scope, the severity and the
+//     justification of the one a statement leads to, and is about the findings the
+//     statement was matched to, the statement is answered with that rescoring
+//     (`created: false`). Who made it and how makes no difference, and neither does
+//     its comment: one made by hand counts like one that was imported, also when it
+//     names the package by its name where the import would name it by its package
+//     URL. So importing a document twice creates nothing the second time, and
+//     importing what `exportScanPolicy` wrote for the same policy creates nothing at
+//     all. A statement that gives another justification, or none, than the rescoring
+//     in force still becomes a rescoring, and so does one for a finding that was
+//     rescored to another severity. Several statements that say the same about the
+//     same findings become one rescoring, with the comment of the first.
 //
 // The answer lists, for every statement of the document in its order, what became
 // of it. All rescorings of a request are created in one transaction, or none.
@@ -11367,9 +11502,19 @@ func (c *ClientWithResponses) ImportVEXWithBodyWithResponse(ctx context.Context,
 //     author, and the instant of the statement as `created_at` (now when that lies
 //     in the future or is unknown). It applies, is revoked and is written back to
 //     the source of a finding like any rescoring.
-//   - A rescoring that is in force already for the tenant, with the same subject,
-//     scope, severity, justification and comment and the origin `vex`, is not
-//     created again: importing a document twice creates nothing the second time.
+//   - Nothing is created for findings that are decided that way already. When a
+//     rescoring in force of the tenant has the scope, the severity and the
+//     justification of the one a statement leads to, and is about the findings the
+//     statement was matched to, the statement is answered with that rescoring
+//     (`created: false`). Who made it and how makes no difference, and neither does
+//     its comment: one made by hand counts like one that was imported, also when it
+//     names the package by its name where the import would name it by its package
+//     URL. So importing a document twice creates nothing the second time, and
+//     importing what `exportScanPolicy` wrote for the same policy creates nothing at
+//     all. A statement that gives another justification, or none, than the rescoring
+//     in force still becomes a rescoring, and so does one for a finding that was
+//     rescored to another severity. Several statements that say the same about the
+//     same findings become one rescoring, with the comment of the first.
 //
 // The answer lists, for every statement of the document in its order, what became
 // of it. All rescorings of a request are created in one transaction, or none.
@@ -11429,9 +11574,19 @@ func (c *ClientWithResponses) ImportVEXWithResponse(ctx context.Context, id Scan
 //     author, and the instant of the statement as `created_at` (now when that lies
 //     in the future or is unknown). It applies, is revoked and is written back to
 //     the source of a finding like any rescoring.
-//   - A rescoring that is in force already for the tenant, with the same subject,
-//     scope, severity, justification and comment and the origin `vex`, is not
-//     created again: importing a document twice creates nothing the second time.
+//   - Nothing is created for findings that are decided that way already. When a
+//     rescoring in force of the tenant has the scope, the severity and the
+//     justification of the one a statement leads to, and is about the findings the
+//     statement was matched to, the statement is answered with that rescoring
+//     (`created: false`). Who made it and how makes no difference, and neither does
+//     its comment: one made by hand counts like one that was imported, also when it
+//     names the package by its name where the import would name it by its package
+//     URL. So importing a document twice creates nothing the second time, and
+//     importing what `exportScanPolicy` wrote for the same policy creates nothing at
+//     all. A statement that gives another justification, or none, than the rescoring
+//     in force still becomes a rescoring, and so does one for a finding that was
+//     rescored to another severity. Several statements that say the same about the
+//     same findings become one rescoring, with the comment of the first.
 //
 // The answer lists, for every statement of the document in its order, what became
 // of it. All rescorings of a request are created in one transaction, or none.
@@ -11491,9 +11646,19 @@ func (c *ClientWithResponses) ImportVEXWithApplicationVexPlusJSONBodyWithRespons
 //     author, and the instant of the statement as `created_at` (now when that lies
 //     in the future or is unknown). It applies, is revoked and is written back to
 //     the source of a finding like any rescoring.
-//   - A rescoring that is in force already for the tenant, with the same subject,
-//     scope, severity, justification and comment and the origin `vex`, is not
-//     created again: importing a document twice creates nothing the second time.
+//   - Nothing is created for findings that are decided that way already. When a
+//     rescoring in force of the tenant has the scope, the severity and the
+//     justification of the one a statement leads to, and is about the findings the
+//     statement was matched to, the statement is answered with that rescoring
+//     (`created: false`). Who made it and how makes no difference, and neither does
+//     its comment: one made by hand counts like one that was imported, also when it
+//     names the package by its name where the import would name it by its package
+//     URL. So importing a document twice creates nothing the second time, and
+//     importing what `exportScanPolicy` wrote for the same policy creates nothing at
+//     all. A statement that gives another justification, or none, than the rescoring
+//     in force still becomes a rescoring, and so does one for a finding that was
+//     rescored to another severity. Several statements that say the same about the
+//     same findings become one rescoring, with the comment of the first.
 //
 // The answer lists, for every statement of the document in its order, what became
 // of it. All rescorings of a request are created in one transaction, or none.

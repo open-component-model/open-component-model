@@ -4,6 +4,7 @@ import { describe, it } from 'node:test'
 import {
   askedScanners,
   isPushOnly,
+  monitoredScanner,
   scannerAccepts,
   scannerChips,
   scannerNames,
@@ -210,5 +211,32 @@ describe('scanners that only push', () => {
     for (const artefactKind of ['source', 'runtime', undefined]) {
       assert.deepEqual(scannerChips({scanners: [reporting], artefactKind, artefactType: 'git'}), [])
     }
+  })
+})
+
+
+describe('monitoredScanner', () => {
+  it('is the scanner the address names, whether or not the service has it', () => {
+    assert.equal(monitoredScanner({requested: 'trivy', scanners: [grype, trivy]}), 'trivy')
+    assert.equal(monitoredScanner({requested: 'gone', scanners: [grype, trivy]}), 'gone')
+    // also before the scanners are known
+    assert.equal(monitoredScanner({requested: 'trivy', scanners: undefined}), 'trivy')
+  })
+
+  it('is the first scanner that is asked for scans when the address names none', () => {
+    // `#/monitoring` without `?service=`: the address gives null
+    assert.equal(monitoredScanner({requested: null, scanners: [trivy, pushed, grype, license]}), 'grype')
+    assert.equal(monitoredScanner({requested: '', scanners: [trivy]}), 'trivy')
+    assert.equal(monitoredScanner({scanners: [pushed, trivy]}), 'trivy', 'a scanner that only pushes has no tasks to show')
+  })
+
+  it('is a scanner that only pushes when the service has no other', () => {
+    assert.equal(monitoredScanner({requested: null, scanners: [pushed]}), 'ci-sarif')
+  })
+
+  it('is none while the scanners are not known, and when there is none', () => {
+    assert.equal(monitoredScanner({requested: null, scanners: undefined}), undefined)
+    assert.equal(monitoredScanner({requested: null, scanners: null}), undefined)
+    assert.equal(monitoredScanner({requested: null, scanners: []}), undefined)
   })
 })

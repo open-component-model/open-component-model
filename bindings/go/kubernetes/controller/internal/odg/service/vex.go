@@ -59,7 +59,9 @@ const (
 // VEXRescoring is a rescoring a statement led to.
 type VEXRescoring struct {
 	ID string
-	// Created says that the import created it; false for one that was in force.
+	// Created says that the import created it and that this statement is the first of
+	// the document that led to it; false for one that was in force already, be it since
+	// an earlier statement of the document.
 	Created bool
 	// ResourceIDs are the resources in which the statement was matched to a finding the
 	// rescoring is about, sorted.
@@ -87,8 +89,9 @@ type VEXImport struct {
 	Scope  triage.Scope
 	// DocumentID is what the document calls itself.
 	DocumentID string
-	// Created and Existing count the rescorings the import created and those it found
-	// in force.
+	// Created counts the rescorings the import created, Existing those that were in
+	// force before it and decide what a statement says. Each is counted once, however
+	// many statements led to it.
 	Created    int
 	Existing   int
 	Statements []VEXStatement
@@ -101,25 +104,32 @@ type importedFinding struct {
 	finding  triage.Finding
 }
 
-// plannedRescoring is a rescoring statements lead to, before it is known whether it is
-// in force already.
+// plannedRescoring is a rescoring statements lead to, before it is known whether the
+// findings it is for are decided that way already.
 type plannedRescoring struct {
 	rescoring triage.Rescoring
 	// resource is the resource the scope was made for, and selector the reduced finding
 	// the subject was made from.
 	resource scan.Resource
 	selector map[string]any
+	// findings are the subjects of the findings statements were matched to that led to
+	// it: what a rescoring in force has to be about to stand in for it.
+	findings []triage.Subject
 	// order is where the first statement that led to it stands.
 	order int
 
+	// id is the rescoring that decides the findings, created says that the import
+	// created it.
 	id      string
 	created bool
 }
 
-// sameDecision reports whether two rescorings say the same about the same findings in
-// the same place: what makes a second import of a document create nothing.
+// sameDecision reports whether two rescorings statements lead to say the same about the
+// same findings in the same place: they are one rescoring then, with the words of the
+// statement that comes first. The comment makes no difference, as it makes none for a
+// rescoring that is in force.
 func sameDecision(a, b *triage.Rescoring) bool {
-	return a.Scope == b.Scope && a.Severity == b.Severity && a.Justification == b.Justification && a.Comment == b.Comment &&
+	return a.Scope == b.Scope && a.Severity == b.Severity && a.Justification == b.Justification &&
 		a.FindingType == b.FindingType && slices.Equal(a.Subject.Keys, b.Subject.Keys) && sameSet(a.Subject.IDs, b.Subject.IDs)
 }
 
@@ -146,8 +156,14 @@ var vexMembers = []string{"package_name", "package_version", "purl", "cve", "ali
 // that finding. The rescorings belong to the tenant of the policy; the scope is the
 // caller's and is made for the resource the finding was matched in. They are checked
 // like rescorings a person creates, carry the origin store.RescoringVEX and the
-// principal as author, and are created in one transaction. A rescoring of that origin
-// that is in force for the tenant and says the same (sameDecision) is not created again.
+// principal as author, and are created in one transaction.
+//
+// Nothing is created for findings that are decided that way already: when a rescoring
+// in force of the tenant, made by hand or imported, with whatever comment, has the scope,
+// the severity and the justification of the one a statement leads to and is about the
+// findings the statement was matched to (store.Rescoring.Decides), the statement is
+// answered with that one. A document the service exported for a policy therefore
+// creates nothing when it is imported for that policy.
 //
 // The principal needs a writing role for the tenant of the policy, as for a rescoring
 // made by hand; every scope is open to it, since no rescoring reaches beyond that tenant.
@@ -202,15 +218,40 @@ func (s Exchange) ImportVEX(ctx context.Context, p auth.Principal, in VEXImportI
 	if err := s.inForce(ctx, policy.Tenant, planned); err != nil {
 		return nil, err
 	}
-	if err := s.createVEX(ctx, p, policy, triagePolicy, scope, planned, result); err != nil {
+	if err := s.createVEX(ctx, p, policy, triagePolicy, scope, planned); err != nil {
 		return nil, err
 	}
 
+	// A rescoring is counted once, however many statements led to it, and however many
+	// plans ended at it: one in force can decide the findings of several.
+	created := map[string]bool{}
+	for _, plan := range planned {
+		created[plan.id] = created[plan.id] || plan.created
+	}
+	for _, fresh := range created {
+		if fresh {
+			result.Created++
+		} else {
+			result.Existing++
+		}
+	}
+	// Of the statements that led to a rescoring the import created, the first says so:
+	// for those after it, it is in force.
+	said := map[string]bool{}
 	for i := range result.Statements {
 		outcome := &result.Statements[i]
+		matched := map[string][]int64{}
 		for plan, resourceIDs := range led[i] {
+			for _, id := range resourceIDs {
+				if !slices.Contains(matched[plan.id], id) {
+					matched[plan.id] = append(matched[plan.id], id)
+				}
+			}
+		}
+		for id, resourceIDs := range matched {
 			slices.Sort(resourceIDs)
-			outcome.Rescorings = append(outcome.Rescorings, VEXRescoring{ID: plan.id, Created: plan.created, ResourceIDs: resourceIDs})
+			outcome.Rescorings = append(outcome.Rescorings, VEXRescoring{ID: id, Created: created[id] && !said[id], ResourceIDs: resourceIDs})
+			said[id] = true
 		}
 		slices.SortFunc(outcome.Rescorings, func(a, b VEXRescoring) int {
 			return cmp.Or(cmp.Compare(a.ResourceIDs[0], b.ResourceIDs[0]), cmp.Compare(a.ID, b.ID))
@@ -220,12 +261,28 @@ func (s Exchange) ImportVEX(ctx context.Context, p auth.Principal, in VEXImportI
 }
 
 // planFor returns the planned rescoring that says what the given one says, adding it to
-// the plans when there is none yet. usage is the resource its scope was made for, data
-// the finding its subject was made from, order the statement it comes from.
-func planFor(planned *[]*plannedRescoring, rescoring *triage.Rescoring, usage scan.Resource, data map[string]any, order int) *plannedRescoring {
+// the plans when there is none yet, and notes the finding as one the plan decides. usage
+// is the resource its scope was made for, data the finding its subject was made from,
+// order the statement it comes from.
+func planFor(
+	planned *[]*plannedRescoring, rescoring *triage.Rescoring, usage scan.Resource, data map[string]any, order int,
+) (*plannedRescoring, error) {
+	finding, err := triage.FindingSubject(rescoring.FindingType, data)
+	if err != nil {
+		return nil, err
+	}
+	note := func(plan *plannedRescoring) *plannedRescoring {
+		known := slices.ContainsFunc(plan.findings, func(other triage.Subject) bool {
+			return slices.Equal(other.Keys, finding.Keys) && sameSet(other.IDs, finding.IDs)
+		})
+		if !known {
+			plan.findings = append(plan.findings, finding)
+		}
+		return plan
+	}
 	for _, plan := range *planned {
 		if sameDecision(&plan.rescoring, rescoring) {
-			return plan
+			return note(plan), nil
 		}
 	}
 	selector := map[string]any{}
@@ -236,7 +293,7 @@ func planFor(planned *[]*plannedRescoring, rescoring *triage.Rescoring, usage sc
 	}
 	plan := &plannedRescoring{rescoring: *rescoring, resource: usage, selector: selector, order: order}
 	*planned = append(*planned, plan)
-	return plan
+	return note(plan), nil
 }
 
 // importedFindings reads the resources the policy selects, or the one named, and their
@@ -321,10 +378,11 @@ func (c *core) importedFindings(ctx context.Context, policy *store.Policy, resou
 // with one statement.
 const subjectIDsPerRead = 500
 
-// inForce says of every planned rescoring whether one of the origin store.RescoringVEX
-// that says the same is in force for the tenant, and which. It is a look without a lock,
-// which spares an import that brings nothing new its transaction; what it does not
-// find is looked for again where it is created (createVEX).
+// inForce says of every planned rescoring whether a rescoring in force of the tenant,
+// of whatever origin, decides its findings the way it would (store.Rescoring.Decides),
+// and which: the newest of several. It is a look without a lock, which spares an import
+// that brings nothing new its transaction; what it does not find is looked for again
+// where it is created (createVEX).
 func (c *core) inForce(ctx context.Context, tenant string, planned []*plannedRescoring) error {
 	var ids []string
 	for _, plan := range planned {
@@ -345,11 +403,12 @@ func (c *core) inForce(ctx context.Context, tenant string, planned []*plannedRes
 				return err
 			}
 			for i := range rescorings {
-				if rescorings[i].Origin != store.RescoringVEX {
-					continue
-				}
 				for _, plan := range planned {
-					if plan.id == "" && sameDecision(&plan.rescoring, &rescorings[i].Rescoring) {
+					decision := store.Decision{
+						Tenant: tenant, FindingType: plan.rescoring.FindingType, Scope: plan.rescoring.Scope,
+						Severity: plan.rescoring.Severity, Justification: plan.rescoring.Justification,
+					}
+					if plan.id == "" && rescorings[i].Decides(decision, plan.findings) {
 						plan.id = rescorings[i].ID
 					}
 				}
@@ -435,7 +494,10 @@ func matchVEX(
 				}
 			}
 			for r := range rescorings {
-				plan := planFor(&planned, &rescorings[r], usage, matched.finding.Data, i)
+				plan, err := planFor(&planned, &rescorings[r], usage, matched.finding.Data, i)
+				if err != nil {
+					return nil, nil, fmt.Errorf("statements[%d]: the finding it was matched to: %w", i, err)
+				}
 				if led[i] == nil {
 					led[i] = map[*plannedRescoring][]int64{}
 				}
@@ -469,15 +531,17 @@ func matchVEX(
 	return planned, led, nil
 }
 
-// createVEX creates the planned rescorings that are not in force already, checked like
-// rescorings a person creates, in one transaction, and counts both kinds.
+// createVEX creates the planned rescorings whose findings are not decided that way
+// already, checked like rescorings a person creates, in one transaction.
 //
-// What inForce did not find is created through store.Queries.CreateRescoringOnce, which
-// looks again in the creating transaction: of two imports of one document at the same
-// time, one creates each rescoring and the other one finds it in force.
+// What inForce did not find is created through
+// store.Queries.CreateRescoringUnlessDecided, which looks again in the creating
+// transaction: of two imports of one document at the same time, one creates each
+// rescoring and the other one finds it in force. So does a plan whose findings a
+// rescoring decides that the transaction created for the plan before it.
 func (c *core) createVEX(
 	ctx context.Context, p auth.Principal, policy *store.Policy, triagePolicy triage.Policy, scope triage.Scope,
-	planned []*plannedRescoring, result *VEXImport,
+	planned []*plannedRescoring,
 ) error {
 	s := c
 	author, err := authorOf(p)
@@ -489,7 +553,6 @@ func (c *core) createVEX(
 	now := time.Now()
 	for _, plan := range planned {
 		if plan.id != "" {
-			result.Existing++
 			continue
 		}
 		rescoring, err := prepareRescoring(triagePolicy, NewRescoring{
@@ -516,7 +579,7 @@ func (c *core) createVEX(
 	if len(fresh) > 0 {
 		err := s.store.InTx(ctx, func(tx *store.Tx) error {
 			for _, plan := range fresh {
-				stored, created, err := tx.CreateRescoringOnce(ctx, prepared[plan])
+				stored, created, err := tx.CreateRescoringUnlessDecided(ctx, prepared[plan], plan.findings)
 				if err != nil {
 					return err
 				}
@@ -526,13 +589,6 @@ func (c *core) createVEX(
 		})
 		if err != nil {
 			return err
-		}
-		for _, plan := range fresh {
-			if plan.created {
-				result.Created++
-			} else {
-				result.Existing++
-			}
 		}
 	}
 	return nil

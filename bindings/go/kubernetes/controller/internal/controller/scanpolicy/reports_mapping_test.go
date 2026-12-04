@@ -149,6 +149,84 @@ func TestFindingResult(t *testing.T) {
 				Properties:  properties("14", "LOW", "LOW", nil),
 			},
 		},
+		{
+			name: "a result of a SARIF log reads as the tool wrote it: its rule, where, and what the tool said",
+			finding: func() odgv2.Finding {
+				return finding(testTenant, 18, "finding/sarif", "ci-sarif", "DEMO002|pkg/api/http/server.go:121", "HIGH", 4,
+					map[string]any{
+						"key": "DEMO002|pkg/api/http/server.go:121", "rule_id": "DEMO002", "level": "error",
+						"message":    "The HTTP server sets no read header timeout.",
+						"locations":  []any{map[string]any{"uri": "pkg/api/http/server.go", "start_line": 121, "end_line": 124}, map[string]any{"uri": "other.go"}},
+						"tool":       map[string]any{"name": "demo-image-lint", "version": "1.0.0"},
+						"properties": map[string]any{}, "severity": "HIGH",
+					})
+			},
+			want: openreportsv1alpha1.ReportResult{
+				Source: "ci-sarif", Policy: "DEMO002", Rule: "pkg/api/http/server.go:121", Category: "finding/sarif",
+				Severity: severityHigh, Result: resultFail, Scored: true, Timestamp: discovered,
+				Description: "The HTTP server sets no read header timeout.",
+				Properties:  properties("18", "HIGH", "HIGH", nil),
+			},
+		},
+		{
+			name: "a result of a SARIF log at a logical location, identified by a fingerprint",
+			finding: func() odgv2.Finding {
+				return finding(testTenant, 19, "finding/sarif", "ci-sarif", "primaryLocationLineHash=39fa2ee980eb94b0:1", "MEDIUM", 2,
+					map[string]any{
+						"key": "primaryLocationLineHash=39fa2ee980eb94b0:1", "rule_id": "go/unsafe-quoting", "level": "warning",
+						"message":   "The value is quoted by hand.",
+						"locations": []any{map[string]any{}, map[string]any{"logical": "main.render"}},
+						"tool":      map[string]any{"name": "codeql"}, "properties": map[string]any{}, "severity": "MEDIUM",
+					})
+			},
+			want: openreportsv1alpha1.ReportResult{
+				Source: "ci-sarif", Policy: "go/unsafe-quoting", Rule: "main.render", Category: "finding/sarif",
+				Severity: severityMedium, Result: resultFail, Scored: true, Timestamp: discovered,
+				Description: "The value is quoted by hand.",
+				Properties:  properties("19", "MEDIUM", "MEDIUM", nil),
+			},
+		},
+		{
+			name: "a result of a SARIF log that names no rule and no place is named by its key",
+			finding: func() odgv2.Finding {
+				return finding(testTenant, 20, "finding/sarif", "ci-sarif", "|the build is not reproducible", "LOW", 1,
+					map[string]any{
+						"key": "|the build is not reproducible", "rule_id": "", "level": "note", "message": "the build is not reproducible",
+						"locations": []any{}, "tool": map[string]any{"name": "lint"}, "properties": map[string]any{}, "severity": "LOW",
+					})
+			},
+			want: openreportsv1alpha1.ReportResult{
+				Source: "ci-sarif", Policy: "|the build is not reproducible", Category: "finding/sarif",
+				Severity: severityLow, Result: resultFail, Scored: true, Timestamp: discovered,
+				Description: "the build is not reproducible",
+				Properties:  properties("20", "LOW", "LOW", nil),
+			},
+		},
+		{
+			name: "a finding of that type that was pushed by hand with less says what it can",
+			finding: func() odgv2.Finding {
+				return finding(testTenant, 21, "finding/sarif", "ci-sarif", "manual", "CRITICAL", 8,
+					map[string]any{"key": "manual", "rule_id": "by-hand", "severity": "CRITICAL"})
+			},
+			want: openreportsv1alpha1.ReportResult{
+				Source: "ci-sarif", Policy: "by-hand", Category: "finding/sarif",
+				Severity: severityCritical, Result: resultFail, Scored: true, Timestamp: discovered,
+				Description: "sarif manual",
+				Properties:  properties("21", "CRITICAL", "CRITICAL", nil),
+			},
+		},
+		{
+			name: "a finding of that type with data of another shape is named by its key",
+			finding: func() odgv2.Finding {
+				return finding(testTenant, 22, "finding/sarif", "ci-sarif", "the-key", "LOW", 1, map[string]any{"message": 3, "locations": "nowhere"})
+			},
+			want: openreportsv1alpha1.ReportResult{
+				Source: "ci-sarif", Policy: "the-key", Category: "finding/sarif",
+				Severity: severityLow, Result: resultFail, Scored: true, Timestamp: discovered,
+				Description: "sarif the-key",
+				Properties:  properties("22", "LOW", "LOW", nil),
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -331,7 +409,7 @@ func TestReportFrame(t *testing.T) {
 
 	t.Run("names, labels, owner and scope", func(t *testing.T) {
 		r := require.New(t)
-		frame := reportFrame(policy, &report, 2, 137, 500)
+		frame := reportFrame(policy, &report, testScope, 2, 137, 500)
 		r.Equal(&openreportsv1alpha1.Report{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: "team-a",
@@ -349,14 +427,17 @@ func TestReportFrame(t *testing.T) {
 					"reports.delivery.ocm.software/resource-version":  "1.2.3",
 					"reports.delivery.ocm.software/resource-type":     "ociImage",
 					"reports.delivery.ocm.software/results":           "137",
+					"reports.delivery.ocm.software/scope-uid":         string(testScope),
 				},
 				OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: "delivery.ocm.software/v1alpha1", Kind: "ScanPolicy", Name: "app-scan", UID: "0c7b3f8e-policy",
 					Controller: new(true), BlockOwnerDeletion: new(true),
 				}},
 			},
-			Source:        "odg",
-			Scope:         &corev1.ObjectReference{APIVersion: "delivery.ocm.software/v1alpha1", Kind: "Component", Namespace: "team-a", Name: "app"},
+			Source: "odg",
+			Scope: &corev1.ObjectReference{
+				APIVersion: "delivery.ocm.software/v1alpha1", Kind: "Component", Namespace: "team-a", Name: "app", UID: testScope,
+			},
 			Configuration: &openreportsv1alpha1.ReportConfiguration{Limits: openreportsv1alpha1.Limits{MaxResults: 500}},
 		}, frame)
 	})
@@ -365,17 +446,90 @@ func TestReportFrame(t *testing.T) {
 		single := policy.DeepCopy()
 		single.Spec.ComponentRef, single.Spec.ResourceRef = nil, &corev1.LocalObjectReference{Name: "image"}
 		require.Equal(t,
-			&corev1.ObjectReference{APIVersion: "delivery.ocm.software/v1alpha1", Kind: "Resource", Namespace: "team-a", Name: "image"},
-			reportFrame(single, &report, 0, 0, 500).Scope)
+			&corev1.ObjectReference{
+				APIVersion: "delivery.ocm.software/v1alpha1", Kind: "Resource", Namespace: "team-a", Name: "image", UID: "0f6d-resource",
+			},
+			reportFrame(single, &report, "0f6d-resource", 0, 0, 500).Scope)
 	})
 
 	t.Run("a resource without versions has no annotation for them", func(t *testing.T) {
 		bare := report
 		bare.Resource.Resource.ComponentVersion, bare.Resource.Resource.Version = "", ""
-		annotations := reportFrame(policy, &bare, 0, 0, 500).Annotations
+		annotations := reportFrame(policy, &bare, testScope, 0, 0, 500).Annotations
 		require.NotContains(t, annotations, annotationComponentVersion)
 		require.NotContains(t, annotations, annotationResourceVersion)
 	})
+
+	t.Run("a scope that is not known by its UID names none", func(t *testing.T) {
+		r := require.New(t)
+		frame := reportFrame(policy, &report, "", 0, 0, 500)
+		r.Empty(frame.Scope.UID)
+		r.NotContains(frame.Annotations, annotationScope)
+		r.NotEqual(frameDigest(frame), frameDigest(reportFrame(policy, &report, testScope, 0, 0, 500)),
+			"the UID of the scope is part of what a report says")
+	})
+}
+
+// Every result of a resource has an id of its own among all results of the cluster,
+// which is made from where the result belongs and not from what it says.
+func TestIdentify(t *testing.T) {
+	r := require.New(t)
+	policy := scanPolicyObject("team-a", "app")
+	results := func(findings ...odgv2.Finding) []openreportsv1alpha1.ReportResult {
+		out := make([]openreportsv1alpha1.ReportResult, 0, len(findings))
+		for i := range findings {
+			out = append(out, findingResult(&findings[i]))
+		}
+		return out
+	}
+	// Two scanners report one vulnerability in one package: everything Policy Reporter
+	// would make an id from is the same.
+	byTrivy, byGrype := vulnerability(testTenant, 1, "HIGH", 4), vulnerability(testTenant, 2, "HIGH", 4)
+	byGrype.Datasource, byGrype.Data = "grype", byTrivy.Data
+	first := results(byTrivy, byGrype)
+	first = append(first, scanStateResults(new(func() odgv2.ResourceReport {
+		report := resourceReport(testTenant, 7, "image", "trivy")
+		report.Resource.LastScans[0].Status = odgv2.ScanStatusFailed
+		return report
+	}()))...)
+	r.Len(first, 3)
+	identify(policy, 7, first)
+	ids := map[string]struct{}{}
+	for i := range first {
+		id := first[i].Properties[propertyResultID]
+		r.Regexp(`^[0-9a-f]{32}$`, id)
+		ids[id] = struct{}{}
+	}
+	r.Len(ids, 3, "every result has an id of its own, also one about a scan")
+	r.Equal("resultID", propertyResultID, "the name Policy Reporter reads the id of a result from")
+
+	// What a result says changes, its id does not.
+	triaged(&byTrivy)
+	byTrivy.Data = []byte(`{"package_name":"lib1","package_version":"1.0.0","cve":"CVE-2026-0001","summary":"said otherwise"}`)
+	later := results(byTrivy)
+	identify(policy, 7, later)
+	r.NotEqual(first[0].Description, later[0].Description)
+	r.Equal(first[0].Properties[propertyResultID], later[0].Properties[propertyResultID])
+
+	// The same finding elsewhere is another result: in another resource of the policy
+	// (the same artifact, used twice), in another ScanPolicy, in another namespace
+	// (another tenant, whose reports have the same findings of a shared artifact).
+	elsewhere := map[string]string{}
+	for name, at := range map[string]struct {
+		policy   *v1alpha1.ScanPolicy
+		resource int64
+	}{
+		"another resource":   {policy, 8},
+		"another ScanPolicy": {scanPolicyObject("team-a", "lib"), 7},
+		"another namespace":  {scanPolicyObject("team-b", "app"), 7},
+	} {
+		same := results(vulnerability(testTenant, 1, "HIGH", 4))
+		identify(at.policy, at.resource, same)
+		id := same[0].Properties[propertyResultID]
+		r.NotContains(ids, id, name)
+		elsewhere[id] = name
+	}
+	r.Len(elsewhere, 3)
 }
 
 // TestReportName pins what the names of reports have to be: names an object may have,

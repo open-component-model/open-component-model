@@ -3,6 +3,7 @@ package odg_test
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -188,6 +189,14 @@ func Test_Integration_APIRescoringOnce(t *testing.T) {
 			assert.Equal(t, 2, createdBy, "round %d: each of the two rescorings was created by one import", round)
 			assert.Equal(t, 2*(imports-1), existingFor, "round %d: and found in force by the others", round)
 			require.Equal(t, before+2, s.count("rescorings"), "round %d", round)
+			// The words of a statement make no difference to whether it is in force: the
+			// next round decides the same findings anew only when nothing decides them.
+			again := s.imported("writer-a", apiPolicyA, "", strings.Replace(document, "never called, round", "not reachable, round", 2))
+			assert.Zero(t, again.Created, "round %d", round)
+			assert.Equal(t, 2, again.Existing, "round %d", round)
+			for _, statement := range results[0].Statements {
+				s.revoke(statement.Rescorings[0].ID)
+			}
 		}
 	})
 }

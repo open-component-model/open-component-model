@@ -237,6 +237,181 @@ func Test_Integration_ImportVEX(t *testing.T) {
 	})
 }
 
+// Test_Integration_VEXRoundTrip pins that importing a VEX document creates nothing for
+// findings that are decided that way already, whoever decided them: the documents the
+// service exports for a policy, in both VEX formats, are imported for that policy and
+// create nothing, although the rescoring in force was made by hand, with other words and
+// by the name of the package. A statement that says something else than the rescoring
+// in force still becomes a rescoring. And what the answer says about every statement
+// adds up to what it counts.
+func Test_Integration_VEXRoundTrip(t *testing.T) {
+	s := startAPIShared(t)
+	ctx := t.Context()
+	img := apiResource(apiSharedComponent, "1.0.0", "img", "1.0.0", 1)
+	s.commit("trivy", 1, store.ScanKindMatch, s.twoCritical("a vulnerability of the tests"))
+	usage := odgv2.RescoringResource{ComponentName: apiSharedComponent, ComponentVersion: "1.0.0", Name: "img", Version: "1.0.0"}
+	byHand := s.decided(usage, apiCVE, "NONE", func(r *odgv2.NewRescoring) {
+		r.Tenant, r.Comment = apiTenantA, "the handshake code is never called"
+		r.Justification = odgv2.JustificationVulnerableCodeNotInExecutePath
+	})
+	require.Equal(t, odgv2.RescoringOriginManual, byHand.Origin)
+	require.JSONEq(t, `{"package_name":"openssl","cve":"`+apiCVE+`"}`, string(byHand.Subject), "as the dashboard names what it rescores")
+
+	openssl := vex.PackageComponent("openssl", "1.1.1", "pkg:apk/alpine/openssl@1.1.1")
+	product := vex.ProductFor(img)
+	product.Subcomponents = []vex.Component{openssl}
+	notAffected := func(cve string, justification triage.Justification, of vex.Product, impact string) vex.Statement {
+		return vex.Statement{
+			Vulnerability: vex.Vulnerability{Name: cve}, Products: []vex.Product{of}, Status: vex.StatusNotAffected,
+			Justification: justification, ImpactStatement: impact,
+		}
+	}
+	// inForce lists the rescorings in force of tenant a, by id.
+	inForce := func() map[string]odgv2.Rescoring {
+		t.Helper()
+		listed, err := s.admin.ListRescoringsWithResponse(ctx, &odgv2.ListRescoringsParams{})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, listed.StatusCode(), "%s", listed.Body)
+		out := map[string]odgv2.Rescoring{}
+		for _, rescoring := range listed.JSON200.Rescorings {
+			if rescoring.Tenant == apiTenantA {
+				out[rescoring.ID] = rescoring
+			}
+		}
+		return out
+	}
+	// adds checks that the rows of an answer add up to what it counts: every rescoring
+	// the request created is said to be created by exactly one statement, and the
+	// rescorings that are named and were not created are as many as were in force.
+	adds := func(t *testing.T, result odgv2.VEXImportResult) {
+		t.Helper()
+		created, named := map[string]int{}, map[string]struct{}{}
+		for _, statement := range result.Statements {
+			for _, rescoring := range statement.Rescorings {
+				named[rescoring.ID] = struct{}{}
+				if rescoring.Created {
+					created[rescoring.ID]++
+				}
+			}
+		}
+		assert.Len(t, created, result.Created, "one statement says of every rescoring the request created that it did")
+		for id, times := range created {
+			assert.Equal(t, 1, times, "rescoring %s is said to be created by %d statements", id, times)
+		}
+		assert.Len(t, named, result.Created+result.Existing)
+	}
+
+	for format, mediaType := range map[string]string{"openvex": "application/vex+json", "cyclonedx": "application/vnd.cyclonedx+json"} {
+		t.Run("what the service exports as "+format+" creates nothing when it is imported", func(t *testing.T) {
+			exported := s.exported(apiPolicyA, "format="+format, mediaType)
+			before, events := s.count("rescorings"), s.count("events")
+			result := s.imported("writer-a", apiPolicyA, "", string(exported))
+			assert.Zero(t, result.Created)
+			assert.Equal(t, 1, result.Existing)
+			applied := 0
+			for _, statement := range result.Statements {
+				if statement.Outcome != odgv2.VEXOutcomeApplied {
+					assert.Empty(t, statement.Rescorings)
+					continue
+				}
+				applied++
+				assert.Equal(t, apiCVE, statement.Vulnerability)
+				assert.Equal(t, []odgv2.VEXRescoring{{ID: byHand.ID, Created: false, ResourceIds: []int64{s.usageA}}}, statement.Rescorings,
+					"the statement is in force already, by the rescoring that was made by hand")
+			}
+			assert.Equal(t, 1, applied, "one statement decides something: the other finding is not decided")
+			adds(t, result)
+			assert.Equal(t, before, s.count("rescorings"))
+			assert.Equal(t, events, s.count("events"), "nothing happened")
+			still := inForce()
+			assert.Len(t, still, 1)
+			assert.Contains(t, still, byHand.ID)
+		})
+	}
+
+	t.Run("a statement that says something else than the rescoring in force becomes a rescoring", func(t *testing.T) {
+		low := s.decided(usage, apiOtherCVE, "LOW", func(r *odgv2.NewRescoring) { r.Tenant, r.Comment = apiTenantA, "only reachable from the inside" })
+		fixed := vex.Statement{Vulnerability: vex.Vulnerability{Name: apiCVE}, Products: []vex.Product{product}, Status: vex.StatusFixed}
+		for name, tt := range map[string]struct {
+			statement     vex.Statement
+			justification odgv2.Justification
+		}{
+			"another justification": {
+				notAffected(apiCVE, triage.JustificationComponentNotPresent, product, "the library is not in the image"),
+				odgv2.JustificationComponentNotPresent,
+			},
+			"no justification": {fixed, ""},
+			"another severity": {
+				notAffected(apiOtherCVE, triage.JustificationVulnerableCodeNotInExecutePath, product, "never called"),
+				odgv2.JustificationVulnerableCodeNotInExecutePath,
+			},
+		} {
+			before := s.count("rescorings")
+			result := s.imported("writer-a", apiPolicyA, "", apiOpenVEX(t, tt.statement))
+			require.Equal(t, 1, result.Created, name)
+			assert.Zero(t, result.Existing, name)
+			require.Len(t, result.Statements[0].Rescorings, 1, name)
+			made := result.Statements[0].Rescorings[0]
+			assert.True(t, made.Created, name)
+			adds(t, result)
+			assert.Equal(t, before+1, s.count("rescorings"), name)
+			stored, ok := inForce()[made.ID]
+			require.True(t, ok, name)
+			assert.Equal(t, odgv2.RescoringOriginVex, stored.Origin, name)
+			assert.Equal(t, "NONE", stored.Severity, name)
+			assert.Equal(t, tt.justification, stored.Justification, name)
+			// The same statement again is in force by the rescoring it led to.
+			again := s.imported("writer-a", apiPolicyA, "", apiOpenVEX(t, tt.statement))
+			assert.Zero(t, again.Created, name)
+			assert.Equal(t, []odgv2.VEXRescoring{{ID: made.ID, Created: false, ResourceIds: []int64{s.usageA}}}, again.Statements[0].Rescorings, name)
+			s.revoke(made.ID)
+		}
+		assert.Contains(t, inForce(), low.ID, "the rescoring made by hand stays as it is")
+		s.revoke(low.ID)
+	})
+
+	t.Run("of the statements that lead to one rescoring, the first says that it was created", func(t *testing.T) {
+		// Two statements about the same vulnerability in the same package, in other
+		// words and with another reach of the product; a third one decides the other
+		// finding. With the scope artefact nothing is in force for any of them.
+		whole := vex.ProductFor(img)
+		document := apiOpenVEX(t,
+			notAffected(apiCVE, triage.JustificationVulnerableCodeNotInExecutePath, product, "the handshake code is never called"),
+			notAffected(apiCVE, triage.JustificationVulnerableCodeNotInExecutePath, whole, "nothing in the image calls it"),
+			notAffected(apiOtherCVE, triage.JustificationVulnerableCodeNotInExecutePath, product, "never called either"),
+		)
+		before := s.count("rescorings")
+		result := s.imported("writer-a", apiPolicyA, "scope=artefact", document)
+		assert.Equal(t, 2, result.Created, "two findings are decided, by two rescorings")
+		assert.Zero(t, result.Existing)
+		require.Len(t, result.Statements, 3)
+		for i, statement := range result.Statements {
+			assert.Equal(t, odgv2.VEXOutcomeApplied, statement.Outcome, "statement %d", i)
+			require.Len(t, statement.Rescorings, 1, "statement %d", i)
+		}
+		first, second, third := result.Statements[0].Rescorings[0], result.Statements[1].Rescorings[0], result.Statements[2].Rescorings[0]
+		assert.True(t, first.Created)
+		assert.Equal(t, odgv2.VEXRescoring{ID: first.ID, Created: false, ResourceIds: []int64{s.usageA}}, second,
+			"the second statement leads to the rescoring of the first: it is in force by then")
+		assert.True(t, third.Created)
+		assert.NotEqual(t, first.ID, third.ID)
+		adds(t, result)
+		assert.Equal(t, before+2, s.count("rescorings"))
+		assert.Equal(t, "VEX not_affected: the handshake code is never called (Example Product Security)", inForce()[first.ID].Comment,
+			"the rescoring has the words of the statement that came first")
+
+		again := s.imported("writer-a", apiPolicyA, "scope=artefact", document)
+		assert.Zero(t, again.Created)
+		assert.Equal(t, 2, again.Existing, "each rescoring is counted once, however many statements lead to it")
+		for i, statement := range again.Statements {
+			require.Len(t, statement.Rescorings, 1, "statement %d", i)
+			assert.False(t, statement.Rescorings[0].Created, "statement %d", i)
+		}
+		adds(t, again)
+		assert.Equal(t, before+2, s.count("rescorings"))
+	})
+}
+
 // apiSARIF writes a SARIF log of a code scanner with the given results.
 func apiSARIF(t *testing.T, results ...sarif.Result) string {
 	t.Helper()
@@ -312,8 +487,14 @@ func Test_Integration_IngestSARIF(t *testing.T) {
 			"nothing is asked of it, and nothing is said that was not observed")
 	})
 
+	// The first log is pushed between these two instants, on the clock of this process,
+	// which is the clock of the service under test.
+	var pushedAfter, pushedBefore time.Time
+
 	t.Run("the results of the log are findings of the artifact", func(t *testing.T) {
+		pushedAfter = time.Now()
 		answer := push("scanner", "codescan", 1, "", log)
+		pushedBefore = time.Now()
 		require.Equal(t, http.StatusAccepted, answer.Status, "%s", answer.Body)
 
 		found := findings()
@@ -360,6 +541,10 @@ func Test_Integration_IngestSARIF(t *testing.T) {
 		require.Len(t, report.Results, 1)
 		require.Len(t, report.Results[0].Findings, 3)
 		assert.Equal(t, "finding/sarif", report.Results[0].Findings[0].Type)
+		// The log says nothing of when its tool ran: the report says when it was pushed.
+		assert.False(t, report.FinishedAt.IsZero(), "evidence without a time")
+		assert.Equal(t, report.FinishedAt, report.StartedAt)
+		assert.WithinRange(t, report.FinishedAt, pushedAfter.Truncate(time.Second), pushedBefore)
 	})
 
 	t.Run("a person can rescore such a finding", func(t *testing.T) {
@@ -381,11 +566,31 @@ func Test_Integration_IngestSARIF(t *testing.T) {
 	})
 
 	t.Run("a later log resolves what it no longer holds", func(t *testing.T) {
-		answer := push("scanner", "codescan", 1, "", apiSARIF(t, apiSARIFResult("weak-hash", sarif.LevelNote, "src/auth.py", 9)))
+		// This log says when its tool ran: the report has the times of the log.
+		started := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+		ended := started.Add(5 * time.Minute)
+		timed := sarif.Log{Runs: []sarif.Run{{
+			Tool:        sarif.Tool{Driver: sarif.ToolComponent{Name: "semgrep", Version: "1.2.3"}},
+			Invocations: []sarif.Invocation{{ExecutionSuccessful: true, StartTimeUTC: started.Format(time.RFC3339), EndTimeUTC: ended.Format(time.RFC3339)}},
+			Results:     []sarif.Result{apiSARIFResult("weak-hash", sarif.LevelNote, "src/auth.py", 9)},
+		}}}
+		var later bytes.Buffer
+		require.NoError(t, timed.Write(&later))
+		answer := push("scanner", "codescan", 1, "", later.String())
 		require.Equal(t, http.StatusAccepted, answer.Status, "%s", answer.Body)
 		found := findings()
 		require.Len(t, found, 1)
 		assert.Contains(t, found, "weak-hash")
+		scans, err := env.admin.ListScansWithResponse(ctx, &odgv2.ListScansParams{Scanner: new("codescan")})
+		require.NoError(t, err)
+		require.Len(t, scans.JSON200.Scans, 2)
+		latest := apiLatestFirst(scans.JSON200.Scans, func(s odgv2.Scan) int64 { return s.ID })[0]
+		evidence, err := env.admin.GetScanEvidenceWithResponse(ctx, latest.ID)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, evidence.StatusCode())
+		report := apiDecoded[servicev1.ScanReport](t, evidence.Body)
+		assert.Equal(t, started, report.StartedAt.UTC())
+		assert.Equal(t, ended, report.FinishedAt.UTC())
 
 		partial := push("scanner", "codescan", 1, "&partial=true", apiSARIF(t, apiSARIFResult("sql-injection", sarif.LevelError, "src/db.py", 42)))
 		require.Equal(t, http.StatusAccepted, partial.Status, "%s", partial.Body)

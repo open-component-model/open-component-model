@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/auth"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
@@ -152,6 +153,11 @@ type SARIFInput struct {
 // knows the format (exchange.SARIFReport), with findings of the type
 // sarif.DefaultFindingType, and that report is what is committed and kept as the
 // evidence of the scan. The log itself is not kept.
+//
+// A log need not say when its tool ran (it has no invocation, or one without times).
+// The report then names the instant the log was pushed as its start and its end: what
+// is kept as evidence says when it is from. Of a log that gives a start only, the end
+// is the instant of the push; of one that gives an end only, the start is that end.
 func (s Reports) IngestSARIF(ctx context.Context, p auth.Principal, in SARIFInput) (store.CommitScanResult, error) {
 	var none store.CommitScanResult
 	if err := s.MayIngest(p); err != nil {
@@ -163,6 +169,16 @@ func (s Reports) IngestSARIF(ctx context.Context, p auth.Principal, in SARIFInpu
 	report, err := exchange.SARIFReport(in.Log, sarif.ReportOptions{})
 	if err != nil {
 		return none, invalidf("the SARIF log cannot be read as a scan report: %v", err)
+	}
+	if report.FinishedAt.IsZero() {
+		// Never before the start the log gives, should the clocks disagree.
+		report.FinishedAt = time.Now().UTC().Truncate(time.Second)
+		if report.FinishedAt.Before(report.StartedAt) {
+			report.FinishedAt = report.StartedAt
+		}
+	}
+	if report.StartedAt.IsZero() {
+		report.StartedAt = report.FinishedAt
 	}
 	return s.Ingest(ctx, p, IngestInput{Scanner: in.Scanner, Digest: in.Digest, Partial: in.Partial, Report: report})
 }

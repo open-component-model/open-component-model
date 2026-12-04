@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "demo-image-lint",
+          "version": "1.0.0",
+          "informationUri": "https://ocm.software",
+          "rules": [
+            {
+              "id": "DEMO001",
+              "name": "BaseImageNotPinned",
+              "shortDescription": {
+                "text": "The base image is referenced by tag, not by digest"
+              },
+              "properties": {
+                "security-severity": "5.0"
+              }
+            },
+            {
+              "id": "DEMO002",
+              "name": "DebugEndpointEnabled",
+              "shortDescription": {
+                "text": "A debug endpoint is served on the public port"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "DEMO001",
+          "level": "warning",
+          "message": {
+            "text": "The base image alpine:3.18 is referenced by tag: a rebuild may pick up another image."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Dockerfile"
+                },
+                "region": {
+                  "startLine": 18
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "DEMO002",
+          "level": "error",
+          "message": {
+            "text": "The handler /debug/pprof is registered on the port that serves the API."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "pkg/api/http/server.go"
+                },
+                "region": {
+                  "startLine": 121
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -2,6 +2,7 @@ package scanpolicy
 
 import (
 	"cmp"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	openreportsv1alpha1 "github.com/openreports/reports-api/apis/openreports.io/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	odgv2 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/odg/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -25,28 +27,31 @@ import (
 // Every resource the scan policy of a ScanPolicy selects has one Report or more in the
 // namespace of the ScanPolicy, named <ScanPolicy>-<resource id>-<chunk> and owned by
 // the ScanPolicy. Its scope is the Component or Resource object the ScanPolicy refers
-// to; which resource of which component version it is about is in its annotations. So
-// is what the controller keeps its books with: the digest of the report, the number of
-// results it holds, and on chunk 0 the revision of the resource its reports were
-// published for.
+// to, by name and UID; which resource of which component version it is about is in its
+// annotations. So is what the controller keeps its books with: the digest of the
+// report, the number of results it holds, the UID of its scope, and on chunk 0 the
+// revision of the resource its reports were published for.
 //
 // Every open finding of the resource is one result:
 //
 //	source      the datasource of the finding: the scanner
-//	policy      what was found: the CVE, the licence, the malware signature; else the
-//	            key of the finding
-//	rule        where: <package>@<version>, the file; empty for other finding types
+//	policy      what was found: the CVE, the licence, the malware signature, the rule
+//	            of a result of a SARIF log; else the key of the finding
+//	rule        where: <package>@<version>, the file, the location of a result of a
+//	            SARIF log (<file>:<line>); empty for other finding types
 //	category    the finding type
 //	severity    critical, high, medium, low or info, by the value of the effective
 //	            categorisation (8 and above, 4, 2, 1, 0)
 //	result      fail while the effective categorisation has a value above 0, skip when
 //	            the finding was triaged down to 0
 //	scored      true
-//	message     the summary of the finding
+//	message     the summary of the finding; for a result of a SARIF log what the tool
+//	            said
 //	timestamp   the day the finding was discovered
-//	properties  id (of the finding), severity and effective_severity (the ids of the
-//	            categorisations), due_date, digest, platforms, rescoring_id,
-//	            justification (see justification), triage_policy, tenant
+//	properties  id (of the finding), resultID (see identify), severity and
+//	            effective_severity (the ids of the categorisations), due_date, digest,
+//	            platforms, rescoring_id, justification (see justification),
+//	            triage_policy, tenant
 //
 // What could not be found out is a result as well, with the result error: the last
 // scan of a scanner that failed, a scan task that failed for good, and a resource
@@ -97,6 +102,19 @@ const (
 	annotationResource         = "reports.delivery.ocm.software/resource"
 	annotationResourceVersion  = "reports.delivery.ocm.software/resource-version"
 	annotationResourceType     = "reports.delivery.ocm.software/resource-type"
+	// annotationScope holds the UID of the object the report names as its scope (see
+	// scopeOf). Reports that were written for an object of that name with another UID,
+	// or before reports named one, are written anew (see resourceChanged).
+	annotationScope = "reports.delivery.ocm.software/scope-uid"
+
+	// propertyResultID is the property of a result that identifies it among all
+	// results of all reports (see identify). The name is the one Policy Reporter reads
+	// as the id of a result.
+	propertyResultID = "resultID"
+
+	// findingTypeSARIF is the type of the findings the service makes from the results
+	// of a SARIF log (scan/sarif.DefaultFindingType).
+	findingTypeSARIF = "finding/sarif"
 
 	// policyScan is the policy of a result about a scan that did not work.
 	policyScan = "scan"
@@ -163,8 +181,57 @@ type findingData struct {
 	} `json:"finding"`
 }
 
+// sarifData is what the mapping reads of the data of a finding that was made from a
+// result of a SARIF log (scan/sarif.Report writes it).
+type sarifData struct {
+	RuleID    string `json:"rule_id"`
+	Message   string `json:"message"`
+	Locations []struct {
+		URI       string `json:"uri"`
+		StartLine int    `json:"start_line"`
+		Logical   string `json:"logical"`
+	} `json:"locations"`
+}
+
+// sarifSubject returns the policy, the rule and the message of the result for a finding
+// of the type findingTypeSARIF: the id of the rule that was broken, the first location
+// the tool gave ("<file>:<line>", the file alone, or the name of a logical location),
+// and what the tool said. A finding that names no rule is named by its key, one without
+// a location has no rule, and one without a message says what it is. It reports false
+// for data that is not of that shape.
+func sarifSubject(finding *odgv2.Finding) (policy, rule, message string, ok bool) {
+	var data sarifData
+	if err := json.Unmarshal(finding.Data, &data); err != nil {
+		return "", "", "", false
+	}
+	for _, location := range data.Locations {
+		if location.URI != "" {
+			rule = location.URI
+			if location.StartLine > 0 {
+				rule += ":" + strconv.Itoa(location.StartLine)
+			}
+			break
+		}
+		if location.Logical != "" {
+			rule = location.Logical
+			break
+		}
+	}
+	policy = cmp.Or(data.RuleID, finding.Key)
+	message = data.Message
+	if message == "" {
+		message = strings.TrimPrefix(finding.Type, "finding/") + " " + finding.Key
+	}
+	return policy, rule, message, true
+}
+
 // subject returns the policy, the rule and the message of the result for a finding.
 func subject(finding *odgv2.Finding) (policy, rule, message string) {
+	if finding.Type == findingTypeSARIF {
+		if policy, rule, message, ok := sarifSubject(finding); ok {
+			return policy, rule, message
+		}
+	}
 	var data findingData
 	// Data that is not shaped as the mapping expects is the data of a type it does not
 	// know: such a finding is named by its key.
@@ -357,7 +424,10 @@ func passed(report *odgv2.ResourceReport, results []openreportsv1alpha1.ReportRe
 // reportFrame returns the report with the given chunk of a resource of a ScanPolicy
 // that holds the given number of results, without them: everything a chunk says that
 // does not depend on which results it holds, except what chunk 0 counts as passed.
-func reportFrame(policy *v1alpha1.ScanPolicy, report *odgv2.ResourceReport, chunk, results, limit int) *openreportsv1alpha1.Report {
+// scope is the UID of the object the ScanPolicy refers to (see scopeOf).
+func reportFrame(
+	policy *v1alpha1.ScanPolicy, report *odgv2.ResourceReport, scope types.UID, chunk, results, limit int,
+) *openreportsv1alpha1.Report {
 	resource := &report.Resource.Resource
 	annotations := map[string]string{
 		annotationComponent:    resource.ComponentName,
@@ -370,6 +440,9 @@ func reportFrame(policy *v1alpha1.ScanPolicy, report *odgv2.ResourceReport, chun
 	}
 	if resource.Version != "" {
 		annotations[annotationResourceVersion] = resource.Version
+	}
+	if scope != "" {
+		annotations[annotationScope] = string(scope)
 	}
 	return &openreportsv1alpha1.Report{
 		ObjectMeta: metav1.ObjectMeta{
@@ -392,15 +465,17 @@ func reportFrame(policy *v1alpha1.ScanPolicy, report *odgv2.ResourceReport, chun
 			}},
 		},
 		Source:        reportSource,
-		Scope:         scopeOf(policy),
+		Scope:         scopeOf(policy, scope),
 		Configuration: &openreportsv1alpha1.ReportConfiguration{Limits: openreportsv1alpha1.Limits{MaxResults: limit}},
 	}
 }
 
 // scopeOf is the object the reports of a ScanPolicy are about: the Component or the
-// Resource it refers to.
-func scopeOf(policy *v1alpha1.ScanPolicy) *corev1.ObjectReference {
-	scope := &corev1.ObjectReference{APIVersion: v1alpha1.GroupVersion.String(), Namespace: policy.GetNamespace()}
+// Resource it refers to, with the UID that object has in the cluster, so that the scope
+// is a reference to that object and to no other of its name. The resource version is
+// left out: the reports are about what the object names, not about a state of it.
+func scopeOf(policy *v1alpha1.ScanPolicy, uid types.UID) *corev1.ObjectReference {
+	scope := &corev1.ObjectReference{APIVersion: v1alpha1.GroupVersion.String(), Namespace: policy.GetNamespace(), UID: uid}
 	switch {
 	case policy.Spec.ComponentRef != nil:
 		scope.Kind, scope.Name = v1alpha1.KindComponent, policy.Spec.ComponentRef.Name
@@ -410,6 +485,31 @@ func scopeOf(policy *v1alpha1.ScanPolicy) *corev1.ObjectReference {
 		return nil
 	}
 	return scope
+}
+
+// identify gives every result of a resource of a ScanPolicy the property resultID: what
+// the result goes by among all results of all reports of the cluster. It is made from
+// the namespace and the name of the ScanPolicy, which stand for the tenant and the scan
+// policy, the id of the resource and the id of the result (propertyID: the id of the
+// finding, or what names a scan state), and from nothing a result says: a result keeps
+// it while its severity, its outcome and its message change. The id of a finding alone
+// would not do: the tenants share the findings of an artifact they both use, and so do
+// two resources of one tenant that are the same artifact.
+//
+// Readers of reports that keep results by an id of their own making need it. Policy
+// Reporter derives one from the scope, the policy, the rule, the outcome, the category
+// and the message of a result, which is the same for two scanners that report one
+// vulnerability in one package, and for the same finding in two namespaces; it uses
+// this property instead when a result has it. The id is 32 hex digits, the first half
+// of a SHA-256.
+func identify(policy *v1alpha1.ScanPolicy, resourceID int64, results []openreportsv1alpha1.ReportResult) {
+	for i := range results {
+		h := newHasher()
+		h.text("result id", policy.GetNamespace(), policy.GetName(), results[i].Properties[propertyID])
+		h.number(resourceID)
+		sum := h.digest()
+		results[i].Properties[propertyResultID] = hex.EncodeToString(sum[:16])
+	}
 }
 
 // scannerResults returns the results of the ClusterReport about the scanners, one per

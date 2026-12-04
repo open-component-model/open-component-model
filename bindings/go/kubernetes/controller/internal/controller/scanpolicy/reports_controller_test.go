@@ -53,10 +53,8 @@ var _ = Describe("ScanPolicy reports", func() {
 	// counts is of no concern here: a report follows the revision of the summary.
 	scanned := odgv2.PolicySummary{Resources: 1, Artifacts: 1, Scanned: 1}
 
-	// newPolicy creates a Ready Component and a ScanPolicy that refers to it, and waits
-	// until the policy is mirrored and its reports are published for the first time:
-	// none, because the fake reports no resources yet. It returns the id of the policy.
-	newPolicy := func(ctx context.Context, name string) (*v1alpha1.ScanPolicy, string) {
+	// mockComponent creates the Ready Component the ScanPolicy objects refer to.
+	mockComponent := func(ctx context.Context) {
 		GinkgoHelper()
 		test.MockComponent(ctx, "app", namespace.Name, &test.MockComponentOptions{
 			Client:   k8sClient,
@@ -68,6 +66,14 @@ var _ = Describe("ScanPolicy reports", func() {
 			},
 			Repository: "repository",
 		})
+	}
+
+	// newPolicy creates a Ready Component and a ScanPolicy that refers to it, and waits
+	// until the policy is mirrored and its reports are published for the first time:
+	// none, because the fake reports no resources yet. It returns the id of the policy.
+	newPolicy := func(ctx context.Context, name string) (*v1alpha1.ScanPolicy, string) {
+		GinkgoHelper()
+		mockComponent(ctx)
 		policy := &v1alpha1.ScanPolicy{
 			ObjectMeta: metav1.ObjectMeta{Namespace: namespace.Name, Name: name},
 			Spec:       v1alpha1.ScanPolicySpec{ComponentRef: &corev1.LocalObjectReference{Name: "app"}},
@@ -180,16 +186,20 @@ var _ = Describe("ScanPolicy reports", func() {
 		Expect(report.Annotations).To(HaveKeyWithValue(annotationResource, "image"))
 		Expect(report.Annotations).To(HaveKey(annotationDigest))
 		Expect(report.Source).To(Equal("odg"))
+		component := &v1alpha1.Component{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.Name, Name: "app"}, component)).To(Succeed())
+		Expect(component.UID).NotTo(BeEmpty())
 		Expect(report.Scope).To(Equal(&corev1.ObjectReference{
-			APIVersion: "delivery.ocm.software/v1alpha1", Kind: "Component", Namespace: namespace.Name, Name: "app",
-		}))
+			APIVersion: "delivery.ocm.software/v1alpha1", Kind: "Component", Namespace: namespace.Name, Name: "app", UID: component.UID,
+		}), "the scope is the Component the ScanPolicy refers to, the object itself")
+		Expect(report.Annotations).To(HaveKeyWithValue(annotationScope, string(component.UID)))
 		Expect(report.Configuration.Limits.MaxResults).To(Equal(testMaxResults))
 		// grype scanned and has nothing open. trivy and the licence scanner each have a
 		// finding that fails.
 		Expect(report.Summary).To(Equal(openreportsv1alpha1.ReportSummary{Pass: 1, Fail: 2, Skip: 1}))
-		Expect(report.Results).To(Equal([]openreportsv1alpha1.ReportResult{
-			findingResult(&licence), findingResult(&critical), findingResult(&accepted),
-		}), "what fails first, worst first, then what was triaged away")
+		wanted := []openreportsv1alpha1.ReportResult{findingResult(&licence), findingResult(&critical), findingResult(&accepted)}
+		identify(policy, 7, wanted)
+		Expect(report.Results).To(Equal(wanted), "what fails first, worst first, then what was triaged away")
 		Expect(report.Results[1]).To(Equal(openreportsv1alpha1.ReportResult{
 			Source: "trivy", Policy: "CVE-2026-0001", Rule: "lib1@1.0.0", Category: "finding/vulnerability",
 			Severity: "critical", Result: "fail", Scored: true, Description: "an overflow in lib1",
@@ -197,8 +207,15 @@ var _ = Describe("ScanPolicy reports", func() {
 			Properties: map[string]string{
 				"id": "1", "severity": "CRITICAL", "effective_severity": "CRITICAL", "due_date": "2026-12-03",
 				"digest": testDigest, "platforms": "linux/amd64,linux/arm64", "triage_policy": testTriagePolicy, "tenant": tenant,
+				"resultID": wanted[1].Properties[propertyResultID],
 			},
 		}))
+		ids := map[string]struct{}{}
+		for _, result := range report.Results {
+			Expect(result.Properties[propertyResultID]).To(MatchRegexp(`^[0-9a-f]{32}$`))
+			ids[result.Properties[propertyResultID]] = struct{}{}
+		}
+		Expect(ids).To(HaveLen(3), "every result has an id of its own")
 
 		By("reading and writing nothing while the summary has the revision the reports were published for")
 		readBefore, clusterBefore, version := service.reads(), cluster.now(), policy.ResourceVersion
@@ -223,6 +240,40 @@ var _ = Describe("ScanPolicy reports", func() {
 		Expect(again["app-scan-7-0"].Results).To(Equal(report.Results))
 		Expect(again["app-scan-7-0"].UID).To(Equal(report.UID))
 		Expect(again["app-scan-7-0"].ResourceVersion).To(Equal(report.ResourceVersion))
+	})
+
+	It("writes the reports for the Component that is there, when it was created anew under its name", func(ctx SpecContext) {
+		policy, id := newPolicy(ctx, "scoped")
+		publishedAt(ctx, policy, 0, "0 result(s) of 0 resource(s) in 0 report(s)")
+		service.setReports(id, resourceReport(tenant, 7, "image", "trivy"))
+		service.setFindings(7, vulnerability(tenant, 1, "HIGH", 4))
+		revision := service.change(id, expanded(scanned))
+		publishedAt(ctx, policy, revision, "1 result(s) of 1 resource(s) in 1 report(s)")
+
+		key := client.ObjectKey{Namespace: namespace.Name, Name: "app"}
+		first := &v1alpha1.Component{}
+		Expect(k8sClient.Get(ctx, key, first)).To(Succeed())
+		before := reportsOf(ctx, policy)["scoped-7-0"]
+		Expect(before.Scope.UID).To(Equal(first.UID))
+
+		By("deleting the Component and creating one of its name: no resource changed, and the summary has the revision it had")
+		Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+		Eventually(func(ctx context.Context) bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key, &v1alpha1.Component{}))
+		}).WithTimeout(waitBound).WithContext(ctx).Should(BeTrue())
+		mockComponent(ctx)
+		second := &v1alpha1.Component{}
+		Expect(k8sClient.Get(ctx, key, second)).To(Succeed())
+		Expect(second.UID).NotTo(Equal(first.UID))
+
+		Eventually(func(g Gomega, ctx context.Context) {
+			report := reportsOf(ctx, policy)["scoped-7-0"]
+			g.Expect(report.Scope).NotTo(BeNil())
+			g.Expect(report.Scope.UID).To(Equal(second.UID), "the scope is the object that is there now")
+			g.Expect(report.Annotations).To(HaveKeyWithValue(annotationScope, string(second.UID)))
+			g.Expect(report.Results).To(Equal(before.Results), "what it says about the resource is what it said, with the ids it had")
+		}).WithTimeout(waitBound).WithContext(ctx).Should(Succeed())
+		publishedAt(ctx, policy, revision, "1 result(s) of 1 resource(s) in 1 report(s)")
 	})
 
 	It("keeps a resource with more results than a report holds in chunks, and writes the one chunk that changed", func(ctx SpecContext) {
@@ -504,11 +555,14 @@ var _ = Describe("ScanPolicy reports", func() {
 		reports := reportsOf(ctx, policy)
 		Expect(reports).To(HaveLen(3))
 		Expect(reports["states-21-0"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Fail: 1, Error: 1}))
-		Expect(reports["states-21-0"].Results[0]).To(Equal(openreportsv1alpha1.ReportResult{
+		errored := []openreportsv1alpha1.ReportResult{{
 			Source: "trivy", Policy: "scan", Category: "scan", Severity: "high", Result: "error", Scored: true,
 			Description: "trivy: the image has no layers", Timestamp: metav1.Timestamp{Seconds: day(1).Unix()},
 			Properties: map[string]string{"id": "scan:trivy", "digest": testDigest, "tenant": tenant},
-		}), "the scan that failed comes first, with the reason of its task")
+		}}
+		identify(policy, 21, errored)
+		Expect(errored[0].Properties).To(HaveKey(propertyResultID))
+		Expect(reports["states-21-0"].Results[0]).To(Equal(errored[0]), "the scan that failed comes first, with the reason of its task")
 		Expect(reports["states-22-0"].Summary).To(Equal(openreportsv1alpha1.ReportSummary{Error: 1}))
 		Expect(reports["states-22-0"].Results[0].Source).To(Equal("odg"))
 		Expect(reports["states-22-0"].Results[0].Description).To(Equal("the tenant may not read registry.example.org/charts"))

@@ -373,7 +373,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		return ctrl.Result{}, reconcile.TerminalError(err)
 	}
 
-	spec, reason, err := r.desiredSpec(ctx, policy)
+	spec, scope, reason, err := r.desiredSpec(ctx, policy)
 	if err != nil {
 		setNotReady(policy, reason, err.Error())
 
@@ -433,7 +433,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		old = policy.DeepCopy()
 		return nil
 	}
-	if err := r.publishReports(ctx, policy, remote, flush); err != nil {
+	if err := r.publishReports(ctx, policy, remote, scope, flush); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -459,20 +459,23 @@ func (r *Reconciler) patchStatus(ctx context.Context, policy, old *v1alpha1.Scan
 	return nil
 }
 
-// desiredSpec returns what the service is to scan for the object. On failure it also
-// returns the reason the object is not ready with.
-func (r *Reconciler) desiredSpec(ctx context.Context, policy *v1alpha1.ScanPolicy) (odgv2.ScanPolicySpec, string, error) {
+// desiredSpec returns what the service is to scan for the object, and the UID of the
+// Component or Resource object it refers to. On failure it also returns the reason the
+// object is not ready with.
+func (r *Reconciler) desiredSpec(ctx context.Context, policy *v1alpha1.ScanPolicy) (odgv2.ScanPolicySpec, k8stypes.UID, string, error) {
 	var (
-		spec odgv2.ScanPolicySpec
-		err  error
+		spec  odgv2.ScanPolicySpec
+		scope k8stypes.UID
+		err   error
 	)
 	switch {
 	case policy.Spec.ComponentRef != nil:
 		key := client.ObjectKey{Namespace: policy.GetNamespace(), Name: policy.Spec.ComponentRef.Name}
 		component, getErr := util.GetReadyObject[v1alpha1.Component, *v1alpha1.Component](ctx, r.Client, key)
 		if getErr != nil {
-			return spec, v1alpha1.ResourceIsNotAvailable, fmt.Errorf("failed to get ready component: %w", getErr)
+			return spec, "", v1alpha1.ResourceIsNotAvailable, fmt.Errorf("failed to get ready component: %w", getErr)
 		}
+		scope = component.GetUID()
 		spec, err = specForComponent(&policy.Spec, &component.Status.Component)
 		if err != nil {
 			err = fmt.Errorf("component %s: %w", key.Name, err)
@@ -481,8 +484,9 @@ func (r *Reconciler) desiredSpec(ctx context.Context, policy *v1alpha1.ScanPolic
 		key := client.ObjectKey{Namespace: policy.GetNamespace(), Name: policy.Spec.ResourceRef.Name}
 		resource, getErr := util.GetReadyObject[v1alpha1.Resource, *v1alpha1.Resource](ctx, r.Client, key)
 		if getErr != nil {
-			return spec, v1alpha1.ResourceIsNotAvailable, fmt.Errorf("failed to get ready resource: %w", getErr)
+			return spec, "", v1alpha1.ResourceIsNotAvailable, fmt.Errorf("failed to get ready resource: %w", getErr)
 		}
+		scope = resource.GetUID()
 		spec, err = specForResource(&policy.Spec, resource.Status.Component, resource.Status.Resource)
 		if err != nil {
 			err = fmt.Errorf("resource %s: %w", key.Name, err)
@@ -492,9 +496,9 @@ func (r *Reconciler) desiredSpec(ctx context.Context, policy *v1alpha1.ScanPolic
 		err = errors.New("neither componentRef nor resourceRef is set")
 	}
 	if err != nil {
-		return spec, v1alpha1.GetReferenceFailedReason, err
+		return spec, "", v1alpha1.GetReferenceFailedReason, err
 	}
-	return spec, "", nil
+	return spec, scope, "", nil
 }
 
 // mirror makes the service store the policy as the request says and returns it as the

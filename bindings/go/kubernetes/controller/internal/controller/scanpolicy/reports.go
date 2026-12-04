@@ -164,6 +164,9 @@ type Reports struct {
 	// process, for the objects whose note about their reports is believed (see
 	// confirm): how many there are, and how many results they say they hold.
 	left map[client.ObjectKey]tally
+	// scopes is the UID of the object the reports of a ScanPolicy name as their scope,
+	// as the publication that ended well last in this process left them.
+	scopes map[client.ObjectKey]types.UID
 	// pending are the ScanPolicy objects that are still to be reconciled one by one:
 	// their reports are not what was left.
 	pending map[client.ObjectKey]struct{}
@@ -221,6 +224,7 @@ func NewReports(o ReportsOptions) (*Reports, error) {
 		doubted:    map[client.ObjectKey]struct{}{},
 		left:       map[client.ObjectKey]tally{},
 		pending:    map[client.ObjectKey]struct{}{},
+		scopes:     map[client.ObjectKey]types.UID{},
 		inspectDue: true,
 	}, nil
 }
@@ -257,7 +261,8 @@ func (p *published) add(other published) {
 type chunkMeta = metav1.PartialObjectMetadata
 
 // publish makes the reports of a ScanPolicy in the cluster say what the service says
-// about the scan policy with the given id.
+// about the scan policy with the given id. scope is the UID of the Component or
+// Resource object the ScanPolicy refers to, which the reports name as their scope.
 //
 // The findings are read for the resources that changed since their reports were
 // published (see resourceChanged). The reports of the others are neither read nor
@@ -275,6 +280,7 @@ func (r *Reports) publish(
 	ctx context.Context,
 	policy *v1alpha1.ScanPolicy,
 	id string,
+	scope types.UID,
 	trusted bool,
 	differs func(ctx context.Context) error,
 ) (published, error) {
@@ -314,7 +320,7 @@ func (r *Reports) publish(
 			chunks := existing[report.ResourceID]
 			// Reports that do not say how many results they hold are none the
 			// controller wrote like this: they are read, and written anew.
-			if results, counted := resultsOf(chunks); trusted && counted && !resourceChanged(report, chunks) {
+			if results, counted := resultsOf(chunks); trusted && counted && !resourceChanged(report, chunks, scope) {
 				done.add(published{resources: 1, reports: len(chunks), results: results})
 				delete(existing, report.ResourceID)
 				continue
@@ -333,7 +339,7 @@ func (r *Reports) publish(
 			}
 			for _, report := range batch {
 				results := slices.Concat(findings[report.ResourceID], scanStateResults(report))
-				one, err := r.publishResource(ctx, policy, report, results, existing[report.ResourceID])
+				one, err := r.publishResource(ctx, policy, report, scope, results, existing[report.ResourceID])
 				if err != nil {
 					return done, fmt.Errorf("resource %d: %w", report.ResourceID, err)
 				}
@@ -363,6 +369,9 @@ func (r *Reports) publish(
 		}
 		done.deleted++
 	}
+	r.mu.Lock()
+	r.scopes[client.ObjectKeyFromObject(policy)] = scope
+	r.mu.Unlock()
 	return done, nil
 }
 
@@ -384,13 +393,19 @@ func (r *Reports) publish(
 // them: chunk 0 is not there, or it names another number of reports than the resource
 // has in the cluster (annotationReports). Such a resource is read and its reports are
 // written again, whatever its revision.
-func resourceChanged(report *odgv2.ResourceReport, chunks map[int]*chunkMeta) bool {
+//
+// So is a resource whose reports name another object as their scope than the one with
+// the UID scope, which chunk 0 says as well (annotationScope): the Component or
+// Resource of the ScanPolicy was created anew, or the reports are from before they
+// named a UID.
+func resourceChanged(report *odgv2.ResourceReport, chunks map[int]*chunkMeta, scope types.UID) bool {
 	first, published := chunks[0]
 	if !published || report.Revision == "" {
 		return true
 	}
 	marks := first.GetAnnotations()
-	return marks[annotationRevision] != report.Revision || marks[annotationReports] != strconv.Itoa(len(chunks))
+	return marks[annotationRevision] != report.Revision || marks[annotationReports] != strconv.Itoa(len(chunks)) ||
+		marks[annotationScope] != string(scope)
 }
 
 // resultsOf adds up the results the reports of a resource hold, as their annotations
@@ -475,6 +490,7 @@ func (r *Reports) publishResource(
 	ctx context.Context,
 	policy *v1alpha1.ScanPolicy,
 	report *odgv2.ResourceReport,
+	scope types.UID,
 	results []openreportsv1alpha1.ReportResult,
 	existing map[int]*chunkMeta,
 ) (published, error) {
@@ -483,13 +499,14 @@ func (r *Reports) publishResource(
 	// frame is the chunk with the given number, said to hold that many results, without
 	// them.
 	frame := func(chunk, results int) *openreportsv1alpha1.Report {
-		frame := reportFrame(policy, report, chunk, results, r.limit)
+		frame := reportFrame(policy, report, scope, chunk, results, r.limit)
 		if chunk == 0 {
 			frame.Summary.Pass = pass
 		}
 		return frame
 	}
 
+	identify(policy, report.ResourceID, results)
 	sortResults(results)
 	byID := make(map[string]*openreportsv1alpha1.ReportResult, len(results))
 	wanted := make([]string, 0, len(results))
@@ -1116,6 +1133,17 @@ func (r *Reports) forget(key client.ObjectKey) {
 	delete(r.doubted, key)
 	delete(r.left, key)
 	delete(r.pending, key)
+	delete(r.scopes, key)
+}
+
+// hasScope reports whether the reports of the ScanPolicy with the key name the object
+// with the given UID as their scope, as far as this process knows: the publication
+// that ended well last for it was made for that object.
+func (r *Reports) hasScope(key client.ObjectKey, scope types.UID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	left, known := r.scopes[key]
+	return known && left == scope
 }
 
 // wakeOwed has every ScanPolicy reconciled when that is owed, and otherwise those
@@ -1271,6 +1299,7 @@ func (r *Reconciler) publishReports(
 	ctx context.Context,
 	policy *v1alpha1.ScanPolicy,
 	remote *odgv2.ScanPolicy,
+	scope types.UID,
 	flush func(ctx context.Context) error,
 ) error {
 	if r.Reports == nil {
@@ -1293,7 +1322,10 @@ func (r *Reconciler) publishReports(
 		(condition.Status == metav1.ConditionTrue || condition.Reason == v1alpha1.ReportsUnverifiedReason)
 	trusted := claimed && !r.Reports.isDoubted(key)
 	current := policy.Status.ReportsRevision == remote.SummaryRevision
-	if trusted && current && r.Reports.isCompared(key) {
+	// That holds only while the object the reports name as their scope is the one they
+	// were left with: a Component or Resource that was deleted and created again has
+	// the name it had and another UID, and the reports are written for it.
+	if trusted && current && r.Reports.isCompared(key) && r.Reports.hasScope(key, scope) {
 		return nil
 	}
 
@@ -1306,7 +1338,7 @@ func (r *Reconciler) publishReports(
 		}
 	}
 	r.Reports.begin(key)
-	done, err := r.Reports.publish(ctx, policy, remote.ID, trusted, differs)
+	done, err := r.Reports.publish(ctx, policy, remote.ID, scope, trusted, differs)
 	switch {
 	case errors.Is(err, errNotServed):
 		setReportsPublished(policy, metav1.ConditionFalse, v1alpha1.OpenReportsNotInstalledReason, err.Error())

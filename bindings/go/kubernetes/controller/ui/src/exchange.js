@@ -180,7 +180,9 @@ export const resourceLabel = (tracked) => {
  *   {index, vulnerability, status, outcome, reason, created, existing, resources}
  *
  * - `created`, `existing`: how many rescorings the statement led to that the import created, and
- *   how many that were in force already.
+ *   how many that were in force already. The service says `created` of a rescoring once, for the
+ *   first statement that led to it: for a later statement that leads to the same rescoring it is
+ *   in force. So the rows add up to what the result counts as created.
  * - `resources`: the resources the statement was matched in, by their label if `resources` (the
  *   resources of the policy) knows them, else by their id.
  */

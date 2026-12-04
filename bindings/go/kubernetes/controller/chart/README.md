@@ -382,18 +382,19 @@ in, so that the findings show up wherever those reports do:
 - **A `Report` per scanned resource** of a `ScanPolicy`, in the namespace of the `ScanPolicy`,
   owned by it (deleted with it), named `<ScanPolicy>-<resource id>-<chunk>` and labelled
   `reports.delivery.ocm.software/policy`, `/resource-id` and `/chunk`. Its `scope` is the
-  `Component` or `Resource` the `ScanPolicy` refers to; its annotations name the component
-  version and the resource. Every open finding is one result:
+  `Component` or `Resource` the `ScanPolicy` refers to, by name and UID; its annotations name
+  the component version and the resource. Every open finding is one result:
 
   | Field | Content |
   |---|---|
   | `source` | the scanner (`trivy`, `grype`, `license`, ...) |
-  | `policy`, `rule` | what was found and where: the CVE and `<package>@<version>`, the licence and the package, the malware signature and the file |
+  | `policy`, `rule` | what was found and where: the CVE and `<package>@<version>`, the licence and the package, the malware signature and the file, the rule of a SARIF log and `<file>:<line>` |
   | `category` | the finding type (`finding/vulnerability`, ...) |
   | `result` | `fail` while something is to be done; `skip` once the finding was triaged to a categorisation without value; `error` for a scan that failed or a resource that may not be read (`policy: scan`, the reason as `message`) |
   | `severity` | `critical`, `high`, `medium`, `low`, `info`: the effective categorisation, after triage |
   | `timestamp` | the day the finding was discovered |
-  | `properties` | `id`, `severity` and `effective_severity` (the categorisation ids), `due_date`, `digest`, `platforms`, `rescoring_id`, `justification` (why the finding does not affect the resource, when the rescoring that decides says so), `triage_policy`, `tenant` |
+  | `message` | the summary of the finding; for a result of a SARIF log what the tool said |
+  | `properties` | `id` (of the finding), `resultID` (what the result goes by among all results of the cluster: 32 hex digits that stay the same while the result changes), `severity` and `effective_severity` (the categorisation ids), `due_date`, `digest`, `platforms`, `rescoring_id`, `justification` (why the finding does not affect the resource, when the rescoring that decides says so), `triage_policy`, `tenant` |
 
   A report holds at most `odg.openReports.maxResultsPerReport` results (500); a resource with
   more has several reports, its chunks. A result stays in its chunk, so a change of one
@@ -484,7 +485,10 @@ the manager finds out by asking the service every 30 seconds.
 
 Consumers of OpenReports read these like any other producer's reports, for example
 [Policy Reporter](https://kyverno.github.io/policy-reporter/) for a UI, metrics and
-notifications. The queue of scan tasks and the operations of the service are not reports:
+notifications. A consumer that keeps results by an id finds one in the property `resultID`
+of every result, which Policy Reporter uses as it is: without it, results that read alike
+(one vulnerability in one package, reported by two scanners or for two namespaces) would be
+one result to it. The queue of scan tasks and the operations of the service are not reports:
 they are in the dashboard and the API of the service.
 
 ## Maintainers

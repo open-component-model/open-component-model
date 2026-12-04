@@ -11,6 +11,7 @@ import (
 
 	openreportsv1alpha1 "github.com/openreports/reports-api/apis/openreports.io/v1alpha1"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -120,6 +121,9 @@ func scanPolicyObject(namespace, name string) *v1alpha1.ScanPolicy {
 	return &v1alpha1.ScanPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID("uid-" + name)}}
 }
 
+// testScope is the UID of the object the ScanPolicy objects of the tests refer to.
+const testScope = types.UID("uid-of-the-component")
+
 // recordingWriter notes every write of a report, in order, as "<verb> <name>", and
 // fails the write that is named.
 type recordingWriter struct {
@@ -189,19 +193,25 @@ func TestNewReports(t *testing.T) {
 }
 
 // What decides whether the findings of a resource are read: the revision its reports
-// are marked with against the revision the service reports the resource with now.
+// are marked with against the revision the service reports the resource with now, and
+// the object they name as their scope against the one the ScanPolicy refers to now.
 func TestResourceChanged(t *testing.T) {
 	// marked is chunk 0 of a resource as a publication leaves it: marked with the
-	// revision and with the number of reports of the resource; 0 for no number.
-	marked := func(revision string, reports int) *chunkMeta {
+	// revision and with the number of reports of the resource, 0 for no number, and
+	// naming the UID of its scope, "" for none.
+	scoped := func(revision string, reports int, scope types.UID) *chunkMeta {
 		meta := &chunkMeta{}
 		marks := map[string]string{annotationRevision: revision}
 		if reports > 0 {
 			marks[annotationReports] = strconv.Itoa(reports)
 		}
+		if scope != "" {
+			marks[annotationScope] = string(scope)
+		}
 		meta.SetAnnotations(marks)
 		return meta
 	}
+	marked := func(revision string, reports int) *chunkMeta { return scoped(revision, reports, testScope) }
 
 	tests := []struct {
 		name     string
@@ -222,12 +232,14 @@ func TestResourceChanged(t *testing.T) {
 		{"reports that do not say how many they are", map[int]*chunkMeta{0: marked("4f0c", 0)}, "4f0c", true},
 		{"a service that tells no revision, and reports without a mark", map[int]*chunkMeta{0: {}}, "", true},
 		{"a service that tells no revision, and reports marked with none", map[int]*chunkMeta{0: marked("", 1)}, "", true},
+		{"published for another object of the name of its scope", map[int]*chunkMeta{0: scoped("4f0c", 1, "uid-of-the-one-before")}, "4f0c", true},
+		{"published before reports named the UID of their scope", map[int]*chunkMeta{0: scoped("4f0c", 1, "")}, "4f0c", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			report := resourceReport(testTenant, 7, "image", "trivy")
 			report.Revision = tc.revision
-			require.Equal(t, tc.want, resourceChanged(&report, tc.chunks))
+			require.Equal(t, tc.want, resourceChanged(&report, tc.chunks, testScope))
 		})
 	}
 }
@@ -276,7 +288,7 @@ func TestPublishReadsTheFindingsOfChangedResourcesOnly(t *testing.T) {
 	publish := func(trusted bool) (published, calls) {
 		t.Helper()
 		before := f.calls.now()
-		done, err := f.reports.publish(ctx, policy, id, trusted, nil)
+		done, err := f.reports.publish(ctx, policy, id, testScope, trusted, nil)
 		r.NoError(err)
 		return done, f.calls.since(before)
 	}
@@ -372,16 +384,16 @@ func TestPublishMarksAResourceLast(t *testing.T) {
 	// The publication ends before the last chunk is written: chunk 0, which would
 	// carry the mark, is not there yet, and the resource counts as changed.
 	failing = "create app-7-2"
-	_, err := f.reports.publish(ctx, policy, id, false, nil)
+	_, err := f.reports.publish(ctx, policy, id, testScope, false, nil)
 	r.ErrorContains(err, "failed to create report app-7-2")
 	r.Equal([]string{"create app-7-1", "create app-7-2"}, wrote())
 	chunks, _, err := f.reports.existing(ctx, policy)
 	r.NoError(err)
 	reported.Revision = f.service.revisionOf(7)
-	r.True(resourceChanged(&reported, chunks[7]))
+	r.True(resourceChanged(&reported, chunks[7], testScope))
 
 	failing = ""
-	done, err := f.reports.publish(ctx, policy, id, true, nil)
+	done, err := f.reports.publish(ctx, policy, id, testScope, true, nil)
 	r.NoError(err)
 	r.Equal(published{resources: 1, reports: 3, results: 5, written: 2}, done)
 	r.Equal([]string{"create app-7-2", "create app-7-0"}, wrote())
@@ -389,7 +401,7 @@ func TestPublishMarksAResourceLast(t *testing.T) {
 	// A finding of the last chunk is gone, and with it the chunk: it is deleted before
 	// chunk 0 is marked with the new revision.
 	f.service.setFindings(7, findings[:4]...)
-	done, err = f.reports.publish(ctx, policy, id, true, nil)
+	done, err = f.reports.publish(ctx, policy, id, testScope, true, nil)
 	r.NoError(err)
 	r.Equal(published{resources: 1, reports: 2, results: 4, deleted: 1, marked: 1}, done)
 	r.Equal([]string{"delete app-7-2", "mark app-7-0"}, wrote())
@@ -398,14 +410,14 @@ func TestPublishMarksAResourceLast(t *testing.T) {
 	was := f.service.revisionOf(7)
 	f.service.touch(7)
 	failing = "mark app-7-0"
-	_, err = f.reports.publish(ctx, policy, id, true, nil)
+	_, err = f.reports.publish(ctx, policy, id, testScope, true, nil)
 	r.ErrorContains(err, "failed to mark report app-7-0 with the revision it is published for")
 	chunks, _, err = f.reports.existing(ctx, policy)
 	r.NoError(err)
 	r.Equal(was, chunks[7][0].GetAnnotations()[annotationRevision])
 	r.Equal("2", chunks[7][0].GetAnnotations()[annotationReports], "chunk 0 names the reports of its resource")
 	reported.Revision = f.service.revisionOf(7)
-	r.True(resourceChanged(&reported, chunks[7]))
+	r.True(resourceChanged(&reported, chunks[7], testScope))
 }
 
 // Reports that are gone are written again by a publication that trusts the marks, with
@@ -435,7 +447,7 @@ func TestPublishWritesTheReportsAgainThatAreGone(t *testing.T) {
 	publish := func() (done published, asked calls, told []calls) {
 		t.Helper()
 		before := f.calls.now()
-		done, err := f.reports.publish(ctx, policy, id, true, func(context.Context) error {
+		done, err := f.reports.publish(ctx, policy, id, testScope, true, func(context.Context) error {
 			told = append(told, f.calls.since(before))
 			return nil
 		})
@@ -493,7 +505,7 @@ func TestPublishWritesTheReportsAgainThatAreGone(t *testing.T) {
 	gone("app-8-0")
 	refused := errors.New("the status could not be written")
 	before := f.calls.now()
-	_, err := f.reports.publish(ctx, policy, id, true, func(context.Context) error { return refused })
+	_, err := f.reports.publish(ctx, policy, id, testScope, true, func(context.Context) error { return refused })
 	r.ErrorIs(err, refused)
 	r.Equal(calls{Lists: 1}, f.calls.since(before))
 }
@@ -793,7 +805,7 @@ func TestReportsInspectFindsReportsThatAreGone(t *testing.T) {
 		t.Helper()
 		key := client.ObjectKeyFromObject(policy)
 		f.reports.begin(key)
-		done, err := f.reports.publish(ctx, policy, odgv2.PolicyID("kind", policy.Namespace, policy.Name), true, nil)
+		done, err := f.reports.publish(ctx, policy, odgv2.PolicyID("kind", policy.Namespace, policy.Name), testScope, true, nil)
 		r.NoError(err)
 		f.reports.confirm(key, done.tally())
 		return done.tally()
@@ -894,7 +906,7 @@ func TestReportsRemove(t *testing.T) {
 		id := odgv2.PolicyID("kind", policy.Namespace, policy.Name)
 		f.service.setReports(id, resourceReport(testTenant, 7, "image", "trivy"), resourceReport(testTenant, 8, "chart", "trivy"))
 		f.service.setFindings(7, vulnerability(testTenant, 1, "HIGH", 4))
-		done, err := f.reports.publish(t.Context(), policy, id, false, nil)
+		done, err := f.reports.publish(t.Context(), policy, id, testScope, false, nil)
 		require.NoError(t, err)
 		require.Equal(t, published{resources: 2, reports: 2, results: 1, written: 2}, done)
 	}
@@ -968,4 +980,88 @@ func TestReportsRemove(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, served, "the answer is remembered")
 	})
+}
+
+// The reports name the object the ScanPolicy refers to by its UID. When that object is
+// another one of the same name, every report is written for it, although no resource
+// changed; and what was published for is remembered, for a reconciliation to ask.
+func TestPublishFollowsTheScope(t *testing.T) {
+	r := require.New(t)
+	ctx := t.Context()
+	policy := scanPolicyObject("team-a", "app")
+	policy.Spec.ComponentRef = &corev1.LocalObjectReference{Name: "app"}
+	f := newReportsFixture(t, policy)
+	id := odgv2.PolicyID("kind", policy.Namespace, policy.Name)
+	key := client.ObjectKeyFromObject(policy)
+	f.service.setReports(id, resourceReport(testTenant, 7, "image", "trivy"), resourceReport(testTenant, 8, "chart", "trivy"))
+	f.service.setFindings(7, vulnerability(testTenant, 1, "HIGH", 4))
+
+	// scopes returns the UID of the scope of every report, by its name, and checks that
+	// the report says the same in its annotations, where a publication looks.
+	scopes := func() map[string]types.UID {
+		t.Helper()
+		list := &openreportsv1alpha1.ReportList{}
+		r.NoError(f.cluster.List(ctx, list))
+		out := make(map[string]types.UID, len(list.Items))
+		for _, report := range list.Items {
+			r.NotNil(report.Scope, report.Name)
+			r.Equal(v1alpha1.KindComponent, report.Scope.Kind)
+			r.Equal("app", report.Scope.Name)
+			r.Empty(report.Scope.ResourceVersion, "the scope is the object, not a state of it")
+			r.Equal(string(report.Scope.UID), report.Annotations[annotationScope], report.Name)
+			out[report.Name] = report.Scope.UID
+		}
+		return out
+	}
+	// ids returns the id of every result, by the name of its report.
+	ids := func() map[string][]string {
+		t.Helper()
+		list := &openreportsv1alpha1.ReportList{}
+		r.NoError(f.cluster.List(ctx, list))
+		out := map[string][]string{}
+		for _, report := range list.Items {
+			for _, result := range report.Results {
+				out[report.Name] = append(out[report.Name], result.Properties[propertyResultID])
+			}
+		}
+		return out
+	}
+
+	r.False(f.reports.hasScope(key, testScope), "nothing was published by this process")
+	done, err := f.reports.publish(ctx, policy, id, testScope, false, nil)
+	r.NoError(err)
+	r.Equal(published{resources: 2, reports: 2, results: 1, written: 2}, done)
+	r.Equal(map[string]types.UID{"app-7-0": testScope, "app-8-0": testScope}, scopes())
+	r.True(f.reports.hasScope(key, testScope))
+	before := ids()
+	r.Len(before["app-7-0"], 1)
+	r.Regexp(`^[0-9a-f]{32}$`, before["app-7-0"][0])
+
+	// The same object: nothing is read and nothing is written.
+	calls := f.calls.now()
+	done, err = f.reports.publish(ctx, policy, id, testScope, true, nil)
+	r.NoError(err)
+	r.Equal(published{resources: 2, reports: 2, results: 1}, done)
+	r.Equal(1, f.calls.since(calls).Lists)
+	r.Zero(f.calls.since(calls).Creates + f.calls.since(calls).Updates)
+
+	// The Component was deleted and created again: the reports are written for the
+	// object that is there now, and their results are the ones they were.
+	const recreated = types.UID("uid-of-the-component-created-anew")
+	r.False(f.reports.hasScope(key, recreated))
+	told := 0
+	done, err = f.reports.publish(ctx, policy, id, recreated, true, func(context.Context) error {
+		told++
+		return nil
+	})
+	r.NoError(err)
+	r.Equal(published{resources: 2, reports: 2, results: 1, written: 2}, done)
+	r.Equal(1, told, "reports that name another object are not the ones that are to be there")
+	r.Equal(map[string]types.UID{"app-7-0": recreated, "app-8-0": recreated}, scopes())
+	r.True(f.reports.hasScope(key, recreated))
+	r.False(f.reports.hasScope(key, testScope))
+	r.Equal(before, ids(), "a result keeps its id")
+
+	f.reports.forget(key)
+	r.False(f.reports.hasScope(key, recreated), "the ScanPolicy is gone")
 }

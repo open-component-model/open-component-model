@@ -551,13 +551,26 @@ RescoringHeader.propTypes = {
 }
 
 
+/**
+ * The number of findings a filter chip stands for, as a badge on the chip. `color` is the colour
+ * of the chip, a key of the palette of the theme.
+ *
+ * The badge has colours of its own. What it would inherit from the chip does not do: a chip that
+ * is selected is filled, and its text has the contrast colour of the filling, which against the
+ * background of the badge is black on black in the dark theme and white on white in the light
+ * one. So the badge is drawn like the chip is while it is not selected, in both states: in the
+ * colour of the chip (the text colour of the theme for a chip without one) on the background of
+ * the theme.
+ */
 const FilterCount = ({
   count,
+  color,
 }) => {
   const theme = useTheme()
 
   return <div style={{
-    background: theme.bomButton.color === 'white' ? 'black' : 'white',
+    background: theme.palette.background.paper,
+    color: theme.palette[color]?.main ?? theme.palette.text.primary,
     marginBottom: '1rem',
     marginRight: '-0.5rem',
     borderRadius: '50%',
@@ -569,7 +582,7 @@ const FilterCount = ({
     borderStyle: 'solid',
     borderWidth: '0.1rem',
   }}>
-    <Typography variant='caption' color={theme.bomButton.color}>
+    <Typography variant='caption' color='inherit'>
       {count}
     </Typography>
   </div>
@@ -577,6 +590,7 @@ const FilterCount = ({
 FilterCount.displayName = 'FilterCount'
 FilterCount.propTypes = {
   count: PropTypes.number.isRequired,
+  color: PropTypes.string,
 }
 
 
@@ -686,7 +700,7 @@ const RescoringFilterOption = ({
                   }
                   color={colorCallback(option)}
                   size={'small'}
-                  deleteIcon={count ? <FilterCount count={count}/> : <></>}
+                  deleteIcon={count ? <FilterCount count={count} color={colorCallback(option)}/> : <></>}
                   onClick={() => onToggle(selected, optionIdCallback(option))}
                   onDelete={() => onToggle(selected, optionIdCallback(option))}
                 />

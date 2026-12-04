@@ -763,7 +763,7 @@ tasks:
       - task: odg/kind/demo
 
   odg/kind/install:
-    desc: "Install or upgrade the chart in the 'ocm-odg' cluster with hack/odg/values.yaml, wait for its workloads and put the triage policy of the values in force. Without AUTH authentication is off: every request is the administrator. AUTH=true adds hack/odg/values-auth.yaml: the service authenticates every request, with the cluster as its identity provider (service-account tokens; hack/odg/auth.yaml and a Secret with a session key made on the spot). CLAMAV=true adds the ClamAV scanner and a triage configuration for malware (hack/odg/clamav.yaml; its image is built and loaded by odg/kind/up CLAMAV=true): off by default, because every scan holds the signatures in about 1 GiB of memory. FETCH=true adds hack/odg/values-fetch.yaml: the Trivy scanner is told where an image is and pulls it itself instead of being sent it, where the service finds that possible (hack/odg/fetch.yaml holds what the scanner is told about the registry of the workflow); off by default. Run it alone to switch a running cluster; a variable that is not given is off. ROLLOUT_TIMEOUT as for odg/kind/up."
+    desc: "Install or upgrade the chart in the 'ocm-odg' cluster with hack/odg/values.yaml, wait for its workloads and put the triage policy of the values in force. Without AUTH authentication is off: every request is the administrator, and what an installation with AUTH=true put into the cluster beside the chart is removed. AUTH=true adds hack/odg/values-auth.yaml: the service authenticates every request, with the cluster as its identity provider (service-account tokens; hack/odg/auth.yaml and a Secret with a session key made on the spot). CLAMAV=true adds the ClamAV scanner and a triage configuration for malware (hack/odg/clamav.yaml; its image is built and loaded by odg/kind/up CLAMAV=true): off by default, because every scan holds the signatures in about 1 GiB of memory. FETCH=true adds hack/odg/values-fetch.yaml: the Trivy scanner is told where an image is and pulls it itself instead of being sent it, where the service finds that possible (hack/odg/fetch.yaml holds what the scanner is told about the registry of the workflow); off by default. Run it alone to switch a running cluster; a variable that is not given is off. ROLLOUT_TIMEOUT as for odg/kind/up."
     vars:
       AUTH: '{{.AUTH | default "false"}}'
       CLAMAV: '{{.CLAMAV | default "false"}}'
@@ -793,13 +793,15 @@ tasks:
       - 'kubectl --context kind-ocm-odg rollout status deployment/ocm-k8s-toolkit-odg --namespace ocm-k8s-toolkit-system --timeout {{.ROLLOUT_TIMEOUT}}'
       - 'bash hack/odg/activate-triage-policy.sh ocm-odg ocm-k8s-toolkit-system'
       - 'kubectl --context kind-ocm-odg rollout status deployment --namespace ocm-k8s-toolkit-system --selector app.kubernetes.io/instance=ocm-k8s-toolkit --timeout {{.ROLLOUT_TIMEOUT}}'
+      - task: odg/kind/auth-cleanup
+        vars:
+          AUTH: '{{.AUTH}}'
 
   odg/kind/reports-server:
     desc: "Install the OpenReports custom resource definitions and reports-server (REPORTS_SERVER_VERSION of the root .env, hack/odg/reports-server-values.yaml) in the 'ocm-odg' cluster: the aggregated API server that stores the reports the controller publishes in a database of its own, so that none of them is in etcd. Safe to run again."
     cmd: 'REPORTS_SERVER_VERSION={{.REPORTS_SERVER_VERSION}} bash hack/odg/reports-server.sh ocm-odg'
 
-  # What the release with hack/odg/values-auth.yaml finds in the cluster. The objects stay
-  # when authentication is turned off again; nothing reads them then.
+  # What the release with hack/odg/values-auth.yaml finds in the cluster.
   odg/kind/auth-prerequisites:
     internal: true
     status:
@@ -808,6 +810,18 @@ tasks:
       - task: yq
       - 'kubectl --context kind-ocm-odg apply -f hack/odg/auth.yaml'
       - 'YQ="{{.YQ}}" bash hack/odg/auth-secret.sh ocm-odg ocm-k8s-toolkit-system'
+
+  # What a release with hack/odg/values-auth.yaml found in the cluster, removed once a
+  # release without it is rolled out and nothing reads it any more: the binding that lets
+  # everybody read the keys of the service-account issuer, the service account odg-admin
+  # and the Secret with the session key. Turning authentication on again makes a new key.
+  odg/kind/auth-cleanup:
+    internal: true
+    status:
+      - '[ "{{.AUTH}}" = "true" ]'
+    cmds:
+      - 'kubectl --context kind-ocm-odg delete -f hack/odg/auth.yaml --ignore-not-found'
+      - 'kubectl --context kind-ocm-odg delete secret odg-ocmconfig-auth --namespace ocm-k8s-toolkit-system --ignore-not-found'
 
   # The image of the ClamAV scanner, only for a run with CLAMAV=true.
   odg/kind/clamav-image:
@@ -839,7 +853,7 @@ tasks:
       - 'kubectl --context kind-ocm-odg apply -f hack/odg/fetch.yaml'
 
   odg/kind/demo:
-    desc: "Publish the demo component (hack/odg/component-constructor.yaml) to the registry of the 'ocm-odg' cluster, apply its Repository, Component and ScanPolicy (hack/odg/demo.yaml), wait until the ScanPolicy is ready, that is, scanned by every scanner, and its findings are published, and show the reports. READY_TIMEOUT (15m) bounds the wait."
+    desc: "Publish the demo component (hack/odg/component-constructor.yaml) to the registry of the 'ocm-odg' cluster, apply its Repository, Component and ScanPolicy (hack/odg/demo.yaml), wait until the ScanPolicy is ready, that is, scanned by every scanner, and its findings are published, push a SARIF log about its image the way a tool of a pipeline does (hack/odg/demo.sarif, as the scanner 'ci-sarif' of hack/odg/values.yaml that the service never asks; hack/odg/push-sarif.sh, which works with AUTH=true as well), and show the reports. READY_TIMEOUT (15m) bounds the wait."
     vars:
       READY_TIMEOUT: '{{.READY_TIMEOUT | default "15m"}}'
     cmds:
@@ -849,12 +863,15 @@ tasks:
       - 'kubectl --context kind-ocm-odg wait --for=condition=Ready scanpolicy/odg-demo --namespace default --timeout {{.READY_TIMEOUT}}'
       # The reports follow the summary of the scans: with the poll after it changed.
       - 'kubectl --context kind-ocm-odg wait --for=condition=ReportsPublished scanpolicy/odg-demo --namespace default --timeout 5m'
+      # The image is known to the service now: what a tool found about it can be pushed.
+      - task: yq
+      - 'YQ="{{.YQ}}" bash hack/odg/push-sarif.sh ocm-odg ocm-k8s-toolkit-system default odg-demo podinfo ci-sarif hack/odg/demo.sarif'
       - 'kubectl --context kind-ocm-odg get scanpolicy --all-namespaces'
       - 'kubectl --context kind-ocm-odg get reports --all-namespaces'
       - 'kubectl --context kind-ocm-odg get clusterreports'
 
   odg/kind/port-forward:
-    desc: "Forward localhost:8082 to the Open Delivery Gear service of the 'ocm-odg' cluster: the dashboard at http://localhost:8082, the API below /api/v2. Runs until interrupted."
+    desc: "Forward localhost:8082 to the Open Delivery Gear service of the 'ocm-odg' cluster: the dashboard at http://localhost:8082 (it works on this port only: the page calls the API at the base URL of hack/odg/values.yaml), the API below /api/v2. Runs until interrupted. It binds to the pod that runs when it starts: after odg/kind/up or odg/kind/install replaced that pod it keeps listening and answers nothing, so stop it and start it again."
     cmd: 'kubectl --context kind-ocm-odg --namespace ocm-k8s-toolkit-system port-forward svc/ocm-k8s-toolkit-odg 8082:80'
 
   odg/kind/down:

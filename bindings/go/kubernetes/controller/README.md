@@ -105,15 +105,16 @@ restarts only what runs an image that changed.
 | registry container `ocm-odg-registry` | `localhost:5557` on the host, `ocm-odg-registry:5000` in the cluster |
 | the OpenReports CRDs and [reports-server](https://github.com/kyverno/reports-server) in namespace `reports-server` | `hack/odg/reports-server.sh` with `REPORTS_SERVER_VERSION` of the root `.env`: what serves the reports the controller publishes (`openreports.io`), with a PostgreSQL of its own on a volume of the cluster, so that none of them is stored in etcd |
 | a development PostgreSQL | `hack/odg/postgres.yaml`; its data is gone with its pod |
-| the chart with `hack/odg/values.yaml` | controller manager, the service and its dispatcher, the Trivy, Grype and licence scanners; authentication off |
-| the demo | component `ocm.software/odg/demo:1.0.0` (one image) in the registry, and a `Repository`, `Component` and `ScanPolicy` named `odg-demo` in namespace `default` (`hack/odg/demo.yaml`) |
+| the chart with `hack/odg/values.yaml` | controller manager, the service and its dispatcher, the Trivy, Grype and licence scanners, and `ci-sarif`: the name of a tool that pushes its findings and is never asked (no pod); authentication off |
+| the demo | component `ocm.software/odg/demo:1.0.0` (one image) in the registry, a `Repository`, `Component` and `ScanPolicy` named `odg-demo` in namespace `default` (`hack/odg/demo.yaml`), and a SARIF log with two results about the image (`hack/odg/demo.sarif`), pushed as `ci-sarif` |
 
-The task ends when the `ScanPolicy` is ready, that is, scanned by every scanner, and its
-findings are published; it then lists the reports.
+The task ends when the `ScanPolicy` is ready, that is, scanned by every scanner, its
+findings are published and the report names the two pushed results as well; it then lists
+the reports.
 
 | Task or command | |
 |---|---|
-| `task bindings/go/kubernetes/controller:odg/kind/port-forward` | The dashboard at <http://localhost:8082>, the API below `/api/v2`. It ends when the service pod is replaced: start it again after an `up` or `install` |
+| `task bindings/go/kubernetes/controller:odg/kind/port-forward` | The dashboard at <http://localhost:8082>, the API below `/api/v2`. Start it again after every `up` or `install` that replaces the service pod (below) |
 | `kubectl --context kind-ocm-odg get scanpolicy,reports -A` | The policies and the OpenReports `Report` objects with their findings, one or more per scanned resource (`-o wide` names the `Component` a report is about; `-l reports.delivery.ocm.software/policy=odg-demo` selects those of one policy) |
 | `kubectl --context kind-ocm-odg get clusterreport odg-scanners -o yaml` | The scanners of the service: `pass` while a scanner answers, `fail` with the reason while it does not (`skip` for one that only pushes its reports and is never asked). The scan queue and long-running work are in the dashboard and the API |
 | `kubectl --context kind-ocm-odg apply -f bindings/go/kubernetes/controller/hack/odg/demo-second-tenant.yaml` | A second tenant: the same component, selected by a `ScanPolicy` of namespace `team-b`. The image is not scanned again; the tenant gets its own report and assessments |
@@ -121,6 +122,37 @@ findings are published; it then lists the reports.
 | `task bindings/go/kubernetes/controller:odg/kind/up CLAMAV=true` | Also build, load and enable the ClamAV scanner (below) |
 | `task bindings/go/kubernetes/controller:odg/kind/install FETCH=true` | Let the Trivy scanner fetch images by reference (below); without `FETCH` the task sends it the content again |
 | `task bindings/go/kubernetes/controller:odg/kind/down` | Delete the cluster and the registry container |
+
+**The port-forward.** `kubectl port-forward` binds to the pod that runs when it starts. When
+that pod is replaced (an `up` that built a new service image, every `install` that changes
+the configuration, such as `AUTH=true`), the process does not end: it keeps listening on
+the port and answers nothing, so that the dashboard stays empty and `curl` gets no reply.
+Stop it and start it again. The dashboard works on port 8082 only: the page calls the API
+at the address the service is configured with (`odg.config.server.baseURL` in
+`hack/odg/values.yaml`, `http://localhost:8082`), whichever port it was loaded from. The
+API alone can be forwarded to any port:
+`kubectl --context kind-ocm-odg -n ocm-k8s-toolkit-system port-forward svc/ocm-k8s-toolkit-odg 18082:80`.
+
+**Pushed findings.** A tool the service never asks, such as a check of a pipeline, pushes
+what it found about an image as a SARIF log, under the name of a scanner entry without
+endpoint in the scan configuration of the service (`odg.scan.scanners` in
+`hack/odg/values.yaml`). The demo does that once with `hack/odg/push-sarif.sh`; by hand,
+with the port-forward running:
+
+```bash
+digest="$(curl -s 'localhost:8082/api/v2/resources?policy_id=kind.default.odg-demo' | jq -r '.resources[0].resource.digest')"
+curl -X POST -H 'Content-Type: application/sarif+json' \
+  --data-binary @bindings/go/kubernetes/controller/hack/odg/demo.sarif \
+  "localhost:8082/api/v2/scan-reports/sarif?scanner=ci-sarif&digest=${digest}"
+```
+
+The results are findings of the type `finding/sarif` of the image, with `ci-sarif` as their
+source: every tenant that uses the image has them in its report, the dashboard shows a chip
+for them on the resource and lists `ci-sarif` as "Push only", and the `ClusterReport`
+`odg-scanners` has a `skip` for it. A log that is pushed again changes nothing; one without
+a result that was pushed before resolves that finding. With `AUTH=true` the push needs the
+role `scanner` or `admin` for every tenant that uses the image: the script presents a token
+of `odg-admin` (below).
 
 **Restarts and reports that are gone.** The reports outlive a restart of every pod and of
 the node (`docker stop ocm-odg-control-plane`, then `docker start`): the PostgreSQL of
@@ -149,6 +181,19 @@ into it with the next poll:
 kubectl --context kind-ocm-odg -n reports-server delete statefulset reports-server-postgresql
 task bindings/go/kubernetes/controller:odg/kind/reports-server
 kubectl --context kind-ocm-odg -n reports-server rollout restart deployment reports-server
+```
+
+**Policy Reporter.** [Policy Reporter](https://github.com/kyverno/policy-reporter) reads the
+reports without configuration: every result carries the property `resultID`, which Policy
+Reporter takes as the id of the result, so that results that read alike (a vulnerability
+that Trivy and Grype report for the same package, the same finding in the reports of two
+tenants) stay results of their own. Checked with Policy Reporter 3.11.2: its REST API
+lists 482 results for each of the two tenants of the demo.
+
+```bash
+helm upgrade --install policy-reporter policy-reporter --repo https://kyverno.github.io/policy-reporter \
+  --kube-context kind-ocm-odg --namespace policy-reporter --create-namespace \
+  --set rest.enabled=true --set metrics.enabled=true
 ```
 
 **Metrics.** Every process serves `/metrics` on its own port. The counter of executed scans,
@@ -203,6 +248,11 @@ audience (the service refuses a token that is meant for the kube-apiserver, whic
 token="$(kubectl --context kind-ocm-odg -n ocm-k8s-toolkit-system create token odg-admin --audience odg)"
 curl -H "Authorization: Bearer ${token}" http://localhost:8082/api/v2/scan-policies
 ```
+
+Installing without `AUTH` again turns authentication off and removes what the variant put
+into the cluster beside the chart: the binding and the service account of
+`hack/odg/auth.yaml`, and the Secret with the session key (the next `AUTH=true` makes a new
+one).
 
 What a cluster outside development needs for the same is in the
 [chart README](chart/README.md#the-cluster-as-an-identity-provider).

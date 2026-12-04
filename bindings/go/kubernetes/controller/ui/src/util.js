@@ -576,23 +576,6 @@ export const getScannerStatus = ({
 }
 
 
-export const removeNullValues = (obj) => {
-  return Object.fromEntries(Object.entries(obj).map((entry) => {
-    const value = entry[1]
-    if (typeof value === 'object' && value !== null) {
-      return [entry[0], removeNullValues(value)]
-    }
-    return entry
-  }).filter((entry) => {
-    const value = entry[1]
-    if (typeof value === 'object' && value !== null) {
-      return Object.keys(value).length > 0
-    }
-    return value !== null
-  }))
-}
-
-
 export const useInterval = (callback, delay) => {
   const savedCallback = React.useRef()
 

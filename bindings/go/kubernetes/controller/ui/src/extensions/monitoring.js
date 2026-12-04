@@ -57,6 +57,7 @@ import {
 import { routes, scanTasks } from '../api'
 import { ServiceStatus } from './service'
 import { ConfigContext, SearchParamContext } from '../App'
+import { monitoredScanner } from '../scanners'
 import ExtraWideTooltip from '../util/extraWideTooltip'
 import MissingPermissionsButton from '../util/missingPermissionsButton'
 import { tenantLabel } from '../tenant'
@@ -85,13 +86,18 @@ const artifactOfScanTask = (scanTask) => {
 
 export const MonitoringPage = () => {
   const searchParamContext = React.useContext(SearchParamContext)
-  const service = searchParamContext.get('service')
+  const requestedService = searchParamContext.get('service')
 
   // use cache during initial load
   const skipCache = React.useRef(false)
 
   const [scanners, scannersState, refreshScanners] = useFetchScanners({
     skipCache: skipCache.current,
+  })
+  // an address without `service` shows the first scanner once the scanners are known
+  const service = monitoredScanner({
+    requested: requestedService,
+    scanners: scanners,
   })
   const aggregatedContainerStatus = getScannerStatus({
     scanner: scanners?.find((scanner) => scanner.name === service),
@@ -109,6 +115,21 @@ export const MonitoringPage = () => {
   const refresh = {
     statuses: () => refreshWithoutCache(refreshScanners),
   }
+
+  if (!service) return <PersistentDrawerLeft open>
+    <Stack spacing={1}>
+      <Typography variant='h4' style={{marginBottom: '2rem'}}>
+        Monitoring
+      </Typography>
+      {
+        scannersState.error ? <Alert severity='error'>
+          The scanners could not be fetched
+        </Alert> : scannersState.isLoading || !scanners ? <CircularProgress/> : <Alert severity='info'>
+          The service has no scanner to monitor
+        </Alert>
+      }
+    </Stack>
+  </PersistentDrawerLeft>
 
   return <PersistentDrawerLeft open>
     <Stack spacing={1}>

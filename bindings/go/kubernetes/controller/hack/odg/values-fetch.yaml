@@ -7,7 +7,8 @@
 # and the service is told to let it: by the entry of the scanner in its scan
 # configuration, which the chart generates without `fetch` and which is therefore written
 # out here as the chart generates it for these values, plus `fetch: reference`. The
-# entries of the other scanners are still generated.
+# entries of the other scanners are still generated; the entry that hack/odg/values.yaml
+# writes out itself is repeated, because Helm replaces the list as a whole.
 #
 # Whether a scan then is by reference is decided per resource; the reason content was
 # sent instead is in the details of the scan (`fetch_fallback`). The demo image is
@@ -18,6 +19,8 @@
 odg:
   scan:
     scanners:
+      # As in hack/odg/values.yaml: the name the demo pushes its SARIF log under.
+      - name: ci-sarif
       - name: trivy
         endpoint: http://ocm-k8s-toolkit-odg-trivy-scanner:8080
         concurrency: 2

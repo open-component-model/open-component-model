@@ -200,7 +200,7 @@ func frameDigest(report *openreportsv1alpha1.Report) digest {
 		h.number(boolNumber(owner.Controller != nil && *owner.Controller), boolNumber(owner.BlockOwnerDeletion != nil && *owner.BlockOwnerDeletion))
 	}
 	if scope := report.Scope; scope != nil {
-		h.text("scope", scope.APIVersion, scope.Kind, scope.Namespace, scope.Name)
+		h.text("scope", scope.APIVersion, scope.Kind, scope.Namespace, scope.Name, string(scope.UID))
 	}
 	if configuration := report.Configuration; configuration != nil {
 		h.number(int64(configuration.Limits.MaxResults))

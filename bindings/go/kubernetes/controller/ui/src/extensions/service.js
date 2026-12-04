@@ -27,9 +27,9 @@ import {
 import {
   camelCaseToDisplayText,
   getScannerStatus,
-  removeNullValues,
   toYamlString,
 } from '../util'
+import { removeNullValues } from '../nullValues'
 
 
 export const ServicesPage = () => {
