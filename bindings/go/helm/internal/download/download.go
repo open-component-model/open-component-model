@@ -128,7 +128,7 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 		// https://github.com/open-component-model/ocm/blob/be847549af3d2947a2c8bc2b38d51a20c2a8a9ba/api/tech/helm/downloader.go#L128
 		withProv: opt.AlwaysDownloadProv || keyring != "",
 	}
-	savedPath, err := p.pull(ctx, helmRepo, resolvedRepo, opt.Version, chartDir, opt.OCIManifestDigest)
+	savedPath, unnamed, err := p.pull(ctx, helmRepo, resolvedRepo, opt.Version, chartDir, opt.OCIManifestDigest)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	if err != nil {
 		return nil, fmt.Errorf("error loading downloaded chart from %q: %w", savedPath, err)
 	}
-	if filepath.Base(savedPath) == unnamedChart {
+	if unnamed {
 		// Give the file the name a pull by tag would have; the provenance file lists that name.
 		if savedPath, err = renameChart(savedPath, filepath.Join(chartDir, chart.Name()+"-"+chart.Metadata.Version+".tgz")); err != nil {
 			return nil, err
@@ -186,61 +186,78 @@ type puller struct {
 
 // pull downloads the chart resolvedRepo names into chartDir and returns its path. With a
 // manifest digest pin, an oci:// chart is pulled by that digest instead of by version, and
-// its file is named as a pull by version would name it.
-func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, chartDir string, pin godigest.Digest) (string, error) {
+// its file is named as a pull by version would name it. The second result reports that the
+// chart could not be named that way and was stored as [unnamedChart], so that the caller
+// renames it once it has read the chart itself.
+func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, chartDir string, pin godigest.Digest) (string, bool, error) {
 	if !strings.HasPrefix(resolvedRepo, "oci://") {
 		if pin != "" {
-			return "", fmt.Errorf("a manifest digest pins only oci:// chart references, got %q", resolvedRepo)
+			return "", false, fmt.Errorf("a manifest digest pins only oci:// chart references, got %q", resolvedRepo)
 		}
 		savedPath, err := p.charts.download(ctx, resolvedRepo, chartDir, p.withProv)
 		if err != nil {
-			return "", fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, wantVersion, err)
+			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, wantVersion, err)
 		}
-		return savedPath, nil
+		return savedPath, false, nil
 	}
 
 	ref, err := parseOCIReference(resolvedRepo)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	repo, err := newRegistryRepository(ref, p.client, p.username, p.password, p.plainHTTP)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	var version, reference, name string
 	if pin != "" {
 		reference = pin.String()
-		name = pinnedChartName(ref, wantVersion)
+		if name, err = pinnedChartName(ref, wantVersion); err != nil {
+			return "", false, err
+		}
 	} else {
 		if version, err = getVersion(wantVersion, resolvedRepo); err != nil {
-			return "", fmt.Errorf("error determining chart version: %w", err)
+			return "", false, fmt.Errorf("error determining chart version: %w", err)
 		}
 		if reference, err = chartManifestReference(ctx, repo, ref, version); err != nil {
-			return "", fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
+			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
 		}
-		name = fmt.Sprintf("%s-%s.tgz", path.Base(ref.Repository), version)
+		if name, err = chartFileName(ref.Repository, version); err != nil {
+			return "", false, err
+		}
 	}
 
 	savedPath := filepath.Join(chartDir, name)
 	if err := pullChartManifest(ctx, repo, reference, savedPath, p.withProv); err != nil {
-		return "", fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
+		return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
 	}
-	return savedPath, nil
+	return savedPath, name == unnamedChart, nil
 }
 
 // pinnedChartName returns the file name a pull of ref by tag produces, so that a pull by
 // digest yields the same file name (and thus the same archive). Without a tag it is
 // [unnamedChart].
-func pinnedChartName(ref looseref.LooseReference, wantVersion string) string {
+func pinnedChartName(ref looseref.LooseReference, wantVersion string) (string, error) {
 	tag := wantVersion
 	if tag == "" {
 		tag = ref.Tag
 	}
 	if tag == "" {
-		return unnamedChart
+		return unnamedChart, nil
 	}
-	return fmt.Sprintf("%s-%s.tgz", path.Base(ref.Repository), tag)
+	return chartFileName(ref.Repository, tag)
+}
+
+// chartFileName is the file a chart of the repository is stored as, named by its tag as
+// Helm names it. The name has to stay a single file in the download directory: the tag
+// comes from the chart reference of a component version, which nothing else constrains.
+func chartFileName(repository, tag string) (string, error) {
+	name := fmt.Sprintf("%s-%s.tgz", path.Base(repository), tag)
+	if name != filepath.Base(name) || strings.ContainsAny(tag, `/\`) || strings.Contains(name, "..") {
+		return "", fmt.Errorf("chart version %q cannot be stored as a file", tag)
+	}
+	return name, nil
 }
 
 func renameChart(savedPath, target string) (string, error) {

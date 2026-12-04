@@ -17,6 +17,10 @@ import (
 // provSuffix is appended to the location of a chart to address its provenance file.
 const provSuffix = ".prov"
 
+// errNoRemoteProvenance marks that the repository did not serve a provenance file, as
+// opposed to a failure to store one it did serve.
+var errNoRemoteProvenance = errors.New("no provenance file in repository")
+
 // httpGetter fetches the files of one HTTP/S Helm repository.
 type httpGetter struct {
 	client *http.Client
@@ -66,9 +70,20 @@ func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bo
 		return "", err
 	}
 	if withProv {
-		// Most charts are not signed, so a missing provenance file is not an error.
-		if err := writeFile(target+provSuffix, func(w io.Writer) error { return g.get(ctx, href+provSuffix, w) }); err != nil {
+		// Most charts are not signed, so a provenance file the repository does not have is
+		// not an error. Failing to store one it does have is: the chart would be returned
+		// unverified.
+		err := writeFile(target+provSuffix, func(w io.Writer) error {
+			if err := g.get(ctx, href+provSuffix, w); err != nil {
+				return fmt.Errorf("%w: %w", errNoRemoteProvenance, err)
+			}
+			return nil
+		})
+		switch {
+		case errors.Is(err, errNoRemoteProvenance):
 			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", href, "error", err)
+		case err != nil:
+			return "", fmt.Errorf("error storing provenance file of chart %q: %w", href, err)
 		}
 	}
 	return target, nil

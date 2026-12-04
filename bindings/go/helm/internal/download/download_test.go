@@ -339,6 +339,45 @@ func TestNewReadOnlyChartFromRemote_HTTPRepoResolvesViaIndexYAML(t *testing.T) {
 	assert.Equal(t, "0.1.0", chart.Version)
 }
 
+// TestNewReadOnlyChartFromRemote_HTTPChartKeepsItsFileName makes sure a chart an HTTP
+// repository serves under a name of its own keeps that name: the provenance file of a
+// chart lists the file name it was signed under, so renaming it would break verification.
+func TestNewReadOnlyChartFromRemote_HTTPChartKeepsItsFileName(t *testing.T) {
+	r := require.New(t)
+
+	workDir, err := os.Getwd()
+	r.NoError(err)
+	testDataDir := filepath.Join(workDir, "..", "..", "testdata")
+
+	var srvURL string
+	mux := http.NewServeMux()
+	// The file name of the archive is the one the index points at, not <name>-<version>.tgz.
+	mux.HandleFunc("/mychart/chart.tgz", func(w http.ResponseWriter, req *http.Request) {
+		http.ServeFile(w, req, filepath.Join(testDataDir, "mychart-0.1.0.tgz"))
+	})
+	mux.HandleFunc("/index.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		index := "apiVersion: v1\n" +
+			"entries:\n" +
+			"  mychart:\n" +
+			"  - name: mychart\n" +
+			"    version: 0.1.0\n" +
+			"    apiVersion: v2\n" +
+			"    urls:\n" +
+			"    - " + srvURL + "/mychart/chart.tgz\n"
+		w.Header().Set("Content-Type", "application/yaml")
+		_, _ = w.Write([]byte(index))
+	})
+	mux.HandleFunc("/", http.NotFound)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	srvURL = srv.URL
+
+	chart, err := NewReadOnlyChartFromRemote(t.Context(), srv.URL+"/mychart:0.1.0", t.TempDir(), WithHTTPConfig(plainHTTPConfig()))
+	r.NoError(err)
+	r.Equal("mychart", chart.Name)
+	r.FileExists(filepath.Join(chart.ChartDir, "chart.tgz"))
+}
+
 // TestNewReadOnlyChartFromRemote_VersionOverrideTakesPrecedenceInIndexLookup verifies
 // that when opt.Version is set, resolveHTTPChartURL uses it for the index.yaml lookup
 // rather than the tag embedded in the repo URL. Without the fix, the index lookup would

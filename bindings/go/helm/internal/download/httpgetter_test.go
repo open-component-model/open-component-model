@@ -91,4 +91,14 @@ func TestHTTPGetter_Download(t *testing.T) {
 		_, err := g.download(t.Context(), srv.URL+"/charts/..", t.TempDir(), false)
 		require.ErrorContains(t, err, "does not name a chart file")
 	})
+
+	t.Run("a provenance file that cannot be stored fails the download", func(t *testing.T) {
+		r := require.New(t)
+		dir := t.TempDir()
+		// A directory in place of the provenance file makes storing it fail locally, while
+		// the repository serves one.
+		r.NoError(os.Mkdir(filepath.Join(dir, "signed-1.0.0.tgz.prov"), 0o700))
+		_, err := g.download(t.Context(), srv.URL+"/charts/signed-1.0.0.tgz", dir, true)
+		r.ErrorContains(err, "error storing provenance file")
+	})
 }

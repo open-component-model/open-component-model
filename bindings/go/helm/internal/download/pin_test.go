@@ -25,18 +25,37 @@ import (
 func TestPinnedChartName(t *testing.T) {
 	tests := []struct {
 		name, ref, version, want string
+		wantErr                  string
 	}{
 		{name: "tag", ref: "oci://registry.example/charts/mychart:1.0.0", want: "mychart-1.0.0.tgz"},
 		{name: "version overrides missing tag", ref: "oci://registry.example/charts/mychart", version: "1.0.0", want: "mychart-1.0.0.tgz"},
 		{name: "repository base, not chart name", ref: "oci://registry.example/charts/renamed:1.0.0", want: "renamed-1.0.0.tgz"},
 		{name: "no tag falls back to chart metadata", ref: "oci://registry.example/charts/mychart", want: unnamedChart},
+		{
+			name:    "version leaving the download directory",
+			ref:     "oci://registry.example/charts/mychart",
+			version: "../../../escape",
+			wantErr: "cannot be stored as a file",
+		},
+		{
+			name:    "version with a path separator",
+			ref:     "oci://registry.example/charts/mychart",
+			version: "1.0.0/evil",
+			wantErr: "cannot be stored as a file",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
 			ref, err := parseOCIReference(tc.ref)
 			r.NoError(err)
-			r.Equal(tc.want, pinnedChartName(ref, tc.version))
+			got, err := pinnedChartName(ref, tc.version)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
+			r.NoError(err)
+			r.Equal(tc.want, got)
 		})
 	}
 }
