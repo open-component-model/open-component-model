@@ -19,7 +19,7 @@ on:
     branches:
       - main
     paths:
-      - .github/renovate.json5
+      - .deps.yaml
       - .github/workflows/deps.yml
 
 # Write-enabled runs (schedule, push, dispatch) queue in one group: two of them
@@ -36,10 +36,8 @@ permissions:
   contents: read
 
 env:
-  # Compatibility mode: deps translates the Renovate config in memory instead of
-  # reading a .deps.yaml, so .github/renovate.json5 stays the single source of
-  # truth. A Renovate file name here turns --renovate on.
-  DEPS_CONFIG: .github/renovate.json5
+  # The configuration is .deps.yaml in the repository root, which deps reads by
+  # default; only the schedule-time override comes from the workflow.
   DEPS_SCHEDULE_TIME: ${{ inputs.scheduleTime }}
 
 jobs:
