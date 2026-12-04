@@ -34,7 +34,7 @@ OCM provides the **Common Transport Format (CTF)**: a portable, filesystem-based
 
 Getting software into an isolated environment is one problem. Keeping it up to date without a network connection back to the source is another. Without a standard model, upgrades require manual transfers, manual triggers, and human coordination across the air-gap boundary.
 
-OCM's Kubernetes controllers automate deployment and reconciliation after a component version arrives. When a new version is imported into the local registry, the controllers detect it, verify its signature, and reconcile the cluster to the new state automatically. No callback to the source, no manual trigger.
+OCM's Kubernetes controllers automate deployment and reconciliation after a component version arrives. When a new version is imported into the local registry, the controllers detect it and reconcile the cluster to the new state automatically. When configured to verify signatures, the chain stops before anything is applied if a check fails. No callback to the source, no manual trigger.
 
 For connected environments, the Replication controller watches an upstream registry and mirrors new component versions into a local one automatically. Combined with the other controllers, this means upgrades in a sovereign environment can be as automated as in a fully connected one.
 
@@ -50,7 +50,7 @@ For deployment, OCM fits into GitOps workflows you already operate. Flux and Arg
 
 Every component version has a stable, globally unique identity and records the content digest of every artifact it contains. That combination is the foundation for meaningful traceability.
 
-For compliance audits: the signed component descriptor is an immutable record of what was delivered, who signed it, and what it contained. Any running workload can be traced back to the exact build that produced it.
+For compliance audits: the signed component descriptor is a tamper-evident record of the artifacts and metadata covered by the signature. Any running workload can be traced back to the exact build that produced it.
 
 For vulnerability response: when a CVE affects a specific artifact version, the content digest in the descriptor makes it possible to find every component version that bundles that artifact, and by extension every deployment that contains it. [Open Delivery Gear (ODG)](https://github.com/open-component-model/open-delivery-gear) is built on this foundation. ODG subscribes to OCM component versions, runs continuous security and compliance scans, tracks findings against configurable SLAs, and surfaces which of your deployments are affected when a vulnerability is published.
 
@@ -66,4 +66,4 @@ The project has active maintainers and contributors in adjacent open-source proj
 
 ## Start here
 
-[Getting Started]({{< relref "docs/getting-started/_index.md" >}}) walks through creating a component version, signing it, and deploying it step by step.
+[Getting Started]({{< relref "docs/getting-started/_index.md" >}}) walks through creating a component version and deploying it. For signing, see the [Sign Guides]({{< relref "docs/guides/sign/_index.md" >}}).
