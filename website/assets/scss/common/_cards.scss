@@ -98,9 +98,10 @@
 .ocm-card--benefit {
   border-color: transparent;
 }
-.ocm-card-grid--action .ocm-card:hover,
-.ocm-card--benefit:hover {
-  border-color: transparent;
+
+/* Benefit cards are interactive when they carry a link */
+.ocm-card--benefit {
+  cursor: pointer;
 }
 
 /* ============================================
