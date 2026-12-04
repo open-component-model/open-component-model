@@ -77,7 +77,6 @@ kubescape scan podinfo-chart/ \
 
 All scanner output is normalised to a shared `NormalizedFinding` JSON schema before the policy step. The downloaded VEX files are used by the normaliser to annotate findings with their triage status.
 
-
 ### 3. Rego policy gates on `triage == null` and `triage == "affected"`
 
 The normalised findings run through [conftest](https://www.conftest.dev/) against Rego policies. Each finding is a `NormalizedFinding` JSON object with fields like `category` (`vuln`, `config`, `secret`), `severity`, `id`, `resource`, and `triage` — the VEX status applied to this finding: `not_affected`, `fixed`, `affected`, or `null` if no VEX statement exists.
