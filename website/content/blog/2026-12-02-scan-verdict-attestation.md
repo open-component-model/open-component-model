@@ -114,7 +114,7 @@ warn contains msg if {
 
 Running against the sample component (nginx 1.14.0, kubectl, podinfo 6.7.0 Helm chart):
 
-```
+```text
 PASS - podinfo-chart
 PASS - kubectl
 
@@ -211,7 +211,7 @@ OSCAL (Open Security Controls Assessment Language), published by NIST, makes reg
 OSCAL has three layers:
 
 | Layer | Models | Answers | Typically owned by |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Control | Catalog, Profile, Mapping | What is required? | Authority (NIST, BSI, …) |
 | Implementation | Component Definition, SSP | How is it met? | Vendor, integrator |
 | Assessment | Assessment Plan, Assessment Results, POA&M | Did it work? What's still open? | Whoever runs the checks |
