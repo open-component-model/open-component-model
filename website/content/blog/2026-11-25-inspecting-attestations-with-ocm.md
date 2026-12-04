@@ -110,8 +110,7 @@ every resource.
 
 ### Downloading the documents
 
-`ocm get attestations` is the inspector: it shows what is attached, without fetching any bytes.
-Once you know what is there, `ocm download attestation` fetches the actual documents.
+The table and tree views of `ocm get attestations` are the inspector: they show what is attached, without fetching any bytes. The json and yaml views fetch and print the document payloads. Once you know what is there, `ocm download attestation` fetches the actual documents.
 
 ```shell
 # Download every SBOM across all resources, into ./attestations
