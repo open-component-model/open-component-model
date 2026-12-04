@@ -90,7 +90,7 @@ async function printBlank(term, cancelled) {
 // Animate a download-style progress bar that fills in place.
 async function printProgress(term, label, cancelled) {
     const line = appendLine(term, "cli-demo__line--in");
-    for (let percent = 0; percent <= 100; percent += 4 + Math.floor(Math.random() * 7)) {
+    for (let percent = 0; percent <= 100; percent = Math.min(100, percent + 4 + Math.floor(Math.random() * 7))) {
         ckpt(cancelled);
         const value = Math.min(percent, 100);
         const done = Math.round((value / 100) * WIDTH);
@@ -219,6 +219,7 @@ async function runSign({ term, cfg, cancelled, setActive }) {
         `  hashAlgorithm: ${c("bold", "SHA-256")}`,
         "  normalisationAlgorithm: jsonNormalisation/v4alpha3",
         `  value: ${c("cyan", "4e376182b3d535143e8e009b1e467df3a5b0c1f912c71ae432200654c355606f")}`,
+        "name: default",
         "signature:",
         `  algorithm: ${c("violet", "RSASSA-PSS")}`,
         "  mediaType: application/vnd.ocm.signature.rsa.pss",
@@ -253,18 +254,18 @@ async function runSign({ term, cfg, cancelled, setActive }) {
 async function runTransport({ term, cfg, cancelled, setActive }) {
     const tree = [
         c("dim", " NESTING  COMPONENT                            VERSION  PROVIDER"),
-        ` ${c("cyan", "└─")}       ${c("bold", "ocm.software/ocm-k8s-toolkit/simple")}  ${c("bold", "1.0.0")}    ocm.software`
+        ` ${c("cyan", "└─")}       ${c("bold", "github.com/acme.org/helloworld")}  ${c("bold", "1.0.0")}    acme.org`
     ];
     setActive(1);
     await typeCommand(term, "ls transport-archive/", cancelled);
     await printLine(term, `${c("blue", "artifact-index.json")}  ${c("blue", "blobs/")}`, 220, cancelled);
-    await typeCommand(term, "ocm get cv transport-archive//ocm.software/ocm-k8s-toolkit/simple:1.0.0", cancelled);
+    await typeCommand(term, "ocm get cv transport-archive//github.com/acme.org/helloworld:1.0.0", cancelled);
     await printLines(term, tree, 150, cancelled);
     await printBlank(term, cancelled);
     await typeCommand(term, cfg.transfer, cancelled);
     await printLine(term, "Transferring component versions...", 300, cancelled);
     await printProgress(term, `  ${c("dim", "uploading")}`, cancelled);
-    await printLine(term, `  ${c("green", "✓")} simple@1.0.0 ${c("dim", "[Upload]")}`, 220, cancelled);
+    await printLine(term, `  ${c("green", "✓")} helloworld@1.0.0 ${c("dim", "[Upload]")}`, 220, cancelled);
     await printLine(term, `  ${c("green", "✓")} 1/1 component versions transferred`, 260, cancelled);
     await printBlank(term, cancelled);
 

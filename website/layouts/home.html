@@ -88,9 +88,9 @@
   {{- $signCmd := printf "ocm sign cv %s" $signArchive }}
   {{- $signInspect := printf "ocm get cv %s -o yaml | grep -A 10 signatures:" $signArchive }}
   {{- $xferRepo := "ghcr.io/acme/ocm-tutorial" }}
-  {{- $xferComponent := "ocm.software/ocm-k8s-toolkit/simple:1.0.0" }}
+  {{- $xferComponent := "github.com/acme.org/helloworld:1.0.0" }}
   {{- $xferCmd := printf "ocm transfer cv transport-archive//%s %s" $xferComponent $xferRepo }}
-  {{- $xferInspect := printf "ocm get cv %s//ocm.software/ocm-k8s-toolkit/simple:1.0.0" $xferRepo }}
+  {{- $xferInspect := printf "ocm get cv %s//github.com/acme.org/helloworld:1.0.0" $xferRepo }}
   {{- $packGet := printf "ocm get cv %s" $signArchive }}
   {{- $deployApply := "kubectl apply -f instance.yaml" }}
   {{- $deployVerify := "kubectl get components.delivery.ocm.software" }}
