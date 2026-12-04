@@ -8,7 +8,7 @@ weight: 10
 
 Most software supply chains have the same gap: you can build and sign container images, but once artifacts move across registries, organizations, or into an environment with no internet access, the trust chain breaks. There is no standard way to describe what a complete release contains, sign it as a whole, move it intact, and verify it at the destination.
 
-OCM fills that gap with four steps: **Pack** your software into a verifiable delivery unit, **Sign** it once to establish an end-to-end trust chain, **Transport** it across any boundary without losing integrity, and **Deploy** it with built-in signature verification.
+OCM fills that gap with four steps: **Pack** your software into a verifiable delivery unit, **Sign** it once to establish an end-to-end trust chain, **Transport** it across any boundary without losing integrity, and **Deploy** it with configurable signature verification at the target.
 
 ## What Is a Component?
 
@@ -50,7 +50,7 @@ The CTF archive is the key to air-gapped delivery. It is a filesystem-based snap
 
 ## Deploy
 
-Once a component arrives, [OCM controllers]({{< relref "ocm-controllers.md" >}}) take over on Kubernetes. They resolve the right component version, verify its signatures, fetch the specific artifacts, and apply them to the cluster automatically. If signature verification fails, the chain stops. Nothing unverified gets applied.
+Once a component arrives, [OCM controllers]({{< relref "ocm-controllers.md" >}}) take over on Kubernetes. They resolve the right component version, fetch the specific artifacts, and apply them to the cluster automatically. When configured to verify signatures, the chain stops if any check fails before anything is applied.
 
 Deployment is not a one-time event. The same cycle handles **day-2 operations**: upgrades, configuration changes, migrations - all within the target environment, without calling back to the source. For air-gapped and sovereign deployments, this matters: the target environment can receive, verify, deploy, and later upgrade software without any dependency on the network it was originally delivered from.
 
