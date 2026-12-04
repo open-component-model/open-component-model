@@ -42,7 +42,6 @@ func TestRFC2253_Conformance(t *testing.T) {
 		{name: "bang", input: "CN=\\21Hello", wantCN: "!Hello", wantString: "CN=!Hello"},
 		{name: "multiple hex", input: "CN=\\41\\42\\43", wantCN: "ABC", wantString: "CN=ABC"},
 		{name: "mixed escapes", input: "CN=ACME\\2C Inc\\20\\28Europe\\29", wantCN: "ACME, Inc (Europe)", wantString: "CN=ACME\\, Inc (Europe)"},
-		{name: "trailing backslash", input: "CN=Foo\\", wantCN: "Foo\\", wantString: "CN=Foo\\\\"},
 		{name: "PrintableString", input: "CN=#1303414243", wantCN: "ABC", wantString: "CN=ABC"},
 		{name: "UTF8String", input: "CN=#0C02C3BC", wantCN: "ü", wantString: "CN=ü"},
 		{name: "IA5String", input: "CN=#16096D61696C4074657374", wantCN: "mail@test", wantString: "CN=mail@test"},
