@@ -15,7 +15,7 @@ This post shows how to take scan findings, run them through automated Rego polic
 
 ## Record which checks passed with in-toto SVR
 
-The [in-toto Simple Verification Result (SVR)](https://github.com/in-toto/attestation/blob/main/spec/predicates/svr_02.md) is a standardised document for exactly this: who ran the checks, which policy was applied, when it ran, and which checks passed. It is a list of named tokens, e.g. `OCM_SCAN_NO_CRITICAL_OPEN` and cryptographically signed, so any consumer can verify it hasn't been tampered with. An absent token means the check did not pass — either it was not run or it failed.
+The [in-toto Simple Verification Result (SVR)](https://github.com/in-toto/attestation/blob/main/spec/predicates/svr.md) is a standardised document for exactly this: who ran the checks, which policy was applied, when it ran, and which checks passed. It is a list of named tokens, e.g. `OCM_SCAN_NO_CRITICAL_OPEN` and cryptographically signed, so any consumer can verify it hasn't been tampered with. An absent token means the check did not pass — either it was not run or it failed.
 
 SVR records the verdict — which checks passed. The in-toto ecosystem also defines predicates for the raw scanner output: the [Vulnerability attestation](https://github.com/in-toto/attestation/blob/main/spec/predicates/vulns_02.md) captures CVE findings per scanner run, and the [Test Result](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md) predicate captures individual test outcomes. These sit a layer below SVR and provide the underlying evidence if you need to audit the raw data rather than just the verdict.
 
@@ -42,15 +42,14 @@ flowchart LR
 
 ### 1. Download the SBOMs and VEX documents from the component
 
-{{/* plain URL instead of relref: companion post is in PR #4394, replace with {{< relref "2026-11-25-inspecting-attestations-with-ocm" >}} once merged */}}
-Gathering SBOMs and VEX documents from the component before scanning is covered in [a companion post](https://ocm.software/blog/2026/11/25/inspecting-every-attestation-attached-to-a-component/). OCM stores SBOMs and VEX as `intoto` resources; download them as typed resources:
+{{/* plain URL instead of relref: companion post is in PR #4394, replace once merged */}}
+Gathering SBOMs and VEX documents from the component before scanning is covered in [a companion post](https://ocm.software/blog/2026/11/25/inspecting-every-attestation-attached-to-a-component/). OCM stores SBOMs and VEX as `intoto` resources; download them as typed resources. The `ocm download attestation` command shown below is a prototype:
 
 ```bash
 # Download component resources (Helm charts, images, binaries)
 ocm download resource localhost:5001//hackathon.ocm.software/example:1.0.0 podinfo-chart
 
-# Download all SBOMs and VEX documents attached to any resource
-# (pending PR, not implemented yet!)
+# Prototype: ocm download attestation is not yet implemented, flag names and behaviour may change:
 ocm download attestation localhost:5001//hackathon.ocm.software/example:1.0.0 --all-resources --type sbom
 ocm download attestation localhost:5001//hackathon.ocm.software/example:1.0.0 --all-resources --type vex
 ```
@@ -195,8 +194,9 @@ Because the attestation is an OCI referrer on the component descriptor, any tool
 cosign verify-attestation \
     --key cosign.pub \
     --type "https://in-toto.io/attestation/svr/v0.2" \
-    localhost:5001/component-descriptors/hackathon.ocm.software/example:1.0.0 \
-  | jq '.payload | @base64d | fromjson | .predicate.properties'
+    localhost:5001/component-descriptors/hackathon.ocm.software/example:1.0.0
+# then inspect the properties:
+jq '.payload | @base64d | fromjson | .predicate.properties'
 ```
 
 The signed attestation closes the loop for deployment gates. The same artifact does double duty for compliance teams: the `properties` tokens that gate a deployment are also machine-readable evidence that specific security controls were checked. The next section shows how to surface that evidence in a format auditors can consume.
