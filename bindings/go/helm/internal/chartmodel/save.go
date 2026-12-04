@@ -56,7 +56,7 @@ var headerBytes = []byte("rr\x28\x00aHR0cHM6Ly95b3V0dS5iZS96OVV6MWljandyTQo=")
 // will generate /foo/bar-1.0.0.tgz.
 //
 // This returns the absolute path to the chart archive file.
-func Save(c *Chart, outDir string) (string, error) {
+func Save(c *Chart, outDir string) (_ string, err error) {
 	if err := c.Validate(); err != nil {
 		return "", fmt.Errorf("chart validation: %w", err)
 	}
@@ -87,18 +87,17 @@ func Save(c *Chart, outDir string) (string, error) {
 
 	// Wrap in tar writer
 	twriter := tar.NewWriter(zipper)
-	rollback := false
+	// gzip buffers its output, so the archive is complete only once every writer is
+	// closed: a failure there leaves a truncated archive and has to be reported. Helm
+	// discards those errors, which is the one place this port does not follow it.
 	defer func() {
-		_ = twriter.Close()
-		_ = zipper.Close()
-		_ = f.Close()
-		if rollback {
-			_ = os.Remove(filename)
+		err = errors.Join(err, twriter.Close(), zipper.Close(), f.Close())
+		if err != nil {
+			err = errors.Join(err, os.Remove(filename))
 		}
 	}()
 
-	if err := writeTarContents(twriter, c, ""); err != nil {
-		rollback = true
+	if err = writeTarContents(twriter, c, ""); err != nil {
 		return filename, err
 	}
 	return filename, nil

@@ -5,8 +5,6 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
-	"runtime"
-	"syscall"
 	"testing"
 	"time"
 
@@ -198,11 +196,8 @@ func TestLoadValidationParity(t *testing.T) {
 	})
 
 	t.Run("irregular file", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("fifos are not available on windows")
-		}
 		dir := chartDir(t, map[string]string{"Chart.yaml": validChart})
-		if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+		if err := makeFifo(filepath.Join(dir, "fifo")); err != nil {
 			t.Skipf("cannot create a fifo: %v", err)
 		}
 		requireLoadParity(t, dir)
