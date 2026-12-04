@@ -120,7 +120,7 @@ async function finish(term, setActive, cancelled) {
 function treeLines(version) {
     const platforms = ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64"];
     const rows = [
-        "<span class=\"cli-demo--dim\"> COMPONENT         VERSION  PROVIDER      RESOURCE</span>",
+        "<span class=\"cli-demo--dim\"> COMPONENT              VERSION  PROVIDER      RESOURCE</span>",
         ` <span class="cli-demo--cyan">└─ ⬡</span> <span class="cli-demo--bold">ocm.software/cli</span>  <span class="cli-demo--bold">${version}</span>   ocm.software`
     ];
     platforms.forEach((platform) => {
@@ -137,13 +137,13 @@ function treeLines(version) {
 async function runInstall({ term, cfg, cancelled, setActive }) {
     setActive(1);
     await typeCommand(term, cfg.install, cancelled);
-    await printLine(term, `${c("dim", "==&gt;")} Detecting platform  ${c("cyan", "darwin/arm64")}`, 240, cancelled);
-    await printLine(term, `${c("dim", "==&gt;")} Resolving release  <span class="cli-demo--bold cli-demo--cyan">ocm.software/cli ${cfg.version}</span>`, 300, cancelled);
-    await printProgress(term, `${c("dim", "==&gt;")} Downloading ocm ${cfg.version}`, cancelled);
-    await printLine(term, `${c("dim", "==&gt;")} Verifying GitHub artifact attestation`, 180, cancelled);
-    await printLine(term, `    ${c("green", "✓")} provenance verified  ${c("dim", "(sigstore, keyless)")}`, 300, cancelled);
-    await printLine(term, `${c("dim", "==&gt;")} Installing to ${c("cyan", "~/.local/bin/ocm")}`, 240, cancelled);
-    await printLine(term, `${c("green", "✔")} ocm ${cfg.version} installed and ready to go!`, 340, cancelled);
+    await printLine(term, `${c("dim", "[INFO]")}  Downloading metadata  ${c("dim", "(checksums.txt)")}`, 240, cancelled);
+    await printLine(term, `${c("dim", "[INFO]")}  Using <span class="cli-demo--bold cli-demo--cyan">${cfg.version}</span> as release`, 300, cancelled);
+    await printProgress(term, `${c("dim", "[INFO]")}  Downloading binary  ocm_${cfg.version}_darwin_arm64`, cancelled);
+    await printLine(term, `${c("dim", "[INFO]")}  Verifying binary attestation...`, 180, cancelled);
+    await printLine(term, `${c("dim", "[INFO]")}  Attestation verification successful`, 300, cancelled);
+    await printLine(term, `${c("dim", "[INFO]")}  Installing ocm to ${c("cyan", "~/.local/bin/ocm")}`, 240, cancelled);
+    await printLine(term, `${c("dim", "[INFO]")}  OCM CLI ${c("green", `v${cfg.version}`)} installed to ${c("cyan", "~/.local/bin/ocm")}`, 340, cancelled);
     await printBlank(term, cancelled);
 
     if (cfg.path) {
