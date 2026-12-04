@@ -70,7 +70,7 @@ func Test_Integration_StoreWithScramInStrictFIPSMode(t *testing.T) {
 	task, err := db.Store.Claim(ctx, "trivy", "worker", time.Minute, false)
 	require.NoError(t, err)
 	require.NotNil(t, task)
-	require.NoError(t, db.Store.FinishTask(ctx, task.ID))
+	require.NoError(t, db.Store.FinishTask(ctx, task.ID, task.Kind))
 
 	ok, err := db.Store.TakeToken(ctx, "registry/example.org", 5, 2.5)
 	require.NoError(t, err)

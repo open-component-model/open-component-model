@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -16,6 +17,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/scanners"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/scan"
+	"ocm.software/open-component-model/bindings/go/scan/clitool"
 	"ocm.software/open-component-model/bindings/go/scan/service"
 )
 
@@ -70,10 +72,13 @@ func (d *Dispatcher) scan(r *run) error {
 // poll asks the scanner for the report of a scan it accepted earlier. How the content
 // of that scan got to the scanner was decided when the scan was requested, and the task
 // kept it while it waited: the details of the scan say it as they would have said it
-// then, whichever process reads the report.
+// then, whichever process reads the report. So was what the task was when the scan was
+// requested (see kept): a match task that content was asked for while it waited is a
+// content task by now, and the report it waited for is still that of a match.
 func (d *Dispatcher) poll(r *run, scanner scanners.Scanner) error {
 	task := r.task
 	r.fetch = fetchKept(task.Details)
+	r.ran = ranKept(task.Details, task.Kind)
 	ctx, cancel := context.WithTimeout(r.ctx, scanner.Timeout)
 	defer cancel()
 	report, accepted, err := scanner.Client.Poll(ctx, task.ExternalID)
@@ -102,9 +107,10 @@ func (d *Dispatcher) poll(r *run, scanner scanners.Scanner) error {
 // A scanner that reads SBOMs only is given the SBOMs that are stored for the artifact,
 // those attached to it or those of the scanner its configuration names; it needs neither
 // the content nor a registry. A match task of any other scanner is given the SBOMs the
-// scanner stored with its content scan. A content task has a usage resolved and
-// prepared (scan.Prepare), which downloads the content unless the mode and the attached
-// SBOMs make that unnecessary.
+// scanner stored with its content scan, unless they are an inventory of nothing that
+// the scanner, as it is now, has not confirmed (see matched). A content task has a
+// usage resolved and prepared (scan.Prepare), which downloads the content unless the
+// mode and the attached SBOMs make that unnecessary.
 func (d *Dispatcher) request(r *run, scanner scanners.Scanner) (scan.Request, error) {
 	task := r.task
 	usage, err := d.store.UsageFor(r.ctx, *task.ArtifactID)
@@ -116,12 +122,15 @@ func (d *Dispatcher) request(r *run, scanner scanners.Scanner) (scan.Request, er
 	}
 
 	var target scan.Target
+	var stored []store.StoredSBOM
 	switch {
 	case d.scanners.SBOMOnly(task.Scanner):
-		target, err = d.storedSBOMs(r, scanner.SBOMFrom, store.SourceOCM, scanner.SBOMFrom)
+		if stored, err = d.storedSBOMs(r, scanner.SBOMFrom, store.SourceOCM, scanner.SBOMFrom); err == nil {
+			target, err = sbomTarget(r, stored)
+		}
 	case task.Kind == store.TaskMatch:
-		if target, err = d.storedSBOMs(r, "", task.Scanner, store.SourceOCM); errors.Is(err, errNoSBOM) {
-			err = errNeedsContent
+		if stored, err = d.matched(r); err == nil {
+			target, err = sbomTarget(r, stored)
 		}
 	default:
 		usage, target, err = d.content(r, usage)
@@ -133,12 +142,86 @@ func (d *Dispatcher) request(r *run, scanner scanners.Scanner) (scan.Request, er
 	return scan.Request{Resource: usage.Resource, Target: target}, nil
 }
 
-// storedSBOMs returns the sbom target made of the SBOMs that are stored for the
-// artifact of the task, from the first of the sources that has any.
+// matched returns the SBOMs a match task has matched again: those the scanner stored
+// with its scan of the content, or, when it stored none, those that came with the
+// artifact.
+//
+// Without any the error is errNeedsContent: there is nothing to match, and the content
+// is scanned. It is errHollow when the scanner's own SBOMs are an inventory of nothing
+// (every one of them is known to hold no component) and the scanner, in the version it
+// declares now, has not been asked about the content of the artifact
+// (store.ArtifactScan.ContentVersion): a scan that succeeded and looked at nothing
+// leaves such an inventory, and matching it again finds nothing for ever. The content
+// is then scanned once more. When that scan comes to the same inventory, or is skipped,
+// the version is recorded with it and the inventory stands: an artifact that truly
+// holds no component (a data file, a chart) is downloaded once per version of the
+// scanner, not with every wave. An inventory of unknown size is never taken for empty.
+//
+// The size of an inventory is read with it, from beside the document: nothing is
+// parsed for the check, and the scan state is only read for an inventory that is empty.
+func (d *Dispatcher) matched(r *run) ([]store.StoredSBOM, error) {
+	task := r.task
+	stored, err := d.storedSBOMs(r, "", task.Scanner, store.SourceOCM)
+	if errors.Is(err, errNoSBOM) {
+		return nil, errNeedsContent
+	}
+	if err != nil || !hollow(stored, task.Scanner) {
+		return stored, err
+	}
+	states, err := d.store.ArtifactScans(r.ctx, []int64{*task.ArtifactID})
+	if err != nil {
+		return nil, err
+	}
+	for i := range states {
+		if asked := states[i].ContentVersion; states[i].Scanner == task.Scanner && asked != nil && *asked == r.capabilities.Version {
+			return stored, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: artifact %s, scanner %q in version %q", errHollow, task.Digest, task.Scanner, r.capabilities.Version)
+}
+
+// hollow reports whether stored SBOMs are an inventory of nothing that a scanner took
+// itself: there are some, each is of the scanner (and not one that came with the
+// artifact), and each is known to hold no component.
+func hollow(stored []store.StoredSBOM, scanner string) bool {
+	for i := range stored {
+		if stored[i].Source != scanner || stored[i].Components == nil || *stored[i].Components != 0 {
+			return false
+		}
+	}
+	return len(stored) > 0
+}
+
+// sbomTarget returns the sbom target made of stored SBOMs, and notes how many
+// components they hold together when that is known of each of them: the details of the
+// scan say it (see commit).
+func sbomTarget(r *run, stored []store.StoredSBOM) (scan.Target, error) {
+	target := scan.Target{Kind: scan.TargetKindSBOM, Parts: make([]scan.Part, 0, len(stored))}
+	components, counted := 0, true
+	for i := range stored {
+		part, err := scan.NewSBOMPart(stored[i].Platform, stored[i].SBOM)
+		if err != nil {
+			return scan.Target{}, fmt.Errorf("stored sbom of artifact %s from %q: %w", r.task.Digest, stored[i].Source, err)
+		}
+		target.Parts = append(target.Parts, part)
+		if stored[i].Components == nil {
+			counted = false
+			continue
+		}
+		components += *stored[i].Components
+	}
+	if counted {
+		r.inventory = &components
+	}
+	return target, nil
+}
+
+// storedSBOMs returns the SBOMs that are stored for the artifact of the task, from the
+// first of the sources that has any.
 //
 // Without any the error is errSourcePending when waitFor names a scanner that still has
 // the artifact in its queue (its content scan will store them), and errNoSBOM otherwise.
-func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (scan.Target, error) {
+func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) ([]store.StoredSBOM, error) {
 	named := make([]string, 0, len(sources))
 	for _, source := range sources {
 		if source != "" {
@@ -147,17 +230,17 @@ func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (sca
 	}
 	stored, err := d.store.SBOMParts(r.ctx, *r.task.ArtifactID, named...)
 	if err != nil {
-		return scan.Target{}, err
+		return nil, err
 	}
 	if len(stored) == 0 && waitFor != "" {
 		// The scanner that takes the inventory still has the artifact in its queue:
 		// its scan will store the SBOMs, or end without any.
 		open, err := d.scanning(r.ctx, waitFor, r.task.Digest)
 		if err != nil {
-			return scan.Target{}, err
+			return nil, err
 		}
 		if open {
-			return scan.Target{}, fmt.Errorf("%w: %q", errSourcePending, waitFor)
+			return nil, fmt.Errorf("%w: %q", errSourcePending, waitFor)
 		}
 		// The two questions were asked one after the other, and the commit of that
 		// scanner answers both differently at once: it stores the SBOMs and ends the
@@ -165,21 +248,13 @@ func (d *Dispatcher) storedSBOMs(r *run, waitFor string, sources ...string) (sca
 		// up to "none is coming". Asked again now that the task is known to be gone,
 		// the SBOMs of a scan that has just been committed are there.
 		if stored, err = d.store.SBOMParts(r.ctx, *r.task.ArtifactID, named...); err != nil {
-			return scan.Target{}, err
+			return nil, err
 		}
 	}
 	if len(stored) == 0 {
-		return scan.Target{}, fmt.Errorf("%w for artifact %s", errNoSBOM, r.task.Digest)
+		return nil, fmt.Errorf("%w for artifact %s", errNoSBOM, r.task.Digest)
 	}
-	target := scan.Target{Kind: scan.TargetKindSBOM, Parts: make([]scan.Part, 0, len(stored))}
-	for i := range stored {
-		part, err := scan.NewSBOMPart(stored[i].Platform, stored[i].SBOM)
-		if err != nil {
-			return scan.Target{}, fmt.Errorf("stored sbom of artifact %s from %q: %w", r.task.Digest, stored[i].Source, err)
-		}
-		target.Parts = append(target.Parts, part)
-	}
-	return target, nil
+	return stored, nil
 }
 
 // scanning reports whether a scanner has the artifact with a digest in its queue to
@@ -204,10 +279,14 @@ func (d *Dispatcher) scanning(ctx context.Context, scanner, digest string) (bool
 //
 // A task that could not be woken, or that this call missed because the process ended
 // before it, asks again by itself when the time it was put off for has passed.
+//
+// That is for the scanners that have not read an inventory of the artifact yet. Those
+// that have are asked again by the commit itself when the scan replaced the inventory
+// they read (see rereads).
 func (d *Dispatcher) supplied(ctx context.Context, r *run) {
 	task := r.task
 	readers := d.readers[task.Scanner]
-	if task.Kind != store.TaskContent || task.ArtifactID == nil || len(readers) == 0 {
+	if r.ran != store.TaskContent || task.ArtifactID == nil || len(readers) == 0 {
 		return
 	}
 	woken, err := d.store.WakeTasks(ctx, *task.ArtifactID, readers)
@@ -220,6 +299,31 @@ func (d *Dispatcher) supplied(ctx context.Context, r *run) {
 		slog.DebugContext(ctx, "the tasks that waited for the sboms of a scan are due", "task", task.ID, "scanner", task.Scanner,
 			"digest", task.Digest, "tasks", woken)
 	}
+}
+
+// rereads returns the tasks the commit of a content scan asks for when it stores
+// another inventory than the one that was there (store.CommitScanParams.Readers): a
+// match task for every scanner that reads the SBOMs of the scanner of the run, with the
+// priority, the cause and the trace of the task that brought the inventory. The store
+// asks only for those whose scanner has to do with the artifact, in the transaction of
+// the commit: a scanner that read the inventory of a scan which looked at nothing, or
+// the one from before the content was scanned again, reads the new one, whatever
+// becomes of this process after the commit. A scan that stores the inventory that is
+// there asks for nothing.
+func (d *Dispatcher) rereads(r *run) []store.NewTask {
+	task := r.task
+	readers := d.readers[task.Scanner]
+	if r.ran != store.TaskContent || len(readers) == 0 {
+		return nil
+	}
+	tasks := make([]store.NewTask, 0, len(readers))
+	for _, reader := range readers {
+		tasks = append(tasks, store.NewTask{
+			Kind: store.TaskMatch, Scanner: reader, ArtifactID: *task.ArtifactID, Priority: task.Priority, Cause: task.Cause,
+			Traceparent: task.Traceparent, TraceLink: task.TraceLink,
+		})
+	}
+	return tasks
 }
 
 // waited is called when a task was put off until the scanner whose SBOMs it reads has
@@ -422,37 +526,57 @@ func sbomFormat(mediaType string) string {
 }
 
 // commit commits the report of the task's scan, which ends the task. The report, as
-// the scanner delivered it, is kept as the evidence of the scan. For a scanner the
-// configuration has fetch content itself, the details of the scan also say how the
-// content got to it (DetailFetch, DetailFetchFallback): that is the service's to say,
-// and no part of the evidence.
+// the scanner delivered it, is kept as the evidence of the scan. What the service
+// itself has to say about the scan is added to its details, and is no part of the
+// evidence: for a scanner the configuration has fetch content itself, how the content
+// got to it (DetailFetch, DetailFetchFallback); and for a scan of stored SBOMs, how
+// many components they hold (clitool.DetailComponents, as a scanner says it for the
+// inventory it takes of content), unless the scanner said it. Every scan row of a
+// scanner whose inventories are counted then says what the scan had to look at, and a
+// zero says that it was nothing.
+//
+// The evidence is put together when the store knows that it is needed, from the report
+// it was made of: what is committed with other details is therefore a copy of the
+// report, and the report itself stays as the scanner delivered it.
 func (d *Dispatcher) commit(r *run, report *scan.Report) error {
 	task := r.task
 	ctx, cancel := r.settling(max(2*d.lease, minCommitTimeout))
 	defer cancel()
 	started := time.Now()
 	evidence := store.ReportEvidence(report)
-	if r.fetch != nil {
-		details := make(map[string]string, len(report.Details)+2)
+	if _, said := report.Details[clitool.DetailComponents]; r.fetch != nil || (r.inventory != nil && !said) {
+		details := make(map[string]string, len(report.Details)+3)
 		maps.Copy(details, report.Details)
-		maps.Copy(details, r.fetch.details())
-		report.Details = details
+		if r.fetch != nil {
+			maps.Copy(details, r.fetch.details())
+		}
+		if r.inventory != nil && !said {
+			details[clitool.DetailComponents] = strconv.Itoa(*r.inventory)
+		}
+		detailed := *report
+		detailed.Details = details
+		report = &detailed
 	}
 	result, err := d.store.CommitScan(ctx, store.CommitScanParams{
 		ArtifactID:     *task.ArtifactID,
 		Scanner:        task.Scanner,
 		ScannerVersion: r.capabilities.Version,
-		Kind:           store.ScanKind(task.Kind),
+		Kind:           store.ScanKind(r.ran),
 		Cause:          task.Cause,
 		Report:         report,
 		FindingTypes:   r.capabilities.FindingTypes,
 		Task:           &store.TaskLease{ID: task.ID, Owner: d.owner},
 		Evidence:       evidence,
+		Readers:        d.rereads(r),
 	})
 	if err != nil {
 		return fmt.Errorf("committing the report: %w", err)
 	}
 	d.supplied(ctx, r)
+	if len(result.ReadersAsked) > 0 {
+		slog.InfoContext(ctx, "the scan stored another inventory than the one that was there; the scanners that read it are asked again",
+			"task", task.ID, "scanner", task.Scanner, "digest", task.Digest, "sboms", result.SBOMsStored, "readers", result.ReadersAsked)
+	}
 
 	d.metrics.scanned(ctx, r, store.ScanSucceeded)
 	d.metrics.kept(ctx, task.Scanner, result.EvidenceStored, result.EvidenceBytes)
@@ -472,7 +596,7 @@ func (d *Dispatcher) commit(r *run, report *scan.Report) error {
 	if result.Unchanged {
 		level = slog.LevelDebug
 	}
-	slog.Log(ctx, level, "scan committed", "task", task.ID, "kind", task.Kind, "scanner", task.Scanner, "digest", task.Digest,
+	slog.Log(ctx, level, "scan committed", "task", task.ID, "kind", r.ran, "scanner", task.Scanner, "digest", task.Digest,
 		"cause", task.Cause, "unchanged", result.Unchanged, "observations", result.Observations, "opened", result.Opened,
 		"changed", result.Changed, "reopened", result.Reopened, "resolved", result.Resolved,
 		"assessed", result.Assessed.Changed, "commit", time.Since(started).Round(time.Millisecond).String())

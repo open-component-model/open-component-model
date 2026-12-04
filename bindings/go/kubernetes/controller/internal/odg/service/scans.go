@@ -68,6 +68,15 @@ type TriggerInput struct {
 	Priority store.Priority
 	// Mode is what a content scan is given; empty is scan.DefaultMode.
 	Mode scan.Mode
+	// Content asks for the content of the artifacts to be scanned again: a content task
+	// is asked for also for a scanner that has scanned the artifact successfully, whose
+	// stored SBOMs would be matched otherwise. It is for the scanners that take content.
+	// Naming a scanner that reads SBOMs only (its configuration names an sbomFrom, or
+	// it declares no other target) is refused; without Scanners, such scanners are left
+	// out of the request: each of them that reads the inventory of a scanner that is
+	// asked follows by itself when the new scan stores another inventory than the one
+	// it read (store.CommitScanParams.Readers).
+	Content bool
 }
 
 // ListTasks returns one page of the tasks the principal sees, ordered by id: the tasks
@@ -437,6 +446,16 @@ func (c *core) targets(ctx context.Context, writable, readable store.Tenants, na
 // Without scanners named, the scanners are those a scan policy would get for the
 // resource (scanners.Registry.Select), also one that is down at present: its task waits
 // in the queue until it is back.
+//
+// With TriggerInput.Content a content task is asked for whatever the scanner has
+// scanned: the content is fetched and scanned again, the inventory the scanner stored
+// is replaced by the one of the new scan, and its report is committed like any other
+// (a report that says what the last one said changes no finding and keeps no new
+// evidence). The queue stays what it is: there is one task per scanner and artifact, a
+// match task that is queued becomes the content task, one that a worker has runs once
+// more as content when its work ends, and a content task that is queued or running
+// satisfies the request. It is asked of the scanners that take content only (see
+// TriggerInput.Content); a resource without digest gets its resolve task as always.
 func (s Scans) Trigger(ctx context.Context, p auth.Principal, in TriggerInput) ([]Task, error) {
 	write, err := scopeOf(p, writers)
 	if err != nil {
@@ -486,6 +505,20 @@ func (s Scans) Trigger(ctx context.Context, p auth.Principal, in TriggerInput) (
 	if _, err := s.scanners.Recall(ctx); err != nil {
 		return nil, err
 	}
+	// Whether a scanner takes content is part of what it declares.
+	if in.Content {
+		for _, name := range in.Scanners {
+			if !s.scanners.SBOMOnly(name) {
+				continue
+			}
+			reads := "the SBOMs that come with an artifact"
+			if source := s.scanners.SBOMFrom(name); source != "" {
+				reads = fmt.Sprintf("the SBOMs scanner %q stores", source)
+			}
+			return nil, invalidf("scanner %q is given no content: it reads %s. The content can be scanned again by the scanners that take it: "+
+				"name those, or name none. A scanner that reads their SBOMs is asked again by itself when a scan stores another inventory", name, reads)
+		}
+	}
 	traceparent := telemetry.Traceparent(ctx)
 
 	targets, err := s.targets(ctx, writable, readable, named, in.ResourceIDs)
@@ -515,6 +548,14 @@ func (s Scans) Trigger(ctx context.Context, p auth.Principal, in TriggerInput) (
 		}
 		for _, scanner := range selected {
 			task.Kind, task.Scanner, task.ArtifactID = store.TaskContent, scanner, *resource.ArtifactID
+			if in.Content {
+				// The scanners that read SBOMs follow the scan that brings new ones.
+				if s.scanners.SBOMOnly(scanner) {
+					continue
+				}
+				requests = append(requests, task)
+				continue
+			}
 			for i := range resource.LastScans {
 				if resource.LastScans[i].Scanner == scanner && resource.LastScans[i].SucceededAt != nil {
 					task.Kind = store.TaskMatch
@@ -542,7 +583,12 @@ func (s Scans) Trigger(ctx context.Context, p auth.Principal, in TriggerInput) (
 			if err != nil {
 				return fmt.Errorf("enqueueing a %s task: %w", request.Kind, err)
 			}
-			event, err := taskEvent(store.EventScanTaskTriggered, p, task, map[string]any{"state": string(task.State)})
+			members := map[string]any{"state": string(task.State)}
+			if in.Content && request.Kind == store.TaskContent {
+				// The content was asked for, whatever the scanner had scanned.
+				members["content"] = true
+			}
+			event, err := taskEvent(store.EventScanTaskTriggered, p, task, members)
 			if err != nil {
 				return err
 			}

@@ -136,6 +136,10 @@
 //  13. Tasks of the work queue that scan or resolve ([Queries.Enqueue], [Queries.Fail],
 //     [Queries.Release], [Queries.FinishTask] and the others that change a task). A
 //     statement that touches several tasks does so in the order of scanner and artifact.
+//     So does [Queries.CommitScan] when it asks for the tasks of the scanners that read
+//     the inventory it stored (CommitScanParams.Readers): the tasks of the scanners
+//     that sort before the scanner of the report, then the task the commit ends, then
+//     the others.
 //  14. Operations ([Queries.AdvanceOperation], [Queries.FinishOperation]).
 //  15. The lock that orders summary revisions ([Queries.SaveSummary],
 //     [Queries.FinishExpansion]).

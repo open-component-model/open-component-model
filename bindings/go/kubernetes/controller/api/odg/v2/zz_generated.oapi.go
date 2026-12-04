@@ -1427,7 +1427,11 @@ type Scan struct {
 	DBUpdatedAt *time.Time `json:"db_updated_at"`
 
 	// Details Scanner-specific facts about the scan (the `details` of its report); for an
-	// uploaded scan information its data. `{}` when there are none.
+	// uploaded scan information its data. `{}` when there are none. `components`,
+	// when a scan has it, is the number of components of the inventory the scan
+	// was about, as a decimal number: for a scan of content the inventory the
+	// scanner took, for a scan of stored SBOMs what they hold. `0` says that there
+	// was nothing to inspect; a scan without it did not count.
 	Details jsontext.Value `json:"details"`
 
 	// Digest The digest of the artifact
@@ -1920,6 +1924,12 @@ type TriagePolicyList struct {
 
 // TriggerScansRequest The resources to scan. At least one of `resources` and `resource_ids` is required.
 type TriggerScansRequest struct {
+	// Content Scan the content of the artifacts again: ask for a `content` task also for a
+	// scanner that has scanned the artifact successfully (default `false`: such a
+	// scanner gets a `match` task). 400 when `scanners` names a scanner that reads
+	// SBOMs only. A resource without digest gets its `resolve` task either way.
+	Content bool `json:"content,omitempty"`
+
 	// Mode What a `content` scan that is asked for is given (default `binary`). A task
 	// that is a `content` task already keeps its mode.
 	Mode ScanMode `json:"mode,omitempty"`
@@ -3422,6 +3432,23 @@ type ClientInterface interface {
 	// merged into it (the higher priority wins, a failed task becomes pending again), and
 	// the existing task is returned.
 	//
+	// With `content`, the content of the artifacts is scanned again: a `content` task is
+	// asked for also for a scanner that has scanned the artifact successfully, whose
+	// stored SBOMs would be matched otherwise. The content is fetched again, the
+	// inventory the scanner stored is replaced by the one the new scan takes, and the
+	// report is committed like any other: findings it no longer holds are resolved, new
+	// ones are opened, and a report that says what the last one said changes nothing.
+	// It is how an inventory is renewed after a scanner was fixed or upgraded in a way
+	// that changes what it finds in content. A `match` task that is queued becomes the
+	// `content` task; one that is running or waiting for its scanner runs once more as
+	// `content` afterwards; a `content` task that is queued or running satisfies the
+	// request. Content is only asked of scanners that take it: naming a scanner that
+	// reads SBOMs only (it has an `sbom_from`, or `sbom` is its only target kind) is
+	// answered 400 naming it. Without `scanners`, such scanners get no task from the
+	// request; each of them that reads the inventory of a scanner that is asked gets a
+	// `match` task by itself, with the cause and the priority of the task that brought
+	// it, when the new scan stores another inventory than the one it read.
+	//
 	// 409 when a resource matches no visible resource, or its artifact has no usage whose
 	// content can be fetched (only uploads or imports use it): such a resource is not
 	// covered by a scan policy.
@@ -3449,6 +3476,23 @@ type ClientInterface interface {
 	// There is one task per scanner and artifact: a request for a task that exists is
 	// merged into it (the higher priority wins, a failed task becomes pending again), and
 	// the existing task is returned.
+	//
+	// With `content`, the content of the artifacts is scanned again: a `content` task is
+	// asked for also for a scanner that has scanned the artifact successfully, whose
+	// stored SBOMs would be matched otherwise. The content is fetched again, the
+	// inventory the scanner stored is replaced by the one the new scan takes, and the
+	// report is committed like any other: findings it no longer holds are resolved, new
+	// ones are opened, and a report that says what the last one said changes nothing.
+	// It is how an inventory is renewed after a scanner was fixed or upgraded in a way
+	// that changes what it finds in content. A `match` task that is queued becomes the
+	// `content` task; one that is running or waiting for its scanner runs once more as
+	// `content` afterwards; a `content` task that is queued or running satisfies the
+	// request. Content is only asked of scanners that take it: naming a scanner that
+	// reads SBOMs only (it has an `sbom_from`, or `sbom` is its only target kind) is
+	// answered 400 naming it. Without `scanners`, such scanners get no task from the
+	// request; each of them that reads the inventory of a scanner that is asked gets a
+	// `match` task by itself, with the cause and the priority of the task that brought
+	// it, when the new scan stores another inventory than the one it read.
 	//
 	// 409 when a resource matches no visible resource, or its artifact has no usage whose
 	// content can be fetched (only uploads or imports use it): such a resource is not
@@ -4891,6 +4935,23 @@ func (c *Client) ListScanTasks(ctx context.Context, params *ListScanTasksParams,
 // merged into it (the higher priority wins, a failed task becomes pending again), and
 // the existing task is returned.
 //
+// With `content`, the content of the artifacts is scanned again: a `content` task is
+// asked for also for a scanner that has scanned the artifact successfully, whose
+// stored SBOMs would be matched otherwise. The content is fetched again, the
+// inventory the scanner stored is replaced by the one the new scan takes, and the
+// report is committed like any other: findings it no longer holds are resolved, new
+// ones are opened, and a report that says what the last one said changes nothing.
+// It is how an inventory is renewed after a scanner was fixed or upgraded in a way
+// that changes what it finds in content. A `match` task that is queued becomes the
+// `content` task; one that is running or waiting for its scanner runs once more as
+// `content` afterwards; a `content` task that is queued or running satisfies the
+// request. Content is only asked of scanners that take it: naming a scanner that
+// reads SBOMs only (it has an `sbom_from`, or `sbom` is its only target kind) is
+// answered 400 naming it. Without `scanners`, such scanners get no task from the
+// request; each of them that reads the inventory of a scanner that is asked gets a
+// `match` task by itself, with the cause and the priority of the task that brought
+// it, when the new scan stores another inventory than the one it read.
+//
 // 409 when a resource matches no visible resource, or its artifact has no usage whose
 // content can be fetched (only uploads or imports use it): such a resource is not
 // covered by a scan policy.
@@ -4928,6 +4989,23 @@ func (c *Client) TriggerScansWithBody(ctx context.Context, contentType string, b
 // There is one task per scanner and artifact: a request for a task that exists is
 // merged into it (the higher priority wins, a failed task becomes pending again), and
 // the existing task is returned.
+//
+// With `content`, the content of the artifacts is scanned again: a `content` task is
+// asked for also for a scanner that has scanned the artifact successfully, whose
+// stored SBOMs would be matched otherwise. The content is fetched again, the
+// inventory the scanner stored is replaced by the one the new scan takes, and the
+// report is committed like any other: findings it no longer holds are resolved, new
+// ones are opened, and a report that says what the last one said changes nothing.
+// It is how an inventory is renewed after a scanner was fixed or upgraded in a way
+// that changes what it finds in content. A `match` task that is queued becomes the
+// `content` task; one that is running or waiting for its scanner runs once more as
+// `content` afterwards; a `content` task that is queued or running satisfies the
+// request. Content is only asked of scanners that take it: naming a scanner that
+// reads SBOMs only (it has an `sbom_from`, or `sbom` is its only target kind) is
+// answered 400 naming it. Without `scanners`, such scanners get no task from the
+// request; each of them that reads the inventory of a scanner that is asked gets a
+// `match` task by itself, with the cause and the priority of the task that brought
+// it, when the new scan stores another inventory than the one it read.
 //
 // 409 when a resource matches no visible resource, or its artifact has no usage whose
 // content can be fetched (only uploads or imports use it): such a resource is not
@@ -8252,6 +8330,23 @@ type ClientWithResponsesInterface interface {
 	// merged into it (the higher priority wins, a failed task becomes pending again), and
 	// the existing task is returned.
 	//
+	// With `content`, the content of the artifacts is scanned again: a `content` task is
+	// asked for also for a scanner that has scanned the artifact successfully, whose
+	// stored SBOMs would be matched otherwise. The content is fetched again, the
+	// inventory the scanner stored is replaced by the one the new scan takes, and the
+	// report is committed like any other: findings it no longer holds are resolved, new
+	// ones are opened, and a report that says what the last one said changes nothing.
+	// It is how an inventory is renewed after a scanner was fixed or upgraded in a way
+	// that changes what it finds in content. A `match` task that is queued becomes the
+	// `content` task; one that is running or waiting for its scanner runs once more as
+	// `content` afterwards; a `content` task that is queued or running satisfies the
+	// request. Content is only asked of scanners that take it: naming a scanner that
+	// reads SBOMs only (it has an `sbom_from`, or `sbom` is its only target kind) is
+	// answered 400 naming it. Without `scanners`, such scanners get no task from the
+	// request; each of them that reads the inventory of a scanner that is asked gets a
+	// `match` task by itself, with the cause and the priority of the task that brought
+	// it, when the new scan stores another inventory than the one it read.
+	//
 	// 409 when a resource matches no visible resource, or its artifact has no usage whose
 	// content can be fetched (only uploads or imports use it): such a resource is not
 	// covered by a scan policy.
@@ -8279,6 +8374,23 @@ type ClientWithResponsesInterface interface {
 	// There is one task per scanner and artifact: a request for a task that exists is
 	// merged into it (the higher priority wins, a failed task becomes pending again), and
 	// the existing task is returned.
+	//
+	// With `content`, the content of the artifacts is scanned again: a `content` task is
+	// asked for also for a scanner that has scanned the artifact successfully, whose
+	// stored SBOMs would be matched otherwise. The content is fetched again, the
+	// inventory the scanner stored is replaced by the one the new scan takes, and the
+	// report is committed like any other: findings it no longer holds are resolved, new
+	// ones are opened, and a report that says what the last one said changes nothing.
+	// It is how an inventory is renewed after a scanner was fixed or upgraded in a way
+	// that changes what it finds in content. A `match` task that is queued becomes the
+	// `content` task; one that is running or waiting for its scanner runs once more as
+	// `content` afterwards; a `content` task that is queued or running satisfies the
+	// request. Content is only asked of scanners that take it: naming a scanner that
+	// reads SBOMs only (it has an `sbom_from`, or `sbom` is its only target kind) is
+	// answered 400 naming it. Without `scanners`, such scanners get no task from the
+	// request; each of them that reads the inventory of a scanner that is asked gets a
+	// `match` task by itself, with the cause and the priority of the task that brought
+	// it, when the new scan stores another inventory than the one it read.
 	//
 	// 409 when a resource matches no visible resource, or its artifact has no usage whose
 	// content can be fetched (only uploads or imports use it): such a resource is not
@@ -11943,6 +12055,23 @@ func (c *ClientWithResponses) ListScanTasksWithResponse(ctx context.Context, par
 // merged into it (the higher priority wins, a failed task becomes pending again), and
 // the existing task is returned.
 //
+// With `content`, the content of the artifacts is scanned again: a `content` task is
+// asked for also for a scanner that has scanned the artifact successfully, whose
+// stored SBOMs would be matched otherwise. The content is fetched again, the
+// inventory the scanner stored is replaced by the one the new scan takes, and the
+// report is committed like any other: findings it no longer holds are resolved, new
+// ones are opened, and a report that says what the last one said changes nothing.
+// It is how an inventory is renewed after a scanner was fixed or upgraded in a way
+// that changes what it finds in content. A `match` task that is queued becomes the
+// `content` task; one that is running or waiting for its scanner runs once more as
+// `content` afterwards; a `content` task that is queued or running satisfies the
+// request. Content is only asked of scanners that take it: naming a scanner that
+// reads SBOMs only (it has an `sbom_from`, or `sbom` is its only target kind) is
+// answered 400 naming it. Without `scanners`, such scanners get no task from the
+// request; each of them that reads the inventory of a scanner that is asked gets a
+// `match` task by itself, with the cause and the priority of the task that brought
+// it, when the new scan stores another inventory than the one it read.
+//
 // 409 when a resource matches no visible resource, or its artifact has no usage whose
 // content can be fetched (only uploads or imports use it): such a resource is not
 // covered by a scan policy.
@@ -11976,6 +12105,23 @@ func (c *ClientWithResponses) TriggerScansWithBodyWithResponse(ctx context.Conte
 // There is one task per scanner and artifact: a request for a task that exists is
 // merged into it (the higher priority wins, a failed task becomes pending again), and
 // the existing task is returned.
+//
+// With `content`, the content of the artifacts is scanned again: a `content` task is
+// asked for also for a scanner that has scanned the artifact successfully, whose
+// stored SBOMs would be matched otherwise. The content is fetched again, the
+// inventory the scanner stored is replaced by the one the new scan takes, and the
+// report is committed like any other: findings it no longer holds are resolved, new
+// ones are opened, and a report that says what the last one said changes nothing.
+// It is how an inventory is renewed after a scanner was fixed or upgraded in a way
+// that changes what it finds in content. A `match` task that is queued becomes the
+// `content` task; one that is running or waiting for its scanner runs once more as
+// `content` afterwards; a `content` task that is queued or running satisfies the
+// request. Content is only asked of scanners that take it: naming a scanner that
+// reads SBOMs only (it has an `sbom_from`, or `sbom` is its only target kind) is
+// answered 400 naming it. Without `scanners`, such scanners get no task from the
+// request; each of them that reads the inventory of a scanner that is asked gets a
+// `match` task by itself, with the cause and the priority of the task that brought
+// it, when the new scan stores another inventory than the one it read.
 //
 // 409 when a resource matches no visible resource, or its artifact has no usage whose
 // content can be fetched (only uploads or imports use it): such a resource is not

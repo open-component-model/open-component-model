@@ -674,8 +674,10 @@ func Test_Integration_SBOMs(t *testing.T) {
 	parts, err := db.Store.SBOMParts(ctx, id, trivy, store.SourceOCM)
 	require.NoError(t, err)
 	require.Len(t, parts, 2, "the first source that has any, never a mix")
-	assert.Equal(t, store.StoredSBOM{Source: trivy, Platform: "linux/amd64", SBOM: cdx("amd64")}, parts[0])
-	assert.Equal(t, store.StoredSBOM{Source: trivy, Platform: "linux/arm64", SBOM: cdx("arm64")}, parts[1])
+	// A CycloneDX document comes with the number of its components: these have none.
+	empty := 0
+	assert.Equal(t, store.StoredSBOM{Source: trivy, Platform: "linux/amd64", Components: &empty, SBOM: cdx("amd64")}, parts[0])
+	assert.Equal(t, store.StoredSBOM{Source: trivy, Platform: "linux/arm64", Components: &empty, SBOM: cdx("arm64")}, parts[1])
 
 	// What is stored is what scan.NewSBOMPart takes.
 	for _, part := range parts {
@@ -688,6 +690,7 @@ func Test_Integration_SBOMs(t *testing.T) {
 	require.Len(t, preferred, 1)
 	assert.Equal(t, scan.SBOMFormatSPDX, preferred[0].Format)
 	assert.Empty(t, preferred[0].Platform)
+	assert.Nil(t, preferred[0].Components, "the components of another format are not counted")
 
 	fallback, err := db.Store.SBOMParts(ctx, id, grype, store.SourceOCM)
 	require.NoError(t, err)

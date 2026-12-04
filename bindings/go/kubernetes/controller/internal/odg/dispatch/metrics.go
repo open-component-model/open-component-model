@@ -148,7 +148,7 @@ func (m *metrics) scanned(ctx context.Context, r *run, status string) {
 	}
 	attributes := metric.WithAttributes(
 		attribute.String(telemetry.AttrScanner, r.task.Scanner),
-		attribute.String(telemetry.AttrKind, string(r.task.Kind)),
+		attribute.String(telemetry.AttrKind, string(r.ran)),
 		attribute.String(telemetry.AttrStatus, status),
 	)
 	m.scans.Add(ctx, 1, attributes)

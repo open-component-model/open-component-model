@@ -2,9 +2,12 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/ocmaccess"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/store"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/odg/telemetry"
+	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/scan"
 	"ocm.software/open-component-model/bindings/go/scan/service"
 )
@@ -35,6 +39,9 @@ var (
 	errNoUsage = errors.New("no resolvable usage")
 	// errNeedsContent: a match task found no stored SBOM to match.
 	errNeedsContent = errors.New("no sbom is stored for the artifact: its content is scanned instead")
+	// errHollow: a match task found that the inventory its scanner stored holds no
+	// component, and that the scanner as it is now has not been asked about the content.
+	errHollow = errors.New("the stored inventory holds no component and this version of the scanner has not scanned the content: it is scanned once more")
 )
 
 // disposition is what becomes of a task after an error.
@@ -111,6 +118,12 @@ func busyDelay(own time.Duration, err error) time.Duration {
 // run is a task while a worker works on it.
 type run struct {
 	task *store.Task
+	// ran is the kind the task is worked on as: its kind as it was claimed, or, for a
+	// task that waited for a scan its scanner accepted, as it was when that scan was
+	// requested. A request for the content can make a match task a content task while
+	// it is worked on (store.Queries.Enqueue); what is recorded of this work, and what
+	// the store is told when it ends, is what the work was.
+	ran store.TaskKind
 	// claimedAt is when the worker got the task, by the clock of this process.
 	claimedAt time.Time
 	// process is the context of the worker: it is done when the process is stopping.
@@ -130,6 +143,10 @@ type run struct {
 	// configuration has fetch content itself; nil for every other scanner, and before
 	// that is decided.
 	fetch *fetched
+	// inventory is the number of components the stored SBOMs hold that the scanner is
+	// given, when that is known of each of them; nil for content, and for SBOMs that
+	// are not counted.
+	inventory *int
 }
 
 // lost reports whether the lease of the task is lost.
@@ -160,7 +177,7 @@ func (d *Dispatcher) work(ctx context.Context, task *store.Task) {
 	leaseCtx, stopHeartbeat := context.WithCancel(context.WithoutCancel(spanCtx))
 	taskCtx, cancelTask := context.WithCancelCause(spanCtx)
 	extended := d.heartbeat(leaseCtx, task, cancelTask)
-	r := &run{task: task, claimedAt: claimedAt, process: ctx, ctx: taskCtx, cleanup: func() {}}
+	r := &run{task: task, ran: task.Kind, claimedAt: claimedAt, process: ctx, ctx: taskCtx, cleanup: func() {}}
 	defer func() {
 		r.cleanup()
 		stopHeartbeat()
@@ -275,8 +292,8 @@ func (d *Dispatcher) settle(r *run, err error) error {
 		if settled = d.release(ctx, r, d.o.SBOMWait, false, telemetry.ReasonSBOMWait, err.Error()); settled == nil {
 			d.waited(ctx, r)
 		}
-	case errors.Is(err, errNeedsContent):
-		settled = d.upgrade(ctx, r)
+	case errors.Is(err, errNeedsContent), errors.Is(err, errHollow):
+		settled = d.upgrade(ctx, r, err)
 	case task.Kind == store.TaskWriteback && errors.Is(err, scan.ErrUnsupported):
 		// The scanner writes nothing back (any more). That is no failure of the task,
 		// and asking again changes nothing before the scanner says otherwise.
@@ -310,9 +327,11 @@ func (d *Dispatcher) release(ctx context.Context, r *run, delay time.Duration, c
 	return nil
 }
 
-// upgrade turns a match task that found no stored SBOM into a content task and gives
-// it back to the queue at once: its next claim scans the content.
-func (d *Dispatcher) upgrade(ctx context.Context, r *run) error {
+// upgrade turns a match task that has nothing to match into a content task and gives
+// it back to the queue at once: its next claim scans the content. Nothing to match is
+// no stored SBOM (errNeedsContent), or an inventory without components that the
+// scanner as it is now has not confirmed (errHollow).
+func (d *Dispatcher) upgrade(ctx context.Context, r *run, why error) error {
 	task := r.task
 	err := d.store.InTx(ctx, func(tx *store.Tx) error {
 		_, err := tx.Enqueue(ctx, store.NewTask{
@@ -327,8 +346,8 @@ func (d *Dispatcher) upgrade(ctx context.Context, r *run) error {
 	if err != nil {
 		return err
 	}
-	slog.InfoContext(ctx, "no sbom is stored for the artifact of a match task; its content is scanned", "task", task.ID,
-		"scanner", task.Scanner, "digest", task.Digest)
+	slog.InfoContext(ctx, "a match task has nothing to match; the content of its artifact is scanned", "task", task.ID,
+		"scanner", task.Scanner, "digest", task.Digest, "reason", why.Error())
 	return nil
 }
 
@@ -348,7 +367,7 @@ func (d *Dispatcher) skip(ctx context.Context, r *run, reason string) error {
 				return err
 			}
 		}
-		return d.finish(ctx, tx, task)
+		return d.finish(ctx, tx, r)
 	})
 	if err != nil {
 		return err
@@ -359,14 +378,16 @@ func (d *Dispatcher) skip(ctx context.Context, r *run, reason string) error {
 	return nil
 }
 
-// finish ends a task of this worker in a transaction that has stored the result of its
-// work. The lease is checked on the row of the task, which the transaction holds from
-// then on: a task that went to another worker is not ended by this one.
-func (d *Dispatcher) finish(ctx context.Context, tx *store.Tx, task *store.Task) error {
-	if err := tx.Heartbeat(ctx, task.ID, d.owner, d.lease); err != nil {
+// finish ends the task of a run of this worker in a transaction that has stored the
+// result of its work. The lease is checked on the row of the task, which the
+// transaction holds from then on: a task that went to another worker is not ended by
+// this one. The store is told what the task was worked on as: a match task that
+// content was asked for meanwhile runs once more, as the content task it is by now.
+func (d *Dispatcher) finish(ctx context.Context, tx *store.Tx, r *run) error {
+	if err := tx.Heartbeat(ctx, r.task.ID, d.owner, d.lease); err != nil {
 		return err
 	}
-	return tx.FinishTask(ctx, task.ID)
+	return tx.FinishTask(ctx, r.task.ID, r.ran)
 }
 
 // fail records a failed attempt. With again the task is tried again after a delay that
@@ -412,7 +433,7 @@ func (d *Dispatcher) record(r *run, status, message string) store.ScanRecord {
 		ArtifactID:     *r.task.ArtifactID,
 		Scanner:        r.task.Scanner,
 		ScannerVersion: r.capabilities.Version,
-		Kind:           store.ScanKind(r.task.Kind),
+		Kind:           store.ScanKind(r.ran),
 		Status:         status,
 		Cause:          r.task.Cause,
 		Target:         string(r.target),
@@ -422,9 +443,46 @@ func (d *Dispatcher) record(r *run, status, message string) store.ScanRecord {
 	}
 }
 
-// park makes the task wait for a scan its scanner accepted. What the details of the
-// scan say about how its content got to the scanner waits with it (store.Task.Details):
-// the run that reads the report knows the request no more.
+// keptKind is the member of what a task keeps while it waits for its scanner
+// (store.Task.Details) that names the kind the task was when the scan was requested.
+const keptKind = "kind"
+
+// kept returns what a task keeps while it waits for a scan its scanner accepted, as a
+// JSON object: what the details of the scan say about how its content got to the
+// scanner (fetchDetails), and the kind the task was worked on as when the scan was
+// requested. The run that reads the report, in whichever process, knows the request no
+// more, and the task may be another one by then: content can be asked of a match task
+// while it waits, and the report it waits for is still that of a match.
+func kept(r *run) jsontext.Value {
+	members := map[string]string{keptKind: string(r.ran)}
+	if r.fetch != nil {
+		maps.Copy(members, r.fetch.details())
+	}
+	data, err := json.Marshal(members, ocmruntime.JSONOptions)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// ranKept returns the kind a task was worked on as when the scan it waited for was
+// requested, as the task kept it (kept); for a task that kept none it is the kind the
+// task was claimed with.
+func ranKept(details jsontext.Value, claimed store.TaskKind) store.TaskKind {
+	var members map[string]string
+	if len(details) == 0 || json.Unmarshal(details, &members) != nil {
+		return claimed
+	}
+	switch ran := store.TaskKind(members[keptKind]); ran {
+	case store.TaskContent, store.TaskMatch:
+		return ran
+	default:
+		return claimed
+	}
+}
+
+// park makes the task wait for a scan its scanner accepted. What the run that reads
+// the report has to know of the request waits with it (store.Task.Details, see kept).
 func (d *Dispatcher) park(r *run, accepted *service.Accepted) error {
 	id := accepted.ID
 	if id == "" {
@@ -436,7 +494,7 @@ func (d *Dispatcher) park(r *run, accepted *service.Accepted) error {
 	ctx, cancel := r.settling(settleTimeout)
 	defer cancel()
 	delay := min(max(accepted.RetryAfter, d.o.PollDelay), MaxRetryBackoff)
-	if err := d.store.Wait(ctx, r.task.ID, d.owner, id, delay, fetchDetails(r)); err != nil {
+	if err := d.store.Wait(ctx, r.task.ID, d.owner, id, delay, kept(r)); err != nil {
 		return err
 	}
 	slog.DebugContext(ctx, "the scanner accepted the scan for later", "task", r.task.ID, "scanner", r.task.Scanner, "scan", id,

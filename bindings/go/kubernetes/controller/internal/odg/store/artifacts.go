@@ -34,6 +34,12 @@ const (
 // scan is no reason to leave it out. Once SucceededAt is set the stored SBOMs are
 // matched again with every wave and every resync, whatever the scans in between came to
 // (EnqueueMatchForScanner, StaleScans).
+//
+// One success is no basis for that: a scan of content that looked at nothing. It stores
+// an inventory without components (StoredSBOM.Components), and matching that again
+// finds nothing for ever. Whether such an inventory is what the artifact holds is
+// taken from ContentVersion: once the version of the scanner that is asked has scanned
+// the content, it is; before that the content is scanned once more.
 type ArtifactScan struct {
 	ArtifactID int64
 	Scanner    string
@@ -63,6 +69,11 @@ type ArtifactScan struct {
 	// ChangedScanID is the last succeeded scan whose report differed from the one before
 	// it, nil before the first report: the findings of the scanner are unchanged since.
 	ChangedScanID *int64
+	// ContentVersion is the version the scanner declared when a content task of it for
+	// the artifact last ended with a report or as skipped: that version was asked about
+	// the content, whatever it made of it. It is nil before that, and empty for a
+	// scanner that declared no version.
+	ContentVersion *string
 }
 
 func scanArtifact(row pgx.Row) (Artifact, error) {
@@ -103,12 +114,12 @@ func (q Queries) GetArtifacts(ctx context.Context, ids []int64) ([]Artifact, err
 func (q Queries) ArtifactScans(ctx context.Context, artifactIDs []int64) ([]ArtifactScan, error) {
 	rows, err := q.db.Query(ctx, `
 		SELECT artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_succeeded_at, last_changed_scan_id,
-		       last_db_updated_at, last_platforms, last_report_hash, last_scanner_version
+		       last_db_updated_at, last_platforms, last_report_hash, last_scanner_version, last_content_version
 		FROM artifact_scans WHERE artifact_id = ANY($1) ORDER BY artifact_id, scanner`, artifactIDs)
 	scans, err := collect(rows, err, func(row pgx.Row) (ArtifactScan, error) {
 		var s ArtifactScan
 		err := row.Scan(&s.ArtifactID, &s.Scanner, &s.ScanID, &s.Status, &s.FinishedAt, &s.SucceededAt, &s.ChangedScanID,
-			&s.DBUpdatedAt, &s.Platforms, &s.ReportHash, &s.ScannerVersion)
+			&s.DBUpdatedAt, &s.Platforms, &s.ReportHash, &s.ScannerVersion, &s.ContentVersion)
 		return s, err
 	})
 	if err != nil {

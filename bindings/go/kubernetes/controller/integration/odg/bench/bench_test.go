@@ -203,7 +203,7 @@ func BenchmarkClaim(b *testing.B) {
 					err = errors.New("the queue ran empty")
 				}
 				if err == nil {
-					err = db.Store.FinishTask(ctx, task.ID)
+					err = db.Store.FinishTask(ctx, task.ID, task.Kind)
 				}
 				if err != nil {
 					failed.CompareAndSwap(nil, &err)

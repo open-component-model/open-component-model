@@ -83,7 +83,9 @@ func (a *API) TriggerScans(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, maxBody, &body) {
 		return
 	}
-	in := service.TriggerInput{Selectors: fromSelectors(body.Resources), ResourceIDs: body.ResourceIds, Scanners: body.Scanners}
+	in := service.TriggerInput{
+		Selectors: fromSelectors(body.Resources), ResourceIDs: body.ResourceIds, Scanners: body.Scanners, Content: body.Content,
+	}
 	if body.Priority != "" {
 		if in.Priority, ok = priority(body.Priority); !ok {
 			invalidf(w, "priority %q is not one of low, medium, high and critical", body.Priority)

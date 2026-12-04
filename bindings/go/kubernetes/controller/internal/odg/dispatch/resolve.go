@@ -128,7 +128,7 @@ func (d *Dispatcher) refused(r *run, resource *store.Resource, cause error) erro
 				return err
 			}
 		}
-		return d.finish(ctx, tx, task)
+		return d.finish(ctx, tx, r)
 	})
 	if err != nil {
 		return err
@@ -191,7 +191,7 @@ func (d *Dispatcher) resolved(r *run, resource *store.Resource, digest, mediaTyp
 	ctx, cancel := r.settling(max(2*d.lease, minCommitTimeout))
 	defer cancel()
 	if resource == nil {
-		return d.store.InTx(ctx, func(tx *store.Tx) error { return d.finish(ctx, tx, task) })
+		return d.store.InTx(ctx, func(tx *store.Tx) error { return d.finish(ctx, tx, r) })
 	}
 
 	specs, err := d.selecting(r, resource.ID)
@@ -262,7 +262,7 @@ func (d *Dispatcher) resolved(r *run, resource *store.Resource, digest, mediaTyp
 					return err
 				}
 			}
-			return tx.FinishTask(ctx, task.ID)
+			return tx.FinishTask(ctx, task.ID, store.TaskResolve)
 		})
 		if errors.Is(err, errRedeclared) && attempt < planAttempts {
 			continue

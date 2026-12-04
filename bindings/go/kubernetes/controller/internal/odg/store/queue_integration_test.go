@@ -125,7 +125,7 @@ func Test_Integration_Enqueue(t *testing.T) {
 		assert.Equal(t, store.CauseChangeFeed, rerun.Cause, "the next run is the one of the new request")
 
 		// The run ends: the task is not deleted but queued once more, to match.
-		require.NoError(t, db.Store.FinishTask(t.Context(), queued.ID))
+		require.NoError(t, db.Store.FinishTask(t.Context(), queued.ID, store.TaskContent))
 		after := task(t, db, queued.ID)
 		assert.Equal(t, store.TaskPending, after.State)
 		assert.Equal(t, store.TaskMatch, after.Kind)
@@ -135,10 +135,10 @@ func Test_Integration_Enqueue(t *testing.T) {
 
 		// And that run ends it.
 		claim(t, db, "w")
-		require.NoError(t, db.Store.FinishTask(t.Context(), queued.ID))
+		require.NoError(t, db.Store.FinishTask(t.Context(), queued.ID, store.TaskMatch))
 		_, err := db.Store.GetTask(t.Context(), queued.ID)
 		require.ErrorIs(t, err, store.ErrNotFound)
-		require.NoError(t, db.Store.FinishTask(t.Context(), queued.ID), "finishing a task that is gone is not an error")
+		require.NoError(t, db.Store.FinishTask(t.Context(), queued.ID, store.TaskMatch), "finishing a task that is gone is not an error")
 	})
 
 	t.Run("a pending task ignores a rerun request", func(t *testing.T) {
@@ -298,7 +298,7 @@ func Test_Integration_Claim(t *testing.T) {
 					if got.Attempts != 1 {
 						t.Errorf("task %d: %d attempts after the first claim", got.ID, got.Attempts)
 					}
-					if err := db.Store.FinishTask(t.Context(), got.ID); err != nil {
+					if err := db.Store.FinishTask(t.Context(), got.ID, got.Kind); err != nil {
 						t.Errorf("finish: %v", err)
 						return
 					}
@@ -533,7 +533,7 @@ func Test_Integration_TaskLifecycle(t *testing.T) {
 		require.NoError(t, db.Store.Wait(t.Context(), rerun.ID, "w", "scan-44", 0, []byte(`{"fetch": "reference"}`)))
 		claim(t, db, "w")
 		db.Exec(t, `UPDATE scan_tasks SET rerun = true WHERE id = $1`, rerun.ID)
-		require.NoError(t, db.Store.FinishTask(t.Context(), rerun.ID))
+		require.NoError(t, db.Store.FinishTask(t.Context(), rerun.ID, store.TaskContent))
 		once := task(t, db, rerun.ID)
 		assert.Equal(t, store.TaskPending, once.State, "asked for again while it ran")
 		assert.Empty(t, once.ExternalID)

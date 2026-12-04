@@ -95,6 +95,7 @@ import { artefactMetadataFilter } from '../ocm/util'
 import { MetadataViewerPopover, artefactMetadataTypes, datasources } from '../ocm/model'
 import { TenantChip, TenantSelect, useSelectedTenant } from '../util/tenantFilter'
 import { scannerChips } from '../scanners'
+import { inventoryNote } from '../scanTrigger'
 import { OpenSbomPopoverButton } from '../util/downloadButtons'
 import { SprintInfo } from '../util/sprint'
 import ErrorBoundary from '../util/errorBoundary'
@@ -2135,6 +2136,7 @@ const UsageCompliance = ({
           datasource={chip.scanner}
           showDatasource={chip.isSharedType}
           isPushOnly={chip.isPushOnly}
+          takesContent={chip.takesContent}
           type={chip.findingType}
           categorisation={getCategorisation(chip.findingType)}
           lastScan={findLastScan(complianceFiltered, chip.scanner)}
@@ -2368,6 +2370,7 @@ const RescoringCell = ({
   datasource,
   showDatasource,
   isPushOnly,
+  takesContent,
   type,
   categorisation,
   lastScan,
@@ -2385,6 +2388,10 @@ const RescoringCell = ({
   const title = findingTypeToDisplayName(type)
   const scanner = camelCaseToDisplayText(datasource)
 
+  // what the last scan of the scanner had to look at, when it says so: a scan that succeeded and
+  // inspected nothing has found nothing, which is not the same as nothing to find
+  const inventory = inventoryNote(lastScan?.data)
+
   // chips of one finding type look the same for every scanner that reports it: they say whose
   // they are
   const withScanner = (label) => showDatasource ? `${label} (${scanner})` : label
@@ -2398,6 +2405,8 @@ const RescoringCell = ({
     }
 
     if (categorisation.value === 0) {
+      if (inventory?.isEmpty) return withScanner(`${title}: Nothing Inspected`)
+
       return withScanner(`No ${title} Findings`)
     }
 
@@ -2425,6 +2434,15 @@ const RescoringCell = ({
                 !isPushOnly && <TriggerComplianceToolButton
                   ocmNodes={ocmNodes}
                   service={datasource}
+                />
+              }
+              {
+                // the content is scanned again by a scanner that is given content: one that
+                // reads the inventory of another scanner follows that scanner
+                takesContent && <TriggerComplianceToolButton
+                  ocmNodes={ocmNodes}
+                  service={datasource}
+                  content
                 />
               }
               <RescoringButton
@@ -2458,6 +2476,16 @@ const RescoringCell = ({
               </Typography>
             }
             {
+              !isLoading && inventory && <Typography
+                variant='inherit'
+                sx={inventory.isEmpty ? {color: 'warning.light'} : undefined}
+              >
+                {
+                  inventory.text
+                }
+              </Typography>
+            }
+            {
               // the summary of an artefact has one categorisation per finding type
               showDatasource && <Typography variant='caption'>
                 {
@@ -2470,7 +2498,7 @@ const RescoringCell = ({
       >
         {
           lastScan || isLoading ? <Chip
-            color={categorisationValueToColor(categorisation.value)}
+            color={categorisation.value === 0 && inventory?.isEmpty ? 'default' : categorisationValueToColor(categorisation.value)}
             label={chipLabel()}
             variant='outlined'
             size='small'
@@ -2496,6 +2524,7 @@ RescoringCell.propTypes = {
   datasource: PropTypes.string.isRequired,
   showDatasource: PropTypes.bool.isRequired,
   isPushOnly: PropTypes.bool.isRequired,
+  takesContent: PropTypes.bool.isRequired,
   type: PropTypes.string.isRequired,
   categorisation: PropTypes.object.isRequired,
   lastScan: PropTypes.object,

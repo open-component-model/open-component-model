@@ -11,6 +11,7 @@ import {
   scannerState,
   SCANNER_STATES,
   scannerSummary,
+  takesContent,
 } from './scanners.js'
 
 
@@ -25,14 +26,19 @@ const grype = {
   finding_types: ['finding/vulnerability'],
   resource_types: ['ociImage'],
 }
+// reads the SBOMs trivy stores, and declares that SBOMs are all it takes
 const license = {
   name: 'license',
   finding_types: ['finding/license'],
+  target_kinds: ['sbom'],
+  sbom_from: 'trivy',
 }
+// reads the SBOMs trivy stores by configuration
 const blackduck = {
   name: 'blackduck',
   finding_types: ['finding/vulnerability'],
   resource_types: [],
+  sbom_from: 'trivy',
 }
 // configured, but it has not answered the service yet
 const silent = {
@@ -77,10 +83,10 @@ describe('scannerChips', () => {
     const chips = scannerChips({scanners: [trivy, license, blackduck, grype], ...image})
 
     assert.deepEqual(chips, [
-      {scanner: 'license', findingType: 'finding/license', isPushOnly: false, isSharedType: false},
-      {scanner: 'blackduck', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: true},
-      {scanner: 'grype', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: true},
-      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: true},
+      {scanner: 'license', findingType: 'finding/license', isPushOnly: false, takesContent: false, isSharedType: false},
+      {scanner: 'blackduck', findingType: 'finding/vulnerability', isPushOnly: false, takesContent: false, isSharedType: true},
+      {scanner: 'grype', findingType: 'finding/vulnerability', isPushOnly: false, takesContent: true, isSharedType: true},
+      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, takesContent: true, isSharedType: true},
     ])
   })
 
@@ -91,8 +97,8 @@ describe('scannerChips', () => {
     })
 
     assert.deepEqual(chips, [
-      {scanner: 'acme', findingType: 'finding/acme', isPushOnly: false, isSharedType: false},
-      {scanner: 'acme', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: false},
+      {scanner: 'acme', findingType: 'finding/acme', isPushOnly: false, takesContent: true, isSharedType: false},
+      {scanner: 'acme', findingType: 'finding/vulnerability', isPushOnly: false, takesContent: true, isSharedType: false},
     ])
   })
 
@@ -100,9 +106,9 @@ describe('scannerChips', () => {
     const scanners = [trivy, grype, license]
 
     assert.deepEqual(scannerChips({scanners, artefactKind: 'resource', artefactType: 'blob'}), [
-      {scanner: 'license', findingType: 'finding/license', isPushOnly: false, isSharedType: false},
+      {scanner: 'license', findingType: 'finding/license', isPushOnly: false, takesContent: false, isSharedType: false},
       // grype does not scan blobs: the type is not shared here
-      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: false},
+      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, takesContent: true, isSharedType: false},
     ])
     assert.deepEqual(scannerChips({scanners, artefactKind: 'source', artefactType: 'git'}), [])
   })
@@ -110,6 +116,29 @@ describe('scannerChips', () => {
   it('has no chip for a scanner that has declared no finding types, and none without scanners', () => {
     assert.deepEqual(scannerChips({scanners: [silent, {name: 'bare'}], ...image}), [])
     assert.deepEqual(scannerChips({scanners: [], ...image}), [])
+  })
+})
+
+
+describe('takesContent', () => {
+  it('is true for a scanner that is given content: scanning the content again can be asked of it', () => {
+    assert.equal(takesContent(trivy), true)
+    assert.equal(takesContent({...trivy, target_kinds: []}), true, 'a scanner that declares no target kinds takes every kind')
+    assert.equal(takesContent({...trivy, target_kinds: ['sbom', 'oci_layout', 'file']}), true)
+    assert.equal(takesContent({...trivy, target_kinds: ['reference']}), true)
+    assert.equal(takesContent({...trivy, sbom_from: ''}), true)
+    // nothing is known of what it takes before it answered: it is asked, and says so itself
+    assert.equal(takesContent(silent), true)
+  })
+
+  it('is false for a scanner that reads SBOMs only', () => {
+    assert.equal(takesContent(license), false)
+    assert.equal(takesContent(blackduck), false, 'its configuration names the scanner whose SBOMs it is given')
+    assert.equal(takesContent({name: 'sbom-reader', target_kinds: ['sbom']}), false, 'it declares no other target')
+  })
+
+  it('is false for a scanner that only pushes its reports: nothing is asked of it', () => {
+    assert.equal(takesContent({name: 'ci-sarif', push_only: true}), false)
   })
 })
 
@@ -192,15 +221,15 @@ describe('scanners that only push', () => {
     const reporting = {...pushed, finding_types: ['finding/sarif', 'finding/vulnerability']}
 
     assert.deepEqual(scannerChips({scanners: [trivy, reporting], ...image}), [
-      {scanner: 'ci-sarif', findingType: 'finding/sarif', isPushOnly: true, isSharedType: false},
-      {scanner: 'ci-sarif', findingType: 'finding/vulnerability', isPushOnly: true, isSharedType: true},
-      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, isSharedType: true},
+      {scanner: 'ci-sarif', findingType: 'finding/sarif', isPushOnly: true, takesContent: false, isSharedType: false},
+      {scanner: 'ci-sarif', findingType: 'finding/vulnerability', isPushOnly: true, takesContent: false, isSharedType: true},
+      {scanner: 'trivy', findingType: 'finding/vulnerability', isPushOnly: false, takesContent: true, isSharedType: true},
     ])
   })
 
   it('have their chips on every resource, whatever its type, and on nothing else', () => {
     const reporting = {...pushed, finding_types: ['finding/sarif']}
-    const chip = {scanner: 'ci-sarif', findingType: 'finding/sarif', isPushOnly: true, isSharedType: false}
+    const chip = {scanner: 'ci-sarif', findingType: 'finding/sarif', isPushOnly: true, takesContent: false, isSharedType: false}
 
     // trivy does not scan helm charts; a report may be pushed for one all the same
     assert.deepEqual(scannerChips({

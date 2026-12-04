@@ -45,7 +45,12 @@ type CommitScanParams struct {
 	ArtifactID int64
 	// Scanner is the name of the scanner. It is the datasource of the findings.
 	Scanner string
-	// ScannerVersion is recorded when the report names no version itself.
+	// ScannerVersion is the version the scanner declares at present (its capabilities),
+	// empty when it declares none. It is recorded as the version of the scan when the
+	// report names none itself, and, for a report of the kind ScanKindContent, as the
+	// version that scanned the content of the artifact (ArtifactScan.ContentVersion):
+	// there it is what the scanner declares that counts, whatever the report names,
+	// because that is what the state is compared with later.
 	ScannerVersion string
 	// Kind is ScanKindContent or ScanKindMatch for the report of a task (the kind of the
 	// task), ScanKindPush for a report the scanner sent on its own.
@@ -72,6 +77,17 @@ type CommitScanParams struct {
 	// report says the same references the evidence of the scan that last changed
 	// something. Nil commits the report without evidence.
 	Evidence *Evidence
+	// Readers are the tasks of the scanners that are given the SBOMs of this scanner
+	// instead of content: a match task each, for this artifact. They are asked for, in
+	// the transaction of the commit, when the report brings an inventory that is not
+	// the one that was stored (an SBOM that is the first of the scanner for its
+	// platform, or another document than the one that was there): what such a scanner
+	// found, it found in what was there before. Of the tasks only those are asked for
+	// whose scanner has read an inventory of the artifact or may have: it has a scan
+	// state for the artifact, or, when the commit replaced an inventory, a task that a
+	// worker has. A task that is running or waiting runs once more
+	// (NewTask.RerunIfRunning, whatever the task says). Empty asks for nothing.
+	Readers []NewTask
 }
 
 // ExternalChange is a change of what the source of a finding says about it.
@@ -114,6 +130,14 @@ type CommitScanResult struct {
 	// EvidenceBytes their compressed size. Both are zero for an unchanged report.
 	EvidenceStored int
 	EvidenceBytes  int64
+	// SBOMsStored is the number of SBOMs of the report that were stored: each is the
+	// first of the scanner for its platform, or another document than the one that was
+	// there. An SBOM that is stored already is not written again and not counted.
+	SBOMsStored int
+	// ReadersAsked are the scanners of the Readers that were asked for: the scanners
+	// that read the SBOMs of the scanner and have read an inventory of the artifact, or
+	// may have, before the commit stored another one.
+	ReadersAsked []string
 }
 
 // CommitScan commits the report of a succeeded scan in one transaction.
@@ -135,6 +159,14 @@ type CommitScanResult struct {
 // of every artifact with that advisory share (see the package documentation); a
 // report that names advisories which are stored writes none.
 //
+// An SBOM of the report replaces the one the scanner had stored for the platform; one
+// that is the document that is stored is not written again. A report of a scan of
+// content (ScanKindContent) records the version the scanner declares as the one that
+// has been asked about the content (ArtifactScan.ContentVersion). When the report
+// brings another inventory than the one that was there, the tasks of the scanners that
+// read it are asked for (Readers). All of that is whatever the report says about
+// findings.
+//
 // With Evidence, what the scanner delivered is kept: when the report says something
 // else than the one before it, its evidence is stored (a document that is stored
 // already is not stored again) and the scan references it, which the history records
@@ -142,9 +174,11 @@ type CommitScanResult struct {
 // of the scan that last changed something, and writes nothing more for that.
 //
 // The artifact is locked first, before anything of it is read or written, and the task
-// is ended last (see the package documentation on locks): whoever else writes scan
-// state, findings or assessments of the artifact, or enqueues a task for it after
-// assessing, is waited for or waits, and never the two for each other.
+// is ended last of what is written for the report (see the package documentation on
+// locks): whoever else writes scan state, findings or assessments of the artifact, or
+// enqueues a task for it after assessing, is waited for or waits, and never the two for
+// each other. Only the tasks of readers whose scanner sorts after the scanner of the
+// report follow it, in the order of the queue.
 //
 // ErrNotFound when the artifact does not exist; ErrLeaseLost when the task is not
 // running for Task.Owner any more, in which case nothing is committed, also when the
@@ -171,6 +205,13 @@ func (q Queries) CommitScan(ctx context.Context, p CommitScanParams) (CommitScan
 		return CommitScanResult{}, errors.New("committing a scan: only a pushed report can be partial")
 	case p.Task != nil && p.Kind == ScanKindPush:
 		return CommitScanResult{}, errors.New("committing a scan: a pushed report belongs to no task")
+	}
+	for i := range p.Readers {
+		reader := &p.Readers[i]
+		if reader.Kind != TaskMatch || reader.Scanner == "" || reader.Scanner == p.Scanner || reader.ArtifactID != p.ArtifactID {
+			return CommitScanResult{}, fmt.Errorf("committing a scan: the task of a scanner that reads the sboms of %s is a match task of another scanner "+
+				"for artifact %d, got a %s task of %q for artifact %d", p.Scanner, p.ArtifactID, reader.Kind, reader.Scanner, reader.ArtifactID)
+		}
 	}
 	observations, skipped, err := triage.Observations(p.Report)
 	if err != nil {
@@ -212,11 +253,17 @@ func (q Queries) CommitScan(ctx context.Context, p CommitScanParams) (CommitScan
 			}
 			result.EvidenceDigest, result.EvidenceStored, result.EvidenceBytes = formatDigest(kept.digest), kept.documents, kept.bytes
 		}
+		replaced := false
 		for i := range p.Report.Results {
 			if sbom := p.Report.Results[i].SBOM; sbom != nil {
-				if err := q.PutSBOM(ctx, p.ArtifactID, p.Scanner, p.Report.Results[i].Platform, *sbom); err != nil {
+				stored, over, err := q.putSBOM(ctx, p.ArtifactID, p.Scanner, p.Report.Results[i].Platform, *sbom)
+				if err != nil {
 					return err
 				}
+				if stored {
+					result.SBOMsStored++
+				}
+				replaced = replaced || over
 			}
 		}
 		if !unchanged {
@@ -226,9 +273,37 @@ func (q Queries) CommitScan(ctx context.Context, p CommitScanParams) (CommitScan
 		}
 		// Whatever the findings: the scan state of the artifact is part of the summaries.
 		q.stale.artifact(p.ArtifactID)
+		// The tasks of the scanners that read the inventory the commit replaced are
+		// taken in the order of the queue, by scanner, with the task of the commit
+		// among them: those before it, then the task itself, then those after it.
+		var readers []NewTask
+		if result.SBOMsStored > 0 {
+			if readers, err = q.readers(ctx, &p, replaced); err != nil {
+				return err
+			}
+		}
+		split := 0
+		for split < len(readers) && readers[split].Scanner < p.Scanner {
+			split++
+		}
+		for _, reader := range readers[:split] {
+			if _, err := q.Enqueue(ctx, reader); err != nil {
+				return err
+			}
+		}
 		if p.Task != nil {
 			// The lease is checked on the row, which is locked from here to the commit.
-			return q.finishHeldTask(ctx, p.Task.ID, p.Task.Owner, own)
+			if err := q.finishHeldTask(ctx, p.Task.ID, p.Task.Owner, TaskKind(p.Kind), own && split == len(readers)); err != nil {
+				return err
+			}
+		}
+		for _, reader := range readers[split:] {
+			if _, err := q.Enqueue(ctx, reader); err != nil {
+				return err
+			}
+		}
+		for _, reader := range readers {
+			result.ReadersAsked = append(result.ReadersAsked, reader.Scanner)
 		}
 		return nil
 	})
@@ -325,8 +400,8 @@ WITH art AS MATERIALIZED (
 		SELECT 1 FROM scan_tasks t WHERE t.id = $13::bigint AND t.state = 'running' AND t.lease_owner = $14)
 ), state AS (
 	INSERT INTO artifact_scans AS s (artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_db_updated_at,
-		last_succeeded_at, last_platforms, last_report_hash, last_changed_scan_id, last_scanner_version)
-	SELECT $1, $2, new.id, 'succeeded', new.finished_at, $6, new.finished_at, $7, $12, new.id, COALESCE($5, '') FROM new
+		last_succeeded_at, last_platforms, last_report_hash, last_changed_scan_id, last_scanner_version, last_content_version)
+	SELECT $1, $2, new.id, 'succeeded', new.finished_at, $6, new.finished_at, $7, $12, new.id, COALESCE($5, ''), $16 FROM new
 	ON CONFLICT (artifact_id, scanner) DO UPDATE SET
 		last_scan_id = EXCLUDED.last_scan_id,
 		last_status = EXCLUDED.last_status,
@@ -336,6 +411,7 @@ WITH art AS MATERIALIZED (
 		last_platforms = CASE WHEN $15 THEN s.last_platforms ELSE EXCLUDED.last_platforms END,
 		last_report_hash = EXCLUDED.last_report_hash,
 		last_scanner_version = EXCLUDED.last_scanner_version,
+		last_content_version = COALESCE(EXCLUDED.last_content_version, s.last_content_version),
 		last_changed_scan_id = CASE
 			WHEN s.last_status = 'succeeded' AND s.last_report_hash = EXCLUDED.last_report_hash THEN s.last_changed_scan_id
 			ELSE EXCLUDED.last_scan_id END,
@@ -358,7 +434,7 @@ SELECT EXISTS (SELECT 1 FROM art),
        (SELECT id FROM scan), (SELECT finished_at FROM scan), (SELECT last_changed_scan_id FROM state),
        (SELECT evidence_digest FROM scan)`,
 		p.ArtifactID, p.Scanner, p.Kind, string(report.Target), version, timeOrNil(report.DBUpdatedAt), platforms, p.Cause,
-		timeOrNil(report.StartedAt), timeOrNil(report.FinishedAt), detailsJSON, hash, taskID, owner, p.Partial,
+		timeOrNil(report.StartedAt), timeOrNil(report.FinishedAt), detailsJSON, hash, taskID, owner, p.Partial, contentVersion(p.Kind, p.ScannerVersion),
 	).Scan(&artifactExists, &leaseHeld, &recorded, &finishedAt, &lastChanged, &evidence)
 	switch {
 	case err != nil:
@@ -381,6 +457,17 @@ func timeOrNil(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// contentVersion returns what a scan of the given kind records as the version of the
+// scanner that was asked about the content of the artifact (ArtifactScan.ContentVersion):
+// the version the scanner declares for a scan of content, and nothing for any other
+// scan, which leaves what is recorded as it is.
+func contentVersion(kind ScanKind, declared string) *string {
+	if kind != ScanKindContent {
+		return nil
+	}
+	return &declared
 }
 
 // commitFindings brings the findings of the artifact in line with the report and
@@ -449,6 +536,12 @@ type ScanRecord struct {
 // task afterwards, in the same transaction. The summaries of the policies that select a
 // usage of the artifact become stale.
 //
+// A scan of content that was skipped records the version of the scanner as the one
+// that was asked about the content (ArtifactScan.ContentVersion), as a report of such a
+// scan does: that version has nothing to say about the content, and is not asked again
+// for the sake of an inventory without components. A scan that failed records none:
+// its task is tried again.
+//
 // Like everything that writes the scan state of an artifact it locks the artifact
 // first.
 //
@@ -467,6 +560,10 @@ func (q Queries) RecordScan(ctx context.Context, r ScanRecord) (scanID int64, er
 		platforms = []string{}
 	}
 	var recorded *int64
+	var content *string
+	if r.Status == ScanSkipped {
+		content = contentVersion(r.Kind, r.ScannerVersion)
+	}
 	err = q.atomic(ctx, func(q Queries) error {
 		err := q.db.QueryRow(ctx, `
 WITH art AS MATERIALIZED (
@@ -480,20 +577,21 @@ WITH art AS MATERIALIZED (
 	RETURNING id, finished_at
 ), state AS (
 	INSERT INTO artifact_scans AS s (artifact_id, scanner, last_scan_id, last_status, last_finished_at, last_db_updated_at,
-		last_platforms, last_succeeded_at, last_scanner_version)
-	SELECT $1, $2, scan.id, $4, scan.finished_at, $7, $8, CASE WHEN $4 = 'succeeded' THEN scan.finished_at END, COALESCE($6, '') FROM scan
+		last_platforms, last_succeeded_at, last_scanner_version, last_content_version)
+	SELECT $1, $2, scan.id, $4, scan.finished_at, $7, $8, CASE WHEN $4 = 'succeeded' THEN scan.finished_at END, COALESCE($6, ''), $14 FROM scan
 	ON CONFLICT (artifact_id, scanner) DO UPDATE SET
 		last_scan_id = EXCLUDED.last_scan_id,
 		last_status = EXCLUDED.last_status,
 		last_finished_at = EXCLUDED.last_finished_at,
 		last_scanner_version = EXCLUDED.last_scanner_version,
+		last_content_version = COALESCE(EXCLUDED.last_content_version, s.last_content_version),
 		last_succeeded_at = COALESCE(EXCLUDED.last_succeeded_at, s.last_succeeded_at),
 		last_db_updated_at = CASE WHEN $4 = 'succeeded' THEN EXCLUDED.last_db_updated_at ELSE s.last_db_updated_at END,
 		last_platforms = CASE WHEN $4 = 'succeeded' THEN EXCLUDED.last_platforms ELSE s.last_platforms END
 )
 SELECT id FROM scan`,
 			r.ArtifactID, r.Scanner, r.Kind, r.Status, r.Target, r.ScannerVersion, timeOrNil(r.DBUpdatedAt), platforms, r.Cause,
-			timeOrNil(r.StartedAt), timeOrNil(r.FinishedAt), jsonOr(r.Details, "{}"), r.Error,
+			timeOrNil(r.StartedAt), timeOrNil(r.FinishedAt), jsonOr(r.Details, "{}"), r.Error, content,
 		).Scan(&recorded)
 		if err != nil {
 			return err

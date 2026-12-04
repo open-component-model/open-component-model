@@ -7,6 +7,7 @@ import {
   ListItemText,
 } from '@mui/material'
 import PublishedWithChangesIcon from '@mui/icons-material/PublishedWithChanges'
+import TroubleshootIcon from '@mui/icons-material/Troubleshoot'
 
 import PropTypes from 'prop-types'
 import { useSnackbar } from 'notistack'
@@ -23,6 +24,10 @@ import {
   hasUserAccess,
 } from '../util'
 import { retryHint } from '../serviceError'
+import {
+  scheduledMessage,
+  triggerLabel,
+} from '../scanTrigger'
 
 
 export const triggerComplianceTool = ({
@@ -31,6 +36,7 @@ export const triggerComplianceTool = ({
   enqueueSnackbar,
   priority,
   setIsLoading,
+  content,
 }) => {
   const fetchBacklogItems = async ({artefacts}) => {
     const artefactPhrase = artefacts.length === 1 ?
@@ -44,6 +50,7 @@ export const triggerComplianceTool = ({
         resources: artefacts.map((artefact) => toApiV2Resource(artefact)),
         scanners: [service],
         priority: (priority ? priority : 'Critical').toLowerCase(),
+        content: content,
       })
     } catch(error) {
       if (error.status === 409) {
@@ -92,7 +99,11 @@ export const triggerComplianceTool = ({
     }
 
     enqueueSnackbar(
-      `Successfully scheduled ${artefactPhrase} for ${camelCaseToDisplayText(service).toLowerCase()}`,
+      scheduledMessage({
+        artefacts: artefactPhrase,
+        scanner: camelCaseToDisplayText(service),
+        content: content,
+      }),
       {
         variant: 'success',
         anchorOrigin: {
@@ -133,12 +144,20 @@ triggerComplianceTool.propTypes = {
   enqueueSnackbar: PropTypes.func.isRequired,
   priority: PropTypes.string,
   setIsLoading: PropTypes.func,
+  content: PropTypes.bool,
 }
 
 
+/**
+ * Asks the scanner `service` for a scan of the artefacts: the scan the service would ask for by
+ * itself (the content for a scanner that has not scanned it, else the inventory it has), or, with
+ * `content`, a scan of the content although the scanner has an inventory of it. The second is
+ * only offered for a scanner that is given content.
+ */
 const TriggerComplianceToolButton = ({
   ocmNodes,
   service,
+  content,
 }) => {
   const { enqueueSnackbar } = useSnackbar()
 
@@ -159,22 +178,26 @@ const TriggerComplianceToolButton = ({
         service: service,
         ocmNodes: ocmNodes,
         enqueueSnackbar: enqueueSnackbar,
+        content: content,
       })
     }}
     divider
   >
     <ListItemAvatar>
       <Avatar>
-        <PublishedWithChangesIcon/>
+        {
+          content ? <TroubleshootIcon/> : <PublishedWithChangesIcon/>
+        }
       </Avatar>
     </ListItemAvatar>
-    <ListItemText primary={`Trigger ${camelCaseToDisplayText(service)} Scan`}/>
+    <ListItemText primary={triggerLabel({scanner: camelCaseToDisplayText(service), content: content})}/>
   </ListItemButton>
 }
 TriggerComplianceToolButton.displayName = 'TriggerComplianceToolButton'
 TriggerComplianceToolButton.propTypes = {
   ocmNodes: PropTypes.arrayOf(PropTypes.object).isRequired,
   service: PropTypes.string.isRequired,
+  content: PropTypes.bool,
 }
 
 

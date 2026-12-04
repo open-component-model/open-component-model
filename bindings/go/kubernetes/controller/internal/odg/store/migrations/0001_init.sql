@@ -41,6 +41,7 @@ CREATE TABLE artifact_sboms (                            -- one document per art
   format TEXT NOT NULL,                                  -- 'cyclonedx' | 'spdx'
   content BYTEA NOT NULL,                                -- gzip-compressed document
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  components INTEGER,                                    -- the number of components of the document, for a CycloneDX document (its top-level components list); NULL when they are not counted: another format, a document that cannot be read. An inventory whose documents all have 0 is one of a scan that looked at nothing (see artifact_scans.last_content_version)
   PRIMARY KEY (artifact_id, source, platform)            -- SBOMParts, PutSBOM
 );
 CREATE TABLE artifact_scans (                            -- current scan state per artifact and scanner
@@ -56,6 +57,7 @@ CREATE TABLE artifact_scans (                            -- current scan state p
   last_changed_scan_id BIGINT,                           -- the last succeeded scan whose report differed from the one before it; equal to last_scan_id when the last scan changed something
   last_scanner_version TEXT NOT NULL DEFAULT '',         -- the version the scanner reported with the last scan, whatever it came to; '' when it gave none
   last_evidence_digest BYTEA,                            -- evidence.digest of the report the scan last_changed_scan_id committed: what a later scan with an unchanged report references; NULL when that report was committed without evidence, and before the first report
+  last_content_version TEXT,                             -- the version the scanner declared when a content task of it for the artifact last ended with a report or as skipped ('' when it declared none); NULL before the first. A stored inventory without components is taken for what the artifact holds once the content was scanned by the version the scanner declares now, and is scanned once more before that
   PRIMARY KEY (artifact_id, scanner)                     -- ArtifactScans, EnqueueMatchForScanner (keyset on artifact_id), TrackedDigests
 );
 CREATE INDEX artifact_scans_succeeded_idx ON artifact_scans (scanner, last_succeeded_at);   -- StaleScans: the artifacts a scanner never scanned successfully or last did long ago
@@ -211,7 +213,7 @@ CREATE TABLE scan_tasks (                                -- the work queue; a fi
   traceparent TEXT,                                      -- W3C traceparent of what caused the task
   trace_link BOOLEAN NOT NULL DEFAULT false,             -- true for fan-out causes (re-match wave): the task span links to it instead of becoming its child
   cause TEXT NOT NULL DEFAULT '',                        -- expansion | resolve | rematch | resync | change_feed | trigger | retry | writeback
-  rerun BOOLEAN NOT NULL DEFAULT false,                  -- asked for again while it was running: FinishTask makes it pending once more (a scan as a match task) instead of deleting it
+  rerun BOOLEAN NOT NULL DEFAULT false,                  -- asked for again while it was running: FinishTask makes it pending once more (a scan as a match task) instead of deleting it. A match task that became a content task while it was worked on runs once more as that, whatever this says
   last_error TEXT,
   CHECK ((kind = 'resolve') = (resource_id IS NOT NULL)),
   CHECK ((kind = 'resolve') = (artifact_id IS NULL))

@@ -64,19 +64,22 @@ func (s *seededScanner) Scan(_ context.Context, req scan.Request) (*scan.Report,
 }
 
 // storeSBOMs gives every artifact of the inventory the SBOMs its scanner would have
-// stored with the first scan: one per platform of its seeded report. The seed stores
-// none; a match task needs them.
+// stored with the first scan: one per platform of its seeded report, with the number of
+// its components beside it as the store writes it. The seed stores none; a match task
+// needs them. The inventory holds a component: one that holds none is not matched
+// before the scanner has been asked about the content once more, which is not what a
+// wave in the steady state does.
 func storeSBOMs(tb testing.TB, db *storetest.DB) {
 	tb.Helper()
 	var compressed bytes.Buffer
 	zw := gzip.NewWriter(&compressed)
-	_, err := zw.Write([]byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}`))
+	_, err := zw.Write([]byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"type":"library","name":"openssl","version":"3.0.0"}]}`))
 	require.NoError(tb, err)
 	require.NoError(tb, zw.Close())
-	db.Exec(tb, `INSERT INTO artifact_sboms (artifact_id, source, platform, format, content)
-		SELECT id, $1, 'linux/amd64', 'cyclonedx', $2 FROM artifacts ON CONFLICT DO NOTHING`, Scanner, compressed.Bytes())
-	db.Exec(tb, `INSERT INTO artifact_sboms (artifact_id, source, platform, format, content)
-		SELECT id, $1, 'linux/arm64', 'cyclonedx', $2 FROM artifacts WHERE id % $3 = 0 ON CONFLICT DO NOTHING`,
+	db.Exec(tb, `INSERT INTO artifact_sboms (artifact_id, source, platform, format, content, components)
+		SELECT id, $1, 'linux/amd64', 'cyclonedx', $2, 1 FROM artifacts ON CONFLICT DO NOTHING`, Scanner, compressed.Bytes())
+	db.Exec(tb, `INSERT INTO artifact_sboms (artifact_id, source, platform, format, content, components)
+		SELECT id, $1, 'linux/arm64', 'cyclonedx', $2, 1 FROM artifacts WHERE id % $3 = 0 ON CONFLICT DO NOTHING`,
 		Scanner, compressed.Bytes(), twoPlatformsEvery)
 }
 

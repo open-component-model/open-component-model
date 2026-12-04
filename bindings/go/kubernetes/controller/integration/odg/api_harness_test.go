@@ -64,6 +64,9 @@ type apiScanner struct {
 	name     string
 	types    []scan.FindingType
 	sbomFrom string
+	// sbomOnly says that the scanner declares SBOMs as the only target it takes, as one
+	// with sbomFrom does, without the configuration naming a scanner to take them from.
+	sbomOnly bool
 	// feed says that the scanner announces changes itself.
 	feed bool
 	// writeback says that the scanner writes assessments back and that the
@@ -124,7 +127,7 @@ func startAPI(t *testing.T, opts ...apiOption) *apiEnv {
 		stub := apiStub{capabilities: scan.Capabilities{
 			Name: scanner.name, Version: "1.0.0", FindingTypes: scanner.types, ChangeFeed: scanner.feed, Writeback: scanner.writeback,
 		}}
-		if scanner.sbomFrom != "" {
+		if scanner.sbomFrom != "" || scanner.sbomOnly {
 			stub.capabilities.TargetKinds = []scan.TargetKind{scan.TargetKindSBOM}
 		}
 		endpoint := httptest.NewServer(scanservice.NewHandler(stub, 1, t.TempDir()))

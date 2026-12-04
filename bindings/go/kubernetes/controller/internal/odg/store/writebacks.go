@@ -707,7 +707,7 @@ SELECT r.result, count(*), count(*) FILTER (WHERE r.pending) FROM recorded r GRO
 		// Of the two tasks of a scanner and an artifact the write-back task comes
 		// first, here as everywhere (see the package documentation on locks).
 		if p.Task != nil && result.Failed == 0 {
-			switch err := q.finishHeldTask(ctx, p.Task.ID, p.Task.Owner, false); {
+			switch err := q.finishHeldTask(ctx, p.Task.ID, p.Task.Owner, TaskWriteback, false); {
 			case err == nil:
 				result.TaskEnded = true
 			case !errors.Is(err, ErrLeaseLost):

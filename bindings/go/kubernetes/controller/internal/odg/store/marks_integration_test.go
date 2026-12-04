@@ -509,7 +509,7 @@ func Test_Integration_TasksAndScansMarkSummaries(t *testing.T) {
 				return err
 			}))
 			assert.Empty(t, marked(t, claimIt))
-			assert.Equal(t, []string{"app"}, marked(t, func(q store.Queries) error { return q.FinishTask(ctx, task.ID) }))
+			assert.Equal(t, []string{"app"}, marked(t, func(q store.Queries) error { return q.FinishTask(ctx, task.ID, task.Kind) }))
 			assert.Zero(t, count(t, db, `SELECT count(*) FROM scan_tasks`))
 
 			// A failed task that is asked for again, and a task that is deleted.
@@ -544,7 +544,7 @@ func Test_Integration_TasksAndScansMarkSummaries(t *testing.T) {
 				resolve, err = q.Enqueue(ctx, store.NewTask{Kind: store.TaskResolve, ResourceID: chart.ID, Priority: store.PriorityMedium, Cause: store.CauseResolve})
 				return err
 			}))
-			assert.Equal(t, []string{"charts"}, marked(t, func(q store.Queries) error { return q.FinishTask(ctx, resolve.ID) }))
+			assert.Equal(t, []string{"charts"}, marked(t, func(q store.Queries) error { return q.FinishTask(ctx, resolve.ID, resolve.Kind) }))
 
 			// Scans: one that failed, a report, and the same report again, which changes no
 			// finding and still is the last scan.

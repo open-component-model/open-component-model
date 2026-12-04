@@ -213,7 +213,10 @@ type rtStub struct {
 	refuse func(req scan.Request, n int) error
 	// inventory says whether content scans return an SBOM per result.
 	inventory bool
-	requests  []scan.Request
+	// sbom, when set, returns the inventory a content scan takes of a platform of a
+	// request, in place of rtInventoryOf.
+	sbom     func(req scan.Request, platform string) []byte
+	requests []scan.Request
 	// URL is where the scanner is served.
 	URL string
 }
@@ -250,7 +253,7 @@ func (s *rtStub) Scan(_ context.Context, req scan.Request) (*scan.Report, error)
 	s.mu.Lock()
 	s.requests = append(s.requests, seen)
 	n := len(s.requests)
-	capabilities, layout, findings, other, refuse, inventory := s.capabilities, s.platforms, s.findings, s.other, s.refuse, s.inventory
+	capabilities, layout, findings, other, refuse, inventory, sbom := s.capabilities, s.platforms, s.findings, s.other, s.refuse, s.inventory, s.sbom
 	s.mu.Unlock()
 	if refuse != nil {
 		if err := refuse(req, n); err != nil {
@@ -285,7 +288,11 @@ func (s *rtStub) Scan(_ context.Context, req scan.Request) (*scan.Report, error)
 			result.Other = other(req, platform)
 		}
 		if inventory && req.Target.Kind != scan.TargetKindSBOM {
-			result.SBOM = &scan.SBOM{Format: scan.SBOMFormatCycloneDX, Document: rtInventoryOf(req.Resource, platform)}
+			document := rtInventoryOf(req.Resource, platform)
+			if sbom != nil {
+				document = sbom(req, platform)
+			}
+			result.SBOM = &scan.SBOM{Format: scan.SBOMFormatCycloneDX, Document: document}
 		}
 		report.Results = append(report.Results, result)
 	}

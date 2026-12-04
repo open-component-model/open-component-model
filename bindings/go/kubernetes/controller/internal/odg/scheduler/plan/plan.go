@@ -176,6 +176,13 @@ type Scanners interface {
 //     of the scanner. Without either interval the scanner is only asked again when it
 //     says something changed.
 //
+// A scanner that has scanned the artifact successfully is never planned a content task
+// here. Its content is scanned again when a client asks for that
+// (service.TriggerInput.Content), and when a match task finds nothing to match: no
+// stored SBOM, or an inventory without components that the scanner, in the version it
+// declares, has not been asked about the content for (the dispatcher decides that
+// when it has the task, with what is stored then; see package dispatch).
+//
 // states is the scan state of the artifact with every scanner (store.ArtifactScans),
 // now the time the intervals are measured against. The error is that of the selection:
 // the policy names a scanner the service does not have.

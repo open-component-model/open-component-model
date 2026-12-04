@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -348,6 +349,11 @@ var (
 // place, and a task that is running or waiting satisfies the request unless
 // NewTask.RerunIfRunning asks for another run.
 //
+// A match task that content is asked for while a worker has it becomes a content task
+// like any other, and the work in progress, which matches stored SBOMs, does not
+// satisfy that: when it ends, the task runs once more, as the content task it is by
+// then (FinishTask is told what the task was worked on as).
+//
 // A request that writes the task makes the summaries of the policies it matters to
 // stale. A caller that enqueues several tasks in one transaction does so in a stable
 // order, by scanner and artifact (see the package documentation on locks).
@@ -594,24 +600,27 @@ func (q Queries) Fail(ctx context.Context, id int64, owner, message string) erro
 
 // finishTaskWith is the WITH clause of the statements that end a task whose work is done
 // ($1), for whoever asks or, when an owner is given ($2), only while that owner holds it.
+// $3 is the kind the task was worked on as.
 //
 // The row is locked before it is decided what becomes of it: a request to run the task
-// again that is being committed at that moment is waited for and then honoured.
+// again that is being committed at that moment is waited for and then honoured. So is a
+// request for the content: a task that was worked on as a match task and is a content
+// task by now was asked for content meanwhile, and runs once more as that.
 const finishTaskWith = `
 WITH held AS MATERIALIZED (
-	SELECT id, rerun FROM scan_tasks
+	SELECT id, rerun, (kind = 'content' AND $3::text = 'match') AS content FROM scan_tasks
 	WHERE id = $1 AND ($2::text IS NULL OR (lease_owner = $2::text AND state = 'running'))
 	FOR UPDATE
 ), done AS (
-	DELETE FROM scan_tasks q USING held WHERE q.id = held.id AND NOT held.rerun
+	DELETE FROM scan_tasks q USING held WHERE q.id = held.id AND NOT held.rerun AND NOT held.content
 	RETURNING q.artifact_id, q.resource_id
 ), again AS (
 	UPDATE scan_tasks q SET
 		state = 'pending',
-		kind = CASE WHEN q.kind IN ('resolve', 'writeback') THEN q.kind ELSE 'match' END,
+		kind = CASE WHEN q.kind IN ('resolve', 'writeback') OR held.content THEN q.kind ELSE 'match' END,
 		rerun = false, attempts = 0, not_before = now(), external_id = NULL, details = NULL, last_error = NULL,
 		lease_owner = NULL, lease_expires_at = NULL
-	FROM held WHERE q.id = held.id AND held.rerun
+	FROM held WHERE q.id = held.id AND (held.rerun OR held.content)
 	RETURNING q.artifact_id, q.resource_id
 ), t AS (
 	SELECT artifact_id, resource_id FROM done
@@ -622,9 +631,9 @@ WITH held AS MATERIALIZED (
 var (
 	finishTask = countTasks(finishTaskWith)
 	// finishLastTask is finishTask for a transaction that ends with it: it also writes
-	// the marks the transaction collected ($3 policies, $4 resources, $5 artifacts), in
+	// the marks the transaction collected ($4 policies, $5 resources, $6 artifacts), in
 	// place of the statement that would write them at the commit.
-	finishLastTask = finishTaskWith + `, stale AS (` + markSummariesOf + stalePolicies("$3", "$4", "$5") + `
+	finishLastTask = finishTaskWith + `, stale AS (` + markSummariesOf + stalePolicies("$4", "$5", "$6") + `
 	UNION` + policiesOfTasks + markSummariesSet + `) SELECT count(*) FROM t`
 )
 
@@ -633,10 +642,16 @@ var (
 // resolve task and a write-back task as what they are. A task that is gone already is
 // not an error. The summaries of the policies the task matters to become stale.
 //
+// ran is the kind the task was worked on as: Task.Kind as it was claimed, or, for a
+// task that waited for a scan its scanner accepted, as it was when that scan was
+// requested. A task that was worked on as a match task and that content was asked for
+// meanwhile (Enqueue made it a content task) is made pending once more as the content
+// task it is: matching the stored SBOMs was not what was asked for.
+//
 // It is called in the transaction that stores the result of the work, as the last thing
 // that transaction does to the queue.
-func (q Queries) FinishTask(ctx context.Context, id int64) error {
-	if _, err := q.changeTasks(ctx, finishTask, id, nil); err != nil {
+func (q Queries) FinishTask(ctx context.Context, id int64, ran TaskKind) error {
+	if _, err := q.changeTasks(ctx, finishTask, id, nil, ran); err != nil {
 		return fmt.Errorf("finishing task %d: %w", id, err)
 	}
 	return nil
@@ -648,16 +663,16 @@ func (q Queries) FinishTask(ctx context.Context, id int64) error {
 // With last, the transaction ends with this call: the summaries the transaction made
 // stale are marked by the statement that ends the task, which still locks the task
 // before the marks, and nothing is left to write at the commit.
-func (q Queries) finishHeldTask(ctx context.Context, id int64, owner string, last bool) error {
+func (q Queries) finishHeldTask(ctx context.Context, id int64, owner string, ran TaskKind, last bool) error {
 	var finished int64
 	var err error
 	if last && !q.stale.all {
 		policies, resources, artifacts := q.stale.collected()
-		if err = q.db.QueryRow(ctx, finishLastTask, id, owner, policies, resources, artifacts).Scan(&finished); err == nil {
+		if err = q.db.QueryRow(ctx, finishLastTask, id, owner, ran, policies, resources, artifacts).Scan(&finished); err == nil {
 			*q.stale = staleSummaries{}
 		}
 	} else {
-		finished, err = q.changeTasks(ctx, finishTask, id, owner)
+		finished, err = q.changeTasks(ctx, finishTask, id, owner, ran)
 	}
 	if err != nil {
 		return fmt.Errorf("finishing task %d: %w", id, err)
@@ -666,6 +681,56 @@ func (q Queries) finishHeldTask(ctx context.Context, id int64, owner string, las
 		return ErrLeaseLost
 	}
 	return nil
+}
+
+// readers returns the tasks to ask for after a commit that stored another inventory than
+// the one that was there (CommitScanParams.Readers), ordered by scanner: of the tasks of
+// the commit those whose scanner has read an inventory of the artifact, or may have.
+//
+// A scanner with a scan state for the artifact has been asked about it: what it made of
+// it, it made of what was there before, be that an inventory or none. A scanner without
+// one that a worker has a task of at this moment (running, or waiting for its scanner)
+// may be reading the inventory that the commit replaced: it is asked too, but only when
+// the commit replaced one. Where there was none before, such a task has found none and
+// is put off until this scan has ended, and reads what it stored then. A scanner that
+// was never asked about the artifact is not asked now, and one whose task waits in the
+// queue reads what is stored when it runs. The caller holds the artifact.
+func (q Queries) readers(ctx context.Context, p *CommitScanParams, replaced bool) ([]NewTask, error) {
+	if len(p.Readers) == 0 {
+		return nil, nil
+	}
+	named := make([]string, 0, len(p.Readers))
+	for i := range p.Readers {
+		named = append(named, p.Readers[i].Scanner)
+	}
+	rows, err := q.db.Query(ctx, `
+SELECT r.scanner FROM unnest($2::text[]) AS r(scanner)
+WHERE EXISTS (SELECT 1 FROM artifact_scans s WHERE s.artifact_id = $1 AND s.scanner = r.scanner)
+   OR ($3 AND EXISTS (
+	SELECT 1 FROM scan_tasks t
+	WHERE t.artifact_id = $1 AND t.scanner = r.scanner AND t.kind <> 'writeback' AND t.state IN ('running', 'waiting')))
+ORDER BY r.scanner`, p.ArtifactID, named, replaced)
+	concerned, err := collect(rows, err, func(row pgx.Row) (string, error) {
+		var scanner string
+		err := row.Scan(&scanner)
+		return scanner, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the scanners that read the sboms of %s: %w", p.Scanner, err)
+	}
+	concerned = slices.Compact(concerned)
+	tasks := make([]NewTask, 0, len(concerned))
+	for _, scanner := range concerned {
+		for i := range p.Readers {
+			if p.Readers[i].Scanner == scanner {
+				task := p.Readers[i]
+				task.RerunIfRunning = true
+				tasks = append(tasks, task)
+				break
+			}
+		}
+	}
+	return tasks, nil
 }
 
 // ReapExpired gives the running tasks whose lease expired back to the queue (their

@@ -23,6 +23,7 @@ import {
   retryAfterSeconds,
   serviceMessage,
 } from './serviceError'
+import { triggerRequest } from './scanTrigger'
 import {
   isSessionEnded,
   mayForceRefresh,
@@ -716,16 +717,12 @@ const scanTasks = {
 
     return tasks
   },
-  // usages are named by id (`resourceIds`) where the caller knows it, else by selector
-  trigger: async ({resources, resourceIds, scanners, priority}) => {
+  // usages are named by id (`resourceIds`) where the caller knows it, else by selector; `content`
+  // asks for the content to be scanned again (see `triggerRequest`)
+  trigger: async ({resources, resourceIds, scanners, priority, content}) => {
     const resp = await withAuth(
       routes.scanTasks.base,
-      jsonRequest('POST', {
-        ...(resources?.length > 0 && {resources}),
-        ...(resourceIds?.length > 0 && {resource_ids: resourceIds}),
-        scanners,
-        priority,
-      }),
+      jsonRequest('POST', triggerRequest({resources, resourceIds, scanners, priority, content})),
     )
 
     await raiseIfNotOk(resp)

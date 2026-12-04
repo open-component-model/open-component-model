@@ -101,6 +101,27 @@ export const askedScanners = (scanners) => {
 }
 
 
+// the target kind of a scanner that is given SBOMs
+const SBOM_TARGET_KIND = 'sbom'
+
+
+/**
+ * Whether the scanner is given the content of an artefact, so that scanning the content again
+ * can be asked of it. A scanner that reads SBOMs only is not: its configuration names the scanner
+ * whose stored SBOMs it is given (`sbom_from`), or SBOMs are the only target it declares
+ * (`target_kinds`; a scanner that declares none takes every kind). One that only pushes its
+ * reports is never asked to scan anything.
+ */
+export const takesContent = (scanner) => {
+  if (isPushOnly(scanner)) return false
+  if (scanner.sbom_from) return false
+
+  const targetKinds = scanner.target_kinds ?? []
+
+  return targetKinds.length === 0 || targetKinds.some((targetKind) => targetKind !== SBOM_TARGET_KIND)
+}
+
+
 /**
  * The name of the scanner the monitoring page is about: the one its address names (`requested`),
  * whether or not there is such a scanner. An address that names none shows the first scanner
@@ -156,7 +177,8 @@ const scannerReportsAbout = (scanner, {
  * that scanner, sorted by finding type and scanner. `isSharedType` says that several of these
  * scanners report the finding type, so that only the name of the scanner tells their chips apart.
  * `isPushOnly` says that the chip is of a scanner that only pushes its reports: there is nothing
- * to trigger for it.
+ * to trigger for it. `takesContent` says that the scanner is given the content of the artefact:
+ * scanning the content again can be asked of it.
  *
  * The finding types of a scanner the service asks are those it declared: one that never answered
  * the service has no chip until it did. Those of a scanner that only pushes are the types the
@@ -174,6 +196,7 @@ export const scannerChips = ({
       scanner: scanner.name,
       findingType: findingType,
       isPushOnly: isPushOnly(scanner),
+      takesContent: takesContent(scanner),
     }
   }))
 
