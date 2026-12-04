@@ -1,6 +1,6 @@
 name: "Unit Tests"
 
-# Shared by CI and by the /windows pull request command, so both run the same steps.
+# Shared by CI and by the /windows and /macos pull request commands, so all run the same steps.
 on:
   workflow_call:
     inputs:
@@ -29,7 +29,7 @@ jobs:
   test:
     name: "Test"
     runs-on: ${{ inputs.runner }}
-    # Both legs take 5 to 7 minutes; the cap keeps a hung /windows run from holding a premium runner for hours.
+    # The linux and windows legs take 5 to 7 minutes; the cap keeps a hung /windows or /macos run from holding its runner for hours.
     timeout-minutes: 30
     defaults:
       run:
