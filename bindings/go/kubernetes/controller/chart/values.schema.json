@@ -67,6 +67,17 @@
                         }
                     }
                 },
+                "configAccess": {
+                    "type": "object",
+                    "properties": {
+                        "reviewSameNamespace": {
+                            "type": "boolean"
+                        },
+                        "strict": {
+                            "type": "boolean"
+                        }
+                    }
+                },
                 "deployer": {
                     "type": "object",
                     "properties": {
