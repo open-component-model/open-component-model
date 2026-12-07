@@ -51,6 +51,11 @@ subject of the signing certificate must match the signature name, as in OCM v1: 
 `CN=release-bot,O=Acme` must be signed by a certificate whose subject contains every attribute of that name. A
 signature renamed in the repository still needs a certificate of the signer it is now named after.
 
+The name check doesn't tell OCM which signer you expect. Without `--signature`, OCM verifies the signatures the component
+version carries, each against its own name, so a component version signed only by another certificate under the same
+root CA still passes. Pass `--signature <name>` for the signer you expect, as in
+[Verify a specific signature](#verify-a-specific-signature).
+
 To expect a different signer, name it in a `verifier` entry in `~/.ocmconfig-pem-verify`:
 
 ```yaml
@@ -86,6 +91,7 @@ A plain RSA signature has no embedded certificate. If its public key in the cred
 certificate itself. Against a bare public key, a restricted verifier fails. An entry without a `signature` field applies
 to every signature, so scope it with `signature: <name>` if the component version also carries plain signatures with
 bare keys. An entry with a `signature` field and its own `verifier` replaces the unscoped `verifier` for that signature.
+A scoped entry with only a `signer` leaves the unscoped `verifier` in place for that signature.
 
 ## Verify a specific signature
 
