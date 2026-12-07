@@ -39,14 +39,18 @@ type Config struct {
 	// matched --issuer. Mutually exclusive with CertificateSubjectRegexp.
 	// A signature without a certificate, such as a plain signature, fails
 	// verification when this is set, because there is no subject to check.
-	// Only used for verification.
+	// Only used for verification. Without CertificateSubject or
+	// CertificateSubjectRegexp, verification fails unless the credentials
+	// supply the root CA: the system roots trust every public CA.
 	CertificateSubject string `json:"certificateSubject,omitempty"`
 
 	// CertificateSubjectRegexp restricts which certificate may sign a PEM
-	// signature. It is a Go regular expression matched against the subject of
-	// the leaf certificate in RFC 2253 form, the value OCM records as the
-	// signature's issuer, for example "CN=release-bot-1,O=Acme,C=DE". The
-	// expression is not anchored: use ^ and $ to match the whole subject.
+	// signature. It is a Go regular expression that must match the whole
+	// subject of the leaf certificate in RFC 2253 form, the value OCM records
+	// as the signature's issuer, for example "CN=release-bot-1,O=Acme,C=DE".
+	// Separators inside a value are escaped, as in "O=Acme\, Inc.", so a
+	// "." or "[^,]" can also match the inside of another attribute's value:
+	// prefer CertificateSubject where it is enough.
 	// Mutually exclusive with CertificateSubject. A signature without a
 	// certificate, such as a plain signature, fails verification when this is
 	// set. Only used for verification.

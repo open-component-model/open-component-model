@@ -59,15 +59,20 @@ example a corporate CA, name the signer in a `verifier` entry. Add it to `~/.ocm
 
 `certificateSubject` is a distinguished name. The subject of the leaf certificate must contain every attribute it
 names, so `O=Acme` accepts every certificate with `O=Acme` in its subject. To match a pattern, set
-`certificateSubjectRegexp` instead, for example `^CN=release-bot-[0-9]+,O=Acme$`. The expression is matched against
-the subject as OCM records it in the signature's `issuer` field and is not anchored, so start it with `^` and end it
-with `$`. Set only one of the two fields.
+`certificateSubjectRegexp` instead, for example `CN=release-bot-[0-9]+,O=Acme`. The expression must match the whole
+subject as OCM records it in the signature's `issuer` field. Commas inside a value are escaped there (`O=Acme\, Inc.`),
+so a `.` or `[^,]` can also match part of another attribute's value: prefer `certificateSubject` where it is enough.
+Set only one of the two fields.
 
 If another certificate signed, verification fails:
 
 ```text
 Error: SIGNATURE VERIFICATION FAILED: signer verification failed: subject "CN=Someone Else" of the signing certificate does not match certificateSubject "CN=OCM Demo Signer": common name "Someone Else" does not match "OCM Demo Signer"
 ```
+
+Without a root CA in the credentials, OCM falls back to the system roots. They trust every public CA, so verification
+then fails unless `certificateSubject` or `certificateSubjectRegexp` is set. This also catches credentials that did not
+resolve, for example because the `signature` in the consumer identity is misspelled.
 
 An entry without a `signature` field applies to every signature. A plain RSA signature carries no certificate, so it
 fails against a restricted verifier. Scope the entry with `signature: <name>` if the component version also carries

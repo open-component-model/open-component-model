@@ -235,6 +235,15 @@ func (h *Handler) verifyPEMSignature(
 		return err
 	}
 
+	// The system roots trust every public CA, so a chain to them says nothing
+	// about who signed. This also stops a verifier whose credentials did not
+	// resolve from silently falling back to them.
+	if credAnchor == nil && h.roots != nil && !restriction.isSet() {
+		return fmt.Errorf("no root CA in the credentials, so the system roots would accept a certificate from any public CA: "+
+			"supply the signer's root CA as credentials, or set certificateSubject or certificateSubjectRegexp on the %s/%s verifier",
+			v1alpha1.ConfigType, v1alpha1.Version)
+	}
+
 	// Merge embedded chain intermediates with credential intermediates.
 	allIntermediates := make([]*x509.Certificate, 0, len(chain)-1+len(credIntermediates))
 	allIntermediates = append(allIntermediates, chain[1:]...)
@@ -265,7 +274,7 @@ func (h *Handler) verifyPEMSignature(
 	}
 
 	if !restriction.isSet() {
-		slog.WarnContext(ctx, "PEM signature verified without a signer restriction: any certificate that chains to the trust anchor is accepted; "+
+		slog.WarnContext(ctx, "PEM signature verified without a signer restriction: any certificate issued under the root CA from the credentials is accepted; "+
 			"set certificateSubject or certificateSubjectRegexp on the "+v1alpha1.ConfigType+"/"+v1alpha1.Version+" verifier to pin the signer",
 			"signature", signed.Name, "subject", leaf.Subject.String())
 	}
@@ -277,8 +286,10 @@ func (h *Handler) verifyPEMSignature(
 // signature's issuer field is not signed, and the signer picks the embedded
 // chain, so neither can tell the verifier whom to trust.
 type signerRestriction struct {
-	subject       *pkix.Name
-	subjectRegexp *regexp.Regexp
+	subject *pkix.Name
+	// subjectRegexp is subjectRegexpExpr anchored at both ends.
+	subjectRegexp     *regexp.Regexp
+	subjectRegexpExpr string
 }
 
 func signerRestrictionFromConfig(rawCfg runtime.Typed) (signerRestriction, error) {
@@ -305,11 +316,17 @@ func signerRestrictionFromConfig(rawCfg runtime.Typed) (signerRestriction, error
 		}
 		return signerRestriction{subject: &name}, nil
 	case cfg.CertificateSubjectRegexp != "":
-		re, err := regexp.Compile(cfg.CertificateSubjectRegexp)
-		if err != nil {
+		if _, err := regexp.Compile(cfg.CertificateSubjectRegexp); err != nil {
 			return signerRestriction{}, fmt.Errorf("compile certificateSubjectRegexp %q: %w", cfg.CertificateSubjectRegexp, err)
 		}
-		return signerRestriction{subjectRegexp: re}, nil
+		// Anchored so that a pattern which matches only part of the subject,
+		// such as a longer common name or a value smuggled into another
+		// attribute, fails instead of accepting another signer.
+		re, err := regexp.Compile(`^(?:` + cfg.CertificateSubjectRegexp + `)$`)
+		if err != nil {
+			return signerRestriction{}, fmt.Errorf("compile anchored certificateSubjectRegexp %q: %w", cfg.CertificateSubjectRegexp, err)
+		}
+		return signerRestriction{subjectRegexp: re, subjectRegexpExpr: cfg.CertificateSubjectRegexp}, nil
 	default:
 		return signerRestriction{}, nil
 	}
@@ -331,7 +348,7 @@ func (r signerRestriction) check(leaf *x509.Certificate) error {
 	case r.subjectRegexp != nil:
 		if !r.subjectRegexp.MatchString(leaf.Subject.String()) {
 			return fmt.Errorf("subject %q of the signing certificate does not match certificateSubjectRegexp %q",
-				leaf.Subject.String(), r.subjectRegexp.String())
+				leaf.Subject.String(), r.subjectRegexpExpr)
 		}
 	}
 	return nil
@@ -342,7 +359,7 @@ func (r signerRestriction) String() string {
 	case r.subject != nil:
 		return fmt.Sprintf("certificateSubject %q", r.subject.String())
 	case r.subjectRegexp != nil:
-		return fmt.Sprintf("certificateSubjectRegexp %q", r.subjectRegexp.String())
+		return fmt.Sprintf("certificateSubjectRegexp %q", r.subjectRegexpExpr)
 	default:
 		return "none"
 	}

@@ -752,8 +752,10 @@ func Test_RSA_Credentials_Override_SystemRoots(t *testing.T) {
 		// Credentials supply only [interm] (no self-signed root). The intermediate
 		// goes to the intermediates pool; no root exists to terminate the chain.
 		// Must fail — a non-self-signed cert is never elevated to an anchor.
+		// The system roots are the only anchors left, which require a signer
+		// restriction before the chain is checked at all.
 		intermPath := writeCertsPEM(t, t.TempDir(), "interm.pem", c.interm)
-		err = h.Verify(t.Context(), leafSig, nil, &rsacredentialsv1.RSACredentials{
+		err = h.Verify(t.Context(), leafSig, &v1alpha1.Config{CertificateSubject: "CN=" + c.leaf.Subject.CommonName}, &rsacredentialsv1.RSACredentials{
 			Type:             rsacredentialsv1.VersionedType,
 			PublicKeyPEMFile: intermPath,
 		})
@@ -1555,8 +1557,9 @@ func Test_RSA_Verify_PEM_SignerRestriction(t *testing.T) {
 			cfg:  v1alpha1.Config{CertificateSubjectRegexp: `^CN=release-bot-\d+,OU=Release,O=Acme,C=DE,1\.2\.840\.113549\.1\.9\.1=bot@acme\.example$`},
 		},
 		{
-			name: "unanchored regexp matches a part of the subject",
-			cfg:  v1alpha1.Config{CertificateSubjectRegexp: `O=Acme`},
+			name:    "regexp must match the whole subject",
+			cfg:     v1alpha1.Config{CertificateSubjectRegexp: `O=Acme`},
+			wantErr: "does not match certificateSubjectRegexp",
 		},
 		{
 			name:    "regexp mismatch",
@@ -1681,6 +1684,93 @@ func Test_RSA_Verify_PEM_WarnsWithoutSignerRestriction(t *testing.T) {
 				return
 			}
 			r.NotContains(logs.String(), warning)
+		})
+	}
+}
+
+func Test_RSA_Verify_PEM_SubjectRegexpIsAnchored(t *testing.T) {
+	tests := []struct {
+		name    string
+		subject pkix.Name
+		regexp  string
+		wantErr string
+	}{
+		{name: "whole subject", subject: pkix.Name{CommonName: "release-bot", Organization: []string{"Acme"}}, regexp: `CN=release-bot,O=Acme`},
+		{name: "explicit anchors still work", subject: pkix.Name{CommonName: "release-bot", Organization: []string{"Acme"}}, regexp: `^CN=release-bot,O=Acme$`},
+		{name: "wildcards match a part on purpose", subject: pkix.Name{CommonName: "release-bot", Organization: []string{"Acme"}}, regexp: `.*,O=Acme`},
+		{name: "escaped comma in a value is part of the matched subject", subject: pkix.Name{CommonName: "release-bot", Organization: []string{"Acme, Inc."}}, regexp: `CN=release-bot,O=Acme\\, Inc\.`},
+		{name: "alternation is anchored as a whole", subject: pkix.Name{CommonName: "evil", Organization: []string{"Acme"}}, regexp: `CN=release-bot|O=Acme`, wantErr: "does not match certificateSubjectRegexp"},
+		{name: "longer common name", subject: pkix.Name{CommonName: "release-bot-evil", Organization: []string{"Acme"}}, regexp: `CN=release-bot`, wantErr: "does not match certificateSubjectRegexp"},
+		{
+			name:    "organization smuggled into the common name",
+			subject: pkix.Name{CommonName: "x,O=Acme", Organization: []string{"Evil"}},
+			regexp:  `.*O=Acme`,
+			wantErr: `subject "CN=x\\,O=Acme,O=Evil" of the signing certificate does not match certificateSubjectRegexp ".*O=Acme"`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			sig, creds := signWithLeafSubject(t, tc.subject, nil)
+			h, err := New(v1alpha1.Scheme, false)
+			r.NoError(err)
+
+			err = h.Verify(t.Context(), sig, &v1alpha1.Config{CertificateSubjectRegexp: tc.regexp}, creds)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
+			r.NoError(err)
+		})
+	}
+}
+
+// The root of the signing chain stands in for a public CA in the system trust
+// store, which issues certificates to anyone.
+func Test_RSA_Verify_PEM_SystemRootsRequireSignerRestriction(t *testing.T) {
+	subject := pkix.Name{CommonName: "release-bot", Organization: []string{"Acme"}}
+	tests := []struct {
+		name        string
+		cfg         *v1alpha1.Config
+		rootInCreds bool
+		noSystem    bool
+		wantErr     string
+	}{
+		{name: "system roots without a restriction", cfg: &v1alpha1.Config{}, wantErr: "no root CA in the credentials"},
+		{name: "system roots with a nil config", wantErr: "no root CA in the credentials"},
+		{name: "system roots with a matching restriction", cfg: &v1alpha1.Config{CertificateSubject: "O=Acme"}},
+		{name: "system roots with another signer", cfg: &v1alpha1.Config{CertificateSubject: "O=Other"}, wantErr: "does not match certificateSubject"},
+		{name: "root from credentials without a restriction", cfg: &v1alpha1.Config{}, rootInCreds: true},
+		{name: "no system roots and no credentials", cfg: &v1alpha1.Config{}, noSystem: true, wantErr: "certificate signed by unknown authority"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			sig, rootCreds := signWithLeafSubject(t, subject, nil)
+			rootPEM, err := os.ReadFile(rootCreds.PublicKeyPEMFile)
+			r.NoError(err)
+
+			h, err := New(v1alpha1.Scheme, false)
+			r.NoError(err)
+			if !tc.noSystem {
+				h.roots = x509.NewCertPool()
+				r.True(h.roots.AppendCertsFromPEM(rootPEM))
+			}
+			var creds runtime.Typed
+			if tc.rootInCreds {
+				creds = rootCreds
+			}
+			var cfg runtime.Typed
+			if tc.cfg != nil {
+				cfg = tc.cfg
+			}
+
+			err = h.Verify(t.Context(), sig, cfg, creds)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
+			r.NoError(err)
 		})
 	}
 }
