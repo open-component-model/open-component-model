@@ -2,7 +2,6 @@ package docker
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
@@ -31,6 +30,4 @@ type CatalogOptions struct {
 	AuthClient *auth.Client
 	// PlainHTTP signals that the host is reached over cleartext HTTP.
 	PlainHTTP bool
-	// Logger is the logger the catalog uses. It may be nil.
-	Logger *slog.Logger
 }

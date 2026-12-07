@@ -34,7 +34,7 @@ func newManager(t *testing.T) *manager.PluginManager {
 	t.Helper()
 	pm := manager.NewPluginManager(t.Context())
 	require.NoError(t, pm.ComponentListerRegistry.RegisterInternalComponentListerPlugin(
-		builtinoci.NewComponentListerPlugin(nil, nil),
+		builtinoci.NewComponentListerPlugin(nil),
 	))
 	return pm
 }

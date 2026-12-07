@@ -42,7 +42,7 @@ func TestOCIComponentListerPlugin_RawOCISpecListsViaCatalog(t *testing.T) {
 
 	host := strings.TrimPrefix(srv.URL, "http://")
 	plainHTTP := &httpv1alpha1.Config{ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)}}
-	p := NewComponentListerPlugin(plainHTTP, nil)
+	p := NewComponentListerPlugin(plainHTTP)
 
 	// Build the spec as *runtime.Raw, as it arrives from configuration.
 	spec := &ociv1.Repository{BaseUrl: host, SubPath: "my/org"}
@@ -70,7 +70,7 @@ func TestOCIComponentListerPlugin_Registration(t *testing.T) {
 	scheme := runtime.NewScheme()
 	repository.MustAddToScheme(scheme)
 	registry := componentlister.NewComponentListerRegistry(ctx)
-	p := NewComponentListerPlugin(nil, nil)
+	p := NewComponentListerPlugin(nil)
 	require.NoError(t, registry.RegisterInternalComponentListerPlugin(p))
 
 	// Smoke test: try to retrieve a lister for a non-existing CTF repo.
@@ -88,7 +88,7 @@ func TestOCIComponentListerPlugin_CTFCredentialConsumerIdentity(t *testing.T) {
 	scheme := runtime.NewScheme()
 	repository.MustAddToScheme(scheme)
 	registry := componentlister.NewComponentListerRegistry(ctx)
-	p := NewComponentListerPlugin(nil, nil)
+	p := NewComponentListerPlugin(nil)
 	require.NoError(t, registry.RegisterInternalComponentListerPlugin(p))
 
 	// CTF archives need no credentials, so the identity is nil without an error.
@@ -100,7 +100,7 @@ func TestOCIComponentListerPlugin_CTFCredentialConsumerIdentity(t *testing.T) {
 }
 
 func TestOCIComponentListerPlugin_OCICredentialConsumerIdentity(t *testing.T) {
-	p := NewComponentListerPlugin(nil, nil)
+	p := NewComponentListerPlugin(nil)
 	ociSpec := &ociv1.Repository{BaseUrl: "ghcr.io", SubPath: "open-component-model/ocm"}
 	id, err := p.GetComponentListerCredentialConsumerIdentity(t.Context(), ociSpec)
 	require.NoError(t, err)
@@ -110,7 +110,7 @@ func TestOCIComponentListerPlugin_OCICredentialConsumerIdentity(t *testing.T) {
 }
 
 func TestOCIComponentListerPlugin_OCISpecBuildsLister(t *testing.T) {
-	p := NewComponentListerPlugin(nil, nil)
+	p := NewComponentListerPlugin(nil)
 	// A valid OCI spec yields a lister without contacting the registry.
 	ociSpec := &ociv1.Repository{BaseUrl: "ghcr.io", SubPath: "open-component-model/ocm"}
 	lister, err := p.GetComponentLister(t.Context(), ociSpec, nil)
@@ -119,7 +119,7 @@ func TestOCIComponentListerPlugin_OCISpecBuildsLister(t *testing.T) {
 }
 
 func TestOCIComponentListerPlugin_UnsupportedSpec(t *testing.T) {
-	p := NewComponentListerPlugin(nil, nil)
+	p := NewComponentListerPlugin(nil)
 	_, err := p.GetComponentLister(t.Context(), &unsupportedSpec{}, nil)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrWrongUsage, "expected: %v, got: %v", ErrWrongUsage, err)
@@ -138,7 +138,7 @@ func TestOCIComponentListerPlugin_Archive(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := require.New(t)
 			path := filepath.Join(root, "bindings", "go", "oci", "ctf", "testdata", "compatibility", "01", name)
-			lister, err := NewComponentListerPlugin(nil, nil).GetComponentLister(t.Context(), &ctfv1.Repository{FilePath: path}, nil)
+			lister, err := NewComponentListerPlugin(nil).GetComponentLister(t.Context(), &ctfv1.Repository{FilePath: path}, nil)
 			r.NoError(err)
 			var names []string
 			r.NoError(lister.ListComponents(t.Context(), "", func(found []string) error {

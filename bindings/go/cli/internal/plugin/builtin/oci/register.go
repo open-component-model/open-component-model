@@ -70,7 +70,7 @@ func Register(
 			ociBlobTransformerPlugin,
 		),
 		compListRegistry.RegisterInternalComponentListerPlugin(
-			NewComponentListerPlugin(httpConfig, logger),
+			NewComponentListerPlugin(httpConfig),
 		),
 	)
 }

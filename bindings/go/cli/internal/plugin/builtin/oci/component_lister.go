@@ -34,8 +34,6 @@ type OCIComponentListerPlugin struct {
 	httpConfig *httpv1alpha1.Config
 	// httpClient is the shared HTTP client used for remote registry requests.
 	httpClient *http.Client
-	// logger is passed to the remote catalog. It may be nil.
-	logger *slog.Logger
 }
 
 var _ componentlister.InternalComponentListerPluginContract = (*OCIComponentListerPlugin)(nil)
@@ -50,17 +48,16 @@ const userAgent = "Builtin OCI Component Lister Plugin"
 // hint the OCI resolver gives, so both paths point the user at the same place.
 const httpPrefixMigrationGuide = "https://ocm.software/docs/changelog/migrate-from-http-prefixes/"
 
-// NewComponentListerPlugin creates an OCIComponentListerPlugin. httpConfig and
-// logger may be nil. The shared HTTP client used for remote registries is
+// NewComponentListerPlugin creates an OCIComponentListerPlugin. httpConfig
+// may be nil. The shared HTTP client used for remote registries is
 // built from httpConfig.
-func NewComponentListerPlugin(httpConfig *httpv1alpha1.Config, logger *slog.Logger) *OCIComponentListerPlugin {
+func NewComponentListerPlugin(httpConfig *httpv1alpha1.Config) *OCIComponentListerPlugin {
 	return &OCIComponentListerPlugin{
 		httpConfig: httpConfig,
 		httpClient: ocmhttp.New(
 			ocmhttp.WithConfig(httpConfig),
 			ocmhttp.WithUserAgent(userAgent),
 		),
-		logger: logger,
 	}
 }
 
@@ -146,7 +143,6 @@ func (l *OCIComponentListerPlugin) remoteComponentLister(ctx context.Context, sp
 		HTTPClient: l.httpClient,
 		AuthClient: ocicreds.AuthClient(l.httpClient, identity, ociCredentials, userAgent),
 		PlainHTTP:  plainHTTP,
-		Logger:     l.logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("error creating catalog for host %q: %w", host, err)

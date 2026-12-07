@@ -26,10 +26,7 @@ var ErrCatalogUnsupported = errors.New("registry does not support the distributi
 // Catalog API: https://distribution.github.io/distribution/spec/api/#catalog
 type DistributionCatalog struct {
 	registry *remote.Registry
-	// logger is the configured logger. When it is nil, the logger from the
-	// context is used.
-	logger *slog.Logger
-	host   string
+	host     string
 }
 
 var _ RepositoryCatalog = (*DistributionCatalog)(nil)
@@ -58,14 +55,8 @@ func NewDistributionCatalog(opts CatalogOptions) (RepositoryCatalog, error) {
 		reg.Client = &auth.Client{Client: opts.HTTPClient, Cache: auth.NewCache()}
 	}
 
-	logger := opts.Logger
-	if logger != nil {
-		logger = logger.With(slog.String("host", opts.Host))
-	}
-
 	return &DistributionCatalog{
 		registry: reg,
-		logger:   logger,
 		host:     opts.Host,
 	}, nil
 }
@@ -154,10 +145,7 @@ func isCatalogUnsupported(err error) bool {
 	return false
 }
 
-// loggerFor returns the configured logger, or the logger from the context.
+// loggerFor returns the logger from the context with the registry host.
 func (c *DistributionCatalog) loggerFor(ctx context.Context) *slog.Logger {
-	if c.logger != nil {
-		return c.logger
-	}
 	return slogcontext.FromCtx(ctx).With(slog.String("host", c.host))
 }
