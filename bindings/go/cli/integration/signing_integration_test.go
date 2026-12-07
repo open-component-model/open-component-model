@@ -285,9 +285,11 @@ configurations:
 		signCMD.SetArgs(signArgs)
 		r.NoError(signCMD.ExecuteContext(t.Context()))
 
+		// Without a verifier the signature name "default" names the expected
+		// signer, as in OCM v1, and the leaf is CN=pem-test-leaf.
 		verifyCMD = cmd.New()
 		verifyCMD.SetArgs([]string{"verify", "cv", ref, "--config", verifyCfgPath})
-		r.NoError(verifyCMD.ExecuteContext(t.Context()))
+		r.ErrorContains(verifyCMD.ExecuteContext(t.Context()), `does not match the signature name "default"`)
 
 		for _, tc := range []struct {
 			name     string

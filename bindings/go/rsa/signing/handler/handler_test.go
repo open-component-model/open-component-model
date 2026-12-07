@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -10,7 +9,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
-	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -81,7 +79,7 @@ func Test_RSA_Handler(t *testing.T) {
 							PrivateKeyPEMFile: privPath,
 						})
 						require.NoError(t, err)
-						return descruntime.Signature{Digest: d, Signature: si}
+						return descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 					}
 
 					signPEM := func(t *testing.T, privPath, pubPath string) descruntime.Signature {
@@ -96,7 +94,7 @@ func Test_RSA_Handler(t *testing.T) {
 							PublicKeyPEMFile:  pubPath, // embeds chain
 						})
 						require.NoError(t, err)
-						return descruntime.Signature{Digest: d, Signature: si}
+						return descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 					}
 
 					// buildLeafOnlyPEM creates a PEM signature for a fresh chain instance,
@@ -183,7 +181,7 @@ func Test_RSA_Handler(t *testing.T) {
 									Type: rsacredentialsv1.VersionedType, PrivateKeyPEMFile: pkcs8Path,
 								})
 								require.NoError(t, err)
-								return descruntime.Signature{Digest: d, Signature: si}
+								return descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 							},
 							creds: func(t *testing.T) runtime.Typed {
 								t.Helper()
@@ -290,7 +288,7 @@ func Test_RSA_Handler(t *testing.T) {
 								rootDir := t.TempDir()
 								rootPEM := writeCertsPEM(t, rootDir, "root.pem", c.root)
 
-								return descruntime.Signature{Digest: d, Signature: si}, &rsacredentialsv1.RSACredentials{
+								return descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}, &rsacredentialsv1.RSACredentials{
 									Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: rootPEM,
 								}
 							},
@@ -321,7 +319,7 @@ func Test_RSA_Handler(t *testing.T) {
 								})
 								require.NoError(t, err)
 
-								return descruntime.Signature{Digest: d, Signature: si}
+								return descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 							},
 							creds: func(t *testing.T) runtime.Typed {
 								t.Helper()
@@ -359,6 +357,7 @@ func Test_RSA_Handler(t *testing.T) {
 
 								require.Equal(t, c.leaf.Issuer.String(), c.interm.Subject.String())
 								sig := descruntime.Signature{
+									Name:   c.leaf.Subject.String(),
 									Digest: d,
 									Signature: descruntime.SignatureInfo{
 										Algorithm: si.Algorithm,
@@ -404,6 +403,7 @@ func Test_RSA_Handler(t *testing.T) {
 
 								require.NotEqual(t, c.leaf.Subject.String(), c.leaf.Issuer.String())
 								sig := descruntime.Signature{
+									Name:   c.leaf.Subject.String(),
 									Digest: d,
 									Signature: descruntime.SignatureInfo{
 										Algorithm: si.Algorithm,
@@ -446,6 +446,7 @@ func Test_RSA_Handler(t *testing.T) {
 								rootPEM := writeCertsPEM(t, t.TempDir(), "root.pem", c.root)
 
 								sig := descruntime.Signature{
+									Name:   c.leaf.Subject.String(),
 									Digest: d,
 									Signature: descruntime.SignatureInfo{
 										Algorithm: si.Algorithm,
@@ -511,6 +512,7 @@ func Test_RSA_Handler(t *testing.T) {
 								rootPEM := writeCertsPEM(t, rootDir, "root.pem", c.root)
 
 								sig := descruntime.Signature{
+									Name:   c.leaf.Subject.String(),
 									Digest: d,
 									Signature: descruntime.SignatureInfo{
 										Algorithm: si.Algorithm,
@@ -579,7 +581,7 @@ func Test_RSA_Handler(t *testing.T) {
 
 								rootPEM := writeCertsPEM(t, t.TempDir(), "chain.pem", c.interm, c.root)
 
-								sig := descruntime.Signature{Digest: d, Signature: si}
+								sig := descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 
 								return sig, &rsacredentialsv1.RSACredentials{
 									Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: rootPEM,
@@ -696,7 +698,7 @@ func Test_RSA_Credentials_Override_SystemRoots(t *testing.T) {
 		PublicKeyPEMFile:  chainPath,
 	})
 	require.NoError(t, err)
-	sig := descruntime.Signature{Digest: d, Signature: si}
+	sig := descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 
 	// Self-signed anchor: correct cert succeeds.
 	t.Run("self_signed_anchor_correct_succeeds", func(t *testing.T) {
@@ -738,7 +740,7 @@ func Test_RSA_Credentials_Override_SystemRoots(t *testing.T) {
 			PublicKeyPEMFile:  leafOnly,
 		})
 		require.NoError(t, err)
-		leafSig := descruntime.Signature{Digest: d, Signature: leafSI}
+		leafSig := descruntime.Signature{Name: leafSI.Issuer, Digest: d, Signature: leafSI}
 
 		// Credentials supply [interm, root]: interm → intermediates pool,
 		// root (self-signed, last) → isolated anchor. Must succeed.
@@ -803,13 +805,13 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 				})
 				require.NoError(t, err)
 
-				err = h.Verify(t.Context(), descruntime.Signature{Digest: d, Signature: plain}, nil, nil)
+				err = h.Verify(t.Context(), descruntime.Signature{Name: plain.Issuer, Digest: d, Signature: plain}, nil, nil)
 				require.Error(t, err)
 				require.Contains(t, err.Error(), "missing public key, required for plain RSA signatures")
 			})
 
 			t.Run("missing hash algorithm", func(t *testing.T) {
-				s := descruntime.Signature{Digest: descruntime.Digest{HashAlgorithm: "", Value: d.Value}, Signature: si}
+				s := descruntime.Signature{Name: si.Issuer, Digest: descruntime.Digest{HashAlgorithm: "", Value: d.Value}, Signature: si}
 				err := h.Verify(t.Context(), s, nil, &rsacredentialsv1.RSACredentials{
 					Type:             rsacredentialsv1.VersionedType,
 					PublicKeyPEMFile: chainPath,
@@ -819,7 +821,7 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 			})
 
 			t.Run("missing digest value", func(t *testing.T) {
-				s := descruntime.Signature{Digest: descruntime.Digest{HashAlgorithm: "sha256", Value: ""}, Signature: si}
+				s := descruntime.Signature{Name: si.Issuer, Digest: descruntime.Digest{HashAlgorithm: "sha256", Value: ""}, Signature: si}
 				err := h.Verify(t.Context(), s, nil, &rsacredentialsv1.RSACredentials{
 					Type:             rsacredentialsv1.VersionedType,
 					PublicKeyPEMFile: chainPath,
@@ -829,7 +831,7 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 			})
 
 			t.Run("unsupported hash algorithm", func(t *testing.T) {
-				s := descruntime.Signature{Digest: descruntime.Digest{HashAlgorithm: "sha1", Value: d.Value}, Signature: si}
+				s := descruntime.Signature{Name: si.Issuer, Digest: descruntime.Digest{HashAlgorithm: "sha1", Value: d.Value}, Signature: si}
 				err := h.Verify(t.Context(), s, nil, &rsacredentialsv1.RSACredentials{
 					Type:             rsacredentialsv1.VersionedType,
 					PublicKeyPEMFile: chainPath,
@@ -839,7 +841,7 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 			})
 
 			t.Run("hash name mapping accepts SHA-256", func(t *testing.T) {
-				s := descruntime.Signature{Digest: descruntime.Digest{HashAlgorithm: "SHA-256", Value: d.Value}, Signature: si}
+				s := descruntime.Signature{Name: si.Issuer, Digest: descruntime.Digest{HashAlgorithm: "SHA-256", Value: d.Value}, Signature: si}
 				err := h.Verify(t.Context(), s, nil, &rsacredentialsv1.RSACredentials{
 					Type:             rsacredentialsv1.VersionedType,
 					PublicKeyPEMFile: chainPath,
@@ -850,7 +852,7 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 			t.Run("tampered digest causes verification error", func(t *testing.T) {
 				sum2 := sha256.Sum256([]byte("different"))
 				d2 := descruntime.Digest{HashAlgorithm: crypto.SHA256.String(), Value: hex.EncodeToString(sum2[:])}
-				err := h.Verify(t.Context(), descruntime.Signature{Digest: d2, Signature: si}, nil, &rsacredentialsv1.RSACredentials{
+				err := h.Verify(t.Context(), descruntime.Signature{Name: si.Issuer, Digest: d2, Signature: si}, nil, &rsacredentialsv1.RSACredentials{
 					Type:             rsacredentialsv1.VersionedType,
 					PublicKeyPEMFile: chainPath,
 				})
@@ -878,6 +880,7 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 			t.Run("PEM with mismatched Algorithm header", func(t *testing.T) {
 				bad := strings.Replace(si.Value, string("Algorithm: "+alg), "Algorithm: ED25519", 1)
 				err := h.Verify(t.Context(), descruntime.Signature{
+					Name:   si.Issuer,
 					Digest: d, Signature: descruntime.SignatureInfo{
 						Algorithm: si.Algorithm,
 						MediaType: si.MediaType,
@@ -892,7 +895,7 @@ func Test_RSA_Verify_ErrorPaths_BothAlgs(t *testing.T) {
 			})
 
 			t.Run("issuer match succeeds when issuer matches leaf cert subject", func(t *testing.T) {
-				s := descruntime.Signature{Digest: d, Signature: si}
+				s := descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 				s.Signature.Issuer = cert.Subject.String()
 				err := h.Verify(t.Context(), s, nil, &rsacredentialsv1.RSACredentials{
 					Type:             rsacredentialsv1.VersionedType,
@@ -1098,7 +1101,7 @@ func Test_RSA_Verify_TrustedSigningTime(t *testing.T) {
 		PublicKeyPEMFile:  chainPath,
 	})
 	require.NoError(t, err)
-	sig := descruntime.Signature{Digest: d, Signature: si}
+	sig := descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 
 	// Verify after the signing certificate has expired.
 	h.now = func() time.Time { return cert.NotAfter.Add(time.Hour) }
@@ -1378,7 +1381,13 @@ func Test_RSA_Sign_PEM_Records_Issuer(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.wantIssuer, si.Issuer)
 
-			require.NoError(t, h.Verify(t.Context(), descruntime.Signature{Digest: d, Signature: si}, nil,
+			// The signature is named after its signer. Without a recorded issuer,
+			// the plain common name of these subjects is enough.
+			name := si.Issuer
+			if name == "" {
+				name = "CN=" + tc.subject.CommonName
+			}
+			require.NoError(t, h.Verify(t.Context(), descruntime.Signature{Name: name, Digest: d, Signature: si}, nil,
 				&rsacredentialsv1.RSACredentials{Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: rootPath}))
 		})
 	}
@@ -1461,7 +1470,8 @@ func Test_RSA_Verify_PEM_Issuer(t *testing.T) {
 			h, err := New(v1alpha1.Scheme, false)
 			r.NoError(err)
 
-			err = h.Verify(t.Context(), sig, nil, creds)
+			// Any signer is accepted so that only the issuer label is checked.
+			err = h.Verify(t.Context(), sig, &v1alpha1.Config{CertificateSubjectRegexp: ".*"}, creds)
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				return
@@ -1505,7 +1515,7 @@ func signWithLeafSubject(t *testing.T, subject pkix.Name, san []string) (descrun
 		PublicKeyPEMFile:  writeCertsPEM(t, dir, "chain.pem", leaf, c.interm),
 	})
 	r.NoError(err)
-	return descruntime.Signature{Digest: d, Signature: si}, &rsacredentialsv1.RSACredentials{
+	return descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}, &rsacredentialsv1.RSACredentials{
 		Type:             rsacredentialsv1.VersionedType,
 		PublicKeyPEMFile: writeCertsPEM(t, t.TempDir(), "root.pem", c.root),
 	}
@@ -1643,49 +1653,13 @@ func Test_RSA_Verify_PEM_SignerRestriction(t *testing.T) {
 		si, err := h.Sign(t.Context(), d, &v1alpha1.Config{SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain},
 			&rsacredentialsv1.RSACredentials{Type: rsacredentialsv1.VersionedType, PrivateKeyPEMFile: privPath})
 		r.NoError(err)
-		sig := descruntime.Signature{Digest: d, Signature: si}
+		sig := descruntime.Signature{Name: si.Issuer, Digest: d, Signature: si}
 		creds := &rsacredentialsv1.RSACredentials{Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: pubPath}
 
 		r.NoError(h.Verify(t.Context(), sig, &v1alpha1.Config{}, creds))
 		r.ErrorContains(h.Verify(t.Context(), sig, &v1alpha1.Config{CertificateSubject: "O=Acme"}, creds),
-			"plain signatures carry no certificate")
+			"neither the plain signature nor the public key in the credentials carries a certificate")
 	})
-}
-
-// Not parallel: it replaces the default logger.
-func Test_RSA_Verify_PEM_WarnsWithoutSignerRestriction(t *testing.T) {
-	var logs bytes.Buffer
-	defaultLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(defaultLogger) })
-
-	const warning = "PEM signature verified without a signer restriction"
-	tests := []struct {
-		name     string
-		cfg      runtime.Typed
-		wantWarn bool
-	}{
-		{name: "nil config", wantWarn: true},
-		{name: "empty config", cfg: &v1alpha1.Config{}, wantWarn: true},
-		{name: "restricted", cfg: &v1alpha1.Config{CertificateSubject: "O=Acme"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			r := require.New(t)
-			logs.Reset()
-			sig, creds := signWithLeafSubject(t, pkix.Name{CommonName: "release-bot", Organization: []string{"Acme"}}, nil)
-			h, err := New(v1alpha1.Scheme, false)
-			r.NoError(err)
-
-			r.NoError(h.Verify(t.Context(), sig, tc.cfg, creds))
-			if tc.wantWarn {
-				r.Contains(logs.String(), warning)
-				r.Contains(logs.String(), `subject="CN=release-bot,O=Acme"`)
-				return
-			}
-			r.NotContains(logs.String(), warning)
-		})
-	}
 }
 
 func Test_RSA_Verify_PEM_SubjectRegexpIsAnchored(t *testing.T) {
@@ -1766,6 +1740,111 @@ func Test_RSA_Verify_PEM_SystemRootsRequireSignerRestriction(t *testing.T) {
 			}
 
 			err = h.Verify(t.Context(), sig, cfg, creds)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
+			r.NoError(err)
+		})
+	}
+}
+
+func Test_RSA_Verify_PEM_SignerFromSignatureName(t *testing.T) {
+	subject := pkix.Name{CommonName: "release-bot", Organization: []string{"Acme"}}
+	tests := []struct {
+		name    string
+		sigName string
+		cfg     *v1alpha1.Config
+		wantErr string
+	}{
+		{name: "name is the common name", sigName: "release-bot"},
+		{name: "name is the full subject", sigName: "CN=release-bot,O=Acme"},
+		{name: "name is part of the subject", sigName: "O=Acme"},
+		{name: "name of another signer", sigName: "release-other", wantErr: `does not match the signature name "release-other"`},
+		{name: "name with an attribute the subject lacks", sigName: "CN=release-bot,O=Other", wantErr: `does not match the signature name "CN=release-bot,O=Other"`},
+		{name: "certificateSubject replaces the name", sigName: "release-other", cfg: &v1alpha1.Config{CertificateSubject: "CN=release-bot"}},
+		{name: "certificateSubjectRegexp replaces the name", sigName: "release-other", cfg: &v1alpha1.Config{CertificateSubjectRegexp: "CN=release-bot,O=Acme"}},
+		{name: "certificateSubject is checked instead of the name", sigName: "release-bot", cfg: &v1alpha1.Config{CertificateSubject: "CN=release-other"}, wantErr: `does not match certificateSubject "CN=release-other"`},
+		{name: "no name", wantErr: "the signature has no name that identifies the expected signer"},
+		{name: "name without a value", sigName: "CN=", wantErr: `signature name "CN=" names no attribute`},
+		{name: "name with an unknown attribute", sigName: "commonName=release-bot", wantErr: `signature name "commonName=release-bot" does not identify the expected signer`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			sig, creds := signWithLeafSubject(t, subject, nil)
+			sig.Name = tc.sigName
+			h, err := New(v1alpha1.Scheme, false)
+			r.NoError(err)
+
+			var cfg runtime.Typed
+			if tc.cfg != nil {
+				cfg = tc.cfg
+			}
+			err = h.Verify(t.Context(), sig, cfg, creds)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
+			r.NoError(err)
+		})
+	}
+
+	t.Run("system roots need certificateSubject even when the name matches", func(t *testing.T) {
+		r := require.New(t)
+		sig, rootCreds := signWithLeafSubject(t, subject, nil)
+		sig.Name = "release-bot"
+		rootPEM, err := os.ReadFile(rootCreds.PublicKeyPEMFile)
+		r.NoError(err)
+		h, err := New(v1alpha1.Scheme, false)
+		r.NoError(err)
+		h.roots = x509.NewCertPool()
+		r.True(h.roots.AppendCertsFromPEM(rootPEM))
+
+		r.ErrorContains(h.Verify(t.Context(), sig, nil, nil), "no root CA in the credentials")
+	})
+}
+
+// A verifier that supplies the signing certificate for a plain signature has
+// pinned the key itself, so the signature name is not checked against it.
+func Test_RSA_Verify_Plain_CertificateFromCredentials(t *testing.T) {
+	c := buildChain(t)
+	dir := t.TempDir()
+	privPath := filepath.Join(dir, "leaf.key")
+	writePEMFile(t, privPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(c.leafKey))
+	leafPath := writeCertsPEM(t, dir, "leaf.pem", c.leaf)
+	bareKeyPath := filepath.Join(dir, "leaf.pub")
+	writePEMFile(t, bareKeyPath, "RSA PUBLIC KEY", x509.MarshalPKCS1PublicKey(&c.leafKey.PublicKey))
+
+	h, err := New(v1alpha1.Scheme, false)
+	require.NoError(t, err)
+	d := digestHex(crypto.SHA256, []byte("hello world"))
+	si, err := h.Sign(t.Context(), d, &v1alpha1.Config{SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain},
+		&rsacredentialsv1.RSACredentials{Type: rsacredentialsv1.VersionedType, PrivateKeyPEMFile: privPath})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		pubPath string
+		cfg     *v1alpha1.Config
+		wantErr string
+	}{
+		{name: "certificate, name of another signer", pubPath: leafPath},
+		{name: "certificate, matching certificateSubject", pubPath: leafPath, cfg: &v1alpha1.Config{CertificateSubject: "CN=" + c.leaf.Subject.CommonName}},
+		{name: "certificate, other certificateSubject", pubPath: leafPath, cfg: &v1alpha1.Config{CertificateSubject: "CN=release-other"}, wantErr: `does not match certificateSubject "CN=release-other"`},
+		{name: "certificate, other certificateSubjectRegexp", pubPath: leafPath, cfg: &v1alpha1.Config{CertificateSubjectRegexp: "CN=release-other"}, wantErr: `does not match certificateSubjectRegexp "CN=release-other"`},
+		{name: "bare key", pubPath: bareKeyPath},
+		{name: "bare key with certificateSubject", pubPath: bareKeyPath, cfg: &v1alpha1.Config{CertificateSubject: "CN=" + c.leaf.Subject.CommonName}, wantErr: "neither the plain signature nor the public key in the credentials carries a certificate"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			var cfg runtime.Typed
+			if tc.cfg != nil {
+				cfg = tc.cfg
+			}
+			err := h.Verify(t.Context(), descruntime.Signature{Name: "release-other", Digest: d, Signature: si}, cfg,
+				&rsacredentialsv1.RSACredentials{Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: tc.pubPath})
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				return

@@ -38,7 +38,7 @@ Verify component version(s) inside an OCM repository based on signatures.
 - Signatures are verified concurrently (--concurrency-limit); the command exits non-zero on the first failure
 - Without a configured verifier, the signature algorithm selects the default: RSA signatures (RSASSA-PSS, RSASSA-PKCS1-V1_5) use the RSA verifier, which resolves the public key from credentials in .ocmconfig
 - Sigstore signatures default to a Sigstore verifier that accepts any signer identity and issuer and logs a warning: the bundle, certificate chain and transparency log are checked, but not who signed. Configure a SigstoreVerificationConfiguration/v1alpha1 verifier with identity constraints to pin the signer
-- RSA signatures with an embedded certificate chain (PEM) are accepted from any certificate under the root CA from the credentials, and a warning is logged. Set certificateSubject or certificateSubjectRegexp on the RSASigningConfiguration/v1alpha1 verifier to pin the signer. Without a root CA in the credentials, the system roots are used, which trust every public CA, so verification then fails unless one of the two is set
+- RSA signatures with an embedded certificate chain (PEM) must be signed by a certificate whose subject matches the signature name, as in OCM v1. Set certificateSubject or certificateSubjectRegexp on the RSASigningConfiguration/v1alpha1 verifier to expect a different signer. Without a root CA in the credentials, the system roots are used, which trust every public CA, so verification then fails unless one of the two is set
 - The verifier is configured in the OCM configuration (signing.config.ocm.software/v1alpha1), not on the command line
 - An entry with a "signature" field only applies to that signature, one without applies to all
 - The verifier is resolved per signature, so a component carrying several signatures can be verified with a different handler for each
@@ -127,14 +127,15 @@ verify component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
       verifier:
         type: RSASigningConfiguration/v1alpha1
 
-## Example Verifier Config - RSA with a certificate chain (PEM), pinned signer
+## Example Verifier Config - RSA with a certificate chain (PEM), expected signer
 #
-# Only a leaf certificate whose subject contains every attribute of
-# certificateSubject may sign, so "O=Acme" accepts any certificate with O=Acme.
-# certificateSubjectRegexp must instead match the whole subject string, e.g.
-# "CN=release-bot-[0-9]+,O=Acme,C=DE".
-# Set only one of them. A plain signature fails verification against either,
-# because it carries no certificate.
+# Without a verifier, the signing certificate's subject must match the
+# signature name, as in OCM v1. certificateSubject names another signer: only
+# a certificate whose subject contains every attribute of it may sign, so
+# "O=Acme" accepts any certificate with O=Acme. certificateSubjectRegexp must
+# instead match the whole subject string, e.g. "CN=release-bot-[0-9]+,O=Acme,C=DE".
+# Set only one of them. For a plain signature, either is checked against the
+# certificate given as its public key, and fails against a bare key.
 
     type: generic.config.ocm.software/v1
     configurations:

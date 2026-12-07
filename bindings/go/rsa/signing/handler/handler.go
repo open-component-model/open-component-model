@@ -143,10 +143,12 @@ func (h *Handler) Sign(
 }
 
 // Verify validates an OCM signature. For plain signatures, a public key must be
-// present in credentials. For PEM signatures, the embedded chain must be valid
-// against system roots and/or the optional trust anchor in credentials, and the
-// leaf certificate must satisfy the signer restriction of the configuration.
-// Algorithm and encoding are taken from the signature, not from the configuration.
+// present in credentials; a signer restriction from the configuration is checked
+// against the certificate that public key comes from. For PEM signatures, the
+// embedded chain must be valid against system roots and/or the optional trust
+// anchor in credentials, and the leaf certificate must match the signer
+// restriction or, without one, the signature name. Algorithm and encoding are
+// taken from the signature, not from the configuration.
 func (h *Handler) Verify(
 	ctx context.Context,
 	signed descruntime.Signature,
@@ -180,7 +182,12 @@ func (h *Handler) Verify(
 	switch signed.Signature.MediaType {
 	case v1alpha1.MediaTypePlainRSASSAPSS, v1alpha1.MediaTypePlainRSASSAPKCS1V15:
 		if restriction.isSet() {
-			return fmt.Errorf("signer restriction %s cannot be checked: plain signatures carry no certificate", restriction)
+			if pubFromCreds == nil || pubFromCreds.UnderlyingCert == nil {
+				return fmt.Errorf("signer restriction %s cannot be checked: neither the plain signature nor the public key in the credentials carries a certificate", restriction)
+			}
+			if err := restriction.check(pubFromCreds.UnderlyingCert); err != nil {
+				return fmt.Errorf("signer verification failed: %w", err)
+			}
 		}
 		if pubFromCreds == nil {
 			return ErrMissingPublicKey
@@ -260,7 +267,11 @@ func (h *Handler) verifyPEMSignature(
 		return fmt.Errorf("certificate verification failed: %w", err)
 	}
 
-	if err := restriction.check(leaf); err != nil {
+	expected, err := restriction.orSignatureName(signed.Name)
+	if err != nil {
+		return fmt.Errorf("signer verification failed: %w", err)
+	}
+	if err := expected.check(leaf); err != nil {
 		return fmt.Errorf("signer verification failed: %w", err)
 	}
 
@@ -269,27 +280,20 @@ func (h *Handler) verifyPEMSignature(
 		return fmt.Errorf("issuer verification based on leaf certificate failed: %w", err)
 	}
 
-	if err := verifyRSA(v1alpha1.SignatureAlgorithm(algFromPEM), rsaPub, hash, dig, sig); err != nil {
-		return err
-	}
-
-	if !restriction.isSet() {
-		slog.WarnContext(ctx, "PEM signature verified without a signer restriction: any certificate issued under the root CA from the credentials is accepted; "+
-			"set certificateSubject or certificateSubjectRegexp on the "+v1alpha1.ConfigType+"/"+v1alpha1.Version+" verifier to pin the signer",
-			"signature", signed.Name, "subject", leaf.Subject.String())
-	}
-	return nil
+	return verifyRSA(v1alpha1.SignatureAlgorithm(algFromPEM), rsaPub, hash, dig, sig)
 }
 
-// signerRestriction limits which leaf certificate may sign a PEM signature. It
-// comes from the verifier configuration, never from the signature: the
-// signature's issuer field is not signed, and the signer picks the embedded
-// chain, so neither can tell the verifier whom to trust.
+// signerRestriction limits which certificate may sign. It comes from the
+// verifier configuration or the signature name the verifier asked for, never
+// from the signature's content: the issuer field is not signed, and the signer
+// picks the embedded chain, so neither can tell the verifier whom to trust.
 type signerRestriction struct {
 	subject *pkix.Name
 	// subjectRegexp is subjectRegexpExpr anchored at both ends.
 	subjectRegexp     *regexp.Regexp
 	subjectRegexpExpr string
+	// signatureName is set when subject was derived from the signature name.
+	signatureName string
 }
 
 func signerRestrictionFromConfig(rawCfg runtime.Typed) (signerRestriction, error) {
@@ -336,10 +340,39 @@ func (r signerRestriction) isSet() bool {
 	return r.subject != nil || r.subjectRegexp != nil
 }
 
-// check matches the leaf's subject the way OCM v1 matched --issuer: the
-// subject must contain every attribute of the configured name.
+// orSignatureName falls back to the signature name as the expected subject, as
+// OCM v1 does. The verifier selects the signature by that name and resolves its
+// root CA under it, so the name states whom the verifier expects, and a
+// signature renamed by whoever can write the repository still has to be signed
+// by that subject.
+func (r signerRestriction) orSignatureName(name string) (signerRestriction, error) {
+	if r.isSet() {
+		return r, nil
+	}
+	const hint = "set certificateSubject or certificateSubjectRegexp on the " + v1alpha1.ConfigType + "/" + v1alpha1.Version + " verifier"
+	if strings.TrimSpace(name) == "" {
+		return signerRestriction{}, fmt.Errorf("the signature has no name that identifies the expected signer: %s", hint)
+	}
+	subject, err := rfc2253.Parse(name)
+	if err != nil {
+		return signerRestriction{}, fmt.Errorf("signature name %q does not identify the expected signer: %s: %w", name, hint, err)
+	}
+	if len(subject.ToRDNSequence()) == 0 {
+		return signerRestriction{}, fmt.Errorf("signature name %q names no attribute of the expected signer: %s", name, hint)
+	}
+	return signerRestriction{subject: &subject, signatureName: name}, nil
+}
+
+// check matches the leaf's subject the way OCM v1 matched its expected issuer:
+// the subject must contain every attribute of the expected name.
 func (r signerRestriction) check(leaf *x509.Certificate) error {
 	switch {
+	case r.subject != nil && r.signatureName != "":
+		if err := rfc2253.Match(leaf.Subject, *r.subject); err != nil {
+			return fmt.Errorf("subject %q of the signing certificate does not match the signature name %q, "+
+				"which names the expected signer unless certificateSubject or certificateSubjectRegexp is set: %w",
+				leaf.Subject.String(), r.signatureName, err)
+		}
 	case r.subject != nil:
 		if err := rfc2253.Match(leaf.Subject, *r.subject); err != nil {
 			return fmt.Errorf("subject %q of the signing certificate does not match certificateSubject %q: %w",

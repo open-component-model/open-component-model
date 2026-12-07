@@ -31,17 +31,20 @@ type Config struct {
 
 	SignatureAlgorithm SignatureAlgorithm `json:"signatureAlgorithm,omitempty"`
 
-	// CertificateSubject restricts which certificate may sign a PEM signature.
-	// It is a distinguished name in RFC 2253 form, for example
-	// "CN=OCM Release Signing Key,O=Acme". Verification fails unless the subject
-	// of the leaf certificate contains every attribute it names, so "O=Acme"
-	// accepts any certificate whose subject has O=Acme. This matches how OCM v1
-	// matched --issuer. Mutually exclusive with CertificateSubjectRegexp.
-	// A signature without a certificate, such as a plain signature, fails
-	// verification when this is set, because there is no subject to check.
-	// Only used for verification. Without CertificateSubject or
-	// CertificateSubjectRegexp, verification fails unless the credentials
-	// supply the root CA: the system roots trust every public CA.
+	// CertificateSubject names the expected signer. It is a distinguished name
+	// in RFC 2253 form, for example "CN=OCM Release Signing Key,O=Acme".
+	// Verification fails unless the subject of the signing certificate contains
+	// every attribute it names, so "O=Acme" accepts any certificate whose
+	// subject has O=Acme. This matches how OCM v1 matched its expected issuer.
+	// For a plain signature it is checked against the certificate the public
+	// key in the credentials comes from, and verification fails if that key is
+	// not a certificate. Mutually exclusive with CertificateSubjectRegexp. Only
+	// used for verification.
+	//
+	// Without CertificateSubject or CertificateSubjectRegexp, the signature name
+	// names the expected signer of a PEM signature, as in OCM v1, and a PEM
+	// signature verified against the system roots instead of a root CA from the
+	// credentials fails, because the system roots trust every public CA.
 	CertificateSubject string `json:"certificateSubject,omitempty"`
 
 	// CertificateSubjectRegexp restricts which certificate may sign a PEM
@@ -51,9 +54,8 @@ type Config struct {
 	// Separators inside a value are escaped, as in "O=Acme\, Inc.", so a
 	// "." or "[^,]" can also match the inside of another attribute's value:
 	// prefer CertificateSubject where it is enough.
-	// Mutually exclusive with CertificateSubject. A signature without a
-	// certificate, such as a plain signature, fails verification when this is
-	// set. Only used for verification.
+	// Mutually exclusive with CertificateSubject and checked in the same places.
+	// Only used for verification.
 	CertificateSubjectRegexp string `json:"certificateSubjectRegexp,omitempty"`
 }
 

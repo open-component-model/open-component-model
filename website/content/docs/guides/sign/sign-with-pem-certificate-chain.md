@@ -200,8 +200,15 @@ configurations:
         credentials:
           - type: RSACredentials/v1
             publicKeyPEMFile: $(realpath ~/.ocm/keys/pem-demo/root.crt)
+  - type: signing.config.ocm.software/v1alpha1
+    verifier:
+      type: RSASigningConfiguration/v1alpha1
+      certificateSubject: CN=OCM Demo Signer
 EOF
 ```
+
+The verifier names the signer it expects. Without `certificateSubject`, OCM expects the subject of the signing
+certificate to match the signature name, as OCM v1 does, and `default` doesn't name `CN=OCM Demo Signer`.
 
 {{< callout context="caution" title="Trust anchor isolation" >}}
 When a self-signed certificate is supplied as `publicKeyPEMFile` for verification,
@@ -416,8 +423,15 @@ configurations:
         credentials:
           - type: RSACredentials/v1
             publicKeyPEMFile: $(realpath ~/.ocm/keys/pem-demo/root.crt)
+  - type: signing.config.ocm.software/v1alpha1
+    verifier:
+      type: RSASigningConfiguration/v1alpha1
+      certificateSubject: CN=OCM Demo Signer
 EOF
 ```
+
+The verifier names the signer it expects. Without `certificateSubject`, OCM expects the subject of the signing
+certificate to match the signature name, as OCM v1 does, and `default` doesn't name `CN=OCM Demo Signer`.
 
 {{< callout context="caution" title="Trust anchor isolation" >}}
 When a self-signed certificate is supplied as `publicKeyPEMFile` for verification,
@@ -580,6 +594,12 @@ The consumer identity in `.ocmconfig` doesn't match what OCM looks up. Confirm:
 - `type: RSA/v1alpha1` is spelled correctly
 - `algorithm` matches the value on the configured signer (`RSASSA-PSS`)
 - `signature` matches the `--signature` flag value (default: `default`)
+
+### "does not match the signature name"
+
+Without `certificateSubject`, the signature name names the expected signer, and the subject of the signing certificate
+doesn't match it. Set `certificateSubject` on the verifier, as in [Configure `.ocmconfig`](#configure-ocmconfig), or sign
+with a `--signature` that names the certificate, for example `--signature "CN=OCM Demo Signer"`.
 
 ### "signature already exists"
 
