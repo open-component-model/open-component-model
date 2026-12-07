@@ -2249,25 +2249,12 @@ func Test_Verify_PEM_SignerIdentity(t *testing.T) {
 	tmp := t.TempDir()
 
 	name, version := "ocm.software/pem-signer-identity", "1.0.0"
-	constructorPath := filepath.Join(tmp, "component-constructor.yaml")
-	r.NoError(os.WriteFile(constructorPath, []byte(fmt.Sprintf(`
-name: %s
-version: %s
-provider:
-  name: ocm.software
-resources:
-  - name: my-resource
-    type: blob
-    input:
-      type: utf8/v1
-      text: "pem signer identity cli test"
-`, name, version)), 0o600))
-
-	archivePath := filepath.Join(tmp, "transport-archive")
-	_, err := test.OCM(t, test.WithArgs("add", "cv",
-		"--constructor", constructorPath,
-		"--repository", archivePath,
-	))
+	constructorPath := filepath.Join(tmp, "constructor.yaml")
+	r.NoError(os.WriteFile(constructorPath, []byte(fmt.Sprintf(
+		"name: %s\nversion: %s\nprovider:\n  name: ocm.software\nresources:\n- name: res\n  type: blob\n  input:\n    type: utf8/v1\n    text: test\n",
+		name, version)), 0o600))
+	archivePath := filepath.Join(tmp, "ctf")
+	_, err := test.OCM(t, test.WithArgs("add", "cv", "--constructor", constructorPath, "--repository", archivePath))
 	r.NoError(err)
 	reference := archivePath + "//" + name + ":" + version
 
@@ -2285,89 +2272,33 @@ resources:
 	barePubPath := filepath.Join(keyDir, "release.pub")
 	writePEMFile(t, barePubPath, "RSA PUBLIC KEY", x509.MarshalPKCS1PublicKey(&releaseKey.PublicKey))
 
-	writeConfig := func(filename, body string) string {
-		p := filepath.Join(tmp, filename)
-		r.NoError(os.WriteFile(p, []byte(body), 0o600))
+	writeCfg := func(label, body string) string {
+		p := filepath.Join(tmp, strings.ReplaceAll(label, " ", "-")+".yaml")
+		r.NoError(os.WriteFile(p, []byte("type: generic.config.ocm.software/v1\nconfigurations:\n"+body), 0o600))
 		return p
 	}
+	rsaConsumer := func(sig, keyProp, path string) string {
+		return fmt.Sprintf("  - identity:\n      type: RSA/v1alpha1\n      algorithm: RSASSA-PSS\n      signature: %s\n    credentials:\n    - type: Credentials/v1\n      properties:\n        %s: %q\n", sig, keyProp, path)
+	}
+	pemSigner := func(sig string) string {
+		return fmt.Sprintf("- type: signing.config.ocm.software/v1alpha1\n  signature: %s\n  signer:\n    type: RSASigningConfiguration/v1alpha1\n    signatureEncodingPolicy: PEM\n", sig)
+	}
 
-	signCfg := writeConfig("sign.yaml", fmt.Sprintf(`type: generic.config.ocm.software/v1
-configurations:
-- type: credentials.config.ocm.software
-  consumers:
-  - identity:
-      type: RSA/v1alpha1
-      algorithm: RSASSA-PSS
-      signature: default
-    credentials:
-    - type: Credentials/v1
-      properties:
-        private_key_pem_file: %q
-        public_key_pem_file: %q
-  - identity:
-      type: RSA/v1alpha1
-      algorithm: RSASSA-PSS
-      signature: release-signer
-    credentials:
-    - type: Credentials/v1
-      properties:
-        private_key_pem_file: %q
-        public_key_pem_file: %q
-  - identity:
-      type: RSA/v1alpha1
-      algorithm: RSASSA-PSS
-      signature: plain-bare
-    credentials:
-    - type: Credentials/v1
-      properties:
-        private_key_pem_file: %q
-- type: signing.config.ocm.software/v1alpha1
-  signature: default
-  signer:
-    type: RSASigningConfiguration/v1alpha1
-    signatureEncodingPolicy: PEM
-- type: signing.config.ocm.software/v1alpha1
-  signature: release-signer
-  signer:
-    type: RSASigningConfiguration/v1alpha1
-    signatureEncodingPolicy: PEM
-`, otherKeyPath, otherChainPath, releaseKeyPath, releaseChainPath, releaseKeyPath))
-
+	signCfg := writeCfg("sign", "- type: credentials.config.ocm.software\n  consumers:\n"+
+		fmt.Sprintf("  - identity:\n      type: RSA/v1alpha1\n      algorithm: RSASSA-PSS\n      signature: default\n    credentials:\n    - type: Credentials/v1\n      properties:\n        private_key_pem_file: %q\n        public_key_pem_file: %q\n", otherKeyPath, otherChainPath)+
+		fmt.Sprintf("  - identity:\n      type: RSA/v1alpha1\n      algorithm: RSASSA-PSS\n      signature: release-signer\n    credentials:\n    - type: Credentials/v1\n      properties:\n        private_key_pem_file: %q\n        public_key_pem_file: %q\n", releaseKeyPath, releaseChainPath)+
+		rsaConsumer("plain-bare", "private_key_pem_file", releaseKeyPath)+
+		pemSigner("default")+pemSigner("release-signer"))
 	for _, sigName := range []string{"default", "release-signer", "plain-bare"} {
 		_, err := test.OCM(t, test.WithArgs("sign", "cv", reference, "--signature", sigName, "--config", signCfg))
 		r.NoError(err, "sign %s", sigName)
 	}
 
-	verifyCreds := fmt.Sprintf(`type: generic.config.ocm.software/v1
-configurations:
-- type: credentials.config.ocm.software
-  consumers:
-  - identity:
-      type: RSA/v1alpha1
-      algorithm: RSASSA-PSS
-      signature: default
-    credentials:
-    - type: Credentials/v1
-      properties:
-        public_key_pem_file: %q
-  - identity:
-      type: RSA/v1alpha1
-      algorithm: RSASSA-PSS
-      signature: release-signer
-    credentials:
-    - type: Credentials/v1
-      properties:
-        public_key_pem_file: %q
-  - identity:
-      type: RSA/v1alpha1
-      algorithm: RSASSA-PSS
-      signature: plain-bare
-    credentials:
-    - type: Credentials/v1
-      properties:
-        public_key_pem_file: %q
-`, rootPath, rootPath, barePubPath)
-	credsOnlyCfg := writeConfig("verify-creds-only.yaml", verifyCreds)
+	verifyCreds := "- type: credentials.config.ocm.software\n  consumers:\n" +
+		rsaConsumer("default", "public_key_pem_file", rootPath) +
+		rsaConsumer("release-signer", "public_key_pem_file", rootPath) +
+		rsaConsumer("plain-bare", "public_key_pem_file", barePubPath)
+	credsOnlyCfg := writeCfg("verify-creds-only", verifyCreds)
 
 	t.Run("default verifier checks signature name for PEM signatures", func(t *testing.T) {
 		r := require.New(t)
@@ -2380,9 +2311,7 @@ configurations:
 
 	t.Run("certificateSubject and certificateSubjectRegexp on verifier", func(t *testing.T) {
 		for _, tc := range []struct {
-			name     string
-			verifier string
-			wantErr  string
+			name, verifier, wantErr string
 		}{
 			{name: "matching CN", verifier: "certificateSubject: CN=other-signer"},
 			{name: "matching partial DN", verifier: "certificateSubject: O=Acme"},
@@ -2392,11 +2321,7 @@ configurations:
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := require.New(t)
-				cfg := writeConfig("verify-"+strings.ReplaceAll(tc.name, " ", "-")+".yaml", verifyCreds+`
-- type: signing.config.ocm.software/v1alpha1
-  verifier:
-    type: RSASigningConfiguration/v1alpha1
-    `+tc.verifier+"\n")
+				cfg := writeCfg("verify-"+tc.name, verifyCreds+"- type: signing.config.ocm.software/v1alpha1\n  verifier:\n    type: RSASigningConfiguration/v1alpha1\n    "+tc.verifier+"\n")
 				_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "default", "--config", cfg))
 				if tc.wantErr != "" {
 					r.ErrorContains(err, tc.wantErr)
@@ -2409,63 +2334,25 @@ configurations:
 
 	t.Run("scoped verifier isolates plain bare-key signatures from PEM restriction", func(t *testing.T) {
 		r := require.New(t)
-		unscopedCfg := writeConfig("verify-unscoped.yaml", verifyCreds+`
-- type: signing.config.ocm.software/v1alpha1
-  verifier:
-    type: RSASigningConfiguration/v1alpha1
-    certificateSubject: CN=other-signer
-`)
+		unscopedCfg := writeCfg("verify-unscoped", verifyCreds+"- type: signing.config.ocm.software/v1alpha1\n  verifier:\n    type: RSASigningConfiguration/v1alpha1\n    certificateSubject: CN=other-signer\n")
 		_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--config", unscopedCfg))
 		r.ErrorContains(err, "neither the plain signature nor the public key in the credentials carries a certificate")
 
-		scopedCfg := writeConfig("verify-scoped.yaml", verifyCreds+`
-- type: signing.config.ocm.software/v1alpha1
-  signature: default
-  verifier:
-    type: RSASigningConfiguration/v1alpha1
-    certificateSubject: CN=other-signer
-`)
+		scopedCfg := writeCfg("verify-scoped", verifyCreds+"- type: signing.config.ocm.software/v1alpha1\n  signature: default\n  verifier:\n    type: RSASigningConfiguration/v1alpha1\n    certificateSubject: CN=other-signer\n")
 		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--config", scopedCfg))
 		r.NoError(err)
 	})
 
 	t.Run("plain signature with certificate credentials", func(t *testing.T) {
 		r := require.New(t)
-		plainCertCreds := fmt.Sprintf(`type: generic.config.ocm.software/v1
-configurations:
-- type: credentials.config.ocm.software
-  consumers:
-  - identity:
-      type: RSA/v1alpha1
-      algorithm: RSASSA-PSS
-      signature: plain-bare
-    credentials:
-    - type: Credentials/v1
-      properties:
-        public_key_pem_file: %q
-`, releaseChainPath)
-		_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare",
-			"--config", writeConfig("verify-plain-cert-unrestricted.yaml", plainCertCreds)))
+		plainCertCreds := "- type: credentials.config.ocm.software\n  consumers:\n" + rsaConsumer("plain-bare", "public_key_pem_file", releaseChainPath)
+		_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare", "--config", writeCfg("plain-cert", plainCertCreds)))
 		r.NoError(err)
 
-		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare",
-			"--config", writeConfig("verify-plain-cert-match.yaml", plainCertCreds+`
-- type: signing.config.ocm.software/v1alpha1
-  signature: plain-bare
-  verifier:
-    type: RSASigningConfiguration/v1alpha1
-    certificateSubject: CN=release-signer
-`)))
+		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare", "--config", writeCfg("plain-cert-match", plainCertCreds+"- type: signing.config.ocm.software/v1alpha1\n  signature: plain-bare\n  verifier:\n    type: RSASigningConfiguration/v1alpha1\n    certificateSubject: CN=release-signer\n")))
 		r.NoError(err)
 
-		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare",
-			"--config", writeConfig("verify-plain-cert-mismatch.yaml", plainCertCreds+`
-- type: signing.config.ocm.software/v1alpha1
-  signature: plain-bare
-  verifier:
-    type: RSASigningConfiguration/v1alpha1
-    certificateSubject: CN=other-signer
-`)))
+		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare", "--config", writeCfg("plain-cert-mismatch", plainCertCreds+"- type: signing.config.ocm.software/v1alpha1\n  signature: plain-bare\n  verifier:\n    type: RSASigningConfiguration/v1alpha1\n    certificateSubject: CN=other-signer\n")))
 		r.ErrorContains(err, `does not match certificateSubject "CN=other-signer"`)
 	})
 }

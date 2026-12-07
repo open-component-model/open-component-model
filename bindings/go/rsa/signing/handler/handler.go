@@ -181,16 +181,16 @@ func (h *Handler) Verify(
 
 	switch signed.Signature.MediaType {
 	case v1alpha1.MediaTypePlainRSASSAPSS, v1alpha1.MediaTypePlainRSASSAPKCS1V15:
+		if pubFromCreds == nil {
+			return ErrMissingPublicKey
+		}
 		if restriction.isSet() {
-			if pubFromCreds == nil || pubFromCreds.UnderlyingCert == nil {
+			if pubFromCreds.UnderlyingCert == nil {
 				return fmt.Errorf("signer restriction %s cannot be checked: neither the plain signature nor the public key in the credentials carries a certificate", restriction)
 			}
 			if err := restriction.check(pubFromCreds.UnderlyingCert); err != nil {
 				return fmt.Errorf("signer verification failed: %w", err)
 			}
-		}
-		if pubFromCreds == nil {
-			return ErrMissingPublicKey
 		}
 		sig, err := hex.DecodeString(signed.Signature.Value)
 		if err != nil {
@@ -350,7 +350,15 @@ func (r signerRestriction) orSignatureName(name string) (signerRestriction, erro
 	if strings.TrimSpace(name) == "" {
 		return signerRestriction{}, fmt.Errorf("the signature has no name that identifies the expected signer: %s", hint)
 	}
-	subject, err := rfc2253.Parse(name)
+	var (
+		subject pkix.Name
+		err     error
+	)
+	if strings.Contains(name, "=") {
+		subject, err = rfc2253.ParseWithOptions(name, rfc2253.Options{Strict: true})
+	} else {
+		subject, err = rfc2253.Parse(name)
+	}
 	if err != nil {
 		return signerRestriction{}, fmt.Errorf("signature name %q does not identify the expected signer: %s: %w", name, hint, err)
 	}

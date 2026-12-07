@@ -272,9 +272,8 @@ ocm verify cv \
   /tmp/helloworld/transport-archive//github.com/acme.org/helloworld:1.0.0
 ```
 
-No `verifier` entry is needed in `.ocmconfig` -- OCM infers the PEM encoding from the
-`application/x-pem-file` media type stored alongside the signature and selects the correct
-handler automatically.
+OCM infers the PEM encoding from the `application/x-pem-file` media type stored alongside the signature and selects
+the correct handler automatically; the `verifier` entry supplies `certificateSubject` for the expected signer.
 
 <details>
 <summary>Expected output</summary>
@@ -495,9 +494,8 @@ ocm verify cv \
   /tmp/helloworld/transport-archive//github.com/acme.org/helloworld:1.0.0
 ```
 
-No `verifier` entry is needed in `.ocmconfig` -- OCM infers the PEM encoding from the
-`application/x-pem-file` media type stored alongside the signature and selects the correct
-handler automatically.
+OCM infers the PEM encoding from the `application/x-pem-file` media type stored alongside the signature and selects
+the correct handler automatically; the `verifier` entry supplies `certificateSubject` for the expected signer.
 
 <details>
 <summary>Expected output</summary>

@@ -77,8 +77,9 @@ Error: SIGNATURE VERIFICATION FAILED: signer verification failed: subject "CN=So
 
 Without a root CA in the credentials, OCM falls back to the system roots. They trust every public CA, so verification
 then fails unless `certificateSubject` or `certificateSubjectRegexp` is set. The signature name is not enough there.
-This also catches credentials that did not resolve, for example because the `signature` in the consumer identity is
-misspelled.
+Without a subject restriction, this also catches credentials that did not resolve (for example because `signature`
+in the consumer identity is misspelled); when a subject restriction is configured, unresolved credentials instead fall
+back to the system roots, so a certificate chaining to a public CA with a matching subject still passes.
 
 A plain RSA signature has no embedded certificate. If its public key in the credentials is a certificate,
 `certificateSubject` is checked against that certificate. The signature name is not, because the verifier chose that

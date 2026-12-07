@@ -47,8 +47,8 @@ type Config struct {
 	// credentials fails, because the system roots trust every public CA.
 	CertificateSubject string `json:"certificateSubject,omitempty"`
 
-	// CertificateSubjectRegexp restricts which certificate may sign a PEM
-	// signature. It is a Go regular expression that must match the whole
+	// CertificateSubjectRegexp restricts which certificate may sign.
+	// It is a Go regular expression that must match the whole
 	// subject of the leaf certificate in RFC 2253 form, the value OCM records
 	// as the signature's issuer, for example "CN=release-bot-1,O=Acme,C=DE".
 	// Separators inside a value are escaped, as in "O=Acme\, Inc.", so a

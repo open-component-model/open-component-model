@@ -12,7 +12,7 @@
     },
     "certificateSubjectRegexp": {
       "type": "string",
-      "description": "CertificateSubjectRegexp restricts which certificate may sign a PEM\nsignature. It is a Go regular expression that must match the whole\nsubject of the leaf certificate in RFC 2253 form, the value OCM records\nas the signature's issuer, for example \"CN=release-bot-1,O=Acme,C=DE\".\nSeparators inside a value are escaped, as in \"O=Acme\\, Inc.\", so a\n\".\" or \"[^,]\" can also match the inside of another attribute's value:\nprefer CertificateSubject where it is enough.\nMutually exclusive with CertificateSubject and checked in the same places.\nOnly used for verification."
+      "description": "CertificateSubjectRegexp restricts which certificate may sign.\nIt is a Go regular expression that must match the whole\nsubject of the leaf certificate in RFC 2253 form, the value OCM records\nas the signature's issuer, for example \"CN=release-bot-1,O=Acme,C=DE\".\nSeparators inside a value are escaped, as in \"O=Acme\\, Inc.\", so a\n\".\" or \"[^,]\" can also match the inside of another attribute's value:\nprefer CertificateSubject where it is enough.\nMutually exclusive with CertificateSubject and checked in the same places.\nOnly used for verification."
     },
     "signatureAlgorithm": {
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.rsa.signing.v1alpha1.SignatureAlgorithm"

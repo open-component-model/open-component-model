@@ -1,26 +1,15 @@
 package conformance
 
 import (
-	"bytes"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	godigest "github.com/opencontainers/go-digest"
-	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
-	"sigs.k8s.io/yaml"
-
-	"ocm.software/open-component-model/bindings/go/blob/inmemory"
-	"ocm.software/open-component-model/bindings/go/ctf"
-	ctfv1 "ocm.software/open-component-model/bindings/go/ctf/index/v1"
-	componentconfig "ocm.software/open-component-model/bindings/go/oci/spec/config/component"
 )
 
 const (
@@ -231,75 +220,22 @@ func runCompatibilityCommand(t *testing.T, binary string, arguments ...string) (
 	return exec.CommandContext(t.Context(), binary, arguments...).CombinedOutput()
 }
 
-// renameOCMv1Signature renames a signature in an OCM v1 CTF and republishes the
-// descriptor layer, the component config, the manifest and the index entry of
-// the tagged component version. The name is not covered by the signature.
+// renameOCMv1Signature renames a signature in an OCM v1 CTF.
 func renameOCMv1Signature(t *testing.T, ctfPath, from, to string) {
 	t.Helper()
 	r := require.New(t)
-	ctx := t.Context()
-
-	archive, err := ctf.OpenCTFFromOSPath(ctfPath, ctf.O_RDWR)
-	r.NoError(err)
-
-	index, err := archive.GetIndex(ctx)
-	r.NoError(err)
-	artifacts := index.GetArtifacts()
-	tagged := -1
-	for i, artifact := range artifacts {
-		if artifact.Tag == ocmv1Version {
-			tagged = i
+	rewriteCompatDescriptor(t, ctfPath, ocmv1Version, func(document map[string]any, rawYAML []byte) {
+		signatures, ok := document["signatures"].([]any)
+		r.True(ok, "descriptor has no signatures: %s", rawYAML)
+		renamed := false
+		for _, item := range signatures {
+			signature, ok := item.(map[string]any)
+			r.True(ok, "signature is not an object: %s", rawYAML)
+			if signature["name"] == from {
+				signature["name"] = to
+				renamed = true
+			}
 		}
-	}
-	r.GreaterOrEqual(tagged, 0, "no artifact tagged %s in %v", ocmv1Version, artifacts)
-	entry := artifacts[tagged]
-
-	manifest := readCompatJSONBlob[ociImageSpecV1.Manifest](t, archive, entry.Digest)
-	layerIndex := -1
-	for i, layer := range manifest.Layers {
-		if strings.Contains(layer.MediaType, "component-descriptor") {
-			layerIndex = i
-			break
-		}
-	}
-	r.GreaterOrEqual(layerIndex, 0, "no component descriptor layer in %v", manifest.Layers)
-
-	name, descriptorYAML := readCompatDescriptorTar(t, archive, manifest.Layers[layerIndex].Digest.String())
-	var document map[string]any
-	r.NoError(yaml.Unmarshal(descriptorYAML, &document))
-	signatures, ok := document["signatures"].([]any)
-	r.True(ok, "descriptor has no signatures: %s", descriptorYAML)
-	renamed := false
-	for _, item := range signatures {
-		signature, ok := item.(map[string]any)
-		r.True(ok, "signature is not an object: %s", descriptorYAML)
-		if signature["name"] == from {
-			signature["name"] = to
-			renamed = true
-		}
-	}
-	r.True(renamed, "no signature %q in %s", from, descriptorYAML)
-	rewritten, err := yaml.Marshal(document)
-	r.NoError(err)
-
-	layerData := compatDescriptorTar(t, name, rewritten)
-	r.NoError(archive.SaveBlob(ctx, inmemory.New(bytes.NewReader(layerData))))
-	manifest.Layers[layerIndex].Digest = godigest.FromBytes(layerData)
-	manifest.Layers[layerIndex].Size = int64(len(layerData))
-
-	configData, configDescriptor, err := componentconfig.New(manifest.Layers[layerIndex])
-	r.NoError(err)
-	r.NoError(archive.SaveBlob(ctx, inmemory.New(bytes.NewReader(configData))))
-	manifest.Config = configDescriptor
-
-	manifestData, err := json.Marshal(manifest)
-	r.NoError(err)
-	r.NoError(archive.SaveBlob(ctx, inmemory.New(bytes.NewReader(manifestData))))
-
-	artifacts[tagged].Digest = godigest.FromBytes(manifestData).String()
-	rewrittenIndex := ctfv1.NewIndex()
-	for _, artifact := range artifacts {
-		rewrittenIndex.AddArtifact(artifact)
-	}
-	r.NoError(archive.SetIndex(ctx, rewrittenIndex))
+		r.True(renamed, "no signature %q in %s", from, rawYAML)
+	})
 }
