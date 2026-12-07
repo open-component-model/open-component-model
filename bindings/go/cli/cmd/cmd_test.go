@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob"
@@ -391,6 +392,47 @@ func Test_Get_Component_Version_Invalid_Semver(t *testing.T) {
 
 	require.ErrorContains(t, err, "invalid-constraint")
 	require.Error(t, err, "expected error but got none")
+}
+
+// A constraint that matches no version is an empty query result, not an error,
+// in every output format and for both a component and a repository reference.
+// A pinned version that does not exist is a failed lookup and still fails.
+func Test_Get_Component_Version_Constraint_No_Match(t *testing.T) {
+	desc := createTestDescriptor("ocm.software/test-component", "0.0.1")
+	archivePath, err := setupTestRepositoryWithDescriptorLibrary(t, desc)
+	require.NoError(t, err)
+
+	componentRef := compref.Ref{Repository: &ctfv1.Repository{FilePath: archivePath}, Component: desc.Component.Name}
+
+	references := map[string]string{
+		"component":  componentRef.String(),
+		"repository": "ctf::" + archivePath,
+	}
+	for kind, ref := range references {
+		for _, output := range []string{"table", "json", "yaml", "ndjson", "tree", "widetree"} {
+			t.Run(kind+"/"+output, func(t *testing.T) {
+				result := new(bytes.Buffer)
+				_, err := test.OCM(t, test.WithArgs("get", "cv", ref, "--constraint", "> 9.0.0", "-o", output), test.WithOutput(result))
+				require.NoError(t, err)
+				out := result.String()
+				switch output {
+				case "json":
+					assert.JSONEq(t, "[]", out)
+				case "yaml":
+					assert.Equal(t, "[]", strings.TrimSpace(out))
+				case "ndjson":
+					assert.Empty(t, strings.TrimSpace(out))
+				default:
+					assert.NotContains(t, out, desc.Component.Name)
+				}
+			})
+		}
+	}
+
+	t.Run("pinned version that does not exist", func(t *testing.T) {
+		_, err := test.OCM(t, test.WithArgs("get", "cv", componentRef.String()+":9.9.9", "-o", "json"), test.WithOutput(new(bytes.Buffer)))
+		require.Error(t, err)
+	})
 }
 
 // Test_Get_Component_Version_Formats_Recursive tests the different output formats for the get cv command
