@@ -116,7 +116,7 @@ func ParseWithOptions(s string, opt Options) (pkix.Name, error) {
 				n.StreetAddress = append(n.StreetAddress, val)
 			case "POSTALCODE":
 				n.PostalCode = append(n.PostalCode, val)
-			case "SN", "SERIALNUMBER":
+			case "SERIALNUMBER":
 				if opt.Strict && n.SerialNumber != "" {
 					return n, fmt.Errorf("repeated serial number in AVA %q", ava)
 				}

@@ -1657,6 +1657,34 @@ func Test_RSA_Verify_PEM_SignerRestriction(t *testing.T) {
 		}
 		require.ErrorContains(t, h.Verify(t.Context(), sig, raw, creds), `does not match certificateSubject "CN=someone-else"`)
 	})
+
+	// openssl -nameopt RFC2253 prints the surname as SN.
+	t.Run("SN is the surname", func(t *testing.T) {
+		sig, creds := signWithLeafSubject(t, pkix.Name{
+			CommonName: "release",
+			ExtraNames: []pkix.AttributeTypeAndValue{{Type: []int{2, 5, 4, 4}, Value: "Smith"}},
+		}, nil)
+		for _, tc := range []struct {
+			name    string
+			subject string
+			wantErr string
+		}{
+			{name: "SN matches the surname", subject: "SN=Smith,CN=release"},
+			{name: "SERIALNUMBER does not", subject: "SERIALNUMBER=Smith,CN=release", wantErr: `serial number "" does not match "Smith"`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := require.New(t)
+				cfg := v1alpha1.Config{CertificateSubject: tc.subject}
+				cfg.Type = runtime.NewVersionedType(v1alpha1.ConfigType, v1alpha1.Version)
+				err := h.Verify(t.Context(), sig, &cfg, creds)
+				if tc.wantErr != "" {
+					r.ErrorContains(err, tc.wantErr)
+					return
+				}
+				r.NoError(err)
+			})
+		}
+	})
 }
 
 func Test_RSA_Verify_PEM_SubjectRegexpIsAnchored(t *testing.T) {
