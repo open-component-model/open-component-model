@@ -16,9 +16,9 @@ Some configurations now resolve to different credentials than before. This affec
 
 ## Why Migrate?
 
-Before this change, OCM had no defined rule for a request that matched more than one consumer entry. OCM stored the entries in a Go map and used the first match it found while it iterated over that map. Go randomizes the map iteration order, so the same configuration could resolve to different credentials on each run. In one measurement, a request that matched a hostname-only entry and a path-scoped entry resolved to one entry in 177 of 200 runs and to the other entry in the remaining 23 runs.
+Before this change, OCM had no defined rule for a request that matched more than one consumer entry. OCM stored the entries in a Go map and used the first match it found while it iterated over that map. Go randomizes the map iteration order, so the same configuration would randomly resolve to different credentials on each run.
 
-OCM now uses the first matching entry in config order. You can read the result directly from the configuration, from the top. Resolvers and transfer rules use the same rule. A "most specific entry wins" rule, as OCM v1 used it for `pathprefix`, needs a ranking of attributes and wildcards that is hard to predict from the configuration alone.
+OCM now uses the first matching entry in config order. You can read the result directly from the configuration, from the top. Resolvers and transfer rules use the same rule. This is different from legacy OCM, which used a "most specific entry wins" rule. That rule depended on a ranking of attributes (hostname, port, scheme) and path prefix length, which was not easy to reason about from the configuration alone.
 
 ## The new rule
 
@@ -147,7 +147,30 @@ Before, OCM merged the properties of all entries with the same identity. Now the
 
 #### Typed and untyped credentials for the same identity
 
-Before, a typed credential such as `OCICredentials/v1` always won over `Credentials/v1` for the same identity, wherever it was in the configuration. Now the first entry wins, whatever its credential type. **Fix:** remove the entry that you do not want, or put it after the one that you want.
+```yaml
+consumers:
+  - identities:
+      - type: OCIRegistry/v1
+        hostname: ghcr.io
+    credentials:
+      - type: Credentials/v1
+        properties:
+          username: generic-user
+          password: ghp_generic
+  - identities:
+      - type: OCIRegistry/v1
+        hostname: ghcr.io
+    credentials:
+      - type: OCICredentials/v1
+        username: oci-user
+        password: ghp_oci
+```
+
+| Request | Before | Now |
+| --- | --- | --- |
+| `ghcr.io/any/repo` | always `oci-user` | always `generic-user` |
+
+Before, a typed credential such as `OCICredentials/v1` always won over a generic `Credentials/v1` entry for the same identity, wherever it was in the configuration. Now the first entry wins, whatever its credential type. **Fix:** remove the entry that you do not want, or put it after the one that you want.
 
 #### Nested paths
 
@@ -179,7 +202,7 @@ OCM logs a shadowing warning for the `my-org/team/*` entry. **Fix:** put the `my
 
 ### 4. Check the result
 
-Run `ocm get config` and the command from step 2 again. The consumers are in the order that you want, and OCM logs no shadowing warnings.
+Run `ocm get config` and the command from step 2 again. Check that the consumers are in the order that you want, and that OCM logs no shadowing warnings.
 
 ## Related documentation
 
