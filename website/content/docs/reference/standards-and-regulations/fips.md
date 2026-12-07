@@ -43,13 +43,13 @@ Go Cryptographic Module, FIPS mode changes OCM's behavior in these places:
 | Sigstore signing | A `cosign` that is not a FIPS build is used and logged at debug level | Rejected; `cosign`, on `PATH` or downloaded, must be a FIPS build | [Sigstore and cosign](#sigstore-and-cosign) |
 | GPG signing | GPG keys other than unprotected v5 or v6 RSA or ECDSA P keys are used and logged at debug level | Rejected; see the four strict-mode errors | [GPG](#gpg) |
 
-**Module version.** OCM builds with `GOFIPS140=certified`, set once in the
-repository's root `.env`. `certified` selects the newest Go Cryptographic Module
-version that has a CMVP validation certificate, as recorded by the Go
-toolchain the release is built with. When a newer module version is certified,
-OCM releases pick it up with the next Go toolchain update; no pin needs to
-change. The resolved version is part of every binary's build information, see
-[Verifying a Binary](#verifying-a-binary).
+**Module version.** OCM builds with `GOFIPS140=v1.26.0`, set once in the
+repository's root `.env`. The version is pinned because Go moves its
+`certified` alias, which selects the newest module version with a CMVP
+validation certificate, only with major Go releases. When a newer module
+version is certified, OCM changes the pin together with a Go toolchain that
+contains the certified build of that version. The resolved version is part of
+every binary's build information, see [Verifying a Binary](#verifying-a-binary).
 
 **Out of scope.** Code outside the Go Cryptographic Module, such as
 `golang.org/x/crypto`. See [Known Limitations](#known-limitations).
@@ -68,8 +68,8 @@ that ships with the current Go toolchain.
 
 | Setting | Value |
 | --- | --- |
-| Build setting | `GOFIPS140=certified` |
-| Module version in the binary | `v1.0.0` (build information: `GOFIPS140=v1.0.0-c2097c7c`) |
+| Build setting | `GOFIPS140=v1.26.0` |
+| Module version in the binary | `v1.26.0` (build information: `GOFIPS140=v1.26.0-cd900eea`) |
 | Default runtime setting | `GODEBUG=fips140=on` |
 
 Setting `GOFIPS140` at build time does two things:
@@ -80,35 +80,39 @@ Setting `GOFIPS140` at build time does two things:
 
 ### Validation Status
 
-- **Go Cryptographic Module v1.0.0**, used by current OCM releases, is validated:
+- **Go Cryptographic Module v1.26.0**, used by current OCM releases, is validated:
+  [CMVP Certificate #5581](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581)
+  and [CAVP Certificate A8028](https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?validation=40638).
+  Its [Security Policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
+  lists the tested operating environments. The certified build of v1.26.0
+  ships with Go 1.26.12, Go 1.27.5 and later, and its build information reads
+  `build GOFIPS140=v1.26.0-cd900eea`. Earlier Go 1.26 and Go 1.27 releases
+  contain an earlier iteration of v1.26.0 (build information
+  `GOFIPS140=v1.26.0`).
+- **Go Cryptographic Module v1.0.0**, used by OCM releases built before the
+  switch to v1.26.0, is validated:
   [CMVP Certificate #5247](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5247).
   Its [Security Policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5247.pdf)
-  lists the tested operating environments, and section 11.1 names the build
-  information that marks a correctly configured binary:
-  `build GOFIPS140=v1.0.0-c2097c7c`.
-- **Go Cryptographic Module v1.26.0** is on the
-  [CMVP Modules In Process List](https://csrc.nist.gov/Projects/cryptographic-module-validation-program/modules-in-process/modules-in-process-list)
-  (status as of 2026-10-02: *Comment Resolution - CMVP*). OCM switches to it
-  automatically through `GOFIPS140=certified` once it is certified and a Go
-  release marks it as such.
+  names the build information `build GOFIPS140=v1.0.0-c2097c7c` in section 11.1.
 
-v1.0.0 was frozen from Go 1.24. Standard library features added to the module
-later, such as `crypto/mldsa`, are not available in OCM until the module
+v1.26.0 was frozen from Go 1.26. Compared to v1.0.0 it adds ML-DSA
+(FIPS 204), so `crypto/mldsa` runs inside the module. Standard library features
+added to the module after Go 1.26 are not available in OCM until the module
 version changes.
 
 ## Artifacts
 
 | Artifact | Build | Image contents |
 | --- | --- | --- |
-| `ocm` CLI binaries (all OS/architectures) | `GOFIPS140=certified`, `CGO_ENABLED=0` | — |
-| OCM CLI image (`cli:<version>`, default) | `GOFIPS140=certified`, `CGO_ENABLED=0` | `scratch` with `ocm`, a FIPS build of `cosign`, and the CA bundle |
-| OCM CLI slim image (`cli:<version>-slim`) | `GOFIPS140=certified`, `CGO_ENABLED=0` | `scratch` with `ocm` and the CA bundle |
-| OCM controller image | `GOFIPS140=certified`, `CGO_ENABLED=0` | `scratch` with `manager`, a FIPS build of `cosign`, and the CA bundle |
+| `ocm` CLI binaries (all OS/architectures) | `GOFIPS140=v1.26.0`, `CGO_ENABLED=0` | — |
+| OCM CLI image (`cli:<version>`, default) | `GOFIPS140=v1.26.0`, `CGO_ENABLED=0` | `scratch` with `ocm`, a FIPS build of `cosign`, and the CA bundle |
+| OCM CLI slim image (`cli:<version>-slim`) | `GOFIPS140=v1.26.0`, `CGO_ENABLED=0` | `scratch` with `ocm` and the CA bundle |
+| OCM controller image | `GOFIPS140=v1.26.0`, `CGO_ENABLED=0` | `scratch` with `manager`, a FIPS build of `cosign`, and the CA bundle |
 
 The default CLI image is built `FROM scratch`. It contains the static `/ocm`
 binary (the entrypoint), `cosign` at `/usr/local/bin/cosign` from the prebuilt
 [`ghcr.io/open-component-model/cosign`](https://github.com/open-component-model/cosign)
-image (static, built with `GOFIPS140=certified` like OCM, see
+image (static, built with `GOFIPS140=certified`, see
 [OCM's FIPS cosign](#ocms-fips-cosign)), and a CA
 bundle at `/etc/ssl/certs/ca-certificates.crt`. No GnuPG is included: OCM
 performs all GPG cryptography in-process with the Go OpenPGP library. Sigstore
@@ -200,14 +204,13 @@ In FIPS mode, the Go Cryptographic Module:
   ECDHE AES-CBC-SHA256 on TLS 1.2) cipher suites, no plain X25519 key exchange,
   and RSA certificates of at least 2048 bits. A registry or HTTP endpoint that
   offers only non-approved options fails the TLS handshake.
-- Draws entropy for its DRBG from the operating system. Module v1.0.0 uses the
-  kernel (`getrandom`) as a passive entropy source outside the module boundary,
-  so the quality of OCM's random numbers rests on the operating system. Run OCM
-  on an operating system with a FIPS-compliant entropy source, for example a
-  distribution with FIPS-validated kernel crypto. Module v1.26.0 adds a CPU
-  jitter entropy source with ESV certificate
-  [#E318](https://go.dev/doc/security/fips140); OCM moves to it once that module
-  is certified.
+- Seeds its DRBG from a CPU jitter entropy source inside the module, with ESV
+  certificate
+  [#E318](https://csrc.nist.gov/projects/cryptographic-module-validation-program/entropy-validations/certificate/318).
+  The operating system's random number generator is still mixed in as an
+  additional, uncredited input. Module v1.0.0, used by older OCM releases, has
+  no entropy source of its own and relies on the kernel (`getrandom`) outside
+  the module boundary.
 
 FIPS mode does not make TLS compliant with
 [CNSA 1.0 or CNSA 2.0](https://media.defense.gov/2025/May/30/2003728741/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS.PDF),
@@ -244,7 +247,7 @@ Expected output:
 
 ```text
 build DefaultGODEBUG=fips140=on
-build GOFIPS140=v1.0.0-c2097c7c
+build GOFIPS140=v1.26.0-cd900eea
 ```
 
 `-o gobuildinfojson` prints the same information as JSON. For the CLI image,
@@ -267,7 +270,7 @@ Both binaries log the FIPS state at startup, as reported by
 The controller logs it at `info` level on every start:
 
 ```text
-INFO setup FIPS 140-3 mode {"enabled": true, "module": "v1.0.0"}
+INFO setup FIPS 140-3 mode {"enabled": true, "module": "v1.26.0"}
 ```
 
 The CLI logs it at `debug` level for every command, so it does not add noise to
@@ -278,7 +281,7 @@ ocm --loglevel debug get cv <reference>
 ```
 
 ```text
-level=DEBUG msg="FIPS 140-3 mode" enabled=true module=v1.0.0
+level=DEBUG msg="FIPS 140-3 mode" enabled=true module=v1.26.0
 ```
 
 `enabled=false` means the binary was built without `GOFIPS140` or was started
@@ -420,12 +423,10 @@ publishes a new `vX.Y.Z+ocm.N` release when a maintenance branch changed.
 Releases carry GitHub SLSA build provenance, which you can check with
 `gh attestation verify <binary> --repo open-component-model/cosign`.
 
-Like OCM, the fork builds with `GOFIPS140=certified`, but with its own pinned Go
-toolchain. Both resolve `certified` to the newest certified module version
-their toolchain knows, so after a new module version is certified, `ocm` and
-`cosign` can run different module versions until both toolchains are updated.
-Both are frozen, certified modules, which is what the [FIPS check](#fips-check)
-requires.
+The fork builds with `GOFIPS140=certified` and its own pinned Go toolchain.
+With Go 1.27, `certified` resolves to v1.0.0, so `cosign` can run a different
+module version than `ocm`. Both are frozen, certified modules, which is what the
+[FIPS check](#fips-check) requires.
 
 Check the build information. The output must contain `GOFIPS140=v<version>`,
 `CGO_ENABLED=0`, and `fips140=on` in `DefaultGODEBUG`:
@@ -530,7 +531,7 @@ To build FIPS binaries yourself, use the same settings as the release build
 (`build:target` in `bindings/go/cli/Taskfile.yml`). Run this from `bindings/go`:
 
 ```shell
-CGO_ENABLED=0 GOTOOLCHAIN=local GOFIPS140=certified go build \
+CGO_ENABLED=0 GOTOOLCHAIN=local GOFIPS140=v1.26.0 go build \
   -ldflags "-s -w -X ocm.software/open-component-model/bindings/go/cli/cmd/version.BuildVersion=<version>" \
   -o ocm ./cli
 ```

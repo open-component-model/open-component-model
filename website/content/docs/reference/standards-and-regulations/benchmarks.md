@@ -106,7 +106,7 @@ the controller chart configures both liveness and readiness probes.
 Build the CLI image (from `bindings/go/cli`):
 
 ```shell
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOFIPS140=certified \
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOFIPS140=v1.26.0 \
   go build -trimpath -o tmp/bin/ocm-linux-arm64 .
 docker buildx build --platform linux/arm64 --load \
   -t local/ocm-cli:bench -f Containerfile .
@@ -117,7 +117,7 @@ Build the controller image (from `bindings/go`):
 
 ```shell
 docker buildx build --platform linux/arm64 --load \
-  --build-arg GOFIPS140=certified \
+  --build-arg GOFIPS140=v1.26.0 \
   -t local/ocm-controller:bench \
   -f kubernetes/controller/Dockerfile .
 ```
