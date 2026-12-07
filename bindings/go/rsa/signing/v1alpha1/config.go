@@ -30,6 +30,27 @@ type Config struct {
 	SignatureEncodingPolicy SignatureEncodingPolicy `json:"signatureEncodingPolicy,omitempty"`
 
 	SignatureAlgorithm SignatureAlgorithm `json:"signatureAlgorithm,omitempty"`
+
+	// CertificateSubject restricts which certificate may sign a PEM signature.
+	// It is a distinguished name in RFC 2253 form, for example
+	// "CN=OCM Release Signing Key,O=Acme". Verification fails unless the subject
+	// of the leaf certificate contains every attribute it names, so "O=Acme"
+	// accepts any certificate whose subject has O=Acme. This matches how OCM v1
+	// matched --issuer. Mutually exclusive with CertificateSubjectRegexp.
+	// A signature without a certificate, such as a plain signature, fails
+	// verification when this is set, because there is no subject to check.
+	// Only used for verification.
+	CertificateSubject string `json:"certificateSubject,omitempty"`
+
+	// CertificateSubjectRegexp restricts which certificate may sign a PEM
+	// signature. It is a Go regular expression matched against the subject of
+	// the leaf certificate in RFC 2253 form, the value OCM records as the
+	// signature's issuer, for example "CN=release-bot-1,O=Acme,C=DE". The
+	// expression is not anchored: use ^ and $ to match the whole subject.
+	// Mutually exclusive with CertificateSubject. A signature without a
+	// certificate, such as a plain signature, fails verification when this is
+	// set. Only used for verification.
+	CertificateSubjectRegexp string `json:"certificateSubjectRegexp,omitempty"`
 }
 
 func (cfg *Config) GetSignatureEncodingPolicy() SignatureEncodingPolicy {

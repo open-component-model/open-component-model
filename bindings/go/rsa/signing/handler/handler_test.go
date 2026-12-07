@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -1504,5 +1506,181 @@ func signWithLeafSubject(t *testing.T, subject pkix.Name, san []string) (descrun
 	return descruntime.Signature{Digest: d, Signature: si}, &rsacredentialsv1.RSACredentials{
 		Type:             rsacredentialsv1.VersionedType,
 		PublicKeyPEMFile: writeCertsPEM(t, t.TempDir(), "root.pem", c.root),
+	}
+}
+
+func Test_RSA_Verify_PEM_SignerRestriction(t *testing.T) {
+	subject := pkix.Name{
+		CommonName:         "release-bot-1",
+		Organization:       []string{"Acme"},
+		OrganizationalUnit: []string{"Release"},
+		Country:            []string{"DE"},
+		ExtraNames:         []pkix.AttributeTypeAndValue{{Type: []int{1, 2, 840, 113549, 1, 9, 1}, Value: "bot@acme.example"}},
+	}
+	tests := []struct {
+		name    string
+		cfg     v1alpha1.Config
+		wantErr string
+	}{
+		{name: "no restriction"},
+		{
+			name: "full subject",
+			cfg:  v1alpha1.Config{CertificateSubject: "CN=release-bot-1,OU=Release,O=Acme,C=DE,emailAddress=bot@acme.example"},
+		},
+		{
+			name: "attributes in a different order",
+			cfg:  v1alpha1.Config{CertificateSubject: "C=DE,O=Acme,CN=release-bot-1"},
+		},
+		{
+			name: "partial subject accepts every certificate that carries it",
+			cfg:  v1alpha1.Config{CertificateSubject: "O=Acme"},
+		},
+		{
+			name:    "other common name",
+			cfg:     v1alpha1.Config{CertificateSubject: "CN=release-bot-2,O=Acme"},
+			wantErr: `does not match certificateSubject "CN=release-bot-2,O=Acme"`,
+		},
+		{
+			name:    "attribute the subject lacks",
+			cfg:     v1alpha1.Config{CertificateSubject: "O=Acme,L=Berlin"},
+			wantErr: "does not match certificateSubject",
+		},
+		{
+			name:    "other email address",
+			cfg:     v1alpha1.Config{CertificateSubject: "O=Acme,emailAddress=evil@acme.example"},
+			wantErr: "missing extra attribute",
+		},
+		{
+			name: "anchored regexp",
+			cfg:  v1alpha1.Config{CertificateSubjectRegexp: `^CN=release-bot-\d+,OU=Release,O=Acme,C=DE,1\.2\.840\.113549\.1\.9\.1=bot@acme\.example$`},
+		},
+		{
+			name: "unanchored regexp matches a part of the subject",
+			cfg:  v1alpha1.Config{CertificateSubjectRegexp: `O=Acme`},
+		},
+		{
+			name:    "regexp mismatch",
+			cfg:     v1alpha1.Config{CertificateSubjectRegexp: `^CN=release-bot-\d+,O=Evil`},
+			wantErr: "does not match certificateSubjectRegexp",
+		},
+		{
+			name:    "both set",
+			cfg:     v1alpha1.Config{CertificateSubject: "O=Acme", CertificateSubjectRegexp: "O=Acme"},
+			wantErr: "mutually exclusive",
+		},
+		{
+			name:    "invalid regexp",
+			cfg:     v1alpha1.Config{CertificateSubjectRegexp: "CN=("},
+			wantErr: "compile certificateSubjectRegexp",
+		},
+		{
+			name:    "malformed attribute is rejected instead of dropped",
+			cfg:     v1alpha1.Config{CertificateSubject: "O=Acme,release-bot-1"},
+			wantErr: `missing '=' in AVA "release-bot-1"`,
+		},
+		{
+			name:    "bare name is rejected",
+			cfg:     v1alpha1.Config{CertificateSubject: "release-bot-1"},
+			wantErr: "parse certificateSubject",
+		},
+		{
+			name:    "unknown attribute",
+			cfg:     v1alpha1.Config{CertificateSubject: "commonName=release-bot-1"},
+			wantErr: `unknown attribute "commonName"`,
+		},
+		{
+			name:    "subject without a value",
+			cfg:     v1alpha1.Config{CertificateSubject: "CN="},
+			wantErr: "names no attribute",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			sig, creds := signWithLeafSubject(t, subject, nil)
+			h, err := New(v1alpha1.Scheme, false)
+			r.NoError(err)
+
+			cfg := tc.cfg
+			cfg.Type = runtime.NewVersionedType(v1alpha1.ConfigType, v1alpha1.Version)
+			err = h.Verify(t.Context(), sig, &cfg, creds)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
+			r.NoError(err)
+		})
+	}
+
+	t.Run("restriction from generic config", func(t *testing.T) {
+		r := require.New(t)
+		sig, creds := signWithLeafSubject(t, subject, nil)
+		h, err := New(v1alpha1.Scheme, false)
+		r.NoError(err)
+
+		raw := &runtime.Raw{
+			Type: runtime.NewUnversionedType(v1alpha1.ConfigType),
+			Data: []byte(`{"type":"RSASigningConfiguration","certificateSubject":"CN=someone-else"}`),
+		}
+		r.ErrorContains(h.Verify(t.Context(), sig, raw, creds), `does not match certificateSubject "CN=someone-else"`)
+	})
+
+	t.Run("plain signature with a restriction", func(t *testing.T) {
+		r := require.New(t)
+		key := mustKey(t)
+		dir := t.TempDir()
+		privPath := filepath.Join(dir, "key.pem")
+		writePEMFile(t, privPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key))
+		pubPath := filepath.Join(dir, "pub.pem")
+		writePEMFile(t, pubPath, "RSA PUBLIC KEY", x509.MarshalPKCS1PublicKey(&key.PublicKey))
+		h, err := New(v1alpha1.Scheme, false)
+		r.NoError(err)
+
+		d := digestHex(crypto.SHA256, []byte("hello world"))
+		si, err := h.Sign(t.Context(), d, &v1alpha1.Config{SignatureEncodingPolicy: v1alpha1.SignatureEncodingPolicyPlain},
+			&rsacredentialsv1.RSACredentials{Type: rsacredentialsv1.VersionedType, PrivateKeyPEMFile: privPath})
+		r.NoError(err)
+		sig := descruntime.Signature{Digest: d, Signature: si}
+		creds := &rsacredentialsv1.RSACredentials{Type: rsacredentialsv1.VersionedType, PublicKeyPEMFile: pubPath}
+
+		r.NoError(h.Verify(t.Context(), sig, &v1alpha1.Config{}, creds))
+		r.ErrorContains(h.Verify(t.Context(), sig, &v1alpha1.Config{CertificateSubject: "O=Acme"}, creds),
+			"plain signatures carry no certificate")
+	})
+}
+
+// Not parallel: it replaces the default logger.
+func Test_RSA_Verify_PEM_WarnsWithoutSignerRestriction(t *testing.T) {
+	var logs bytes.Buffer
+	defaultLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(defaultLogger) })
+
+	const warning = "PEM signature verified without a signer restriction"
+	tests := []struct {
+		name     string
+		cfg      runtime.Typed
+		wantWarn bool
+	}{
+		{name: "nil config", wantWarn: true},
+		{name: "empty config", cfg: &v1alpha1.Config{}, wantWarn: true},
+		{name: "restricted", cfg: &v1alpha1.Config{CertificateSubject: "O=Acme"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			logs.Reset()
+			sig, creds := signWithLeafSubject(t, pkix.Name{CommonName: "release-bot", Organization: []string{"Acme"}}, nil)
+			h, err := New(v1alpha1.Scheme, false)
+			r.NoError(err)
+
+			r.NoError(h.Verify(t.Context(), sig, tc.cfg, creds))
+			if tc.wantWarn {
+				r.Contains(logs.String(), warning)
+				r.Contains(logs.String(), `subject="CN=release-bot,O=Acme"`)
+				return
+			}
+			r.NotContains(logs.String(), warning)
+		})
 	}
 }

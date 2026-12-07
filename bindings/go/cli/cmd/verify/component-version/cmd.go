@@ -76,6 +76,7 @@ func New() *cobra.Command {
 - Signatures are verified concurrently (--concurrency-limit); the command exits non-zero on the first failure
 - Without a configured verifier, the signature algorithm selects the default: RSA signatures (RSASSA-PSS, RSASSA-PKCS1-V1_5) use the RSA verifier, which resolves the public key from credentials in .ocmconfig
 - Sigstore signatures default to a Sigstore verifier that accepts any signer identity and issuer and logs a warning: the bundle, certificate chain and transparency log are checked, but not who signed. Configure a SigstoreVerificationConfiguration/v1alpha1 verifier with identity constraints to pin the signer
+- RSA signatures with an embedded certificate chain (PEM) are accepted from any certificate that chains to the trust anchor, and a warning is logged. Set certificateSubject or certificateSubjectRegexp on the RSASigningConfiguration/v1alpha1 verifier to pin the signer
 - The verifier is configured in the OCM configuration (%[4]s), not on the command line
 - An entry with a "signature" field only applies to that signature, one without applies to all
 - The verifier is resolved per signature, so a component carrying several signatures can be verified with a different handler for each
@@ -162,6 +163,23 @@ verify component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
     - type: signing.config.ocm.software/v1alpha1
       verifier:
         type: RSASigningConfiguration/v1alpha1
+
+## Example Verifier Config - RSA with a certificate chain (PEM), pinned signer
+#
+# Only a leaf certificate whose subject contains every attribute of
+# certificateSubject may sign, so "O=Acme" accepts any certificate with O=Acme.
+# certificateSubjectRegexp is instead matched against the subject string, which
+# is not anchored, so use ^ and $: "^CN=release-bot-[0-9]+,O=Acme,C=DE$".
+# Set only one of them. A plain signature fails verification against either,
+# because it carries no certificate.
+
+    type: generic.config.ocm.software/v1
+    configurations:
+    - type: signing.config.ocm.software/v1alpha1
+      signature: release
+      verifier:
+        type: RSASigningConfiguration/v1alpha1
+        certificateSubject: CN=OCM Release Signing Key,O=Acme
 
 ## Example Verifier Config - one verifier per signature
 #

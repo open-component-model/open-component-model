@@ -29,7 +29,8 @@ ocm verify cv \
 
 No `verifier` entry is needed in `.ocmconfig` -- OCM infers the PEM encoding from the
 `application/x-pem-file` media type stored alongside the signature and selects the correct
-handler automatically.
+handler automatically. Without one, any certificate that chains to the root CA may sign, and OCM logs a warning.
+To accept only your signer, see [Restrict which certificate may sign](#restrict-which-certificate-may-sign).
 
 <details>
 <summary>Expected output</summary>
@@ -43,6 +44,34 @@ time=2026-04-01T10:00:00.001+02:00 level=INFO msg="SIGNATURE VERIFICATION SUCCES
 </details>
 
 The command exits with status code `0` on success.
+
+## Restrict which certificate may sign
+
+The root CA vouches for every certificate it issues. If it issues certificates to more than your release signer, for
+example a corporate CA, name the signer in a `verifier` entry. Add it to `~/.ocmconfig-pem-verify`:
+
+```yaml
+  - type: signing.config.ocm.software/v1alpha1
+    verifier:
+      type: RSASigningConfiguration/v1alpha1
+      certificateSubject: CN=OCM Demo Signer
+```
+
+`certificateSubject` is a distinguished name. The subject of the leaf certificate must contain every attribute it
+names, so `O=Acme` accepts every certificate with `O=Acme` in its subject. To match a pattern, set
+`certificateSubjectRegexp` instead, for example `^CN=release-bot-[0-9]+,O=Acme$`. The expression is matched against
+the subject as OCM records it in the signature's `issuer` field and is not anchored, so start it with `^` and end it
+with `$`. Set only one of the two fields.
+
+If another certificate signed, verification fails:
+
+```text
+Error: SIGNATURE VERIFICATION FAILED: signer verification failed: subject "CN=Someone Else" of the signing certificate does not match certificateSubject "CN=OCM Demo Signer": common name "Someone Else" does not match "OCM Demo Signer"
+```
+
+An entry without a `signature` field applies to every signature. A plain RSA signature carries no certificate, so it
+fails against a restricted verifier. Scope the entry with `signature: <name>` if the component version also carries
+plain signatures.
 
 ## Verify a specific signature
 

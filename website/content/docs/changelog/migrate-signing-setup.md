@@ -48,7 +48,7 @@ OCM v1 cannot verify signatures created by OCM v2. OCM v2 signs only with `jsonN
 | `--algorithm` | `signatureAlgorithm` of the signer in `signing.config.ocm.software/v1alpha1`, plus `algorithm` in the consumer identity |
 | `--ca-cert`, `rootCertificates` (verify) | The root certificate as `publicKeyPEMFile` of the verifier |
 | `--public-key <certificate>` (sign) | The chain file as `publicKeyPEMFile` and `signatureEncodingPolicy: PEM` in the signer |
-| `--issuer`, `issuers` | No counterpart, see step 5 |
+| `--issuer`, `issuers` (verify) | `certificateSubject` of the verifier in `signing.config.ocm.software/v1alpha1`, see step 5 |
 | `--keyless`, `--algorithm sigstore` | The [Sigstore signer]({{< docref "docs/guides/sign/sign-with-sigstore.md" >}}) |
 | `-N`, `--normalization` | `--normalisation`. Keep the default `jsonNormalisation/v4alpha3`. |
 | `-s`, `--signature` repeated | `--signature` once. Repeating it keeps only the last name. |
@@ -182,9 +182,13 @@ OCM v1 also accepts `chain.pem`. Signatures that OCM v1 creates with
 verifier's identity needs `algorithm: RSASSA-PKCS1-V1_5`, the v1 default. With `RSASSA-PSS` the verification fails
 with an x509 error.
 
-v1's `--issuer` and `issuers` have no counterpart. OCM v2 trusts the root certificate you configure and checks that
-the `issuer` recorded in the signature names exactly the subject or the issuer of the leaf certificate. OCM v1 also
-accepted an `issuer` that matched only part of the subject
+To restrict which certificate may sign, as v1's `ocm verify --issuer` did, set `certificateSubject` on the verifier. It
+matches the subject of the leaf certificate the way v1 did, so a partial name such as `O=Acme` accepts every
+certificate that carries it. Unlike v1, a bare name such as `Acme Signer` is rejected: write `CN=Acme Signer`. See
+[Restrict which certificate may sign]({{< docref "docs/guides/sign/verify-with-pem-certificate-chain.md#restrict-which-certificate-may-sign" >}}).
+
+OCM v2 also checks that the `issuer` recorded in the signature names exactly the subject or the issuer of the leaf
+certificate. OCM v1 also accepted an `issuer` that matched only part of the subject
 ([ocm-project#1418](https://github.com/open-component-model/ocm-project/issues/1418)). Signatures created by the v1 CLI
 record the exact subject and are not affected.
 

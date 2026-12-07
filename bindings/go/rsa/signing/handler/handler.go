@@ -13,10 +13,12 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -142,14 +144,20 @@ func (h *Handler) Sign(
 
 // Verify validates an OCM signature. For plain signatures, a public key must be
 // present in credentials. For PEM signatures, the embedded chain must be valid
-// against system roots and/or the optional trust anchor in credentials.
+// against system roots and/or the optional trust anchor in credentials, and the
+// leaf certificate must satisfy the signer restriction of the configuration.
+// Algorithm and encoding are taken from the signature, not from the configuration.
 func (h *Handler) Verify(
 	ctx context.Context,
 	signed descruntime.Signature,
-	// we use hints from the signature to determine the correct settings, so no additional config is needed
-	_ runtime.Typed,
+	rawCfg runtime.Typed,
 	creds runtime.Typed,
 ) error {
+	restriction, err := signerRestrictionFromConfig(rawCfg)
+	if err != nil {
+		return err
+	}
+
 	var rsaCreds *rsacredentialsv1.RSACredentials
 	if creds != nil {
 		if c, err := rsacredentialsv1.ConvertToRSACredentials(creds); err != nil {
@@ -171,6 +179,9 @@ func (h *Handler) Verify(
 
 	switch signed.Signature.MediaType {
 	case v1alpha1.MediaTypePlainRSASSAPSS, v1alpha1.MediaTypePlainRSASSAPKCS1V15:
+		if restriction.isSet() {
+			return fmt.Errorf("signer restriction %s cannot be checked: plain signatures carry no certificate", restriction)
+		}
 		if pubFromCreds == nil {
 			return ErrMissingPublicKey
 		}
@@ -186,7 +197,7 @@ func (h *Handler) Verify(
 
 	case v1alpha1.MediaTypePEM:
 		slog.WarnContext(ctx, "verifying signatures with PEM encoding is experimental")
-		return h.verifyPEMSignature(ctx, signed, hash, dig, rsaCreds)
+		return h.verifyPEMSignature(ctx, signed, hash, dig, rsaCreds, restriction)
 
 	default:
 		return fmt.Errorf("unsupported media type %q", signed.Signature.MediaType)
@@ -196,14 +207,15 @@ func (h *Handler) Verify(
 // verifyPEMSignature handles the MediaTypePEM case for Verify. It parses the
 // embedded chain, classifies the credential chain into intermediates and an
 // optional root anchor, merges the two intermediate pools, validates the X.509
-// path, checks the issuer label against the leaf, and finally verifies the RSA
-// signature bytes.
+// path, checks the leaf against the signer restriction, checks the issuer label
+// against the leaf, and finally verifies the RSA signature bytes.
 func (h *Handler) verifyPEMSignature(
 	ctx context.Context,
 	signed descruntime.Signature,
 	hash crypto.Hash,
 	dig []byte,
 	creds *rsacredentialsv1.RSACredentials,
+	restriction signerRestriction,
 ) error {
 	sig, algFromPEM, chain, err := rsasignature.GetSignatureFromPem([]byte(signed.Signature.Value))
 	if err != nil {
@@ -239,12 +251,101 @@ func (h *Handler) verifyPEMSignature(
 		return fmt.Errorf("certificate verification failed: %w", err)
 	}
 
+	if err := restriction.check(leaf); err != nil {
+		return fmt.Errorf("signer verification failed: %w", err)
+	}
+
 	// The signature's Issuer field, when set, must name the leaf's Subject.
 	if err := verifyIssuerForLeafCert(signed, leaf); err != nil {
 		return fmt.Errorf("issuer verification based on leaf certificate failed: %w", err)
 	}
 
-	return verifyRSA(v1alpha1.SignatureAlgorithm(algFromPEM), rsaPub, hash, dig, sig)
+	if err := verifyRSA(v1alpha1.SignatureAlgorithm(algFromPEM), rsaPub, hash, dig, sig); err != nil {
+		return err
+	}
+
+	if !restriction.isSet() {
+		slog.WarnContext(ctx, "PEM signature verified without a signer restriction: any certificate that chains to the trust anchor is accepted; "+
+			"set certificateSubject or certificateSubjectRegexp on the "+v1alpha1.ConfigType+"/"+v1alpha1.Version+" verifier to pin the signer",
+			"signature", signed.Name, "subject", leaf.Subject.String())
+	}
+	return nil
+}
+
+// signerRestriction limits which leaf certificate may sign a PEM signature. It
+// comes from the verifier configuration, never from the signature: the
+// signature's issuer field is not signed, and the signer picks the embedded
+// chain, so neither can tell the verifier whom to trust.
+type signerRestriction struct {
+	subject       *pkix.Name
+	subjectRegexp *regexp.Regexp
+}
+
+func signerRestrictionFromConfig(rawCfg runtime.Typed) (signerRestriction, error) {
+	if rawCfg == nil {
+		return signerRestriction{}, nil
+	}
+	var cfg v1alpha1.Config
+	if err := v1alpha1.Scheme.Convert(rawCfg, &cfg); err != nil {
+		return signerRestriction{}, fmt.Errorf("convert config: %w", err)
+	}
+
+	switch {
+	case cfg.CertificateSubject != "" && cfg.CertificateSubjectRegexp != "":
+		return signerRestriction{}, errors.New("certificateSubject and certificateSubjectRegexp are mutually exclusive")
+	case cfg.CertificateSubject != "":
+		// Strict, so that a malformed attribute fails instead of being dropped,
+		// which would accept more signers than configured.
+		name, err := rfc2253.ParseWithOptions(cfg.CertificateSubject, rfc2253.Options{Strict: true})
+		if err != nil {
+			return signerRestriction{}, fmt.Errorf("parse certificateSubject %q: %w", cfg.CertificateSubject, err)
+		}
+		if len(name.ToRDNSequence()) == 0 {
+			return signerRestriction{}, fmt.Errorf("certificateSubject %q names no attribute and would accept any certificate", cfg.CertificateSubject)
+		}
+		return signerRestriction{subject: &name}, nil
+	case cfg.CertificateSubjectRegexp != "":
+		re, err := regexp.Compile(cfg.CertificateSubjectRegexp)
+		if err != nil {
+			return signerRestriction{}, fmt.Errorf("compile certificateSubjectRegexp %q: %w", cfg.CertificateSubjectRegexp, err)
+		}
+		return signerRestriction{subjectRegexp: re}, nil
+	default:
+		return signerRestriction{}, nil
+	}
+}
+
+func (r signerRestriction) isSet() bool {
+	return r.subject != nil || r.subjectRegexp != nil
+}
+
+// check matches the leaf's subject the way OCM v1 matched --issuer: the
+// subject must contain every attribute of the configured name.
+func (r signerRestriction) check(leaf *x509.Certificate) error {
+	switch {
+	case r.subject != nil:
+		if err := rfc2253.Match(leaf.Subject, *r.subject); err != nil {
+			return fmt.Errorf("subject %q of the signing certificate does not match certificateSubject %q: %w",
+				leaf.Subject.String(), r.subject.String(), err)
+		}
+	case r.subjectRegexp != nil:
+		if !r.subjectRegexp.MatchString(leaf.Subject.String()) {
+			return fmt.Errorf("subject %q of the signing certificate does not match certificateSubjectRegexp %q",
+				leaf.Subject.String(), r.subjectRegexp.String())
+		}
+	}
+	return nil
+}
+
+func (r signerRestriction) String() string {
+	switch {
+	case r.subject != nil:
+		return fmt.Sprintf("certificateSubject %q", r.subject.String())
+	case r.subjectRegexp != nil:
+		return fmt.Sprintf("certificateSubjectRegexp %q", r.subjectRegexp.String())
+	default:
+		return "none"
+	}
 }
 
 // GetSigningCredentialConsumerIdentity requests credentials for signing.
