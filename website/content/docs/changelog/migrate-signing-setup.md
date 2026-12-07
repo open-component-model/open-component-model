@@ -190,9 +190,9 @@ accepts every certificate that carries it. Unlike v1, a bare name such as `Acme 
 `certificateSubject` or `certificateSubjectRegexp`, because the system roots trust every public CA. See
 [Restrict which certificate may sign]({{< docref "docs/guides/sign/verify-with-pem-certificate-chain.md#restrict-which-certificate-may-sign" >}}).
 
-OCM v2 also checks the `issuer` recorded in the signature against the leaf certificate's subject: when the subject has
-a common name, `issuer` must contain every attribute of the subject (extra attributes are allowed); otherwise it must
-match the subject exactly. OCM v1 also accepted an `issuer` that matched only part of the subject
+When the signature records an `issuer`, OCM v2 also checks it against the leaf certificate's subject. If the subject
+has a common name, `issuer` must contain each subject attribute that has a standard name such as `CN`, `O`, `OU` or `C`,
+and may carry more; otherwise it must match the subject exactly. OCM v1 also accepted an `issuer` that matched only part of the subject
 ([ocm-project#1418](https://github.com/open-component-model/ocm-project/issues/1418)). Signatures created by the v1 CLI
 record the exact subject and are not affected.
 

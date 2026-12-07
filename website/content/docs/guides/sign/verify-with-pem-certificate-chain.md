@@ -63,14 +63,13 @@ To expect a different signer, name it in a `verifier` entry in `~/.ocmconfig-pem
 `certificateSubject` is a distinguished name. The subject of the leaf certificate must contain every attribute it
 names, so `O=Acme` accepts every certificate with `O=Acme` in its subject. To match a pattern, set
 `certificateSubjectRegexp` instead, for example `CN=release-bot-[0-9]+,O=Acme`. The expression must match the whole
-subject of the signing certificate in RFC 2253 form, which OCM also records in the `issuer` field of signatures it
-creates. Commas inside a value are escaped there (`O=Acme\, Inc.`),
+subject of the signing certificate in RFC 2253 form. Commas inside a value are escaped there (`O=Acme\, Inc.`),
 so a `.` or `[^,]` can also match part of another attribute's value: prefer `certificateSubject` where it is enough.
 Set only one of the two fields.
 
 The check compares subjects: another certificate from the same root CA with a matching subject also passes, whatever
 its key.
-If a certificate with another subject signed, verification fails:
+If the subject of the signing certificate doesn't match the restriction, verification fails:
 
 ```text
 Error: SIGNATURE VERIFICATION FAILED: signer verification failed: subject "CN=Someone Else" of the signing certificate does not match certificateSubject "CN=OCM Demo Signer": common name "Someone Else" does not match "OCM Demo Signer"
