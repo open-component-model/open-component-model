@@ -223,8 +223,7 @@ The credential configuration keeps its format. The details are in
 - `pathprefix` is converted to `path`, which is a glob: `*` matches one path segment and `**` any depth.
 - A consumer without `port` no longer matches a request that has a port, such as `localhost:5000`. A consumer without
   `hostname` matches nothing.
-- When several consumers match a request, OCM v2 does not prefer the most specific one, and the one it uses can change
-  between runs. Do not configure overlapping consumers for the same host and path.
+- When several consumers match a request, OCM v1 used the most specific one (the longest `pathprefix`). OCM v2 uses the first matching consumer in config order, so put specific consumers before general ones. A configuration file that loads later still overrides an earlier one. See [Migrate to First-Match Credential Lookup]({{< docref "docs/changelog/migrate-credential-first-match.md" >}}).
 - Only `DockerConfig/v1` is built in as a credential repository. `HashiCorpVault`, `GardenerConfig` and `NPMConfig`
   make every command fail ([ocm-project#838](https://github.com/open-component-model/ocm-project/issues/838) tracks
   Vault). An inline `dockerConfig` must be a JSON string. `aliases` and memory credentials are dropped.
