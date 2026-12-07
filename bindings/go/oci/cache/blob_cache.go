@@ -301,6 +301,11 @@ func (c *BlobCache) fetchAndPopulate(ctx context.Context, upstream content.ReadO
 	if err != nil {
 		return nil, fmt.Errorf("blobcache: fetch upstream: %w", err)
 	}
+	// Another caller that missed at the same time may have finished first and written
+	// this digest to disk already. Therefore, return that instead.
+	if c.Has(target.Digest) {
+		return data, nil
+	}
 	// populate is best-effort: a failure to persist must not fail
 	// the fetch, since we already hold the verified bytes to serve
 	// the caller.

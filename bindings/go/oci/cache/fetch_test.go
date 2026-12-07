@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -259,6 +258,40 @@ func TestCache_Fetch_ConcurrentMissesFetchIndependently(t *testing.T) {
 	assert.Equal(t, before, base.fetches.Load(), "a later call must not reach upstream")
 }
 
+// A caller that finds the digest stored by the time its own fetch returns must not write it again.
+func TestCache_Fetch_SkipsPopulateWhenStoredMeanwhile(t *testing.T) {
+	c := newTestCache(t, Options{})
+	base := newFakeReadOnly()
+	manifest := bytes.Repeat([]byte("s"), 4096)
+	desc := base.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
+	gated := newGated(base, 1)
+
+	var got []byte
+	var fetchErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		var rc io.ReadCloser
+		if rc, fetchErr = c.Fetch(t.Context(), gated, desc); fetchErr == nil {
+			got = readAllAndClose(t, rc)
+		}
+	})
+	gated.waitBlocked(t, 1)
+
+	_, err := c.populate(t.Context(), desc.Digest, desc.Size, bytes.NewReader(manifest))
+	require.NoError(t, err)
+	stored, err := os.Stat(pathFor(c.opts.Dir, desc.Digest))
+	require.NoError(t, err)
+
+	close(gated.release)
+	wg.Wait()
+	require.NoError(t, fetchErr)
+	assert.Equal(t, manifest, got)
+
+	after, err := os.Stat(pathFor(c.opts.Dir, desc.Digest))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(stored, after), "a rename would have replaced the stored file")
+}
+
 // Racing populates of one digest must leave one valid file and no temp files,
 // also while a reader holds the file open, which Windows refuses to rename over.
 func TestCache_Populate_ConcurrentSameDigestLeavesOneValidFile(t *testing.T) {
@@ -374,7 +407,6 @@ func (s *blockingReadOnly) waitBlocked(t *testing.T) {
 // a caller canceled during its upstream fetch returns its cancellation
 // and a later caller fetches the blob itself.
 func TestCache_Fetch_CanceledCallerDoesNotAffectLaterCaller(t *testing.T) {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	c := newTestCache(t, Options{})
 	base := newFakeReadOnly()
 	manifest := []byte(`{"schemaVersion":2,"leader":true}`)

@@ -66,12 +66,21 @@
 //   - Eviction (LRU overflow or TTL expiry) deletes the on-disk file
 //     for blobs and rewrites/removes the per-namespace snapshot for
 //     references.
-//   - All public methods are safe for concurrent use. Concurrent
-//     misses are not collapsed: every caller of [BlobCache.Fetch] or
-//     [ReferenceCache.Resolve] reaches its own upstream under its own
-//     context, so one stalled upstream never holds another caller.
-//     Each caller persists its verified bytes (best-effort); racing
-//     writes of the same digest are atomic renames of identical content.
+//   - All public methods are safe for concurrent use.
+//   - Concurrent misses are not collapsed. When several callers miss
+//     the same entry at the same time, each one calls its own upstream
+//     with its own context. Sharing one call would tie the callers
+//     together: they would all depend on the context, client and
+//     credentials of whoever started it, and fail or hang with it.
+//   - This has a cost, but only until the entry is cached. N callers
+//     that miss at the same time send N upstream requests, and a
+//     registry with a pull limit counts each of them. Each caller
+//     also holds its own copy of the blob in memory, at most
+//     [Options.MaxBlobSize] and in practice a few KB for a manifest.
+//   - The first caller to finish writes the blob to disk and the
+//     others skip the write if they see it there. If two do write the
+//     same digest, both rename a complete file with identical content
+//     into place, so either result is valid.
 //
 // Integrity:
 //
