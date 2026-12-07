@@ -46,10 +46,10 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@stylistic/eslint-plugin": "6.0.1",
-    "@types/node": "26.6.7",
-    "eslint": "10.15.0",
-    "globals": "17.14.0",
-    "hugo-extended": "0.170.1",
+    "@types/node": "26.6.11",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "hugo-extended": "0.171.0",
     "jiti": "2.7.0",
     "js-yaml": "5.5.0",
     "sass-embedded": "1.108.2",
@@ -57,8 +57,8 @@
     "typescript-eslint": "8.74.0"
   },
   "overrides": {
-    "adm-zip": "0.6.1",
-    "tar": "8.0.2",
+    "adm-zip@<0.6.1": "0.6.1",
+    "tar@<8.0.2": "8.0.5",
     "eslint-config-developit": {
       "eslint-plugin-compat": {
         "eslint": "$eslint"

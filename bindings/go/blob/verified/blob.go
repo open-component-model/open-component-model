@@ -25,6 +25,9 @@ type Metadata struct {
 	MediaType string
 }
 
+// ErrDigestMismatch reports content that does not match its expected digest.
+var ErrDigestMismatch = errors.New("digest mismatch")
+
 var (
 	_ blob.ReadOnlyBlob   = (*Blob)(nil)
 	_ blob.SizeAware      = (*Blob)(nil)
@@ -215,7 +218,7 @@ func (r *reader) verify() error {
 	case r.size == blob.SizeUnknown && !r.eof:
 		return errors.New("incomplete read: content of unknown size was not read to its end")
 	case r.digester != nil && r.digester.Digest() != r.expected:
-		return fmt.Errorf("digest mismatch: expected %s, got %s", r.expected, r.digester.Digest())
+		return fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, r.expected, r.digester.Digest())
 	}
 	return nil
 }

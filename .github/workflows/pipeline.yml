@@ -308,7 +308,7 @@ jobs:
           push-to-registry: true
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
 
       - name: Generate image SBOM (linux/amd64)
         env:
@@ -354,7 +354,7 @@ jobs:
 
       # Release assets and component-version resources (release.yml).
       - name: Upload image SBOMs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-sbom-cli
           retention-days: 1
@@ -364,19 +364,19 @@ jobs:
       # One document per scanned build configuration: govulncheck's verdicts
       # depend on the build, so the linux/amd64 document may not hold for arm64.
       - name: Download OpenVEX (linux/amd64)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.image_scan.outputs.vex_artifact_prefix }}-amd64
           path: tmp/vex/amd64
 
       - name: Download OpenVEX (linux/arm64)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.image_scan.outputs.vex_artifact_prefix }}-arm64
           path: tmp/vex/arm64
 
       - name: Download merged OpenVEX
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.image_scan.outputs.vex_merged_artifact }}
           path: tmp/vex/merged
@@ -588,7 +588,7 @@ jobs:
           push-to-registry: true
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
 
       - name: Generate image SBOM (linux/amd64)
         env:
@@ -633,7 +633,7 @@ jobs:
           push-to-registry: true
 
       - name: Upload image SBOMs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-sbom-controller
           retention-days: 1
@@ -641,19 +641,19 @@ jobs:
           if-no-files-found: error
 
       - name: Download OpenVEX (linux/amd64)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.image_scan.outputs.vex_artifact_prefix }}-amd64
           path: tmp/vex/amd64
 
       - name: Download OpenVEX (linux/arm64)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.image_scan.outputs.vex_artifact_prefix }}-arm64
           path: tmp/vex/arm64
 
       - name: Download merged OpenVEX
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.image_scan.outputs.vex_merged_artifact }}
           path: tmp/vex/merged
