@@ -127,7 +127,7 @@ The aliases `component`, `components`, `comp`, `comps` and `c` now mean `ocm get
 
 ## Registry support
 
-The lister works with all registries that implement `/v2/_catalog`:
+The lister works with all registries that implement `/v2/_catalog` and return the catalog in lexical order, as the Distribution API requires:
 
 - **Tested:** ghcr.io, Zot, and the Distribution `registry:2` image.
 - **Expected to work:** Harbor, GitLab, Nexus, Azure Container Registry, and Google Artifact Registry.
