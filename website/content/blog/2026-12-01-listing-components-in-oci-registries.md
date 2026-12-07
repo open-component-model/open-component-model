@@ -29,11 +29,11 @@ A large registry such as ghcr.io has a very large catalog, so OCM does not read 
 
 A list of names is the fastest answer. A list of versions reads the tags. A list of descriptors reads each descriptor. Two commands and the `ocm get cv` output format decide how much the CLI fetches:
 
-| Command and format                                         | What you get                       | Cost                                                 |
-|------------------------------------------------------------|------------------------------------|------------------------------------------------------|
-| `ocm get components`                                       | Component names                    | The catalog scan (usually one or two requests)       |
-| `ocm get cv` table (default)                               | Component names and their versions | The catalog scan, then the tags of each component    |
-| `ocm get cv -o yaml`, `json`, `ndjson`, `tree`, `widetree` | Component descriptors              | In addition, the descriptor of each selected version |
+| Command and format                                         | What you get                       | Cost                                                                                     |
+|------------------------------------------------------------|------------------------------------|------------------------------------------------------------------------------------------|
+| `ocm get components`                                       | Component names                    | The catalog scan (usually one or two requests)                                           |
+| `ocm get cv` table (default)                               | Component names and their versions | The catalog scan, then the tags of each component and one manifest request for each tag  |
+| `ocm get cv -o yaml`, `json`, `ndjson`, `tree`, `widetree` | Component descriptors              | In addition, the descriptor of each selected version                                     |
 
 `ocm get components` is the fastest listing. The `ocm get cv` table reads the tags of each component and checks each tag for the OCM annotation, so it does more than `ocm get components` but still fetches no descriptor. The descriptor formats and `--recursive` fetch the descriptor of each selected version. `--latest` and `--constraint` select which versions the table and the descriptor formats show.
 
@@ -56,7 +56,7 @@ Show the newest version of each component:
 $ ocm get cv ghcr.io/open-component-model --latest
  COMPONENT                                     │ VERSION
 ───────────────────────────────────────────────┼─────────────────────
- ocm.software/cli                              │ 0.26.0-rc.1
+ ocm.software/cli                              │ 0.27.0-rc.1
  ocm.software/demos/capacitor                  │ 0.4.8
  ocm.software/demos/composite-component        │ 1.0.0
  ocm.software/demos/podinfo                    │ 6.8.0
@@ -81,7 +81,7 @@ Show the descriptors as a tree. The repository is the root:
 $ ocm get cv ghcr.io/open-component-model --latest -o tree
  NESTING  COMPONENT                                      VERSION              PROVIDER      IDENTITY
           ghcr.io/open-component-model (OCIRepository)
-    ├─    ocm.software/cli                               0.26.0-rc.1          ocm.software  name=ocm.software/cli,version=0.26.0-rc.1
+    ├─    ocm.software/cli                               0.27.0-rc.1          ocm.software  name=ocm.software/cli,version=0.27.0-rc.1
     ├─    ocm.software/demos/capacitor                   0.4.8                ocm.software  name=ocm.software/demos/capacitor,version=0.4.8
     ├─    ocm.software/demos/composite-component         1.0.0                ocm.software  name=ocm.software/demos/composite-component,version=1.0.0
     └─    ...
@@ -103,7 +103,7 @@ ocm transfer cv ghcr.io/source-org/ocm ghcr.io/target-org/ocm
 
 A repository can contain components that you cannot read. For example, you do not have pull permission, or the descriptor uses a schema that the CLI does not support. The two commands handle this differently:
 
-- `ocm get cv` skips these components and shows a `skipped N of M` summary. It fails only if it cannot read any component. The default table reads only the version tags, so it skips a component that it cannot list. It does not see an unsupported descriptor schema. The descriptor formats (`-o yaml`, `-o json`, `-o tree`) also skip a component whose descriptors cannot be read.
+- `ocm get cv` skips these components and shows a `skipped N of M` summary. It fails only if it cannot read any component. The default table reads only the version tags, so it skips a component that it cannot list. It does not see an unsupported descriptor schema. The descriptor formats (`-o yaml`, `-o json`, `-o tree`) also skip a component whose descriptors cannot be read. If only some versions of a component cannot be read, the CLI logs and leaves out these versions, but it does not count the component in the summary. So the summary does not show missing versions.
 - `ocm transfer cv` fails before it copies anything. A mirror with missing components is worse than no mirror.
 
 If you forget the `//`, the catalog scan finds no match. The error then tells you the reference that you probably mean:

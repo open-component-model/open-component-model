@@ -14,7 +14,7 @@ func TestComponentHint(t *testing.T) {
 		want      string
 	}{
 		{"dotted component segment", "ghcr.io/open-component-model/ocm.software/cli", "ghcr.io/open-component-model//ocm.software/cli"},
-		{"single dotted segment", "ghcr.io/org/ocm.software", "ghcr.io/org//ocm.software"},
+		{"single dotted segment is no valid component", "ghcr.io/org/ocm.software", ""},
 		{"no dotted segment", "ghcr.io/org/sub", ""},
 		{"already a component reference", "ghcr.io/org//ocm.software/cli", ""},
 		{"type prefix stripped", "oci::ghcr.io/org/ocm.software/cli", "ghcr.io/org//ocm.software/cli"},

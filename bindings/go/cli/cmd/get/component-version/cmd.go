@@ -83,12 +83,14 @@ Two forms are accepted, each with sha256 or sha512:
 If no type is given, the repository path is interpreted based on introspection and heuristics.
 
 When the reference is a repository (no component), every component in the repository is listed. Components
-that cannot be read (for example missing pull permission or an unsupported descriptor schema) are reported
-and skipped; the command still succeeds unless no component can be read.
+that cannot be read (for example missing pull permission, or with a descriptor format an unsupported descriptor
+schema) are reported and skipped; the command still succeeds unless no component can be read. A single version
+that cannot be read is logged and left out, but its component does not count as skipped.
 
 A listing (a repository, or repo//component without a version) prints a COMPONENT and VERSION table that is
-read from the tags, without fetching descriptors. A pinned reference (repo//component:version or @digest) and
---recursive print a tree. -o yaml, json, ndjson, tree and widetree fetch the descriptors.
+read from the tags and their manifests, without fetching descriptors. A pinned reference
+(repo//component:version or @digest) and --recursive print a tree. -o yaml, json, ndjson, tree and widetree
+fetch the descriptors.
 
 To list only the component names of a repository, use "ocm get components <repository>".
 `,
@@ -136,7 +138,7 @@ repository is deprecated and fails without it (see https://ocm.software/docs/cha
 		DisableAutoGenTag: true,
 	}
 
-	enum.VarP(cmd.Flags(), FlagOutput, "o", []string{render.OutputFormatTable.String(), render.OutputFormatYAML.String(), render.OutputFormatJSON.String(), render.OutputFormatNDJSON.String(), render.OutputFormatTree.String(), render.OutputFormatWideTree.String()}, `output format; table reads only the tags, the other formats fetch the descriptors. Without -o, a listing uses table, and a pinned reference or --recursive uses tree`)
+	enum.VarP(cmd.Flags(), FlagOutput, "o", []string{render.OutputFormatTable.String(), render.OutputFormatYAML.String(), render.OutputFormatJSON.String(), render.OutputFormatNDJSON.String(), render.OutputFormatTree.String(), render.OutputFormatWideTree.String()}, `output format; for a listing, table reads the tags and their manifests but no descriptors. The other formats, a pinned reference and --recursive fetch the descriptors. Without -o, a listing uses table, and a pinned reference or --recursive uses tree`)
 	enum.VarP(cmd.Flags(), FlagDisplayMode, "", []string{render.StaticRenderMode, render.LiveRenderMode}, `display mode can be used in combination with --recursive
   static: print the output once the complete component graph is discovered
   live (experimental): continuously updates the output to represent the current discovery state of the component graph`)

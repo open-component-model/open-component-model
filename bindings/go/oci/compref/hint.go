@@ -37,6 +37,10 @@ func ComponentHint(reference string) string {
 		if strings.Contains(segments[i], ".") {
 			base := strings.Join(segments[:i], "/")
 			component := strings.Join(segments[i:], "/")
+			// Suggest only a reference that Parse accepts.
+			if !componentRegex.MatchString(component) {
+				return ""
+			}
 			return base + "//" + component
 		}
 	}
