@@ -2,6 +2,7 @@ package download
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"encoding/pem"
 	"net/http"
@@ -263,4 +264,60 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 	}))
 	t.Cleanup(srv.Close)
 	return srv, manifestDigest
+}
+
+// The registry serves no blobs, so pulling the chart would fail.
+func TestResolveOCIChartLayerDigest_ReadsOnlyTheManifest(t *testing.T) {
+	layer := godigest.FromString("chart archive")
+	got, err := resolveLayerDigestOf(t, layer)
+	require.NoError(t, err)
+	require.Equal(t, layer, got)
+}
+
+func TestResolveOCIChartLayerDigest_InvalidLayerDigest(t *testing.T) {
+	_, err := resolveLayerDigestOf(t, "abc")
+	require.ErrorContains(t, err, "invalid digest")
+}
+
+// resolveLayerDigestOf resolves the chart layer digest from a registry whose only content is a
+// chart manifest with the layer digest layer.
+func resolveLayerDigestOf(t *testing.T, layer godigest.Digest) (godigest.Digest, error) {
+	t.Helper()
+	manifest, err := json.Marshal(ociImageSpecV1.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ociImageSpecV1.MediaTypeImageManifest,
+		Layers:    []ociImageSpecV1.Descriptor{{MediaType: registry.ChartLayerMediaType, Digest: layer}},
+	}, runtime.JSONOptions)
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !strings.HasPrefix(req.URL.Path, "/v2/charts/mychart/manifests/") {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", ociImageSpecV1.MediaTypeImageManifest)
+		w.Header().Set("Docker-Content-Digest", godigest.FromBytes(manifest).String())
+		w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
+		if req.Method != http.MethodHead {
+			_, _ = w.Write(manifest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	return ResolveOCIChartLayerDigest(t.Context(), "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
+}
+
+// The registry never answers, so only cancelling lets the call return.
+func TestResolveOCIChartLayerDigest_ReturnsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		cancel()
+		<-release
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	_, err := ResolveOCIChartLayerDigest(ctx, "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
+	require.ErrorIs(t, err, context.Canceled)
 }

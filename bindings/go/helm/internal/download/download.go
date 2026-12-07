@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"crypto/fips140"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	godigest "github.com/opencontainers/go-digest"
+	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/downloader"
@@ -388,17 +390,31 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creden
 	})
 }
 
-// ResolveOCIChartLayerDigest resolves the digest of the chart archive layer of an oci:// chart
-// reference, that is the digest of the chart .tgz. OCM v1 records this digest for oci:// charts,
-// not the manifest digest. Helm's registry client reads a manifest only as part of a pull, so
-// this downloads the chart.
+// ResolveOCIChartLayerDigest returns the digest of the chart .tgz layer of an oci:// chart
+// reference. OCM v1 records this digest for oci:// charts, not the manifest digest. It reads
+// only the manifest and does not download the chart.
 func ResolveOCIChartLayerDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
 	return resolveOCIDigest(ctx, chartReference, credentials, httpConfig, func(client *registry.Client, ref string) (string, error) {
-		result, err := client.Pull(ref)
+		generic := client.Generic()
+		// Allowing only the manifest media type skips the config and the chart layers.
+		pulled, err := generic.PullGeneric(ref, registry.GenericPullOptions{AllowedMediaTypes: []string{ociImageSpecV1.MediaTypeImageManifest}})
 		if err != nil {
 			return "", err
 		}
-		return result.Chart.Digest, nil
+		raw, err := generic.GetDescriptorData(pulled.MemoryStore, pulled.Manifest)
+		if err != nil {
+			return "", err
+		}
+		var manifest ociImageSpecV1.Manifest
+		if err := json.Unmarshal(raw, &manifest); err != nil {
+			return "", fmt.Errorf("error decoding manifest: %w", err)
+		}
+		for _, layer := range manifest.Layers {
+			if layer.MediaType == registry.ChartLayerMediaType || layer.MediaType == registry.LegacyChartLayerMediaType {
+				return layer.Digest.String(), nil
+			}
+		}
+		return "", errors.New("manifest has no chart layer")
 	})
 }
 
