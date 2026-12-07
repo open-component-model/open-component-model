@@ -117,17 +117,30 @@ async function finish(term, setActive, cancelled) {
     setActive(3);
 }
 
+// Mirrors `ocm get cv … -o widetree` for the public CLI component: one table
+// whose columns are padded to their widest cell, like the real renderer.
 function treeLines(version) {
-    const platforms = ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64"];
-    const rows = [
-        "<span class=\"cli-demo--dim\"> COMPONENT              VERSION  PROVIDER      RESOURCE</span>",
-        ` <span class="cli-demo--cyan">└─ ⬡</span> <span class="cli-demo--bold">ocm.software/cli</span>  <span class="cli-demo--bold">${version}</span>   ocm.software`
+    const header = ["NESTING", "COMPONENT", "NAME", "VERSION", "PROVIDER", "TYPE", "RELATION", "IDENTITY"];
+    const executable = (platform) => ["   ├─", "", "cli", version, "", "executable", "external", `architecture=${platform.arch},os=${platform.os},version=${version}`];
+    const platforms = [
+        { os: "linux", arch: "amd64" }, { os: "linux", arch: "arm64" },
+        { os: "darwin", arch: "amd64" }, { os: "darwin", arch: "arm64" },
+        { os: "windows", arch: "amd64" }, { os: "windows", arch: "arm64" }
     ];
-    platforms.forEach((platform) => {
-        rows.push(`    <span class="cli-demo--dim">├─ 📄</span> <span class="cli-demo--blue">cli</span>           <span class="cli-demo--dim">executable</span>   <span class="cli-demo--violet">${platform}</span>`);
-    });
-    rows.push(`    <span class="cli-demo--dim">└─ 📦</span> <span class="cli-demo--blue">ocmcli-image</span>  <span class="cli-demo--dim">ociImage</span>     <span class="cli-demo--cyan">ghcr.io/open-component-model/ocm.software/cli:${version}</span>`);
-    return rows;
+    const image = (nesting, name) => [nesting, "", name, version, "", "ociImage", "local", `version=${version}`];
+    const rows = [
+        ["└─ ●", "ocm.software/cli", "", version, "ocm.software", "", "", `version=${version}`],
+        ...platforms.map(executable),
+        image("   ├─", "image"),
+        image("   └─", "image-slim")
+    ];
+    const widths = header.map((_, col) => Math.max(header[col].length, ...rows.map((row) => [...row[col]].length)));
+    const pad = (text, col) => text + " ".repeat(widths[col] - [...text].length);
+    const render = (row) => ` ${row.map(pad).join("  ")}`;
+    return [
+        c("dim", render(header)),
+        ...rows.map((row) => render(row))
+    ];
 }
 
 // --- Tab transcripts. Each receives { term, cfg, cancelled, setActive }, where
@@ -137,29 +150,39 @@ function treeLines(version) {
 async function runInstall({ term, cfg, cancelled, setActive }) {
     setActive(1);
     await typeCommand(term, cfg.install, cancelled);
-    await printLine(term, `${c("dim", "[INFO]")}  Downloading metadata  ${c("dim", "(checksums.txt)")}`, 240, cancelled);
-    await printLine(term, `${c("dim", "[INFO]")}  Using <span class="cli-demo--bold cli-demo--cyan">${cfg.version}</span> as release`, 300, cancelled);
-    await printProgress(term, `${c("dim", "[INFO]")}  Downloading binary  ocm_${cfg.version}_darwin_arm64`, cancelled);
-    await printLine(term, `${c("dim", "[INFO]")}  Verifying binary attestation...`, 180, cancelled);
-    await printLine(term, `${c("dim", "[INFO]")}  Attestation verification successful`, 300, cancelled);
-    await printLine(term, `${c("dim", "[INFO]")}  Installing ocm to ${c("cyan", "~/.local/bin/ocm")}`, 240, cancelled);
-    await printLine(term, `${c("dim", "[INFO]")}  OCM CLI ${c("green", `v${cfg.version}`)} installed to ${c("cyan", "~/.local/bin/ocm")}`, 340, cancelled);
+    // Mirrors install-cli.sh output for an authenticated `gh` (attestation
+    // check) and a ~/.local/bin that is not yet on PATH (the [WARN] block).
+    const info = c("dim", "[INFO]");
+    const warn = c("amber", "[WARN]");
+    const bin = "/Users/you/.local/bin";
+    const rc = "/Users/you/.zshrc";
+    await printLine(term, `${info}  Downloading metadata https://api.github.com/repos/open-component-model/open-component-model/releases?per_page=100`, 240, cancelled);
+    await printLine(term, `${info}  Using <span class="cli-demo--bold cli-demo--cyan">${cfg.version}</span> as release`, 300, cancelled);
+    await printLine(term, `${info}  Downloading binary https://github.com/open-component-model/open-component-model/releases/download/v${cfg.version}/ocm-darwin-arm64`, 420, cancelled);
+    await printLine(term, `${info}  Verifying binary attestation...`, 180, cancelled);
+    await printLine(term, `${info}  Attestation verification successful`, 300, cancelled);
+    await printLine(term, `${info}  Installing ocm to ${c("cyan", `${bin}/ocm`)}`, 240, cancelled);
+    await printLine(term, `${warn}  ${bin} is not in your PATH.`, 60, cancelled);
+    await printLine(term, `${warn}  Add it by adding this line to your shell profile`, 60, cancelled);
+    await printLine(term, `${warn}  (e.g. ~/.zshrc for zsh, or ~/.bashrc / ~/.profile for bash / sh):`, 60, cancelled);
+    await printLine(term, `${warn}  `, 60, cancelled);
+    await printLine(term, `${warn}    echo 'export PATH="$PATH:${bin}"' &gt;&gt; "${rc}" &amp;&amp; source "${rc}"`, 60, cancelled);
+    await printLine(term, `${warn}  `, 60, cancelled);
+    await printLine(term, `${info}  OCM CLI ${c("green", `v${cfg.version}`)} installed to ${c("cyan", `${bin}/ocm`)}`, 340, cancelled);
     await printBlank(term, cancelled);
 
     if (cfg.path) {
         await typeCommand(term, cfg.path, cancelled);
     }
     await typeCommand(term, "ocm version", cancelled);
-    await printLine(term, c("bold", cfg.version), 480, cancelled);
+    await printLine(term, "OCM CLI (Open Component Model v2)", 120, cancelled);
+    await printLine(term, `  Version:  ${c("bold", cfg.version)}`, 480, cancelled);
     await printBlank(term, cancelled);
 
     setActive(2);
     await typeCommand(term, cfg.inspect, cancelled);
-    await printLine(term, `${c("dim", "==&gt;")} Fetching component descriptor  ${c("dim", "(no credentials needed)")}`, 420, cancelled);
-    await printBlank(term, cancelled);
     await printLines(term, treeLines(cfg.version), 140, cancelled);
     await printBlank(term, cancelled);
-    await printLine(term, `${c("green", "✓")} 1 component, 7 resources  ${c("dim", "— signed &amp; transportable anywhere")}`, 200, cancelled);
     await finish(term, setActive, cancelled);
 }
 

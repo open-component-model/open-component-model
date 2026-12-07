@@ -48,6 +48,7 @@
     --cli-strong: #11161b;
     --cli-muted: #7a828c;
     --cli-green: #2b8a3e;
+    --cli-amber: #b45309;
     --cli-cyan: #0c7a94;
     --cli-blue: #1c64b4;
     --cli-violet: #6741d9;
@@ -74,6 +75,7 @@
     --cli-strong: #eceef2;
     --cli-muted: #8a9099;
     --cli-green: #4ade80;
+    --cli-amber: #fbbf24;
     --cli-cyan: #5ad1f4;
     --cli-blue: #6ea8ff;
     --cli-violet: #c792ea;
@@ -252,6 +254,7 @@
 
 /* output colours (theme-aware via the vars above) */
 .lp-home .cli-demo--green { color: var(--cli-green); }
+.lp-home .cli-demo--amber { color: var(--cli-amber); }
 .lp-home .cli-demo--cyan { color: var(--cli-cyan); }
 .lp-home .cli-demo--blue { color: var(--cli-blue); }
 .lp-home .cli-demo--violet { color: var(--cli-violet); }
