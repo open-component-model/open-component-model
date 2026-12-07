@@ -2334,7 +2334,7 @@ func Test_Verify_PEM_SignerIdentity(t *testing.T) {
 
 	t.Run("scoped verifier isolates plain bare-key signatures from PEM restriction", func(t *testing.T) {
 		r := require.New(t)
-		unscopedCfg := writeCfg("verify-unscoped", verifyCreds+"- type: signing.config.ocm.software/v1alpha1\n  verifier:\n    type: RSASigningConfiguration/v1alpha1\n    certificateSubject: CN=other-signer\n")
+		unscopedCfg := writeCfg("verify-unscoped", verifyCreds+"- type: signing.config.ocm.software/v1alpha1\n  verifier:\n    type: RSASigningConfiguration/v1alpha1\n    certificateSubject: O=Acme\n")
 		_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--config", unscopedCfg))
 		r.ErrorContains(err, "neither the plain signature nor the public key in the credentials carries a certificate")
 
