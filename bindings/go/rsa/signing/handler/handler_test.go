@@ -1604,7 +1604,32 @@ func Test_RSA_Verify_PEM_SignerRestriction(t *testing.T) {
 		{
 			name:    "subject without a value",
 			cfg:     v1alpha1.Config{CertificateSubject: "CN="},
-			wantErr: "names no attribute",
+			wantErr: `empty value in AVA "CN="`,
+		},
+		{
+			name:    "empty common name is rejected instead of skipped",
+			cfg:     v1alpha1.Config{CertificateSubject: "CN=,O=Acme"},
+			wantErr: `empty value in AVA "CN="`,
+		},
+		{
+			name:    "empty serial number is rejected instead of skipped",
+			cfg:     v1alpha1.Config{CertificateSubject: "SERIALNUMBER=,O=Acme"},
+			wantErr: `empty value in AVA "SERIALNUMBER="`,
+		},
+		{
+			name:    "repeated common name is rejected instead of overwritten",
+			cfg:     v1alpha1.Config{CertificateSubject: "CN=release-bot-2,CN=release-bot-1,O=Acme"},
+			wantErr: `repeated common name in AVA "CN=release-bot-1"`,
+		},
+		{
+			name:    "repeated serial number is rejected instead of overwritten",
+			cfg:     v1alpha1.Config{CertificateSubject: "SERIALNUMBER=1,SERIALNUMBER=2"},
+			wantErr: `repeated serial number in AVA "SERIALNUMBER=2"`,
+		},
+		{
+			name:    "dotted OID of a named attribute",
+			cfg:     v1alpha1.Config{CertificateSubject: "2.5.4.10=Acme"},
+			wantErr: `attribute "2.5.4.10" has a name, use it instead of the OID`,
 		},
 	}
 	for _, tc := range tests {

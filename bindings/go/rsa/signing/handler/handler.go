@@ -309,14 +309,11 @@ func signerRestrictionFromConfig(rawCfg runtime.Typed) (signerRestriction, error
 	case cfg.CertificateSubject != "" && cfg.CertificateSubjectRegexp != "":
 		return signerRestriction{}, errors.New("certificateSubject and certificateSubjectRegexp are mutually exclusive")
 	case cfg.CertificateSubject != "":
-		// Strict, so that a malformed attribute fails instead of being dropped,
-		// which would accept more signers than configured.
+		// Strict, so that an attribute Match would skip or overwrite fails
+		// instead of accepting more signers than configured.
 		name, err := rfc2253.ParseWithOptions(cfg.CertificateSubject, rfc2253.Options{Strict: true})
 		if err != nil {
 			return signerRestriction{}, fmt.Errorf("parse certificateSubject %q: %w", cfg.CertificateSubject, err)
-		}
-		if len(name.ToRDNSequence()) == 0 {
-			return signerRestriction{}, fmt.Errorf("certificateSubject %q names no attribute and would accept any certificate", cfg.CertificateSubject)
 		}
 		return signerRestriction{subject: &name}, nil
 	case cfg.CertificateSubjectRegexp != "":
