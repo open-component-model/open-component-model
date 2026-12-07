@@ -67,7 +67,9 @@ subject as OCM records it in the signature's `issuer` field. Commas inside a val
 so a `.` or `[^,]` can also match part of another attribute's value: prefer `certificateSubject` where it is enough.
 Set only one of the two fields.
 
-If another certificate signed, verification fails:
+The check compares subjects: another certificate from the same root CA with a matching subject also passes, whatever
+its key.
+If a certificate with another subject signed, verification fails:
 
 ```text
 Error: SIGNATURE VERIFICATION FAILED: signer verification failed: subject "CN=Someone Else" of the signing certificate does not match certificateSubject "CN=OCM Demo Signer": common name "Someone Else" does not match "OCM Demo Signer"
@@ -82,7 +84,7 @@ A plain RSA signature has no embedded certificate. If its public key in the cred
 `certificateSubject` is checked against that certificate. The signature name is not, because the verifier chose that
 certificate itself. Against a bare public key, a restricted verifier fails. An entry without a `signature` field applies
 to every signature, so scope it with `signature: <name>` if the component version also carries plain signatures with
-bare keys.
+bare keys. An entry with a `signature` field and its own `verifier` replaces the unscoped `verifier` for that signature.
 
 ## Verify a specific signature
 
