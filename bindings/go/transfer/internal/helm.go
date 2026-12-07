@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	godigest "github.com/opencontainers/go-digest"
 	"helm.sh/helm/v4/pkg/registry"
 
 	filev1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
@@ -11,6 +12,7 @@ import (
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	helmv1alpha1 "ocm.software/open-component-model/bindings/go/helm/transformation/spec/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	transformv1alpha1 "ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1/meta"
@@ -49,17 +51,11 @@ func appendGetHelmChartTransform(tgd *transformv1alpha1.TransformationGraphDefin
 // to an OCI artifact would replace that digest and break a signature over the component
 // version. The provenance file is not copied.
 //
-// The build fails before the download when the digest has a normalisation other than
-// genericBlobDigest/v1. The local blob store keeps a complete digest of that kind as is, so
-// the copy would carry a digest that does not match its blob. An incomplete one the store
-// rejects. A digest without a normalisation passes: the store completes it as
-// genericBlobDigest/v1 and checks a set value against the tgz. The exclude-from-signature
-// marker passes too: it is copied as is, and no content is checked against it.
+// The build fails before the download when checkHTTPHelmDigest rejects the recorded digest.
 func processHTTPHelm(resource v2.Resource, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int) error {
 	resourceIdentity := resource.ToIdentity()
-	if d := resource.Digest; d != nil && !isExcludedFromSignature(d) && d.NormalisationAlgorithm != "" && d.NormalisationAlgorithm != descriptor.GenericBlobDigestV1 {
-		return fmt.Errorf("helm chart %s from an HTTP repository is copied as a local blob, but its digest uses normalisation %q instead of %q",
-			resourceIdentity, d.NormalisationAlgorithm, descriptor.GenericBlobDigestV1)
+	if err := checkHTTPHelmDigest(resource.Digest); err != nil {
+		return fmt.Errorf("helm chart %s from an HTTP repository is copied as a local blob, but %w", resourceIdentity, err)
 	}
 
 	resourceID := identityToTransformationID(resourceIdentity)
@@ -85,6 +81,23 @@ func processHTTPHelm(resource v2.Resource, id string, val *discoveryValue, tgd *
 	}
 	tgd.Transformations = append(tgd.Transformations, addResourceTransform)
 	resourceTransformIDs[i] = addResourceID
+	return nil
+}
+
+// checkHTTPHelmDigest rejects a recorded digest that the tgz local blob cannot carry: one with
+// a normalisation other than genericBlobDigest/v1, or with a hash algorithm other than SHA-256.
+func checkHTTPHelmDigest(d *v2.Digest) error {
+	if d == nil || isExcludedFromSignature(d) {
+		return nil
+	}
+	if n := d.NormalisationAlgorithm; n != "" && n != descriptor.GenericBlobDigestV1 {
+		return fmt.Errorf("its digest uses normalisation %q instead of %q", n, descriptor.GenericBlobDigestV1)
+	}
+	if h := d.HashAlgorithm; h != "" {
+		if algorithm, err := integrity.HashAlgorithm(h); err != nil || algorithm != godigest.SHA256 {
+			return fmt.Errorf("its digest uses hash algorithm %q instead of SHA-256", h)
+		}
+	}
 	return nil
 }
 
