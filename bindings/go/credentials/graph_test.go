@@ -1370,3 +1370,23 @@ func TestResolvePluginResultIsNotReusedForOtherIdentities(t *testing.T) {
 		r.Equal(lookup.String(), resolved.(*v1.DirectCredentials).Properties["for"])
 	}
 }
+
+// TestResolveSkipsEntryWithoutCredentials checks that an entry without credentials does
+// not take its identity away from a later entry that has credentials for it.
+func TestResolveSkipsEntryWithoutCredentials(t *testing.T) {
+	r := require.New(t)
+	identity := runtime.Identity{runtime.IdentityAttributeType: "OCIRegistry", runtime.IdentityAttributeHostname: "ghcr.io"}
+
+	graph, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{Consumers: []credentialruntime.Consumer{
+		{Identities: []runtime.Identity{identity}},
+		{
+			Identities:  []runtime.Identity{identity},
+			Credentials: []runtime.Typed{&v1.DirectCredentials{Type: runtime.NewVersionedType(v1.CredentialsType, v1.Version), Properties: map[string]string{"username": "configured"}}},
+		},
+	}}, credentials.Options{})
+	r.NoError(err)
+
+	resolved, err := graph.Resolve(t.Context(), identity)
+	r.NoError(err)
+	r.Equal("configured", resolved.(*v1.DirectCredentials).Properties["username"])
+}

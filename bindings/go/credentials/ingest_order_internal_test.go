@@ -70,6 +70,8 @@ func TestIngestWarnsAboutShadowedConsumers(t *testing.T) {
 		// A duplicate identity is dropped from the later entry, so it is not reported
 		// as shadowed on top of that.
 		{"duplicate identity", []cfgRuntime.Consumer{hostOnly, hostOnly}, 0},
+		// An entry without credentials is not part of the lookup, so it hides nothing.
+		{"entry without credentials before path entry", []cfgRuntime.Consumer{{Identities: hostOnly.Identities}, orgGlob}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)

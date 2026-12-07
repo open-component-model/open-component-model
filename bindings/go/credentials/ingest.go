@@ -58,10 +58,17 @@ type consumerEntry struct {
 // lookup takes the first matching entry, so a later entry for the same identity can
 // never be selected. Dropping it instead of merging its credentials is what lets a
 // configuration that loads later override an earlier one.
+//
+// An entry without credentials is left out before that: it would match requests and
+// resolve to nothing, and it would take its identities away from a later entry that
+// has credentials for them.
 func canonicalConsumers(ctx context.Context, g *Graph, config *cfgRuntime.Config) []consumerEntry {
 	seen := make(map[string]struct{}, len(config.Consumers))
 	consumers := make([]consumerEntry, 0, len(config.Consumers))
 	for _, consumer := range config.Consumers {
+		if len(consumer.Credentials) == 0 {
+			continue
+		}
 		entry := consumerEntry{Consumer: consumer}
 		for _, identity := range consumer.Identities {
 			identity = pathPrefixToPath(ctx, g.canonicalizeConsumerIdentity(identity))
@@ -107,7 +114,7 @@ func warnShadowedConsumers(ctx context.Context, consumers []consumerEntry) {
 // processDirectCredentials handles the first phase of credential processing:
 // 1. Extracts credentials resolvable without plugins (DirectCredentials or typed credentials known to the scheme)
 // 2. Separates them from credentials requiring plugin-based resolution
-// 3. Registers the identities of every entry that provides credentials in lookup order
+// 3. Registers the identities of every entry in lookup order
 // 4. Stores the resolved credentials as runtime.Typed on their identity nodes
 // 5. Returns remaining consumers with plugin-based credentials
 func processDirectCredentials(ctx context.Context, g *Graph, consumers []consumerEntry) ([]consumerEntry, error) {
@@ -119,13 +126,6 @@ func processDirectCredentials(ctx context.Context, g *Graph, consumers []consume
 			return nil, fmt.Errorf("extracting credentials for consumer identities %v failed: %w", consumer.Identities, err)
 		}
 		consumer.Credentials = unresolved
-
-		// An entry that provides no credentials stays out of the lookup: it would match
-		// requests and resolve to nothing instead of letting a later entry or a
-		// credential repository answer them.
-		if resolved == nil && len(unresolved) == 0 {
-			continue
-		}
 
 		for _, identity := range consumer.identities {
 			node, err := g.addConsumer(identity)
