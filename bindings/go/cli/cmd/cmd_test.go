@@ -2244,6 +2244,232 @@ resources:
 	r.NoError(err, "one entry per signature name verifies every signature")
 }
 
+func Test_Verify_PEM_SignerIdentity(t *testing.T) {
+	r := require.New(t)
+	tmp := t.TempDir()
+
+	name, version := "ocm.software/pem-signer-identity", "1.0.0"
+	constructorPath := filepath.Join(tmp, "component-constructor.yaml")
+	r.NoError(os.WriteFile(constructorPath, []byte(fmt.Sprintf(`
+name: %s
+version: %s
+provider:
+  name: ocm.software
+resources:
+  - name: my-resource
+    type: blob
+    input:
+      type: utf8/v1
+      text: "pem signer identity cli test"
+`, name, version)), 0o600))
+
+	archivePath := filepath.Join(tmp, "transport-archive")
+	_, err := test.OCM(t, test.WithArgs("add", "cv",
+		"--constructor", constructorPath,
+		"--repository", archivePath,
+	))
+	r.NoError(err)
+	reference := archivePath + "//" + name + ":" + version
+
+	rootKey := mustKey(t)
+	rootCert := mustSelfSigned(t, "test-root", rootKey)
+	releaseKey := mustKey(t)
+	releaseCert := mustLeafCert(t, pkix.Name{CommonName: "release-signer", Organization: []string{"Acme"}}, rootCert, rootKey, &releaseKey.PublicKey)
+	otherKey := mustKey(t)
+	otherCert := mustLeafCert(t, pkix.Name{CommonName: "other-signer", Organization: []string{"Acme"}}, rootCert, rootKey, &otherKey.PublicKey)
+
+	keyDir := t.TempDir()
+	rootPath := writeCertsPEM(t, keyDir, "root.pem", rootCert)
+	releaseKeyPath, releaseChainPath := writeKeyAndChain(t, t.TempDir(), releaseKey, releaseCert)
+	otherKeyPath, otherChainPath := writeKeyAndChain(t, t.TempDir(), otherKey, otherCert)
+	barePubPath := filepath.Join(keyDir, "release.pub")
+	writePEMFile(t, barePubPath, "RSA PUBLIC KEY", x509.MarshalPKCS1PublicKey(&releaseKey.PublicKey))
+
+	writeConfig := func(filename, body string) string {
+		p := filepath.Join(tmp, filename)
+		r.NoError(os.WriteFile(p, []byte(body), 0o600))
+		return p
+	}
+
+	signCfg := writeConfig("sign.yaml", fmt.Sprintf(`type: generic.config.ocm.software/v1
+configurations:
+- type: credentials.config.ocm.software
+  consumers:
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: default
+    credentials:
+    - type: Credentials/v1
+      properties:
+        private_key_pem_file: %q
+        public_key_pem_file: %q
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: release-signer
+    credentials:
+    - type: Credentials/v1
+      properties:
+        private_key_pem_file: %q
+        public_key_pem_file: %q
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: plain-bare
+    credentials:
+    - type: Credentials/v1
+      properties:
+        private_key_pem_file: %q
+- type: signing.config.ocm.software/v1alpha1
+  signature: default
+  signer:
+    type: RSASigningConfiguration/v1alpha1
+    signatureEncodingPolicy: PEM
+- type: signing.config.ocm.software/v1alpha1
+  signature: release-signer
+  signer:
+    type: RSASigningConfiguration/v1alpha1
+    signatureEncodingPolicy: PEM
+`, otherKeyPath, otherChainPath, releaseKeyPath, releaseChainPath, releaseKeyPath))
+
+	for _, sigName := range []string{"default", "release-signer", "plain-bare"} {
+		_, err := test.OCM(t, test.WithArgs("sign", "cv", reference, "--signature", sigName, "--config", signCfg))
+		r.NoError(err, "sign %s", sigName)
+	}
+
+	verifyCreds := fmt.Sprintf(`type: generic.config.ocm.software/v1
+configurations:
+- type: credentials.config.ocm.software
+  consumers:
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: default
+    credentials:
+    - type: Credentials/v1
+      properties:
+        public_key_pem_file: %q
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: release-signer
+    credentials:
+    - type: Credentials/v1
+      properties:
+        public_key_pem_file: %q
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: plain-bare
+    credentials:
+    - type: Credentials/v1
+      properties:
+        public_key_pem_file: %q
+`, rootPath, rootPath, barePubPath)
+	credsOnlyCfg := writeConfig("verify-creds-only.yaml", verifyCreds)
+
+	t.Run("default verifier checks signature name for PEM signatures", func(t *testing.T) {
+		r := require.New(t)
+		_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "release-signer", "--config", credsOnlyCfg))
+		r.NoError(err)
+
+		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "default", "--config", credsOnlyCfg))
+		r.ErrorContains(err, `does not match the signature name "default"`)
+	})
+
+	t.Run("certificateSubject and certificateSubjectRegexp on verifier", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			verifier string
+			wantErr  string
+		}{
+			{name: "matching CN", verifier: "certificateSubject: CN=other-signer"},
+			{name: "matching partial DN", verifier: "certificateSubject: O=Acme"},
+			{name: "mismatching CN", verifier: "certificateSubject: CN=wrong-signer", wantErr: `does not match certificateSubject "CN=wrong-signer"`},
+			{name: "matching anchored regexp", verifier: "certificateSubjectRegexp: CN=other-.*,O=Acme"},
+			{name: "partial regexp fails", verifier: "certificateSubjectRegexp: O=Acme", wantErr: "does not match certificateSubjectRegexp"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := require.New(t)
+				cfg := writeConfig("verify-"+strings.ReplaceAll(tc.name, " ", "-")+".yaml", verifyCreds+`
+- type: signing.config.ocm.software/v1alpha1
+  verifier:
+    type: RSASigningConfiguration/v1alpha1
+    `+tc.verifier+"\n")
+				_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "default", "--config", cfg))
+				if tc.wantErr != "" {
+					r.ErrorContains(err, tc.wantErr)
+					return
+				}
+				r.NoError(err)
+			})
+		}
+	})
+
+	t.Run("scoped verifier isolates plain bare-key signatures from PEM restriction", func(t *testing.T) {
+		r := require.New(t)
+		unscopedCfg := writeConfig("verify-unscoped.yaml", verifyCreds+`
+- type: signing.config.ocm.software/v1alpha1
+  verifier:
+    type: RSASigningConfiguration/v1alpha1
+    certificateSubject: CN=other-signer
+`)
+		_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--config", unscopedCfg))
+		r.ErrorContains(err, "neither the plain signature nor the public key in the credentials carries a certificate")
+
+		scopedCfg := writeConfig("verify-scoped.yaml", verifyCreds+`
+- type: signing.config.ocm.software/v1alpha1
+  signature: default
+  verifier:
+    type: RSASigningConfiguration/v1alpha1
+    certificateSubject: CN=other-signer
+`)
+		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--config", scopedCfg))
+		r.NoError(err)
+	})
+
+	t.Run("plain signature with certificate credentials", func(t *testing.T) {
+		r := require.New(t)
+		plainCertCreds := fmt.Sprintf(`type: generic.config.ocm.software/v1
+configurations:
+- type: credentials.config.ocm.software
+  consumers:
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: plain-bare
+    credentials:
+    - type: Credentials/v1
+      properties:
+        public_key_pem_file: %q
+`, releaseChainPath)
+		_, err := test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare",
+			"--config", writeConfig("verify-plain-cert-unrestricted.yaml", plainCertCreds)))
+		r.NoError(err)
+
+		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare",
+			"--config", writeConfig("verify-plain-cert-match.yaml", plainCertCreds+`
+- type: signing.config.ocm.software/v1alpha1
+  signature: plain-bare
+  verifier:
+    type: RSASigningConfiguration/v1alpha1
+    certificateSubject: CN=release-signer
+`)))
+		r.NoError(err)
+
+		_, err = test.OCM(t, test.WithArgs("verify", "cv", reference, "--signature", "plain-bare",
+			"--config", writeConfig("verify-plain-cert-mismatch.yaml", plainCertCreds+`
+- type: signing.config.ocm.software/v1alpha1
+  signature: plain-bare
+  verifier:
+    type: RSASigningConfiguration/v1alpha1
+    certificateSubject: CN=other-signer
+`)))
+		r.ErrorContains(err, `does not match certificateSubject "CN=other-signer"`)
+	})
+}
+
 // signCfgCredentials returns the credential configuration entries shared by the
 // signing tests, holding the RSA private key for both signature names.
 func signCfgCredentials(privateKeyPath string) []byte {
@@ -2416,18 +2642,35 @@ func mustKey(t *testing.T) *rsa.PrivateKey {
 
 func mustSelfSigned(t *testing.T, cn string, key *rsa.PrivateKey) *x509.Certificate {
 	t.Helper()
+	return mustCert(t, pkix.Name{CommonName: cn}, nil, key, &key.PublicKey, true)
+}
+
+func mustLeafCert(t *testing.T, subject pkix.Name, parent *x509.Certificate, parentKey *rsa.PrivateKey, pub *rsa.PublicKey) *x509.Certificate {
+	t.Helper()
+	return mustCert(t, subject, parent, parentKey, pub, false)
+}
+
+func mustCert(t *testing.T, subject pkix.Name, parent *x509.Certificate, parentKey *rsa.PrivateKey, pub *rsa.PublicKey, isCA bool) *x509.Certificate {
+	t.Helper()
 	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
 		SerialNumber:          n,
-		Subject:               pkix.Name{CommonName: cn},
+		Subject:               subject,
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 		BasicConstraintsValid: true,
-		IsCA:                  true,
+		IsCA:                  isCA,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if isCA {
+		tmpl.KeyUsage |= x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	}
+	if parent == nil {
+		parent = tmpl
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, parentKey)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
