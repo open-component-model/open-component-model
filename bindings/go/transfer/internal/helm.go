@@ -53,10 +53,11 @@ func appendGetHelmChartTransform(tgd *transformv1alpha1.TransformationGraphDefin
 // genericBlobDigest/v1. The local blob store keeps a complete digest of that kind as is, so
 // the copy would carry a digest that does not match its blob. An incomplete one the store
 // rejects. A digest without a normalisation passes: the store completes it as
-// genericBlobDigest/v1 and checks a set value against the tgz.
+// genericBlobDigest/v1 and checks a set value against the tgz. The exclude-from-signature
+// marker passes too: it is copied as is, and no content is checked against it.
 func processHTTPHelm(resource v2.Resource, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int) error {
 	resourceIdentity := resource.ToIdentity()
-	if d := resource.Digest; d != nil && d.NormalisationAlgorithm != "" && d.NormalisationAlgorithm != descriptor.GenericBlobDigestV1 {
+	if d := resource.Digest; d != nil && !isExcludedFromSignature(d) && d.NormalisationAlgorithm != "" && d.NormalisationAlgorithm != descriptor.GenericBlobDigestV1 {
 		return fmt.Errorf("helm chart %s from an HTTP repository is copied as a local blob, but its digest uses normalisation %q instead of %q",
 			resourceIdentity, d.NormalisationAlgorithm, descriptor.GenericBlobDigestV1)
 	}
@@ -85,6 +86,12 @@ func processHTTPHelm(resource v2.Resource, id string, val *discoveryValue, tgd *
 	tgd.Transformations = append(tgd.Transformations, addResourceTransform)
 	resourceTransformIDs[i] = addResourceID
 	return nil
+}
+
+// isExcludedFromSignature reports whether d is the marker that keeps the resource content out
+// of the signature. Either field marks it, as in signing and in download verification.
+func isExcludedFromSignature(d *v2.Digest) bool {
+	return strings.EqualFold(d.HashAlgorithm, descriptor.NoDigest) || strings.EqualFold(d.NormalisationAlgorithm, descriptor.ExcludeFromSignature)
 }
 
 // processHelm fetches a Helm chart from an oci:// repository and converts it to an OCI

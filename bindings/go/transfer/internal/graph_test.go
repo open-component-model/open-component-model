@@ -370,8 +370,9 @@ func TestBuildGraphDefinition_HTTPHelmResourceAddSpec(t *testing.T) {
 // chart. A digest with a normalisation other than genericBlobDigest/v1 fails the build,
 // complete or not. A complete one would be kept without a check, so the copy would carry a
 // digest that does not match its blob. An incomplete one would fail only after the
-// download. Two digests must build: a genericBlobDigest/v1 digest (the signed case) and a
-// digest without a normalisation, which the local blob store completes.
+// download. Three digests must build: a genericBlobDigest/v1 digest (the signed case), a
+// digest without a normalisation, which the local blob store completes, and the
+// exclude-from-signature marker, which is copied as is.
 func TestBuildGraphDefinition_HTTPHelmResourceDigestGuard(t *testing.T) {
 	const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	ociDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: sha}
@@ -389,6 +390,7 @@ func TestBuildGraphDefinition_HTTPHelmResourceDigestGuard(t *testing.T) {
 		{name: "rejects incomplete oci digest", uploaders: withLocalBlobUploader(), digest: incompleteOCIDigest, wantErr: "ociArtifactDigest/v1"},
 		{name: "accepts generic digest", uploaders: withLocalBlobUploader(), digest: genericDigest},
 		{name: "accepts digest without normalisation", uploaders: withLocalBlobUploader(), digest: noNormalisationDigest},
+		{name: "accepts exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: descriptor.NewExcludeFromSignatureDigest()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
