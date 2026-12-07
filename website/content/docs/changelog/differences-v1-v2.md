@@ -221,8 +221,7 @@ The credential configuration keeps its format. The details are in
 - `pathprefix` is converted to `path`, which is a glob: `*` matches one path segment and `**` any depth.
 - A consumer without `port` no longer matches a request that has a port, such as `localhost:5000`. A consumer without
   `hostname` matches nothing.
-- When several consumers match a request, OCM v2 does not prefer the most specific one, and the one it uses can change
-  between runs. Do not configure overlapping consumers for the same host and path.
+- When several consumers match a request, OCM v1 used the most specific one (the longest `pathprefix`). OCM v2 uses the first matching consumer in config order, so put specific consumers before general ones. A configuration file that loads later still overrides an earlier one. See [Migrate to First-Match Credential Lookup]({{< docref "docs/changelog/migrate-credential-first-match.md" >}}).
 - Only `DockerConfig/v1` is built in as a credential repository. `HashiCorpVault`, `GardenerConfig` and `NPMConfig`
   make every command fail ([ocm-project#838](https://github.com/open-component-model/ocm-project/issues/838) tracks
   Vault). An inline `dockerConfig` must be a JSON string. `aliases` and memory credentials are dropped.
@@ -303,7 +302,6 @@ The following v1 data does not work in OCM v2:
 | Descriptors in the `ocm.software/v3alpha1` schema | Cannot be read. The error does not name the schema yet, for example `parsing identity "name=,version="`. | [#1407](https://github.com/open-component-model/ocm-project/issues/1407) |
 | OCI repositories with `componentNameMapping: sha256-digest` | Components are not found | [#1405](https://github.com/open-component-model/ocm-project/issues/1405) |
 | Signatures with `jsonNormalisation/v2` | Cannot be verified | [#1403](https://github.com/open-component-model/ocm-project/issues/1403) |
-| Signatures with `jsonNormalisation/v3` over a signed label with `value: null` | Digest mismatch | [#1402](https://github.com/open-component-model/ocm-project/issues/1402) |
 | Signatures with `jsonNormalisation/v3` over reference labels with `merge` | Digest mismatch. The specification excludes this case. | [ocm-spec](https://github.com/open-component-model/ocm-spec/blob/9cc597a84484e24524b538442aa9d3f87adfac82/doc/04-extensions/04-algorithms/component-descriptor-normalization-algorithms.md#L261-L263) |
 | Signatures with `jsonNormalisation/v1` | OCM v2 computes this algorithm as cc-utils did. Signatures from the OCM v1 CLI fail with a digest mismatch, for example for resource types `blob`, `helmChart`, `filesystem` and `ociArtifact`, or with provider labels. See [Migrate Signing Setup]({{< docref "docs/changelog/migrate-signing-setup.md" >}}). | [#1434](https://github.com/open-component-model/ocm-project/issues/1434) |
 | Several v1 signatures with different hash or normalisation algorithms on a component version with references | Only the signature created last verifies | [#1436](https://github.com/open-component-model/ocm-project/issues/1436) |

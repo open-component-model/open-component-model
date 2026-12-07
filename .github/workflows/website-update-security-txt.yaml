@@ -104,8 +104,6 @@ jobs:
         branch: automation/renew-security-txt
         delete-branch: true
         sign-commits: true
-        labels: |
-          kind/chore
         body: |
           Automated renewal of the `Expires` field in `website/static/.well-known/security.txt`.
 
