@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
@@ -19,7 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/oci/cache"
 	"ocm.software/open-component-model/bindings/go/oci/internal/remotestore"
@@ -1027,27 +1025,4 @@ func TestURLPathResolver_Ping_PlainHTTP(t *testing.T) {
 		r.NoError(err)
 		r.ErrorContains(resolver.Ping(t.Context()), "server gave HTTP response to HTTPS client", "without the config the ping must use HTTPS")
 	})
-}
-
-func TestURLPathResolver_FlightScopeFollowsHTTPConfig(t *testing.T) {
-	blobCache, err := cache.NewBlobCache(cache.Options{Dir: t.TempDir()})
-	require.NoError(t, err)
-	timeout := func(d time.Duration) *httpv1alpha1.Config {
-		return &httpv1alpha1.Config{TimeoutConfig: httpv1alpha1.TimeoutConfig{Timeout: typesv1.NewDuration(d)}}
-	}
-	scopeOf := func(cfg *httpv1alpha1.Config) string {
-		resolver, err := url.New(url.WithBaseURL("registry.local"), url.WithHTTPConfig(cfg), url.WithBlobCache(blobCache))
-		require.NoError(t, err)
-		store, err := resolver.StoreForReference(t.Context(), "registry.local/repo:v1")
-		require.NoError(t, err)
-		cached, ok := store.(*cache.CachedStore)
-		require.True(t, ok)
-		return cached.FlightScope
-	}
-
-	minute, sameMinute, hour := scopeOf(timeout(time.Minute)), scopeOf(timeout(time.Minute)), scopeOf(timeout(time.Hour))
-	assert.Empty(t, scopeOf(nil))
-	assert.NotEmpty(t, minute, "a configuration must not share with callers that have none")
-	assert.Equal(t, minute, sameMinute, "equal configurations share a scope")
-	assert.NotEqual(t, minute, hour)
 }

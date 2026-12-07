@@ -221,40 +221,78 @@ func (s *gatedReadOnly) waitBlocked(t *testing.T, n int) {
 	}
 }
 
-func TestCache_Fetch_CollapsesConcurrentMisses(t *testing.T) {
+func TestCache_Fetch_ConcurrentMissesFetchIndependently(t *testing.T) {
 	c := newTestCache(t, Options{})
 	base := newFakeReadOnly()
 	manifest := bytes.Repeat([]byte("m"), 4096)
 	desc := base.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
-	gated := newGated(base, 1) // only the singleflight leader enters the gate
 
 	const N = 8
+	gated := newGated(base, N)
 	results := make([][]byte, N)
 	var wg sync.WaitGroup
-	t.Logf("launching %d concurrent Fetch goroutines for the same digest", N)
 	for i := range N {
 		wg.Go(func() {
 			rc, err := c.Fetch(t.Context(), gated, desc)
-			require.NoError(t, err)
-			results[i] = readAllAndClose(t, rc)
+			if assert.NoError(t, err) {
+				results[i] = readAllAndClose(t, rc)
+			}
 		})
 	}
-	// Singleflight elects exactly one leader to call upstream; that
-	// goroutine parks inside gatedReadOnly.Fetch waiting for release.
-	// The other N-1 callers block on the DoChan result channel.
-	t.Log("waiting for the single upstream fetch goroutine to park at the gate")
-	gated.waitBlocked(t, 1)
-	t.Logf("fetch goroutine parked; releasing gate — expecting %d upstream calls: 1", N)
+	// Every caller reaches upstream on its own, none waits for another.
+	gated.waitBlocked(t, N)
 	close(gated.release)
 	wg.Wait()
-	t.Logf("all %d callers returned; upstream fetch count: %d", N, base.fetches.Load())
 
 	for i := range results {
 		assert.Equal(t, manifest, results[i], "reader %d", i)
 	}
-	assert.EqualValues(t, 1, base.fetches.Load(),
-		"concurrent misses must collapse into a single upstream fetch")
-	assert.True(t, c.Has(desc.Digest), "blob must be persisted after the collapsed fetch")
+	assert.EqualValues(t, N, base.fetches.Load(), "one upstream fetch per caller")
+	require.True(t, c.Has(desc.Digest), "blob must be persisted after the concurrent misses")
+
+	before := base.fetches.Load()
+	rc, err := c.Fetch(t.Context(), base, desc)
+	require.NoError(t, err)
+	_, isFile := rc.(*os.File)
+	assert.True(t, isFile, "a later call must be served from disk")
+	assert.Equal(t, manifest, readAllAndClose(t, rc))
+	assert.Equal(t, before, base.fetches.Load(), "a later call must not reach upstream")
+}
+
+// Racing populates of one digest must leave one valid file and no temp files,
+// also while a reader holds the file open, which Windows refuses to rename over.
+func TestCache_Populate_ConcurrentSameDigestLeavesOneValidFile(t *testing.T) {
+	c := newTestCache(t, Options{})
+	manifest := bytes.Repeat([]byte("p"), 4096)
+	dgst := digest.FromBytes(manifest)
+	_, err := c.populate(t.Context(), dgst, int64(len(manifest)), bytes.NewReader(manifest))
+	require.NoError(t, err)
+	open, hit, err := c.Get(dgst)
+	require.NoError(t, err)
+	require.True(t, hit)
+	defer open.Close()
+
+	const N = 16
+	errs := make([]error, N)
+	var wg sync.WaitGroup
+	for i := range N {
+		wg.Go(func() {
+			_, errs[i] = c.populate(t.Context(), dgst, int64(len(manifest)), bytes.NewReader(manifest))
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		require.NoError(t, err, "populate %d", i)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(pathFor(c.opts.Dir, dgst)))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "one file and no leftover temp files")
+	assert.Equal(t, dgst.Encoded(), entries[0].Name())
+	onDisk, err := os.ReadFile(pathFor(c.opts.Dir, dgst))
+	require.NoError(t, err)
+	assert.Equal(t, dgst, digest.FromBytes(onDisk))
+	assert.Equal(t, manifest, readAllAndClose(t, open), "an open reader keeps valid bytes")
 }
 
 func TestCache_Fetch_UpstreamErrorPropagates(t *testing.T) {
@@ -332,11 +370,10 @@ func (s *blockingReadOnly) waitBlocked(t *testing.T) {
 	}
 }
 
-// TestCache_Fetch_CanceledLeaderFollowerStillReceives verifies that
-// when the leader caller's context is canceled before the shared fetch
-// completes, the fetch ends with it and a later caller fetches the
-// result itself.
-func TestCache_Fetch_CanceledLeaderFollowerStillReceives(t *testing.T) {
+// TestCache_Fetch_CanceledCallerDoesNotAffectLaterCaller verifies that
+// a caller canceled during its upstream fetch returns its cancellation
+// and a later caller fetches the blob itself.
+func TestCache_Fetch_CanceledCallerDoesNotAffectLaterCaller(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	c := newTestCache(t, Options{})
 	base := newFakeReadOnly()
@@ -348,7 +385,7 @@ func TestCache_Fetch_CanceledLeaderFollowerStillReceives(t *testing.T) {
 
 	var leaderErr error
 	leaderDone := make(chan struct{})
-	t.Log("leader: starting Fetch — singleflight will elect it to call upstream")
+	t.Log("leader: starting Fetch")
 	go func() {
 		defer close(leaderDone)
 		_, leaderErr = c.Fetch(leaderCtx, blocking, desc)
@@ -356,24 +393,22 @@ func TestCache_Fetch_CanceledLeaderFollowerStillReceives(t *testing.T) {
 	}()
 
 	// blockingReadOnly.Fetch signals on blocked before parking; this
-	// confirms the singleflight goroutine is inside the upstream call
-	// and won't complete until blocking.ready is closed.
-	t.Log("waiting for singleflight goroutine to park inside upstream Fetch")
+	// confirms the leader is inside the upstream call and won't complete
+	// until blocking.ready is closed.
+	t.Log("waiting for the leader to park inside upstream Fetch")
 	blocking.waitBlocked(t)
-	t.Log("singleflight goroutine parked; canceling leader context")
+	t.Log("leader parked; canceling leader context")
 	leaderCancel()
 	<-leaderDone
 	require.ErrorIs(t, leaderErr, context.Canceled, "leader must return its cancellation")
-	t.Log("leader returned context.Canceled — its fetch ended with it")
+	t.Log("leader returned context.Canceled")
 
-	// The leader was the last waiter of its flight, so the follower
-	// starts a flight of its own.
 	type fetchResult struct {
 		data []byte
 		err  error
 	}
 	followerCh := make(chan fetchResult, 1)
-	t.Log("follower: starting Fetch after the leader left")
+	t.Log("follower: starting Fetch after the leader returned")
 	go func() {
 		rc, err := c.Fetch(t.Context(), blocking, desc)
 		if err != nil {
@@ -396,9 +431,8 @@ func TestCache_Fetch_CanceledLeaderFollowerStillReceives(t *testing.T) {
 }
 
 // TestCache_Fetch_CanceledFollowerDoesNotAffectOthers verifies that a
-// follower whose context is canceled before the shared fetch completes
-// returns [context.Canceled] while the leader (and any other active
-// caller) can still retrieve the result.
+// follower whose context is canceled while the leader's fetch is in
+// progress returns [context.Canceled] while the leader still succeeds.
 func TestCache_Fetch_CanceledFollowerDoesNotAffectOthers(t *testing.T) {
 	c := newTestCache(t, Options{})
 	base := newFakeReadOnly()
@@ -424,16 +458,16 @@ func TestCache_Fetch_CanceledFollowerDoesNotAffectOthers(t *testing.T) {
 		leaderCh <- leaderResult{data: data}
 	}()
 
-	t.Log("waiting for singleflight goroutine to park inside upstream Fetch")
+	t.Log("waiting for the leader to park inside upstream Fetch")
 	blocking.waitBlocked(t)
-	t.Log("singleflight goroutine parked; follower joining with a pre-canceled context")
+	t.Log("leader parked; follower fetching with a pre-canceled context")
 	followerCtx, followerCancel := context.WithCancel(t.Context())
 	followerCancel()
 	_, followerErr := c.Fetch(followerCtx, blocking, desc)
-	t.Logf("follower: Fetch returned: %v (singleflight goroutine still running)", followerErr)
+	t.Logf("follower: Fetch returned: %v (leader still running)", followerErr)
 	require.ErrorIs(t, followerErr, context.Canceled, "follower must return its cancellation")
 
-	t.Log("unblocking singleflight goroutine by closing ready")
+	t.Log("unblocking the leader by closing ready")
 	close(blocking.ready)
 	result := <-leaderCh
 	require.NoError(t, result.err, "leader must succeed after follower canceled")

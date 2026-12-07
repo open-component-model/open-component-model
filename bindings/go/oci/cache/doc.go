@@ -66,14 +66,12 @@
 //   - Eviction (LRU overflow or TTL expiry) deletes the on-disk file
 //     for blobs and rewrites/removes the per-namespace snapshot for
 //     references.
-//   - All public methods are safe for concurrent use. Under
-//     [RemotePolicyIfNotPresent], concurrent
-//     [BlobCache.Fetch] calls for the same digest are collapsed via
-//     singleflight into a single upstream round-trip; the shared
-//     bytes are then persisted to disk (best-effort) and each waiter
-//     is served its own reader over identical content because the
-//     digest is the cache key. The round-trip ends when the last
-//     caller waiting for it leaves.
+//   - All public methods are safe for concurrent use. Concurrent
+//     misses are not collapsed: every caller of [BlobCache.Fetch] or
+//     [ReferenceCache.Resolve] reaches its own upstream under its own
+//     context, so one stalled upstream never holds another caller.
+//     Each caller persists its verified bytes (best-effort); racing
+//     writes of the same digest are atomic renames of identical content.
 //
 // Integrity:
 //

@@ -23,17 +23,6 @@ type CachedStore struct {
 	*remotestore.RemoteStore
 	BlobCache      *BlobCache
 	ReferenceCache *ReferenceCache
-	// FlightScope is set by [WithFlightScope].
-	FlightScope string
-}
-
-// WrapOption configures the [CachedStore] built by [Wrap].
-type WrapOption func(*CachedStore)
-
-// WithFlightScope makes a store share upstream calls only with stores of the same scope.
-// A waiting store depends on the calling store's client, so different timeouts need different scopes.
-func WithFlightScope(scope string) WrapOption {
-	return func(s *CachedStore) { s.FlightScope = scope }
 }
 
 var (
@@ -49,7 +38,7 @@ var (
 )
 
 func (r *CachedStore) Fetch(ctx context.Context, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
-	return r.BlobCache.fetch(ctx, r.FlightScope, r.Repository, target)
+	return r.BlobCache.Fetch(ctx, r.Repository, target)
 }
 
 // Resolve namespaces references through ParseReference before consulting
@@ -62,7 +51,7 @@ func (r *CachedStore) Resolve(ctx context.Context, reference string) (ociImageSp
 	if err != nil {
 		return ociImageSpecV1.Descriptor{}, err
 	}
-	return r.ReferenceCache.resolve(ctx, r.FlightScope, r.Repository, ref)
+	return r.ReferenceCache.Resolve(ctx, r.Repository, ref)
 }
 
 // Unwrap exposes the backing [*remotestore.RemoteStore] so oci/internal/pack's
@@ -106,13 +95,9 @@ func (r *CachedStore) Tag(ctx context.Context, desc ociImageSpecV1.Descriptor, r
 
 // Wrap returns backing unchanged when both caches are nil, otherwise
 // wrapping it in a [CachedStore].
-func Wrap(backing *remotestore.RemoteStore, blob *BlobCache, refs *ReferenceCache, opts ...WrapOption) spec.Store {
+func Wrap(backing *remotestore.RemoteStore, blob *BlobCache, refs *ReferenceCache) spec.Store {
 	if blob == nil && refs == nil {
 		return backing
 	}
-	store := &CachedStore{RemoteStore: backing, BlobCache: blob, ReferenceCache: refs}
-	for _, opt := range opts {
-		opt(store)
-	}
-	return store
+	return &CachedStore{RemoteStore: backing, BlobCache: blob, ReferenceCache: refs}
 }

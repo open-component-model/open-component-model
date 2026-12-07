@@ -39,164 +39,6 @@ func (s *stallingReadOnly) Fetch(ctx context.Context, target ociImageSpecV1.Desc
 	return s.fakeReadOnly.Fetch(ctx, target)
 }
 
-// fetchWithDeadline fetches desc attempts times, each under its own
-// stallTimeout, and returns the errors of the attempts that failed.
-func fetchWithDeadline(parent context.Context, c *BlobCache, upstream ReadOnlyRepository, desc ociImageSpecV1.Descriptor, attempts int) []error {
-	var errs []error
-	for range attempts {
-		ctx, cancel := context.WithTimeout(parent, stallTimeout)
-		rc, err := c.Fetch(ctx, upstream, desc)
-		cancel()
-		if err == nil {
-			err = rc.Close()
-		}
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errs
-}
-
-func requireOneDeadlineExceeded(t *testing.T, errs []error, msg string) {
-	t.Helper()
-	require.Len(t, errs, 1, msg)
-	require.ErrorIs(t, errs[0], context.DeadlineExceeded)
-}
-
-// A flight that stalls must end with the last caller waiting for it, so
-// that the retry of that caller reaches upstream again.
-func TestCache_Fetch_StalledFlightEndsWithItsLastWaiter(t *testing.T) {
-	c := newTestCache(t, Options{})
-	synctest.Test(t, func(t *testing.T) {
-		base := newFakeReadOnly()
-		desc := base.put(ociImageSpecV1.MediaTypeImageManifest, []byte(`{"stalled":"once"}`))
-		upstream := newStalling(base, 1)
-
-		requireOneDeadlineExceeded(t, fetchWithDeadline(t.Context(), c, upstream, desc, 3), "only the stalled attempt may fail")
-		assert.EqualValues(t, 1, base.fetches.Load())
-		assert.True(t, c.Has(desc.Digest))
-	})
-}
-
-// A caller without a deadline whose upstream stalled must not hold the
-// callers that have one: their retry reaches their own upstream.
-func TestCache_Fetch_StalledOwnerWithoutDeadlineDoesNotHoldOthers(t *testing.T) {
-	c := newTestCache(t, Options{})
-	synctest.Test(t, func(t *testing.T) {
-		stalledBase, healthy := newFakeReadOnly(), newFakeReadOnly()
-		manifest := []byte(`{"stalled":"owner"}`)
-		desc := stalledBase.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
-		healthy.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
-
-		ownerCtx, stopOwner := context.WithCancel(t.Context())
-		var ownerErr error
-		var owner sync.WaitGroup
-		owner.Go(func() {
-			_, ownerErr = c.Fetch(ownerCtx, newStalling(stalledBase, 1), desc)
-		})
-		synctest.Wait()
-
-		requireOneDeadlineExceeded(t, fetchWithDeadline(t.Context(), c, healthy, desc, 5), "only the attempt that joined the stalled flight may fail")
-		assert.EqualValues(t, 1, healthy.fetches.Load())
-
-		stopOwner()
-		owner.Wait()
-		require.ErrorIs(t, ownerErr, context.Canceled)
-	})
-}
-
-// Callers whose deadlines overlap must not keep a stalled flight alive
-// between them: each of them waits for it once.
-func TestCache_Fetch_OverlappingDeadlinesDoNotKeepStalledFlightAlive(t *testing.T) {
-	c := newTestCache(t, Options{})
-	synctest.Test(t, func(t *testing.T) {
-		base := newFakeReadOnly()
-		desc := base.put(ociImageSpecV1.MediaTypeImageManifest, []byte(`{"stalled":"overlap"}`))
-		upstream := newStalling(base, 1)
-
-		var first, second []error
-		var wg sync.WaitGroup
-		wg.Go(func() { first = fetchWithDeadline(t.Context(), c, upstream, desc, 10) })
-		time.Sleep(stallTimeout / 2)
-		wg.Go(func() { second = fetchWithDeadline(t.Context(), c, upstream, desc, 10) })
-		wg.Wait()
-
-		requireOneDeadlineExceeded(t, first, "the caller that started the stalled flight fails once")
-		requireOneDeadlineExceeded(t, second, "the caller that joined the stalled flight fails once")
-		assert.EqualValues(t, 1, base.fetches.Load())
-	})
-}
-
-// A flight must outlive the caller that started it while others wait for
-// it: they are served by its one upstream fetch.
-func TestCache_Fetch_FlightOutlivesTheCallerThatStartedIt(t *testing.T) {
-	c := newTestCache(t, Options{})
-	synctest.Test(t, func(t *testing.T) {
-		base := newFakeReadOnly()
-		manifest := []byte(`{"owner":"left"}`)
-		desc := base.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
-		blocking := newBlocking(base)
-
-		ownerCtx, stopOwner := context.WithCancel(t.Context())
-		var ownerErr error
-		var wg sync.WaitGroup
-		wg.Go(func() { _, ownerErr = c.Fetch(ownerCtx, blocking, desc) })
-		synctest.Wait()
-
-		const waiters = 8
-		results := make([][]byte, waiters)
-		for i := range waiters {
-			wg.Go(func() {
-				rc, err := c.Fetch(t.Context(), blocking, desc)
-				if assert.NoError(t, err) {
-					results[i] = readAllAndClose(t, rc)
-				}
-			})
-		}
-		synctest.Wait()
-
-		stopOwner()
-		synctest.Wait()
-		close(blocking.ready)
-		wg.Wait()
-
-		require.ErrorIs(t, ownerErr, context.Canceled)
-		for i := range results {
-			assert.Equal(t, manifest, results[i], "waiter %d", i)
-		}
-		assert.EqualValues(t, 1, base.fetches.Load(), "the waiters must share one upstream fetch")
-	})
-}
-
-// A caller must not join the stalled flight of another scope: without a
-// deadline of its own it could never leave it.
-func TestCache_Fetch_StalledFlightDoesNotHoldOtherScopes(t *testing.T) {
-	c := newTestCache(t, Options{})
-	synctest.Test(t, func(t *testing.T) {
-		stalledBase, healthy := newFakeReadOnly(), newFakeReadOnly()
-		manifest := []byte(`{"stalled":"scope"}`)
-		desc := stalledBase.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
-		healthy.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
-
-		ownerCtx, stopOwner := context.WithCancel(t.Context())
-		var ownerErr error
-		var owner sync.WaitGroup
-		owner.Go(func() {
-			_, ownerErr = c.fetch(ownerCtx, "no-timeout", newStalling(stalledBase, 1), desc)
-		})
-		synctest.Wait()
-
-		rc, err := c.fetch(t.Context(), "timeout", healthy, desc)
-		require.NoError(t, err)
-		assert.Equal(t, manifest, readAllAndClose(t, rc))
-		assert.EqualValues(t, 1, healthy.fetches.Load())
-
-		stopOwner()
-		owner.Wait()
-		require.ErrorIs(t, ownerErr, context.Canceled)
-	})
-}
-
 // stalledResolver never answers, as a registry that accepts a request and
 // then goes silent.
 var stalledResolver = resolverFn(func(ctx context.Context, _ string) (ociImageSpecV1.Descriptor, error) {
@@ -204,118 +46,205 @@ var stalledResolver = resolverFn(func(ctx context.Context, _ string) (ociImageSp
 	return ociImageSpecV1.Descriptor{}, ctx.Err()
 })
 
-// A caller must return when its own deadline passes, whatever the caller
-// whose resolve it waits for does, and its retry must reach its upstream.
-func TestReferenceCache_Resolve_WaiterKeepsItsOwnDeadline(t *testing.T) {
-	c := newTestRefCache(t, Options{})
-	synctest.Test(t, func(t *testing.T) {
-		ref, err := properties.NewReference("ghcr.io/ns:stalled-owner")
-		require.NoError(t, err)
-		desc := ociImageSpecV1.Descriptor{MediaType: ociImageSpecV1.MediaTypeImageManifest, Digest: digest.FromString("stalled-owner"), Size: 1}
-		var healthyCalls atomic.Int64
-		healthy := resolverFn(func(context.Context, string) (ociImageSpecV1.Descriptor, error) {
-			healthyCalls.Add(1)
-			return desc, nil
-		})
-
-		ownerCtx, stopOwner := context.WithCancel(t.Context())
-		var ownerErr error
-		var owner sync.WaitGroup
-		owner.Go(func() { _, ownerErr = c.Resolve(ownerCtx, stalledResolver, ref) })
-		synctest.Wait()
-
-		var errs []error
-		for range 3 {
-			ctx, cancel := context.WithTimeout(t.Context(), stallTimeout)
-			got, err := c.Resolve(ctx, healthy, ref)
-			cancel()
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			assert.Equal(t, desc, got)
-		}
-		requireOneDeadlineExceeded(t, errs, "only the attempt that joined the stalled resolve may fail")
-		assert.EqualValues(t, 2, healthyCalls.Load(), "a tag is resolved upstream on every call")
-
-		stopOwner()
-		owner.Wait()
-		require.ErrorIs(t, ownerErr, context.Canceled)
-	})
-}
-
-// A resolve must outlive the caller that started it while others wait for
-// it: they are served by its one upstream resolve.
-func TestReferenceCache_Resolve_ResolveOutlivesTheCallerThatStartedIt(t *testing.T) {
-	c := newTestRefCache(t, Options{})
-	synctest.Test(t, func(t *testing.T) {
-		ref, err := properties.NewReference("ghcr.io/ns:owner-left")
-		require.NoError(t, err)
-		desc := ociImageSpecV1.Descriptor{MediaType: ociImageSpecV1.MediaTypeImageManifest, Digest: digest.FromString("owner-left"), Size: 1}
-		ready := make(chan struct{})
-		var answered atomic.Int64
-		upstream := resolverFn(func(ctx context.Context, _ string) (ociImageSpecV1.Descriptor, error) {
-			select {
-			case <-ctx.Done():
-				return ociImageSpecV1.Descriptor{}, ctx.Err()
-			case <-ready:
-				answered.Add(1)
-				return desc, nil
-			}
-		})
-
-		ownerCtx, stopOwner := context.WithCancel(t.Context())
-		var ownerErr error
-		var wg sync.WaitGroup
-		wg.Go(func() { _, ownerErr = c.Resolve(ownerCtx, upstream, ref) })
-		synctest.Wait()
-
-		const waiters = 8
-		results := make([]ociImageSpecV1.Descriptor, waiters)
-		waiterErrs := make([]error, waiters)
-		for i := range waiters {
-			wg.Go(func() { results[i], waiterErrs[i] = c.Resolve(t.Context(), upstream, ref) })
-		}
-		synctest.Wait()
-
-		stopOwner()
-		synctest.Wait()
-		close(ready)
+// runStalledWithoutDeadline starts call under a context without deadline and
+// returns a function that cancels it and reports what call returned.
+func runStalledWithoutDeadline(t *testing.T, call func(context.Context) error) func() error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var err error
+	var wg sync.WaitGroup
+	wg.Go(func() { err = call(ctx) })
+	synctest.Wait()
+	return func() error {
+		cancel()
 		wg.Wait()
+		return err
+	}
+}
 
-		require.ErrorIs(t, ownerErr, context.Canceled)
-		for i := range waiters {
-			require.NoError(t, waiterErrs[i], "waiter %d", i)
-			assert.Equal(t, desc, results[i], "waiter %d", i)
-		}
-		assert.EqualValues(t, 1, answered.Load(), "the waiters must share one upstream resolve")
+func TestCache_Fetch_StalledCallerDoesNotBlockOthers(t *testing.T) {
+	c := newTestCache(t, Options{})
+	synctest.Test(t, func(t *testing.T) {
+		stalledBase, healthy := newFakeReadOnly(), newFakeReadOnly()
+		manifest := []byte(`{"stalled":"first"}`)
+		desc := stalledBase.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
+		healthy.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
+
+		stopStalled := runStalledWithoutDeadline(t, func(ctx context.Context) error {
+			_, err := c.Fetch(ctx, newStalling(stalledBase, 1), desc)
+			return err
+		})
+
+		ctx, cancel := context.WithTimeout(t.Context(), stallTimeout)
+		defer cancel()
+		rc, err := c.Fetch(ctx, healthy, desc)
+		require.NoError(t, err, "a healthy caller must not wait for a stalled one")
+		assert.Equal(t, manifest, readAllAndClose(t, rc))
+		assert.EqualValues(t, 1, healthy.fetches.Load())
+		assert.True(t, c.Has(desc.Digest))
+
+		require.ErrorIs(t, stopStalled(), context.Canceled)
 	})
 }
 
-// A caller must not join the stalled resolve of another scope: without a
-// deadline of its own it could never leave it.
-func TestReferenceCache_Resolve_StalledResolveDoesNotHoldOtherScopes(t *testing.T) {
+func TestReferenceCache_Resolve_StalledCallerDoesNotBlockOthers(t *testing.T) {
 	c := newTestRefCache(t, Options{})
 	synctest.Test(t, func(t *testing.T) {
-		ref, err := properties.NewReference("ghcr.io/ns:stalled-scope")
+		ref, err := properties.NewReference("ghcr.io/ns:stalled-first")
 		require.NoError(t, err)
-		desc := ociImageSpecV1.Descriptor{MediaType: ociImageSpecV1.MediaTypeImageManifest, Digest: digest.FromString("stalled-scope"), Size: 1}
-		healthy := resolverFn(func(context.Context, string) (ociImageSpecV1.Descriptor, error) {
-			return desc, nil
+		desc := ociImageSpecV1.Descriptor{MediaType: ociImageSpecV1.MediaTypeImageManifest, Digest: digest.FromString("stalled-first"), Size: 1}
+		healthy := resolverFn(func(context.Context, string) (ociImageSpecV1.Descriptor, error) { return desc, nil })
+
+		stopStalled := runStalledWithoutDeadline(t, func(ctx context.Context) error {
+			_, err := c.Resolve(ctx, stalledResolver, ref)
+			return err
 		})
 
-		ownerCtx, stopOwner := context.WithCancel(t.Context())
-		var ownerErr error
-		var owner sync.WaitGroup
-		owner.Go(func() { _, ownerErr = c.resolve(ownerCtx, "no-timeout", stalledResolver, ref) })
-		synctest.Wait()
-
-		got, err := c.resolve(t.Context(), "timeout", healthy, ref)
-		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), stallTimeout)
+		defer cancel()
+		got, err := c.Resolve(ctx, healthy, ref)
+		require.NoError(t, err, "a healthy caller must not wait for a stalled one")
 		assert.Equal(t, desc, got)
 
-		stopOwner()
-		owner.Wait()
-		require.ErrorIs(t, ownerErr, context.Canceled)
+		require.ErrorIs(t, stopStalled(), context.Canceled)
 	})
+}
+
+// contextCases are concurrent callers of one stalled upstream, each ending at
+// its own time with its own error.
+var contextCases = []struct {
+	name string
+	ctx  func(context.Context) (context.Context, context.CancelFunc)
+	ends time.Duration
+	want error
+}{
+	{
+		name: "deadline",
+		ctx: func(p context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(p, stallTimeout)
+		},
+		ends: stallTimeout,
+		want: context.DeadlineExceeded,
+	},
+	{
+		name: "later deadline",
+		ctx: func(p context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(p, 2*stallTimeout)
+		},
+		ends: 2 * stallTimeout,
+		want: context.DeadlineExceeded,
+	},
+	{
+		name: "cancellation",
+		ctx: func(p context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(p)
+			time.AfterFunc(stallTimeout/2, cancel)
+			return ctx, cancel
+		},
+		ends: stallTimeout / 2,
+		want: context.Canceled,
+	},
+}
+
+func requireEachContextHonoured(t *testing.T, call func(context.Context) error) {
+	t.Helper()
+	start := time.Now()
+	errs := make([]error, len(contextCases))
+	ended := make([]time.Duration, len(contextCases))
+	var wg sync.WaitGroup
+	for i, tc := range contextCases {
+		ctx, cancel := tc.ctx(t.Context())
+		wg.Go(func() {
+			defer cancel()
+			errs[i] = call(ctx)
+			ended[i] = time.Since(start)
+		})
+	}
+	wg.Wait()
+	for i, tc := range contextCases {
+		require.ErrorIs(t, errs[i], tc.want, tc.name)
+		assert.Equal(t, tc.ends, ended[i], tc.name)
+	}
+}
+
+func TestCache_Fetch_EachCallerHonoursItsOwnContext(t *testing.T) {
+	c := newTestCache(t, Options{})
+	synctest.Test(t, func(t *testing.T) {
+		base := newFakeReadOnly()
+		desc := base.put(ociImageSpecV1.MediaTypeImageManifest, []byte(`{"stalled":"all"}`))
+		upstream := newStalling(base, int64(len(contextCases)))
+
+		requireEachContextHonoured(t, func(ctx context.Context) error {
+			_, err := c.Fetch(ctx, upstream, desc)
+			return err
+		})
+		assert.False(t, c.Has(desc.Digest), "errors must not be cached")
+	})
+}
+
+func TestReferenceCache_Resolve_EachCallerHonoursItsOwnContext(t *testing.T) {
+	c := newTestRefCache(t, Options{})
+	synctest.Test(t, func(t *testing.T) {
+		ref, err := properties.NewReference("ghcr.io/ns:stalled-all")
+		require.NoError(t, err)
+
+		requireEachContextHonoured(t, func(ctx context.Context) error {
+			_, err := c.Resolve(ctx, stalledResolver, ref)
+			return err
+		})
+		_, ok := c.Lookup(ref)
+		assert.False(t, ok, "errors must not be cached")
+	})
+}
+
+func TestCache_Fetch_FailingCallerDoesNotAffectAnother(t *testing.T) {
+	manifest := []byte(`{"caller":"healthy"}`)
+	tests := []struct {
+		name    string
+		failing func(desc ociImageSpecV1.Descriptor) *fakeReadOnly
+	}{
+		{
+			name:    "upstream error",
+			failing: func(ociImageSpecV1.Descriptor) *fakeReadOnly { return newFakeReadOnly() },
+		},
+		{
+			name: "digest mismatch",
+			failing: func(desc ociImageSpecV1.Descriptor) *fakeReadOnly {
+				corrupt := newFakeReadOnly()
+				corrupt.blobs[desc.Digest] = []byte(`{"caller":"corrupt"}`)
+				return corrupt
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCache(t, Options{})
+			healthyBase := newFakeReadOnly()
+			desc := healthyBase.put(ociImageSpecV1.MediaTypeImageManifest, manifest)
+
+			// Both callers must be inside upstream at once, so neither can serve the other.
+			blocked, release := make(chan struct{}, 2), make(chan struct{})
+			healthy := &gatedReadOnly{fakeReadOnly: healthyBase, blocked: blocked, release: release}
+			failing := &gatedReadOnly{fakeReadOnly: tc.failing(desc), blocked: blocked, release: release}
+
+			var failingErr, healthyErr error
+			var got []byte
+			var wg sync.WaitGroup
+			wg.Go(func() { _, failingErr = c.Fetch(t.Context(), failing, desc) })
+			wg.Go(func() {
+				var rc io.ReadCloser
+				if rc, healthyErr = c.Fetch(t.Context(), healthy, desc); healthyErr == nil {
+					got = readAllAndClose(t, rc)
+				}
+			})
+			healthy.waitBlocked(t, 2)
+			close(release)
+			wg.Wait()
+
+			require.Error(t, failingErr)
+			require.NoError(t, healthyErr)
+			assert.Equal(t, manifest, got)
+			assert.True(t, c.Has(desc.Digest), "the healthy caller must still populate the cache")
+		})
+	}
 }

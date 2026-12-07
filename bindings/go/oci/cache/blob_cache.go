@@ -68,13 +68,6 @@ type BlobCache struct {
 	// shared with a caller's [ReferenceCache]: that one records what a registry
 	// resolved, which proves nothing about holding the bytes.
 	served *ReferenceCache
-
-	// sf collapses concurrent upstream fetches for the same digest into
-	// a single round-trip. Because cached blobs are small (manifests
-	// and descriptors, bounded by [Options.MaxBlobSize]), the shared
-	// result is buffered in memory and each waiter is served its own
-	// reader over those bytes.
-	sf flightGroup
 }
 
 // NewBlobCache constructs a [BlobCache]. [Options.Dir] is required;
@@ -183,9 +176,7 @@ func (c *BlobCache) Get(dgst digest.Digest) (*os.File, bool, error) {
 //
 // Concurrent calls for the same digest race on the final [os.Rename];
 // the last winner wins. Both yield byte-identical content (the digest
-// is the key) so the LRU bookkeeping is harmless. Callers that want
-// to avoid duplicate upstream fetches must dedupe at a higher layer
-// (see [BlobCache.Fetch], which uses singleflight for exactly this).
+// is the key) so the LRU bookkeeping is harmless.
 //
 // The boolean return value reports whether the blob was actually
 // inserted into the LRU (true) or skipped (false).
@@ -231,20 +222,13 @@ func (c *BlobCache) populate(ctx context.Context, dgst digest.Digest, size int64
 // oversize case a debug log is emitted so operators can see why the
 // cache did not engage.
 //
-// Concurrent Fetches for the same digest are collapsed via
-// singleflight into a single upstream.Fetch; every caller receives an
-// independent reader over identical bytes. The shared fetch ends when the
-// last caller waiting for it leaves, and a caller whose deadline passes
-// keeps later callers from joining it. Under [RemotePolicyAlways]
-// every caller proves access with its own upstream: a cache hit requires
-// that its repository served the blob before and that Exists passes, and
-// any other call is not collapsed but fetched by the caller itself.
+// Concurrent Fetches for the same digest are not collapsed: on a miss
+// every caller fetches from its own upstream under its own context and
+// is served an independent reader over the bytes it fetched. Under
+// [RemotePolicyAlways] every caller proves access with its own upstream:
+// a cache hit requires that its repository served the blob before and
+// that Exists passes.
 func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
-	return c.fetch(ctx, "", upstream, target)
-}
-
-// fetch is [BlobCache.Fetch] for a caller of a flight scope, see [WithFlightScope].
-func (c *BlobCache) fetch(ctx context.Context, scope string, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
 	if c == nil || !c.Accept(target) {
 		return upstream.Fetch(ctx, target)
 	}
@@ -264,56 +248,21 @@ func (c *BlobCache) fetch(ctx context.Context, scope string, upstream ReadOnlyRe
 		return f, nil
 	}
 
-	// Miss: collapse concurrent fetches for the same digest into one
-	// upstream round-trip. The leader fetches the blob fully via
-	// [content.FetchAll], which streams through a VerifyReader so the
-	// bytes are hashed against target.Digest before we ever put them
-	// on disk. The verified bytes are then persisted (best-effort) and
-	// every waiter is served an independent reader over that copy.
-	v, shared, err := c.sf.do(ctx, scope+"\x00"+target.Digest.String(), func(ctx context.Context) (any, error) {
-		return c.lead(ctx, upstream, target)
-	})
+	// A shared fetch would make each caller depend on the context and client of
+	// another, so a stalled upstream of one caller would hold every caller.
+	data, err := c.fetchAndPopulate(ctx, upstream, target)
 	if err != nil {
-		if ctx.Err() != nil {
-			c.logger.DebugContext(ctx, "blobcache: caller canceled while waiting for fetch",
-				slog.String("digest", target.Digest.String()),
-				slog.String("err", ctx.Err().Error()))
-		}
 		return nil, err
 	}
-	if shared {
-		c.logger.DebugContext(ctx, "blobcache: singleflight: result shared across concurrent callers",
-			slog.String("digest", target.Digest.String()))
-	}
-	return io.NopCloser(bytes.NewReader(v.([]byte))), nil
-}
-
-// lead runs the shared fetch of target against the upstream of the caller that started it.
-func (c *BlobCache) lead(ctx context.Context, upstream content.ReadOnlyStorage, target ociImageSpecV1.Descriptor) ([]byte, error) {
-	// singleflight only collapses calls that overlap in time: a caller
-	// whose lookup missed just before the previous flight populated the
-	// cache, but whose call arrives after that flight returned, would
-	// otherwise start a second upstream fetch.
-	if f := c.cached(ctx, target); f != nil {
-		data, rerr := io.ReadAll(f)
-		_ = f.Close()
-		if rerr == nil {
-			return data, nil
-		}
-		c.logger.DebugContext(ctx, "blobcache: read cached file failed, falling through",
-			slog.String("digest", target.Digest.String()), slog.String("err", rerr.Error()))
-	}
-	c.logger.DebugContext(ctx, "blobcache: singleflight leader: starting upstream fetch",
-		slog.String("digest", target.Digest.String()))
-	return c.fetchAndPopulate(ctx, upstream, target)
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
 // fetchAlways serves target under [RemotePolicyAlways]. A hit is only served if
 // the repository of upstream served this blob before and still allows access to
 // it. Exists alone would not do: upstream is chosen by the caller, and a registry
 // the caller controls can claim to hold any digest. Any other caller fetches the
-// blob itself, not collapsed with others, so it only ever gets bytes its own
-// repository served and that match the digest.
+// blob itself, so it only ever gets bytes its own repository served and that
+// match the digest.
 func (c *BlobCache) fetchAlways(ctx context.Context, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
 	blobRef, err := upstream.ParseReference(target.Digest.String())
 	if err != nil {
