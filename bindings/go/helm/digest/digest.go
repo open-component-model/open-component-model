@@ -126,9 +126,15 @@ func (p *DigestProcessor) ProcessResourceDigest(
 			// OCM v1 records genericBlobDigest/v1 of the chart .tgz for an oci:// chart, OCM v2
 			// historically the manifest digest under the same label. Only the value tells them apart.
 			var layerDigest godigest.Digest
-			if layerDigest, err = download.ResolveOCIChartLayerDigest(ctx, ref, ociCreds, p.httpConfig); err == nil && layerDigest.Encoded() == resource.Digest.Value {
-				resolvedDigest, normalisation = layerDigest, genericBlobDigestV1
+			if layerDigest, err = download.ResolveOCIChartLayerDigest(ctx, ref, ociCreds, p.httpConfig); err != nil {
+				return nil, err
 			}
+			if layerDigest.Encoded() != resource.Digest.Value {
+				// Both digests were compared, so name both: either may be the one the recorder meant.
+				return nil, fmt.Errorf("failed to verify digest of resource: digest value mismatch: expected %s, got manifest %s and chart layer %s",
+					resource.Digest.Value, resolvedDigest.Encoded(), layerDigest.Encoded())
+			}
+			resolvedDigest, normalisation = layerDigest, genericBlobDigestV1
 		}
 	} else {
 		var helmCreds *helmcredsv1.HelmHTTPCredentials

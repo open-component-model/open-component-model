@@ -26,9 +26,15 @@ To download the copied chart, use `ocm download resource` with
 `--extraction-policy disable`: the local blob is already the chart archive.
 `--transformer helm` works only for charts stored as OCI artifacts.
 
-An HTTP(S) chart whose recorded digest uses a normalisation other than
-`genericBlobDigest/v1` fails the transfer. The `.tgz` copy would carry a digest
-that does not match its content.
+The recorded digest of an HTTP(S) chart must use the `genericBlobDigest/v1`
+normalisation (or none) and the SHA-256 hash algorithm. Any other digest, for
+example a SHA-512 one, fails the transfer before the chart is downloaded,
+because the `.tgz` copy would carry a digest that does not match its content.
+The digest value must be bare lowercase hex, without a `sha256:` prefix.
+A chart excluded from the signature skips this check and is copied with its
+digest unchanged. This needs the full marker: hash algorithm `NO-DIGEST`,
+normalisation `EXCLUDE-FROM-SIGNATURE`, and value `NO-DIGEST`. A digest that
+sets only some of these fields fails the transfer.
 
 Selecting an access type the local blob uploader cannot handle fails the transfer
 with `local blob uploader cannot copy access type …`.

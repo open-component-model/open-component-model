@@ -266,27 +266,65 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 	return srv, manifestDigest
 }
 
-// The registry serves no blobs, so pulling the chart would fail.
-func TestResolveOCIChartLayerDigest_ReadsOnlyTheManifest(t *testing.T) {
-	layer := godigest.FromString("chart archive")
-	got, err := resolveLayerDigestOf(t, layer)
-	require.NoError(t, err)
-	require.Equal(t, layer, got)
-}
-
-func TestResolveOCIChartLayerDigest_InvalidLayerDigest(t *testing.T) {
-	_, err := resolveLayerDigestOf(t, "abc")
-	require.ErrorContains(t, err, "invalid digest")
+// The registry serves no blobs, so every case also shows that only the manifest is read.
+func TestResolveOCIChartLayerDigest(t *testing.T) {
+	chart := godigest.FromString("chart archive")
+	prov := ociImageSpecV1.Descriptor{MediaType: registry.ProvLayerMediaType, Digest: godigest.FromString("provenance")}
+	tests := []struct {
+		name    string
+		layers  []ociImageSpecV1.Descriptor
+		want    godigest.Digest
+		wantErr string
+	}{
+		{
+			name:   "chart layer",
+			layers: []ociImageSpecV1.Descriptor{{MediaType: registry.ChartLayerMediaType, Digest: chart}},
+			want:   chart,
+		},
+		{
+			name:    "invalid layer digest",
+			layers:  []ociImageSpecV1.Descriptor{{MediaType: registry.ChartLayerMediaType, Digest: "abc"}},
+			wantErr: "invalid digest",
+		},
+		{
+			// Old charts that OCM v1 signed use the legacy media type.
+			name:   "legacy chart layer",
+			layers: []ociImageSpecV1.Descriptor{{MediaType: registry.LegacyChartLayerMediaType, Digest: chart}},
+			want:   chart,
+		},
+		{
+			name:   "chart layer after a provenance layer",
+			layers: []ociImageSpecV1.Descriptor{prov, {MediaType: registry.ChartLayerMediaType, Digest: chart}},
+			want:   chart,
+		},
+		{
+			name:    "no chart layer",
+			layers:  []ociImageSpecV1.Descriptor{prov},
+			wantErr: "manifest has no chart layer",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			got, err := resolveLayerDigestOf(t, tc.layers)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
+			r.NoError(err)
+			r.Equal(tc.want, got)
+		})
+	}
 }
 
 // resolveLayerDigestOf resolves the chart layer digest from a registry whose only content is a
-// chart manifest with the layer digest layer.
-func resolveLayerDigestOf(t *testing.T, layer godigest.Digest) (godigest.Digest, error) {
+// chart manifest with the given layers.
+func resolveLayerDigestOf(t *testing.T, layers []ociImageSpecV1.Descriptor) (godigest.Digest, error) {
 	t.Helper()
 	manifest, err := json.Marshal(ociImageSpecV1.Manifest{
 		Versioned: specs.Versioned{SchemaVersion: 2},
 		MediaType: ociImageSpecV1.MediaTypeImageManifest,
-		Layers:    []ociImageSpecV1.Descriptor{{MediaType: registry.ChartLayerMediaType, Digest: layer}},
+		Layers:    layers,
 	}, runtime.JSONOptions)
 	require.NoError(t, err)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

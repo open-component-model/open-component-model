@@ -85,7 +85,10 @@ func processHTTPHelm(resource v2.Resource, id string, val *discoveryValue, tgd *
 }
 
 // checkHTTPHelmDigest rejects a recorded digest that the tgz local blob cannot carry: one with
-// a normalisation other than genericBlobDigest/v1, or with a hash algorithm other than SHA-256.
+// a normalisation other than genericBlobDigest/v1, with a hash algorithm other than SHA-256,
+// or with a value that is not bare lowercase SHA-256 hex. Download verification also accepts
+// a "sha256:" prefix and uppercase hex, but the local blob store compares the value as a raw
+// string and would fail after the download. The value is not rewritten, because it is signed.
 func checkHTTPHelmDigest(d *v2.Digest) error {
 	if d == nil || isExcludedFromSignature(d) {
 		return nil
@@ -98,13 +101,22 @@ func checkHTTPHelmDigest(d *v2.Digest) error {
 			return fmt.Errorf("its digest uses hash algorithm %q instead of SHA-256", h)
 		}
 	}
+	if v := d.Value; v != "" && godigest.SHA256.Validate(v) != nil {
+		return fmt.Errorf("its digest value %q is not bare lowercase SHA-256 hex", v)
+	}
 	return nil
 }
 
-// isExcludedFromSignature reports whether d is the marker that keeps the resource content out
-// of the signature. Either field marks it, as in signing and in download verification.
+// isExcludedFromSignature reports whether d is the full marker that keeps the resource content
+// out of the signature, as v2.NewExcludeFromSignatureDigest writes it. Only the full marker
+// skips the check, on purpose. Signing accepts a single marker field, but the local blob store
+// fails on most partial markers after the download, for example an incomplete digest or a
+// NO-DIGEST hash with genericBlobDigest/v1. Other partial markers are outside the spec, such
+// as a real hash with the exclude normalisation; they fail too, to keep one simple rule.
 func isExcludedFromSignature(d *v2.Digest) bool {
-	return strings.EqualFold(d.HashAlgorithm, descriptor.NoDigest) || strings.EqualFold(d.NormalisationAlgorithm, descriptor.ExcludeFromSignature)
+	return strings.EqualFold(d.HashAlgorithm, descriptor.NoDigest) &&
+		strings.EqualFold(d.NormalisationAlgorithm, descriptor.ExcludeFromSignature) &&
+		strings.EqualFold(d.Value, descriptor.NoDigest)
 }
 
 // processHelm fetches a Helm chart from an oci:// repository and converts it to an OCI

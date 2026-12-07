@@ -371,9 +371,12 @@ func TestBuildGraphDefinition_HTTPHelmResourceAddSpec(t *testing.T) {
 // complete or not. A complete one would be kept without a check, so the copy would carry a
 // digest that does not match its blob. An incomplete one would fail only after the
 // download. A SHA-512 digest fails too, because the store checks a local blob with SHA-256
-// only. Three digests must build: a genericBlobDigest/v1 digest (the signed case), a
+// only. A value with a "sha256:" prefix or uppercase hex fails, because the store compares
+// the value as a raw string with bare lowercase hex. Three digests must build: a genericBlobDigest/v1 digest (the signed case), a
 // digest without a normalisation, which the local blob store completes, and the
-// exclude-from-signature marker, which is copied as is.
+// full exclude-from-signature marker in any case, which is copied as is. A digest with only
+// some marker fields fails, because the store would reject it after the download. That
+// includes the marker hash and normalisation with a real value.
 func TestBuildGraphDefinition_HTTPHelmResourceDigestGuard(t *testing.T) {
 	const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	ociDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: sha}
@@ -390,9 +393,15 @@ func TestBuildGraphDefinition_HTTPHelmResourceDigestGuard(t *testing.T) {
 		{name: "rejects oci digest", uploaders: withLocalBlobUploader(), digest: ociDigest, wantErr: "ociArtifactDigest/v1"},
 		{name: "rejects incomplete oci digest", uploaders: withLocalBlobUploader(), digest: incompleteOCIDigest, wantErr: "ociArtifactDigest/v1"},
 		{name: "rejects sha-512 digest", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-512", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha + sha}, wantErr: `hash algorithm "SHA-512"`},
+		{name: "rejects prefixed digest value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: "sha256:" + sha}, wantErr: "digest value"},
+		{name: "rejects uppercase digest value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: strings.ToUpper(sha)}, wantErr: "digest value"},
 		{name: "accepts generic digest", uploaders: withLocalBlobUploader(), digest: genericDigest},
 		{name: "accepts digest without normalisation", uploaders: withLocalBlobUploader(), digest: noNormalisationDigest},
 		{name: "accepts exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: descriptor.NewExcludeFromSignatureDigest()},
+		{name: "accepts lower-case exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: strings.ToLower(descriptor.NoDigest), NormalisationAlgorithm: strings.ToLower(descriptor.ExcludeFromSignature), Value: strings.ToLower(descriptor.NoDigest)}},
+		{name: "rejects exclude-from-signature marker with a real value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: descriptor.NoDigest, NormalisationAlgorithm: descriptor.ExcludeFromSignature, Value: sha}, wantErr: descriptor.ExcludeFromSignature},
+		{name: "rejects partial exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{NormalisationAlgorithm: descriptor.ExcludeFromSignature}, wantErr: descriptor.ExcludeFromSignature},
+		{name: "rejects no-digest hash with generic normalisation", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: descriptor.NoDigest, NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: descriptor.NoDigest}, wantErr: `hash algorithm "NO-DIGEST"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
