@@ -597,7 +597,8 @@ The consumer identity in `.ocmconfig` doesn't match what OCM looks up. Confirm:
 
 Without `certificateSubject`, the signature name names the expected signer, and the subject of the signing certificate
 doesn't match it. Set `certificateSubject` on the verifier, as in [Configure `.ocmconfig`](#configure-ocmconfig), or sign
-with a `--signature` that names the certificate, for example `--signature "CN=OCM Demo Signer"`.
+with a `--signature` that names the certificate, for example `--signature "CN=OCM Demo Signer"`. Then set the same
+name as `signature` in the consumer identities of the signer and the verifier, or OCM finds no key for it.
 
 ### "signature already exists"
 

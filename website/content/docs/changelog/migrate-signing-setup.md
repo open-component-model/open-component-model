@@ -187,7 +187,7 @@ signatures that v1 verified without `--issuer` keep their signer check. To expec
 `--issuer` did, set `certificateSubject` on the verifier. It matches the way v1 did, so a partial name such as `O=Acme`
 accepts every certificate that carries it. Unlike v1, a bare name such as `Acme Signer` is rejected there: write
 `CN=Acme Signer`. Without `--ca-cert`, OCM v1 trusted the system roots. OCM v2 does too, but only together with
-`certificateSubject`, because the system roots trust every public CA. See
+`certificateSubject` or `certificateSubjectRegexp`, because the system roots trust every public CA. See
 [Restrict which certificate may sign]({{< docref "docs/guides/sign/verify-with-pem-certificate-chain.md#restrict-which-certificate-may-sign" >}}).
 
 OCM v2 also checks the `issuer` recorded in the signature against the leaf certificate's subject: when the subject has
