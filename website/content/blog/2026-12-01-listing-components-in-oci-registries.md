@@ -103,7 +103,7 @@ ocm transfer cv ghcr.io/source-org/ocm ghcr.io/target-org/ocm
 
 A repository can contain components that you cannot read. For example, you do not have pull permission, or the descriptor uses a schema that the CLI does not support. The two commands handle this differently:
 
-- `ocm get cv` skips these components and shows a `skipped N of M` summary. It fails only if it cannot read any component. The default table reads only the version tags, so it skips a component that it cannot list. It does not see an unsupported descriptor schema. The descriptor formats (`-o yaml`, `-o json`, `-o tree`) also skip a component whose descriptors cannot be read. If only some versions of a component cannot be read, the CLI logs and leaves out these versions, but it does not count the component in the summary. So the summary does not show missing versions.
+- `ocm get cv` skips these components and shows a `skipped N of M` summary. It fails only if it cannot read any component. The default table reads only the version tags and their manifests, so it skips a component that it cannot list. It does not see an unsupported descriptor schema. The descriptor formats (`-o yaml`, `-o json`, `-o tree`) also skip a component whose descriptors cannot be read. If only some versions of a component cannot be read, the CLI logs and leaves out these versions, but it does not count the component in the summary. So the summary does not show missing versions.
 - `ocm transfer cv` fails before it copies anything. A mirror with missing components is worse than no mirror.
 
 If you forget the `//`, the catalog scan finds no match. The error then tells you the reference that you probably mean:
@@ -115,7 +115,7 @@ Error: could not list components in repository "ghcr.io/open-component-model/ocm
 
 ## Breaking change: the default lists names and versions
 
-The default output is now a `COMPONENT` and `VERSION` table for every repository reference, also for CTF archives. Before this change, `ocm get cv ./transport-archive` printed the descriptors of all component versions. The table no longer has a `PROVIDER` column, and it no longer fetches descriptors: it reads the tags only. To get the descriptors again, choose a descriptor format:
+The default output is now a `COMPONENT` and `VERSION` table for every repository reference, also for CTF archives. Before this change, `ocm get cv ./transport-archive` printed the descriptors of all component versions. The table no longer has a `PROVIDER` column, and it no longer fetches descriptors: it reads the tags and their manifests only. To get the descriptors again, choose a descriptor format:
 
 ```shell
 ocm get cv ./transport-archive -o yaml

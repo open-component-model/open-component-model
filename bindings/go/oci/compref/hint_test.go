@@ -17,12 +17,16 @@ func TestComponentHint(t *testing.T) {
 		{"single dotted segment is no valid component", "ghcr.io/org/ocm.software", ""},
 		{"no dotted segment", "ghcr.io/org/sub", ""},
 		{"already a component reference", "ghcr.io/org//ocm.software/cli", ""},
-		{"type prefix stripped", "oci::ghcr.io/org/ocm.software/cli", "ghcr.io/org//ocm.software/cli"},
-		{"scheme stripped", "https://ghcr.io/org/ocm.software/cli", "ghcr.io/org//ocm.software/cli"},
+		{"type prefix kept", "oci::ghcr.io/org/ocm.software/cli", "oci::ghcr.io/org//ocm.software/cli"},
+		{"type prefix kept for a host that infers CTF", "oci::registry/org/ocm.software/cli", "oci::registry/org//ocm.software/cli"},
+		{"scheme kept", "https://ghcr.io/org/ocm.software/cli", "https://ghcr.io/org//ocm.software/cli"},
+		{"type prefix and scheme kept", "oci::http://localhost:5000/org/ocm.software/cli", "oci::http://localhost:5000/org//ocm.software/cli"},
+		{"descriptor prefix before the component", "ghcr.io/org/component-descriptors/foo/ocm.software/cli", ""},
 		{"host only", "ghcr.io", ""},
 		{"host and base only", "ghcr.io/org", ""},
-		{"IPv6 host kept", "[::1]:5000/org/ocm.software/cli", "[::1]:5000/org//ocm.software/cli"},
-		{"type prefix with IPv6 host", "oci::[::1]:5000/org/ocm.software/cli", "[::1]:5000/org//ocm.software/cli"},
+		// Parse reads the "[" before the first "::" as a type, so it needs "oci::".
+		{"IPv6 host without type prefix", "[::1]:5000/org/ocm.software/cli", ""},
+		{"type prefix with IPv6 host", "oci::[::1]:5000/org/ocm.software/cli", "oci::[::1]:5000/org//ocm.software/cli"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

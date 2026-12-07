@@ -11,17 +11,23 @@ const typeSeparator = "::"
 // found no components. A repository reference whose path has a segment that looks
 // like a component name (it contains a ".", for example "ocm.software/cli")
 // usually needs a "//" to separate the repository from the component. It
-// returns the suggested "<host>/<base>//<component>" reference, or "" when no
-// suggestion applies. A reference that already has "//" yields "".
+// returns the suggested "[<type>::][<scheme>]<host>/<base>//<component>"
+// reference, or "" when no suggestion applies. The type prefix and the scheme
+// are kept, because without them Parse can infer a different repository type.
+// A reference that already has "//" yields "".
 func ComponentHint(reference string) string {
+	var prefix string
 	ref := reference
-	// Strip only a leading "<type>::". A "::" after a "/" or "[" belongs to the
-	// host or path, for example the IPv6 host "[::1]:5000".
+	// Split off only a leading "<type>::". A "::" after a "/" or "[" belongs to
+	// the host or path, for example the IPv6 host "[::1]:5000".
 	if before, after, found := strings.Cut(ref, typeSeparator); found && !strings.ContainsAny(before, "/[") {
-		ref = after
+		prefix, ref = before+typeSeparator, after
 	}
 	for _, scheme := range []string{"https://", "http://", "oci://"} {
-		ref = strings.TrimPrefix(ref, scheme)
+		if after, found := strings.CutPrefix(ref, scheme); found {
+			prefix, ref = prefix+scheme, after
+			break
+		}
 	}
 	if strings.Contains(ref, "//") {
 		return ""
@@ -35,13 +41,15 @@ func ComponentHint(reference string) string {
 	// first path segment that looks like a component name.
 	for i := 1; i < len(segments); i++ {
 		if strings.Contains(segments[i], ".") {
-			base := strings.Join(segments[:i], "/")
 			component := strings.Join(segments[i:], "/")
-			// Suggest only a reference that Parse accepts.
-			if !componentRegex.MatchString(component) {
+			candidate := prefix + strings.Join(segments[:i], "/") + "//" + component
+			// Suggest only a reference that Parse accepts with the same component.
+			// For example, Parse splits ".../component-descriptors/foo//x.y/z" at
+			// the descriptor prefix and rejects it.
+			if parsed, err := Parse(candidate); err != nil || parsed.Component != component {
 				return ""
 			}
-			return base + "//" + component
+			return candidate
 		}
 	}
 	return ""
