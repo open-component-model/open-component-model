@@ -380,7 +380,12 @@ func (r *Reconciler) authorizeWatches(ctx context.Context, deployer deliveryv1al
 		if err != nil {
 			return fmt.Errorf("failed to map %s: %w", gvk, err)
 		}
-		watches = append(watches, serviceaccount.Watch{Resource: mapping.Resource.GroupResource(), Namespace: obj.GetNamespace()})
+		// A manifest may set a namespace on a cluster-scoped object, which the API server ignores.
+		namespace := obj.GetNamespace()
+		if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
+			namespace = ""
+		}
+		watches = append(watches, serviceaccount.Watch{Resource: mapping.Resource.GroupResource(), Namespace: namespace})
 	}
 
 	return r.authorizer.AuthorizeWatches(ctx, deployer, watches)

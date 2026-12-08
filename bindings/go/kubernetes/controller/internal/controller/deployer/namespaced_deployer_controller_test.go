@@ -510,6 +510,63 @@ metadata:
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm)).To(Succeed())
 	})
 
+	It("reviews the watch of a cluster-scoped object cluster-wide even if its manifest sets a namespace", func(ctx SpecContext) {
+		createServiceAccount(ctx, namespace.GetName(), false)
+		subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: namespacedDeployerSA, Namespace: namespace.GetName()}}
+
+		By("granting everything but watch on ClusterRoles cluster-wide")
+		writer := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "nd-writer-" + namespace.GetName()},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{rbacv1.GroupName},
+				Resources: []string{"clusterroles"},
+				Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
+			}},
+		}
+		Expect(k8sClient.Create(ctx, writer)).To(Succeed())
+		writerBinding := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: writer.GetName()},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: writer.GetName()},
+			Subjects:   subjects,
+		}
+		Expect(k8sClient.Create(ctx, writerBinding)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			test.DeleteObject(ctx, k8sClient, writerBinding)
+			test.DeleteObject(ctx, k8sClient, writer)
+		})
+
+		By("granting watch on ClusterRoles in the namespace only, which does not allow the cluster-wide watch")
+		watcher := &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "nd-watcher", Namespace: namespace.GetName()},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{rbacv1.GroupName},
+				Resources: []string{"clusterroles"},
+				Verbs:     []string{"watch"},
+			}},
+		}
+		Expect(k8sClient.Create(ctx, watcher)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: watcher.GetName(), Namespace: namespace.GetName()},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: watcher.GetName()},
+			Subjects:   subjects,
+		})).To(Succeed())
+
+		clusterRole := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "nd-scoped-" + namespace.GetName()}}
+		resourceObj := mockYAMLResource(ctx, namespace.GetName(), fmt.Sprintf(`apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: %s
+  namespace: %s
+`, clusterRole.GetName(), namespace.GetName()))
+		DeferCleanup(func(ctx SpecContext) {
+			test.DeleteObject(ctx, k8sClient, clusterRole)
+		})
+
+		deployer := createNamespacedDeployer(ctx, namespace.GetName(), resourceObj.GetName(), nil)
+		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ApplyFailed, "may not watch it cluster-wide")
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(clusterRole), &rbacv1.ClusterRole{}))).To(BeTrue())
+	})
+
 	It("falls back to the default service account", func(ctx SpecContext) {
 		resourceObj := mockYAMLResource(ctx, namespace.GetName(), `apiVersion: v1
 kind: ConfigMap
