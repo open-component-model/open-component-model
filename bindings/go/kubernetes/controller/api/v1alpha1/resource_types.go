@@ -35,8 +35,17 @@ type ResourceSpec struct {
 
 	// OCMConfig defines references to secrets, config maps or ocm api
 	// objects providing configuration data including credentials.
+	// The service account in ServiceAccountName, or the default service account of the namespace if that is empty,
+	// must be allowed to get every referenced object in another namespace.
 	// +optional
 	OCMConfig []OCMConfiguration `json:"ocmConfig,omitempty"`
+
+	// ServiceAccountName is the name of the service account in the same namespace that must be allowed to get every
+	// Secret, ConfigMap and OCM object in another namespace the effective OCM configuration references, including the
+	// configuration propagated from the Component. Configuration in the same namespace is not reviewed.
+	// If empty, the default service account of the namespace is reviewed.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 
 	// VerificationPolicy controls when resource digest verification is performed.
 	// Always (default): verify the resource digest, downloading the content only if it cannot be
@@ -142,6 +151,11 @@ func (in *Resource) GetSpecifiedOCMConfig() []OCMConfiguration {
 
 func (in *Resource) GetEffectiveOCMConfig() []OCMConfiguration {
 	return in.Status.EffectiveOCMConfig
+}
+
+// GetServiceAccountName returns the service account named by the Resource, or empty if it names none.
+func (in *Resource) GetServiceAccountName() string {
+	return in.Spec.ServiceAccountName
 }
 
 // +kubebuilder:object:root=true

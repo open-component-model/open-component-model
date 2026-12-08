@@ -70,6 +70,7 @@ spec:
                 description: |-
                   OCMConfig defines references to secrets, config maps or ocm api
                   objects providing configuration data including credentials.
+                  A Deployer has no service account, so the references are not reviewed.
                 items:
                   description: |-
                     OCMConfiguration defines a configuration applied to the reconciliation of an
