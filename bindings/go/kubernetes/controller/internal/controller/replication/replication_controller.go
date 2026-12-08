@@ -234,7 +234,7 @@ func (r *Reconciler) reconcile(ctx context.Context, replication *v1alpha1.Replic
 		return ctrl.Result{}, fmt.Errorf("failed to get ready target repository: %w", err)
 	}
 
-	configs, err := r.Authorizer.EffectiveConfig(ctx, r.GetClient(), replication, component)
+	configs, err := ocm.GetAuthorizedEffectiveConfig(ctx, r.GetClient(), r.Authorizer, replication, component)
 	if err != nil {
 		status.MarkNotReady(r.GetEventRecorder(), replication, v1alpha1.GetConfigurationFailedReason, err.Error())
 
@@ -244,7 +244,7 @@ func (r *Reconciler) reconcile(ctx context.Context, replication *v1alpha1.Replic
 	// The target repository's credentials might live on its own config and are not gathered by
 	// GetEffectiveConfig. We add them here explicitly so the credential graph can authenticate
 	// if additional ocmconfigs are defined by the targetRepositroy.
-	if err := r.Authorizer.AuthorizeConfigs(ctx, replication, targetRepository.GetEffectiveOCMConfig()); err != nil {
+	if err := ocm.AuthorizeConfigs(ctx, r.Authorizer, replication, targetRepository.GetEffectiveOCMConfig()); err != nil {
 		status.MarkNotReady(r.GetEventRecorder(), replication, v1alpha1.GetConfigurationFailedReason, err.Error())
 
 		return ctrl.Result{}, fmt.Errorf("failed to authorize target repository ocm config: %w", err)

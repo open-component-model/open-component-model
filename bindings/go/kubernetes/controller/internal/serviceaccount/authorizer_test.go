@@ -10,10 +10,8 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 )
 
 const (
@@ -55,64 +53,56 @@ func (r *reviews) Create(_ context.Context, obj client.Object, _ ...client.Creat
 	return r.err
 }
 
-func component(serviceAccount string, configs ...v1alpha1.OCMConfiguration) *v1alpha1.Component {
-	return &v1alpha1.Component{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "component"},
-		Spec:       v1alpha1.ComponentSpec{ServiceAccountName: serviceAccount, OCMConfig: configs},
-	}
+// subject is an object of namespace that names the service account.
+type subject string
+
+func (subject) GetNamespace() string { return namespace }
+
+func (s subject) GetServiceAccountName() string { return string(s) }
+
+func secret(namespace, name string) Access {
+	return Access{Verb: "get", Resource: corev1.Resource("secrets"), Namespace: namespace, Name: name}
 }
 
-func config(kind, namespace string) v1alpha1.OCMConfiguration {
-	return v1alpha1.OCMConfiguration{
-		NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{
-			APIVersion: v1alpha1.GroupVersion.String(), Kind: kind, Name: "creds", Namespace: namespace,
-		},
-	}
-}
-
-func TestAuthorizeConfigs(t *testing.T) {
+func TestAuthorize(t *testing.T) {
 	tests := []struct {
 		name           string
 		serviceAccount string
-		configs        []v1alpha1.OCMConfiguration
+		accesses       []Access
 		reviewed       []string
 		lookups        int
 		err            string
 	}{
 		{
-			name:           "trusts its own namespace without looking up the service account",
-			serviceAccount: reader,
-			configs:        []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", namespace)},
-		},
-		{
-			name:           "trusts its own namespace even if the service account is missing",
+			name:           "reviews nothing without looking up the service account",
 			serviceAccount: "missing",
-			configs:        []v1alpha1.OCMConfiguration{config("Secret", namespace)},
 		},
 		{
-			name:           "reviews another namespace only, and once",
+			name:           "reviews an access once, its own namespace included",
 			serviceAccount: reader,
-			configs:        []v1alpha1.OCMConfiguration{config("Secret", namespace), config("Secret", "team-b"), config("Secret", "team-b")},
-			reviewed:       []string{"team-b"},
+			accesses:       []Access{secret(namespace, "creds"), secret("team-b", "creds"), secret("team-b", "creds")},
+			reviewed:       []string{namespace, "team-b"},
 			lookups:        1,
-			err:            "service account team-a/reader may not get it in namespace team-b",
+			err:            `secrets "creds" is forbidden: service account team-a/reader may not get it in namespace team-b`,
 		},
 		{
-			name:    "does not review for a missing default service account",
-			configs: []v1alpha1.OCMConfiguration{config("Secret", "team-b")},
-			lookups: 1,
-			err:     `serviceaccounts "default" not found`,
-		},
-		{
-			name:           "rejects a kind that is no OCM configuration",
+			name:           "reviews cluster-wide without a namespace",
 			serviceAccount: reader,
-			configs:        []v1alpha1.OCMConfiguration{config("Pod", "team-b")},
-			err:            "unsupported reference kind: Pod",
+			accesses:       []Access{{Verb: "watch", Resource: corev1.Resource("namespaces")}},
+			reviewed:       []string{""},
+			lookups:        1,
+			err:            "service account team-a/reader may not watch it cluster-wide",
+		},
+		{
+			name:     "does not review for a missing default service account",
+			accesses: []Access{secret("team-b", "creds")},
+			lookups:  1,
+			err:      `serviceaccounts "default" not found`,
 		},
 		{
 			name:           "does not review for a missing service account",
 			serviceAccount: "missing",
-			configs:        []v1alpha1.OCMConfiguration{config("Secret", "team-b")},
+			accesses:       []Access{secret("team-b", "creds")},
 			lookups:        1,
 			err:            `serviceaccounts "missing" not found`,
 		},
@@ -125,7 +115,7 @@ func TestAuthorizeConfigs(t *testing.T) {
 			recorded := &reviews{}
 			authorizer := NewAuthorizer(accounts, recorded)
 
-			err := authorizer.AuthorizeConfigs(t.Context(), component(tt.serviceAccount), tt.configs)
+			err := authorizer.Authorize(t.Context(), subject(tt.serviceAccount), tt.accesses)
 
 			if tt.err == "" {
 				r.NoError(err)
@@ -138,67 +128,27 @@ func TestAuthorizeConfigs(t *testing.T) {
 	}
 }
 
-func TestAuthorizeConfigsReviewsTheDefaultServiceAccountWithoutOne(t *testing.T) {
+func TestAuthorizeReviewsTheDefaultServiceAccountWithoutOne(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{}
 	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded)
 
-	err := authorizer.AuthorizeConfigs(t.Context(), component(""), []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", "team-b")})
+	err := authorizer.Authorize(t.Context(), subject(""), []Access{secret("team-b", "creds")})
 
+	r.True(apierrors.IsForbidden(err))
 	r.ErrorContains(err, "service account team-a/default may not get it in namespace team-b")
 	r.Equal([]string{"team-b"}, recorded.namespaces)
 }
 
-func TestAuthorizeConfigsReportsEvaluationErrors(t *testing.T) {
+func TestAuthorizeReportsEvaluationErrors(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{evaluationError: "webhook unavailable"}
 	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded)
 
-	err := authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{config("Secret", "team-b")})
+	err := authorizer.Authorize(t.Context(), subject(reader), []Access{secret("team-b", "creds")})
 
 	r.ErrorContains(err, `failed to evaluate whether service account team-a/reader may get secrets "creds" in namespace team-b: webhook unavailable`)
 	r.False(apierrors.IsForbidden(err), "a review that was not evaluated is no missing permission")
-}
-
-func TestAuthorizeReviewsEveryAccessOnce(t *testing.T) {
-	r := require.New(t)
-	recorded := &reviews{}
-	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded)
-	list := Access{Verb: "list", Resource: corev1.Resource("configmaps"), Namespace: namespace}
-	watch := Access{Verb: "watch", Resource: corev1.Resource("configmaps"), Namespace: namespace}
-
-	err := authorizer.Authorize(t.Context(), component(reader), []Access{list, watch, list, watch})
-
-	r.True(apierrors.IsForbidden(err), "the own namespace is reviewed like any other")
-	r.ErrorContains(err, "may not list it in namespace team-a")
-	r.ErrorContains(err, "may not watch it in namespace team-a")
-	r.Equal([]string{namespace, namespace}, recorded.namespaces)
-}
-
-func TestEffectiveConfig(t *testing.T) {
-	t.Run("reviews a Secret of the spec once", func(t *testing.T) {
-		r := require.New(t)
-		recorded := &reviews{}
-		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded)
-
-		// Without a client, as Secrets are not read to resolve the configuration.
-		_, err := authorizer.EffectiveConfig(t.Context(), nil, component(reader, config("Secret", "team-b")), nil)
-
-		r.ErrorContains(err, `secrets "creds" is forbidden`)
-		r.Equal([]string{"team-b"}, recorded.namespaces)
-	})
-
-	t.Run("reviews an OCM object of the spec before reading it", func(t *testing.T) {
-		r := require.New(t)
-		recorded := &reviews{}
-		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded)
-
-		// Without a client, as reading the Repository would panic.
-		_, err := authorizer.EffectiveConfig(t.Context(), nil, component(reader, config(v1alpha1.KindRepository, "team-b")), nil)
-
-		r.ErrorContains(err, `repositories.delivery.ocm.software "creds" is forbidden`)
-		r.Equal([]string{"team-b"}, recorded.namespaces)
-	})
 }
 
 // observedReviews returns the number of reviews measured for controller, keyed by "verb resource result".
@@ -232,22 +182,17 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 	reviewDuration.Reset()
 	t.Cleanup(reviewDuration.Reset)
 
-	foreign := func(kind, name string) v1alpha1.OCMConfiguration {
-		cfg := config(kind, "team-b")
-		cfg.Name = name
-
-		return cfg
-	}
+	deployment := Access{Verb: "get", Resource: schema.GroupResource{Group: "apps", Resource: "deployments"}, Namespace: "team-b", Name: "a"}
 
 	tests := []struct {
 		name     string
 		reviews  *reviews
 		observed map[string]uint64
 	}{
-		{name: "allowed", reviews: &reviews{allowed: true}, observed: map[string]uint64{"get secrets allowed": 2, "get repositories.delivery.ocm.software allowed": 1}},
-		{name: "denied", reviews: &reviews{}, observed: map[string]uint64{"get secrets denied": 2, "get repositories.delivery.ocm.software denied": 1}},
-		{name: "not evaluated", reviews: &reviews{evaluationError: "webhook unavailable"}, observed: map[string]uint64{"get secrets error": 2, "get repositories.delivery.ocm.software error": 1}},
-		{name: "allowed despite an evaluation error", reviews: &reviews{allowed: true, evaluationError: "webhook unavailable"}, observed: map[string]uint64{"get secrets allowed": 2, "get repositories.delivery.ocm.software allowed": 1}},
+		{name: "allowed", reviews: &reviews{allowed: true}, observed: map[string]uint64{"get secrets allowed": 2, "get deployments.apps allowed": 1}},
+		{name: "denied", reviews: &reviews{}, observed: map[string]uint64{"get secrets denied": 2, "get deployments.apps denied": 1}},
+		{name: "not evaluated", reviews: &reviews{evaluationError: "webhook unavailable"}, observed: map[string]uint64{"get secrets error": 2, "get deployments.apps error": 1}},
+		{name: "allowed despite an evaluation error", reviews: &reviews{allowed: true, evaluationError: "webhook unavailable"}, observed: map[string]uint64{"get secrets allowed": 2, "get deployments.apps allowed": 1}},
 		{name: "failed", reviews: &reviews{err: errors.New("connection refused")}, observed: map[string]uint64{"get secrets error": 1}},
 	}
 	for _, tt := range tests {
@@ -255,11 +200,9 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 			r := require.New(t)
 			authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, tt.reviews, WithName(t.Name()))
 
-			// The own namespace is not reviewed and a reference is reviewed once, so neither is measured twice.
-			err := authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{
-				config("Secret", namespace),
-				foreign("Secret", "a"), foreign("Secret", "a"), foreign("Secret", "b"),
-				foreign(v1alpha1.KindRepository, "a"),
+			// An access is reviewed once, so it is not measured twice.
+			err := authorizer.Authorize(t.Context(), subject(reader), []Access{
+				secret("team-b", "a"), secret("team-b", "a"), secret("team-b", "b"), deployment,
 			})
 
 			if tt.reviews.allowed {
@@ -271,24 +214,11 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 		})
 	}
 
-	t.Run("of a namespace", func(t *testing.T) {
-		r := require.New(t)
-		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, &reviews{}, WithName(t.Name()))
-
-		configMaps := corev1.Resource("configmaps")
-		err := authorizer.Authorize(t.Context(), component(reader), []Access{
-			{Verb: "list", Resource: configMaps, Namespace: namespace}, {Verb: "watch", Resource: configMaps, Namespace: namespace},
-		})
-
-		r.Error(err)
-		r.Equal(map[string]uint64{"list configmaps denied": 1, "watch configmaps denied": 1}, observedReviews(t, t.Name()))
-	})
-
 	t.Run("without a name", func(t *testing.T) {
 		r := require.New(t)
 		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, &reviews{allowed: true})
 
-		r.NoError(authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{config("Secret", "team-b")}))
+		r.NoError(authorizer.Authorize(t.Context(), subject(reader), []Access{secret("team-b", "creds")}))
 
 		r.Equal(map[string]uint64{"get secrets allowed": 1}, observedReviews(t, "unknown"))
 	})

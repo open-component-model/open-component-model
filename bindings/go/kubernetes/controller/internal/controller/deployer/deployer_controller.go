@@ -524,7 +524,7 @@ func (r *Reconciler) resolveConfiguration(
 	var configs []deliveryv1alpha1.OCMConfiguration
 	var err error
 	if r.Namespaced {
-		configs, err = r.Authorizer.EffectiveConfig(ctx, r.GetClient(), deployer, resource)
+		configs, err = ocm.GetAuthorizedEffectiveConfig(ctx, r.GetClient(), r.Authorizer, deployer, resource)
 	} else {
 		configs, err = ocm.GetEffectiveConfig(ctx, r.GetClient(), deployer, resource)
 	}

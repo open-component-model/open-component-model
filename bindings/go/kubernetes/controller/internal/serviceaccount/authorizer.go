@@ -13,9 +13,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 )
 
 // DefaultName is the name of the default service account in a namespace.
@@ -40,14 +37,14 @@ func groups(namespace string) []string {
 	return []string{"system:serviceaccounts", "system:serviceaccounts:" + namespace, "system:authenticated"}
 }
 
-// Subject is an OCM object that reads its configuration with the permissions of a service account in its namespace.
+// Subject is an object that acts with the permissions of a service account in its namespace.
 type Subject interface {
-	v1alpha1.ConfigRefProvider
+	GetNamespace() string
 	GetServiceAccountName() string
 }
 
-// Authorizer reviews what the service account of an OCM object may read or watch. An object that names none is reviewed
-// as the default service account of its namespace.
+// Authorizer reviews what the service account of an object may access. An object that names none is reviewed as the
+// default service account of its namespace.
 type Authorizer struct {
 	// reader reads service accounts uncached to avoid a cluster-wide informer for them.
 	reader client.Reader
@@ -78,62 +75,6 @@ func NewAuthorizer(reader client.Reader, reviews client.Writer, opts ...Option) 
 	}
 
 	return a
-}
-
-// configResources are the resources of the kinds an OCM configuration may reference.
-var configResources = map[string]schema.GroupResource{
-	"Secret":                corev1.Resource("secrets"),
-	"ConfigMap":             corev1.Resource("configmaps"),
-	v1alpha1.KindRepository: v1alpha1.GroupVersion.WithResource("repositories").GroupResource(),
-	v1alpha1.KindComponent:  v1alpha1.GroupVersion.WithResource("components").GroupResource(),
-	v1alpha1.KindResource:   v1alpha1.GroupVersion.WithResource("resources").GroupResource(),
-}
-
-// EffectiveConfig returns the effective OCM configuration of obj, see ocm.GetEffectiveConfig. Resolving it reads the OCM
-// objects obj references with the permissions of the controller, so these are authorized before. The Secrets and
-// ConfigMaps it resolves to are authorized after.
-func (a *Authorizer) EffectiveConfig(ctx context.Context, c client.Client, obj Subject, parent v1alpha1.ConfigRefProvider) ([]v1alpha1.OCMConfiguration, error) {
-	var ocmObjects []v1alpha1.OCMConfiguration
-	for _, config := range obj.GetSpecifiedOCMConfig() {
-		if config.Kind != "Secret" && config.Kind != "ConfigMap" {
-			ocmObjects = append(ocmObjects, config)
-		}
-	}
-	if err := a.AuthorizeConfigs(ctx, obj, ocmObjects); err != nil {
-		return nil, fmt.Errorf("failed to authorize ocm config: %w", err)
-	}
-
-	configs, err := ocm.GetEffectiveConfig(ctx, c, obj, parent)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get effective config: %w", err)
-	}
-
-	if err := a.AuthorizeConfigs(ctx, obj, configs); err != nil {
-		return nil, fmt.Errorf("failed to authorize effective ocm config: %w", err)
-	}
-
-	return configs, nil
-}
-
-// AuthorizeConfigs returns a Forbidden error for every referenced object the service account of obj can not GET.
-// References into its own namespace, which an empty namespace means, are not reviewed.
-func (a *Authorizer) AuthorizeConfigs(ctx context.Context, obj Subject, configs []v1alpha1.OCMConfiguration) error {
-	var accesses []Access
-	for _, config := range configs {
-		resource, ok := configResources[config.Kind]
-		if !ok {
-			return fmt.Errorf("unsupported reference kind: %s", config.Kind)
-		}
-
-		// The namespace is the trust boundary, as it is for a Pod that mounts a Secret: whoever creates obj could name
-		// any service account of the namespace.
-		if config.Namespace == "" || config.Namespace == obj.GetNamespace() {
-			continue
-		}
-		accesses = append(accesses, Access{Verb: "get", Resource: resource, Namespace: config.Namespace, Name: config.Name})
-	}
-
-	return a.Authorize(ctx, obj, accesses)
 }
 
 // Access is a verb the service account needs on the object Name of Resource in Namespace. An empty Name means every
