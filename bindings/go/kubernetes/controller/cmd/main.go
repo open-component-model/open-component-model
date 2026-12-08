@@ -397,41 +397,50 @@ func main() {
 	downloadCache := cache.NewMemoryDigestObjectCache[string, []*unstructured.Unstructured]("deployer_download_cache", deployerDownloadCacheSize, func(k string, v []*unstructured.Unstructured) {
 		setupLog.Info("evicting deployment objects from cache", "key", k, "count", len(v))
 	})
-	// A NamespacedDeployer impersonates the default service account if it names none, so it is always reviewed as that
-	// one. The cluster-scoped Deployer has no service account and therefore no authorizer.
-	namespacedDeployerAuthorizer := serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-		serviceaccount.WithName("namespaceddeployer"), serviceaccount.WithDefaultFallback(true))
-	for _, d := range []struct {
-		kind       string
-		rateLimit  ocm.RateLimit
-		enabled    bool
-		namespaced bool
-		authorizer *serviceaccount.Authorizer
-	}{
-		{kind: v1alpha1.KindDeployer, rateLimit: deployerRateLimit, enabled: enableDeployer},
-		{kind: v1alpha1.KindNamespacedDeployer, rateLimit: namespacedDeployerRateLimit, enabled: enableNamespacedDeployer, namespaced: true, authorizer: namespacedDeployerAuthorizer},
-	} {
-		if !d.enabled {
-			setupLog.Info("controller disabled", "controller", d.kind)
-			continue
-		}
+	// The cluster-scoped Deployer has no service account, so it has no authorizer.
+	if enableDeployer {
 		if err = (&deployer.Reconciler{
 			BaseReconciler: &ocm.BaseReconciler{
 				Client:           mgr.GetClient(),
 				Scheme:           mgr.GetScheme(),
 				EventRecorder:    eventsRecorder,
 				NewPluginManager: newPluginManager,
-				RateLimit:        d.rateLimit,
+				RateLimit:        deployerRateLimit,
 			},
-			Namespaced:           d.namespaced,
-			Authorizer:           d.authorizer,
 			DownloadCache:        downloadCache,
 			Resolver:             resolver,
 			MaxResourceSizeBytes: maxResourceSizeBytes,
 		}).SetupWithManager(ctx, mgr, deployerConcurrency); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", d.kind)
+			setupLog.Error(err, "unable to create controller", "controller", v1alpha1.KindDeployer)
 			os.Exit(1)
 		}
+	} else {
+		setupLog.Info("controller disabled", "controller", v1alpha1.KindDeployer)
+	}
+
+	if enableNamespacedDeployer {
+		if err = (&deployer.Reconciler{
+			BaseReconciler: &ocm.BaseReconciler{
+				Client:           mgr.GetClient(),
+				Scheme:           mgr.GetScheme(),
+				EventRecorder:    eventsRecorder,
+				NewPluginManager: newPluginManager,
+				RateLimit:        namespacedDeployerRateLimit,
+			},
+			Namespaced: true,
+			// A NamespacedDeployer impersonates the default service account if it names none, so it is always
+			// reviewed as that one.
+			Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+				serviceaccount.WithName("namespaceddeployer"), serviceaccount.WithDefaultFallback(true)),
+			DownloadCache:        downloadCache,
+			Resolver:             resolver,
+			MaxResourceSizeBytes: maxResourceSizeBytes,
+		}).SetupWithManager(ctx, mgr, deployerConcurrency); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", v1alpha1.KindNamespacedDeployer)
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("controller disabled", "controller", v1alpha1.KindNamespacedDeployer)
 	}
 	if err = (&v1alpha1.Component{}).SetupWebhookWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "Component")
