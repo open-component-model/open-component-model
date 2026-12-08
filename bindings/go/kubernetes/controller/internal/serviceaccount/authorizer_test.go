@@ -160,18 +160,19 @@ func TestAuthorizeConfigsReportsEvaluationErrors(t *testing.T) {
 	r.False(apierrors.IsForbidden(err), "a review that was not evaluated is no missing permission")
 }
 
-func TestAuthorizeWatchesReviewsItsOwnNamespace(t *testing.T) {
+func TestAuthorizeReviewsEveryAccessOnce(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{}
 	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded)
-	configMaps := Watch{Resource: corev1.Resource("configmaps"), Namespace: namespace}
+	list := Access{Verb: "list", Resource: corev1.Resource("configmaps"), Namespace: namespace}
+	watch := Access{Verb: "watch", Resource: corev1.Resource("configmaps"), Namespace: namespace}
 
-	err := authorizer.AuthorizeWatches(t.Context(), component(reader), []Watch{configMaps, configMaps})
+	err := authorizer.Authorize(t.Context(), component(reader), []Access{list, watch, list, watch})
 
-	r.True(apierrors.IsForbidden(err), "the drift watch is reviewed where the configuration is trusted")
+	r.True(apierrors.IsForbidden(err), "the own namespace is reviewed like any other")
 	r.ErrorContains(err, "may not list it in namespace team-a")
 	r.ErrorContains(err, "may not watch it in namespace team-a")
-	r.Equal([]string{namespace, namespace}, recorded.namespaces, "list and watch are reviewed once per resource")
+	r.Equal([]string{namespace, namespace}, recorded.namespaces)
 }
 
 func TestEffectiveConfig(t *testing.T) {
@@ -270,11 +271,14 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 		})
 	}
 
-	t.Run("watches", func(t *testing.T) {
+	t.Run("of a namespace", func(t *testing.T) {
 		r := require.New(t)
 		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, &reviews{}, WithName(t.Name()))
 
-		err := authorizer.AuthorizeWatches(t.Context(), component(reader), []Watch{{Resource: corev1.Resource("configmaps"), Namespace: namespace}})
+		configMaps := corev1.Resource("configmaps")
+		err := authorizer.Authorize(t.Context(), component(reader), []Access{
+			{Verb: "list", Resource: configMaps, Namespace: namespace}, {Verb: "watch", Resource: configMaps, Namespace: namespace},
+		})
 
 		r.Error(err)
 		r.Equal(map[string]uint64{"list configmaps denied": 1, "watch configmaps denied": 1}, observedReviews(t, t.Name()))
@@ -290,20 +294,20 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 	})
 }
 
-func TestReferenceString(t *testing.T) {
+func TestAccessString(t *testing.T) {
 	secrets := corev1.Resource("secrets")
 	tests := []struct {
-		name string
-		ref  reference
-		want string
+		name   string
+		access Access
+		want   string
 	}{
-		{name: "an object", ref: reference{verb: "get", resource: secrets, namespace: "team-b", name: "creds"}, want: `get secrets "creds" in namespace team-b`},
-		{name: "every object of a namespace", ref: reference{verb: "list", resource: secrets, namespace: "team-b"}, want: "list secrets in namespace team-b"},
-		{name: "every object of the cluster", ref: reference{verb: "watch", resource: corev1.Resource("namespaces")}, want: "watch namespaces cluster-wide"},
+		{name: "an object", access: Access{Verb: "get", Resource: secrets, Namespace: "team-b", Name: "creds"}, want: `get secrets "creds" in namespace team-b`},
+		{name: "every object of a namespace", access: Access{Verb: "list", Resource: secrets, Namespace: "team-b"}, want: "list secrets in namespace team-b"},
+		{name: "every object of the cluster", access: Access{Verb: "watch", Resource: corev1.Resource("namespaces")}, want: "watch namespaces cluster-wide"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, tt.ref.String())
+			require.Equal(t, tt.want, tt.access.String())
 		})
 	}
 }

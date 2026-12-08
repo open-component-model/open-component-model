@@ -80,12 +80,6 @@ func NewAuthorizer(reader client.Reader, reviews client.Writer, opts ...Option) 
 	return a
 }
 
-// Watch is a resource that is watched for drift in Namespace. An empty Namespace means cluster-scoped.
-type Watch struct {
-	Resource  schema.GroupResource
-	Namespace string
-}
-
 // configResources are the resources of the kinds an OCM configuration may reference.
 var configResources = map[string]schema.GroupResource{
 	"Secret":                corev1.Resource("secrets"),
@@ -124,7 +118,7 @@ func (a *Authorizer) EffectiveConfig(ctx context.Context, c client.Client, obj S
 // AuthorizeConfigs returns a Forbidden error for every referenced object the service account of obj can not GET.
 // References into its own namespace, which an empty namespace means, are not reviewed.
 func (a *Authorizer) AuthorizeConfigs(ctx context.Context, obj Subject, configs []v1alpha1.OCMConfiguration) error {
-	var refs []reference
+	var accesses []Access
 	for _, config := range configs {
 		resource, ok := configResources[config.Kind]
 		if !ok {
@@ -136,56 +130,44 @@ func (a *Authorizer) AuthorizeConfigs(ctx context.Context, obj Subject, configs 
 		if config.Namespace == "" || config.Namespace == obj.GetNamespace() {
 			continue
 		}
-		refs = append(refs, reference{verb: "get", resource: resource, namespace: config.Namespace, name: config.Name})
+		accesses = append(accesses, Access{Verb: "get", Resource: resource, Namespace: config.Namespace, Name: config.Name})
 	}
 
-	return a.authorize(ctx, obj, refs)
+	return a.Authorize(ctx, obj, accesses)
 }
 
-// AuthorizeWatches returns a Forbidden error for every watch the service account of obj may not list and watch.
-func (a *Authorizer) AuthorizeWatches(ctx context.Context, obj Subject, watches []Watch) error {
-	verbs := []string{"list", "watch"}
-	refs := make([]reference, 0, len(verbs)*len(watches))
-	for _, watch := range watches {
-		for _, verb := range verbs {
-			refs = append(refs, reference{verb: verb, resource: watch.Resource, namespace: watch.Namespace})
-		}
-	}
-
-	return a.authorize(ctx, obj, refs)
-}
-
-// reference is a verb the service account needs on the object name of resource in namespace. An empty name means every
-// object of the resource, an empty namespace cluster-wide.
-type reference struct {
-	verb      string
-	resource  schema.GroupResource
-	namespace string
-	name      string
+// Access is a verb the service account needs on the object Name of Resource in Namespace. An empty Name means every
+// object of the resource, an empty Namespace cluster-wide.
+type Access struct {
+	Verb      string
+	Resource  schema.GroupResource
+	Namespace string
+	Name      string
 }
 
 // scope returns where the verb is needed, as an error message says it.
-func (r reference) scope() string {
-	if r.namespace == "" {
+func (a Access) scope() string {
+	if a.Namespace == "" {
 		return "cluster-wide"
 	}
 
-	return "in namespace " + r.namespace
+	return "in namespace " + a.Namespace
 }
 
-// String returns the reference as an error message says it, as in `get secrets "creds" in namespace team-b`.
-func (r reference) String() string {
-	if r.name == "" {
-		return fmt.Sprintf("%s %s %s", r.verb, r.resource, r.scope())
+// String returns the access as an error message says it, as in `get secrets "creds" in namespace team-b`.
+func (a Access) String() string {
+	if a.Name == "" {
+		return fmt.Sprintf("%s %s %s", a.Verb, a.Resource, a.scope())
 	}
 
-	return fmt.Sprintf("%s %s %q %s", r.verb, r.resource, r.name, r.scope())
+	return fmt.Sprintf("%s %s %q %s", a.Verb, a.Resource, a.Name, a.scope())
 }
 
-// authorize asks the API server with a SubjectAccessReview for each of refs, as a SelfSubjectAccessReview would
-// review the controller. The service account is only looked up if there is something to review.
-func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []reference) error {
-	if len(refs) == 0 {
+// Authorize returns a Forbidden error for every one of accesses the service account of obj is denied. It asks the API
+// server with a SubjectAccessReview for each, as a SelfSubjectAccessReview would review the controller. The service
+// account is only looked up if there is something to review.
+func (a *Authorizer) Authorize(ctx context.Context, obj Subject, accesses []Access) error {
+	if len(accesses) == 0 {
 		return nil
 	}
 
@@ -196,50 +178,50 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 	}
 
 	var errs []error
-	// Several configurations may reference the same object.
-	reviewed := make(map[reference]bool, len(refs))
-	for _, ref := range refs {
-		if reviewed[ref] {
+	// Several objects may need the same access.
+	reviewed := make(map[Access]bool, len(accesses))
+	for _, access := range accesses {
+		if reviewed[access] {
 			continue
 		}
-		reviewed[ref] = true
+		reviewed[access] = true
 
-		review := newReview(sa, ref)
+		review := newReview(sa, access)
 		start := time.Now()
 		err := a.reviews.Create(ctx, review)
 		result := resultOf(review, err)
-		reviewDuration.WithLabelValues(a.name, ref.verb, ref.resource.String(), string(result)).
+		reviewDuration.WithLabelValues(a.name, access.Verb, access.Resource.String(), string(result)).
 			Observe(time.Since(start).Seconds())
 		if err != nil {
-			return fmt.Errorf("failed to review whether service account %s may %s: %w", sa, ref, err)
+			return fmt.Errorf("failed to review whether service account %s may %s: %w", sa, access, err)
 		}
 
 		switch result {
 		case resultError:
 			// A review that could not be evaluated is no denial, so granting access would not help.
 			errs = append(errs, fmt.Errorf("failed to evaluate whether service account %s may %s: %s",
-				sa, ref, review.Status.EvaluationError))
+				sa, access, review.Status.EvaluationError))
 		case resultDenied:
-			errs = append(errs, apierrors.NewForbidden(ref.resource, ref.name, fmt.Errorf(
-				"service account %s may not %s it %s", sa, ref.verb, ref.scope())))
+			errs = append(errs, apierrors.NewForbidden(access.Resource, access.Name, fmt.Errorf(
+				"service account %s may not %s it %s", sa, access.Verb, access.scope())))
 		}
 	}
 
 	return errors.Join(errs...)
 }
 
-// newReview returns the SubjectAccessReview of ref for the service account sa.
-func newReview(sa client.ObjectKey, ref reference) *authorizationv1.SubjectAccessReview {
+// newReview returns the SubjectAccessReview of access for the service account sa.
+func newReview(sa client.ObjectKey, access Access) *authorizationv1.SubjectAccessReview {
 	return &authorizationv1.SubjectAccessReview{
 		Spec: authorizationv1.SubjectAccessReviewSpec{
 			User:   Username(sa.Namespace, sa.Name),
 			Groups: groups(sa.Namespace),
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Namespace: ref.namespace,
-				Verb:      ref.verb,
-				Group:     ref.resource.Group,
-				Resource:  ref.resource.Resource,
-				Name:      ref.name,
+				Namespace: access.Namespace,
+				Verb:      access.Verb,
+				Group:     access.Resource.Group,
+				Resource:  access.Resource.Resource,
+				Name:      access.Name,
 			},
 		},
 	}
