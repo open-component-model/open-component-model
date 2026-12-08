@@ -464,6 +464,19 @@ kubectl auth can-i create resources.delivery.ocm.software \
 See [Deploy a Helm Chart with Crossplane and GitOps]({{< relref "/docs/guides/deploy/deploy-helm-chart-bootstrap-crossplane.md" >}})
 for a worked example of the specific kinds this pattern needs.
 
+## Who may create OCM objects
+
+The permission to create or update OCM objects in a namespace is yours to grant as well. Treat it like the permission
+to create `Pods` there. An object reads the OCM configuration of its own namespace without a review of its service
+account, so whoever may create one can have the controller use every `Secret` in that namespace that holds OCM
+configuration or a `.dockerconfigjson`, image pull secrets included. `spec.serviceAccountName` only restricts
+references into other namespaces, see
+[Configuration Access]({{< relref "/docs/concepts/ocm-controllers.md#configuration-access" >}}).
+
+The cluster-scoped `Deployer` has no service account. Its configuration is never reviewed, in any namespace, and it
+applies with the controller's permissions, so grant `create` and `update` on `deployers` to cluster administrators
+only.
+
 ## Related Documentation
 
 - [Concept: OCM controllers]({{< relref "/docs/concepts/ocm-controllers.md" >}}) - Learn how the OCM Controllers work and how they interact with deployers and Kubernetes resources.
