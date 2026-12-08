@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/client"
@@ -65,7 +64,7 @@ func GetAuthorizedEffectiveConfig(
 // AuthorizeConfigs returns a Forbidden error for every referenced object the service account of obj can not GET.
 // References into its own namespace, which an empty namespace means, are not reviewed.
 func AuthorizeConfigs(ctx context.Context, authorizer *serviceaccount.Authorizer, obj serviceaccount.Subject, configs []v1alpha1.OCMConfiguration) error {
-	var requests []authorizationv1.ResourceAttributes
+	var requests []serviceaccount.AccessRequest
 	for _, config := range configs {
 		resource, ok := configResources[config.Kind]
 		if !ok {
@@ -77,9 +76,7 @@ func AuthorizeConfigs(ctx context.Context, authorizer *serviceaccount.Authorizer
 		if config.Namespace == "" || config.Namespace == obj.GetNamespace() {
 			continue
 		}
-		requests = append(requests, authorizationv1.ResourceAttributes{
-			Verb: "get", Group: resource.Group, Resource: resource.Resource, Namespace: config.Namespace, Name: config.Name,
-		})
+		requests = append(requests, serviceaccount.AccessRequest{Verb: "get", Resource: resource, Namespace: config.Namespace, Name: config.Name})
 	}
 
 	return authorizer.Authorize(ctx, obj, requests)

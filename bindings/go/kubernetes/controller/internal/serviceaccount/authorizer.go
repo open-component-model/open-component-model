@@ -77,10 +77,37 @@ func NewAuthorizer(reader client.Reader, reviews client.Writer, opts ...Option) 
 	return a
 }
 
+// AccessRequest is what a service account is to be allowed: Verb on the object Name of Resource in Namespace. An empty
+// Name means every object of the resource, an empty Namespace cluster-wide.
+type AccessRequest struct {
+	Verb      string
+	Resource  schema.GroupResource
+	Namespace string
+	Name      string
+}
+
+// scope returns where the verb is needed, as an error message says it.
+func (r AccessRequest) scope() string {
+	if r.Namespace == "" {
+		return "cluster-wide"
+	}
+
+	return "in namespace " + r.Namespace
+}
+
+// String returns the request as an error message says it, as in `get secrets "creds" in namespace team-b`.
+func (r AccessRequest) String() string {
+	if r.Name == "" {
+		return fmt.Sprintf("%s %s %s", r.Verb, r.Resource, r.scope())
+	}
+
+	return fmt.Sprintf("%s %s %q %s", r.Verb, r.Resource, r.Name, r.scope())
+}
+
 // Authorize returns a Forbidden error for every one of requests that the service account of obj is denied. It asks the
 // API server with a SubjectAccessReview for each, as a SelfSubjectAccessReview would review the controller. The
 // service account is only looked up if there is something to review.
-func (a *Authorizer) Authorize(ctx context.Context, obj Subject, requests []authorizationv1.ResourceAttributes) error {
+func (a *Authorizer) Authorize(ctx context.Context, obj Subject, requests []AccessRequest) error {
 	if len(requests) == 0 {
 		return nil
 	}
@@ -93,61 +120,52 @@ func (a *Authorizer) Authorize(ctx context.Context, obj Subject, requests []auth
 
 	var errs []error
 	// Several objects may lead to the same request.
-	reviewed := make(map[authorizationv1.ResourceAttributes]bool, len(requests))
+	reviewed := make(map[AccessRequest]bool, len(requests))
 	for _, request := range requests {
 		if reviewed[request] {
 			continue
 		}
 		reviewed[request] = true
 
-		review := &authorizationv1.SubjectAccessReview{
-			Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:               Username(sa.Namespace, sa.Name),
-				Groups:             groups(sa.Namespace),
-				ResourceAttributes: &request,
-			},
-		}
-		resource := schema.GroupResource{Group: request.Group, Resource: request.Resource}
+		review := newReview(sa, request)
 		start := time.Now()
 		err := a.reviews.Create(ctx, review)
 		result := resultOf(review, err)
-		reviewDuration.WithLabelValues(a.controller, request.Verb, resource.String(), string(result)).
+		reviewDuration.WithLabelValues(a.controller, request.Verb, request.Resource.String(), string(result)).
 			Observe(time.Since(start).Seconds())
 		if err != nil {
-			return fmt.Errorf("failed to review whether service account %s may %s: %w", sa, describe(request), err)
+			return fmt.Errorf("failed to review whether service account %s may %s: %w", sa, request, err)
 		}
 
 		switch result {
 		case resultError:
 			// A review that could not be evaluated is no denial, so granting access would not help.
 			errs = append(errs, fmt.Errorf("failed to evaluate whether service account %s may %s: %s",
-				sa, describe(request), review.Status.EvaluationError))
+				sa, request, review.Status.EvaluationError))
 		case resultDenied:
-			errs = append(errs, apierrors.NewForbidden(resource, request.Name, fmt.Errorf(
-				"service account %s may not %s it %s", sa, request.Verb, scope(request))))
+			errs = append(errs, apierrors.NewForbidden(request.Resource, request.Name, fmt.Errorf(
+				"service account %s may not %s it %s", sa, request.Verb, request.scope())))
 		}
 	}
 
 	return errors.Join(errs...)
 }
 
-// scope returns where request applies, as an error message says it.
-func scope(request authorizationv1.ResourceAttributes) string {
-	if request.Namespace == "" {
-		return "cluster-wide"
+// newReview returns the SubjectAccessReview of request for the service account sa.
+func newReview(sa client.ObjectKey, request AccessRequest) *authorizationv1.SubjectAccessReview {
+	return &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   Username(sa.Namespace, sa.Name),
+			Groups: groups(sa.Namespace),
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: request.Namespace,
+				Verb:      request.Verb,
+				Group:     request.Resource.Group,
+				Resource:  request.Resource.Resource,
+				Name:      request.Name,
+			},
+		},
 	}
-
-	return "in namespace " + request.Namespace
-}
-
-// describe returns request as an error message says it, as in `get secrets "creds" in namespace team-b`.
-func describe(request authorizationv1.ResourceAttributes) string {
-	resource := schema.GroupResource{Group: request.Group, Resource: request.Resource}
-	if request.Name == "" {
-		return fmt.Sprintf("%s %s %s", request.Verb, resource, scope(request))
-	}
-
-	return fmt.Sprintf("%s %s %q %s", request.Verb, resource, request.Name, scope(request))
 }
 
 // reviewResult is what a review ended with.
