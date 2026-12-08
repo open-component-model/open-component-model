@@ -30,9 +30,6 @@ type BaseReconciler struct {
 	NewPluginManager PluginManagerFunc
 	// RateLimit configures the controller's workqueue rate limiter.
 	RateLimit RateLimit
-	// StrictConfigAccess reviews the default service account of the namespace for a reconciled object that names no
-	// service account. Without it such an object reads with the controller's own permissions, which is deprecated.
-	StrictConfigAccess bool
 }
 
 func (r *BaseReconciler) GetClient() ctrl.Client {

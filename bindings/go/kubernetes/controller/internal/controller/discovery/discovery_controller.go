@@ -47,7 +47,8 @@ import (
 type Reconciler struct {
 	*ocm.BaseReconciler
 
-	authorizer *serviceaccount.Authorizer
+	// Authorizer reviews the OCM configuration the reconciled object reads against its service account.
+	Authorizer *serviceaccount.Authorizer
 }
 
 var _ ocm.Reconciler = (*Reconciler)(nil)
@@ -57,7 +58,9 @@ const componentRefIndex = "spec.componentRef.name"
 
 // SetupWithManager sets up the Discovery controller with the Manager.
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, concurrency int) error {
-	r.authorizer = serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(), serviceaccount.Fallback(r.StrictConfigAccess))
+	if r.Authorizer == nil {
+		return errors.New("an authorizer is required")
+	}
 
 	// Build index for discoveries that reference a component to make sure that we
 	// get notified when a component changes.
@@ -179,7 +182,7 @@ func (r *Reconciler) reconcile(ctx context.Context, discovery *v1alpha1.Discover
 		return ctrl.Result{}, err
 	}
 
-	configs, err := r.authorizer.EffectiveConfig(ctx, r.GetClient(), discovery, component)
+	configs, err := r.Authorizer.EffectiveConfig(ctx, r.GetClient(), discovery, component)
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, discovery, v1alpha1.GetConfigurationFailedReason, err.Error())
 

@@ -1,13 +1,19 @@
 package repository
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount/serviceaccounttest"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 )
@@ -75,5 +81,50 @@ var _ = Describe("Repository service account", func() {
 		})
 
 		test.WaitForReadyObject(ctx, k8sClient, repository, map[string]any{})
+	})
+})
+
+// Strict mode is set per controller, so these specs run their own control plane and manager next to the suite's.
+var _ = Describe("Repository service account in strict mode", Ordered, func() {
+	var strictClient client.Client
+
+	BeforeAll(func() {
+		strictEnv := test.NewEnvTest()
+		strictCfg, err := strictEnv.Start()
+		Expect(err).NotTo(HaveOccurred())
+		strictClient, err = client.New(strictCfg, client.Options{Scheme: scheme.Scheme})
+		Expect(err).NotTo(HaveOccurred())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		mgrDone := startManager(ctx, strictCfg, &record.FakeRecorder{}, serviceaccount.WithDefaultFallback(true))
+		DeferCleanup(func() {
+			cancel()
+			<-mgrDone
+			Expect(strictEnv.Stop()).To(Succeed())
+		})
+	})
+
+	It("denies a Secret in another namespace until the default service account may get it", func(ctx SpecContext) {
+		const namespace, other = "strict", "strict-other"
+		for _, name := range []string{namespace, other} {
+			Expect(strictClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+		}
+		// envtest runs no controller that would create it.
+		serviceaccounttest.CreateServiceAccount(ctx, strictClient, namespace, serviceaccount.DefaultName)
+		foreign := serviceaccounttest.CreateConfigSecret(ctx, strictClient, other)
+
+		_, specData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), nil)
+		repository := newTestRepository(namespace, "repository", &specData)
+		repository.Spec.OCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
+		Expect(strictClient.Create(ctx, repository)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			test.DeleteObject(ctx, strictClient, repository)
+		})
+
+		test.WaitForNotReadyObjectWithMessage(ctx, strictClient, repository, v1alpha1.GetConfigurationFailedReason,
+			`secrets "creds" is forbidden: service account strict/default may not get it in namespace strict-other`)
+
+		serviceaccounttest.GrantOCMConfigReads(ctx, strictClient, other, namespace, serviceaccount.DefaultName)
+		test.WaitForReadyObject(ctx, strictClient, repository, map[string]any{})
 	})
 })

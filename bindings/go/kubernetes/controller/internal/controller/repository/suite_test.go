@@ -13,6 +13,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest/komega"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -22,6 +23,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
@@ -36,10 +38,9 @@ import (
 // http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
 var (
-	cfg        *rest.Config
-	k8sClient  client.Client
-	k8sManager ctrl.Manager
-	testEnv    *envtest.Environment
+	cfg       *rest.Config
+	k8sClient client.Client
+	testEnv   *envtest.Environment
 )
 
 func TestControllers(t *testing.T) {
@@ -70,16 +71,6 @@ var _ = BeforeSuite(func() {
 
 	komega.SetClient(k8sClient)
 
-	gracefulTimeout := 5 * time.Second
-	k8sManager, err = ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:                  scheme.Scheme,
-		GracefulShutdownTimeout: &gracefulTimeout,
-		Metrics: metricserver.Options{
-			BindAddress: "0",
-		},
-	})
-	Expect(err).ToNot(HaveOccurred())
-
 	ctx, cancel := context.WithCancel(context.Background())
 
 	events := make(chan string)
@@ -99,9 +90,35 @@ var _ = BeforeSuite(func() {
 		}
 	}()
 
+	mgrDone := startManager(ctx, cfg, recorder)
+
+	DeferCleanup(func() {
+		cancel()
+		<-mgrDone
+		Expect(testEnv.Stop()).To(Succeed())
+	})
+})
+
+// startManager runs the Repository controller against cfg until ctx is done, which closes the returned channel. The
+// authorizer of the controller is built with opts.
+func startManager(ctx context.Context, cfg *rest.Config, recorder record.EventRecorder, opts ...serviceaccount.Option) <-chan struct{} {
+	GinkgoHelper()
+
+	gracefulTimeout := 5 * time.Second
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:                  scheme.Scheme,
+		GracefulShutdownTimeout: &gracefulTimeout,
+		Metrics: metricserver.Options{
+			BindAddress: "0",
+		},
+		// The strict mode specs run a second manager with the same controller.
+		Controller: config.Controller{SkipNameValidation: new(true)},
+	})
+	Expect(err).ToNot(HaveOccurred())
+
 	pm := manager.NewPluginManager(ctx)
-	scheme := ocmruntime.NewScheme()
-	scheme.MustRegisterWithAlias(&ociv1.Repository{},
+	repositoryScheme := ocmruntime.NewScheme()
+	repositoryScheme.MustRegisterWithAlias(&ociv1.Repository{},
 		ocmruntime.NewVersionedType(ociv1.Type, ociv1.Version),
 		ocmruntime.NewUnversionedType(ociv1.Type),
 		ocmruntime.NewVersionedType(ociv1.ShortType, ociv1.Version),
@@ -113,7 +130,7 @@ var _ = BeforeSuite(func() {
 		ocmruntime.NewVersionedType(ociv1.LegacyRegistryType2, ociv1.Version),
 		ocmruntime.NewUnversionedType(ociv1.LegacyRegistryType2),
 	)
-	scheme.MustRegisterWithAlias(&ctfv1.Repository{},
+	repositoryScheme.MustRegisterWithAlias(&ctfv1.Repository{},
 		ocmruntime.NewVersionedType(ctfv1.Type, ctfv1.Version),
 		ocmruntime.NewUnversionedType(ctfv1.Type),
 		ocmruntime.NewVersionedType(ctfv1.ShortType, ctfv1.Version),
@@ -121,7 +138,7 @@ var _ = BeforeSuite(func() {
 		ocmruntime.NewVersionedType(ctfv1.ShortType2, ctfv1.Version),
 		ocmruntime.NewUnversionedType(ctfv1.ShortType2),
 	)
-	repositoryProvider := provider.NewComponentVersionRepositoryProvider(provider.WithScheme(scheme))
+	repositoryProvider := provider.NewComponentVersionRepositoryProvider(provider.WithScheme(repositoryScheme))
 	Expect(pm.ComponentVersionRepositoryRegistry.RegisterInternalComponentVersionRepositoryPlugin(repositoryProvider)).To(Succeed())
 
 	resolutionLogger := logf.Log.WithName("resolution")
@@ -131,24 +148,21 @@ var _ = BeforeSuite(func() {
 	// Register reconcilers
 	Expect((&Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:           k8sManager.GetClient(),
-			Scheme:           testEnv.Scheme,
+			Client:           mgr.GetClient(),
+			Scheme:           mgr.GetScheme(),
 			EventRecorder:    recorder,
 			NewPluginManager: test.StaticPluginManager(pm),
 		},
-		Resolver: resolver,
-	}).SetupWithManager(ctx, k8sManager, 1)).To(Succeed())
+		Resolver:   resolver,
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(), opts...),
+	}).SetupWithManager(ctx, mgr, 1)).To(Succeed())
 
 	mgrDone := make(chan struct{})
 	go func() {
 		defer GinkgoRecover()
 		defer close(mgrDone)
-		Expect(k8sManager.Start(ctx)).To(Or(Succeed(), MatchError(ContainSubstring("grace period"))))
+		Expect(mgr.Start(ctx)).To(Or(Succeed(), MatchError(ContainSubstring("grace period"))))
 	}()
 
-	DeferCleanup(func() {
-		cancel()
-		<-mgrDone
-		Expect(testEnv.Stop()).To(Succeed())
-	})
-})
+	return mgrDone
+}

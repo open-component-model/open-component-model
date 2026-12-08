@@ -62,7 +62,7 @@ func newReconciler(t *testing.T, objs ...client.Object) (*Reconciler, client.Cli
 			EventRecorder:    record.NewFakeRecorder(100),
 			NewPluginManager: test.StaticPluginManager(nil),
 		},
-		authorizer: serviceaccounttest.PermissiveAuthorizer(),
+		Authorizer: serviceaccounttest.PermissiveAuthorizer(),
 	}
 	return r, fakeClient
 }
@@ -454,7 +454,7 @@ func TestReconcile_DeniedConfigurationIsNotReady(t *testing.T) {
 		},
 	}
 	rec, c := newReconciler(t, component, discovery)
-	rec.authorizer = serviceaccounttest.DenyingAuthorizer()
+	rec.Authorizer = serviceaccounttest.DenyingAuthorizer()
 
 	_, err := rec.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(discovery)})
 	r.ErrorContains(err, `secrets "creds" is forbidden`)

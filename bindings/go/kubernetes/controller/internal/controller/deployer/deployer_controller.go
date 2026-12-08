@@ -84,9 +84,12 @@ type Reconciler struct {
 	// impersonating its service account, or the default service account of its namespace if it names none.
 	Namespaced bool
 
+	// Authorizer reviews the OCM configuration a NamespacedDeployer reads and the objects it watches for drift against
+	// its service account. A Deployer is cluster-scoped, has no service account and needs none.
+	Authorizer *serviceaccount.Authorizer
+
 	// apiReader reads service accounts uncached to avoid a cluster-wide informer for them.
-	apiReader  client.Reader
-	authorizer *serviceaccount.Authorizer
+	apiReader client.Reader
 	// memberLookup is the drift detection cache, which holds every object a deployer of this kind applied. Conflict
 	// detection skips the read of an object it shows as the deployer's own.
 	memberLookup applyset.MemberLookup
@@ -130,6 +133,10 @@ var _ ocm.Reconciler = (*Reconciler)(nil)
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, concurrency int) error {
+	if r.Namespaced && r.Authorizer == nil {
+		return errors.New("an authorizer is required for the NamespacedDeployer")
+	}
+
 	informerManager, err := r.setupDynamicResourceWatcherWithManager(mgr)
 	if err != nil {
 		return err
@@ -137,8 +144,6 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, con
 
 	r.apiReader = mgr.GetAPIReader()
 	r.restConfig = mgr.GetConfig()
-	// A NamespacedDeployer without a service account is reviewed as the default one it impersonates.
-	r.authorizer = serviceaccount.NewAuthorizer(r.apiReader, mgr.GetClient(), serviceaccount.DefaultName)
 	r.memberLookup = informerManager
 
 	// Build index for deployers that reference a resource to get notified about resource changes.
@@ -519,7 +524,7 @@ func (r *Reconciler) resolveConfiguration(
 	var configs []deliveryv1alpha1.OCMConfiguration
 	var err error
 	if r.Namespaced {
-		configs, err = r.authorizer.EffectiveConfig(ctx, r.GetClient(), deployer, resource)
+		configs, err = r.Authorizer.EffectiveConfig(ctx, r.GetClient(), deployer, resource)
 	} else {
 		configs, err = ocm.GetEffectiveConfig(ctx, r.GetClient(), deployer, resource)
 	}

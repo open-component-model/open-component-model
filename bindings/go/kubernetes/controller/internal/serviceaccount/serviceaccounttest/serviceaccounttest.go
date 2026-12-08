@@ -61,13 +61,13 @@ configurations:
 // PermissiveAuthorizer returns an Authorizer for fake clients, which cannot review access: every service account
 // exists and is allowed everything.
 func PermissiveAuthorizer() *serviceaccount.Authorizer {
-	return serviceaccount.NewAuthorizer(existingServiceAccounts{}, allowedReviews{}, "")
+	return serviceaccount.NewAuthorizer(existingServiceAccounts{}, allowedReviews{})
 }
 
 // DenyingAuthorizer returns an Authorizer for fake clients where every service account exists but may read nothing
 // outside its namespace.
 func DenyingAuthorizer() *serviceaccount.Authorizer {
-	return serviceaccount.NewAuthorizer(existingServiceAccounts{}, deniedReviews{}, "")
+	return serviceaccount.NewAuthorizer(existingServiceAccounts{}, deniedReviews{})
 }
 
 type deniedReviews struct{ client.Writer }

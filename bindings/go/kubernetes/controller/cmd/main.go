@@ -39,6 +39,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/resource"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	ocicachev1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/config/cache/v1alpha1"
 	ocirepository "ocm.software/open-component-model/bindings/go/oci/spec/repository"
@@ -313,30 +314,34 @@ func main() {
 	eventsRecorder := mgr.GetEventRecorderFor("ocm-k8s-toolkit") //nolint:staticcheck,nolintlint
 
 	resolver := resolution.NewResolver(&setupLog)
+	newAuthorizer := func(reviewDefault bool) *serviceaccount.Authorizer {
+		return serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithDefaultFallback(reviewDefault))
+	}
 	if err = (&repository.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:             mgr.GetClient(),
-			Scheme:             mgr.GetScheme(),
-			EventRecorder:      eventsRecorder,
-			NewPluginManager:   newPluginManager,
-			RateLimit:          repositoryRateLimit,
-			StrictConfigAccess: strictConfigAccess,
+			Client:           mgr.GetClient(),
+			Scheme:           mgr.GetScheme(),
+			EventRecorder:    eventsRecorder,
+			NewPluginManager: newPluginManager,
+			RateLimit:        repositoryRateLimit,
 		},
-		Resolver: resolver,
+		Resolver:   resolver,
+		Authorizer: newAuthorizer(strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, repositoryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Repository")
 		os.Exit(1)
 	}
 	if err = (&component.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:             mgr.GetClient(),
-			Scheme:             mgr.GetScheme(),
-			EventRecorder:      eventsRecorder,
-			NewPluginManager:   newPluginManager,
-			RateLimit:          componentRateLimit,
-			StrictConfigAccess: strictConfigAccess,
+			Client:           mgr.GetClient(),
+			Scheme:           mgr.GetScheme(),
+			EventRecorder:    eventsRecorder,
+			NewPluginManager: newPluginManager,
+			RateLimit:        componentRateLimit,
 		},
-		Resolver: resolver,
+		Resolver:   resolver,
+		Authorizer: newAuthorizer(strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, componentConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Component")
 		os.Exit(1)
@@ -344,14 +349,14 @@ func main() {
 
 	if err = (&resource.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:             mgr.GetClient(),
-			Scheme:             mgr.GetScheme(),
-			EventRecorder:      eventsRecorder,
-			NewPluginManager:   newPluginManager,
-			RateLimit:          resourceRateLimit,
-			StrictConfigAccess: strictConfigAccess,
+			Client:           mgr.GetClient(),
+			Scheme:           mgr.GetScheme(),
+			EventRecorder:    eventsRecorder,
+			NewPluginManager: newPluginManager,
+			RateLimit:        resourceRateLimit,
 		},
-		Resolver: resolver,
+		Resolver:   resolver,
+		Authorizer: newAuthorizer(strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, resourceConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Resource")
 		os.Exit(1)
@@ -359,15 +364,15 @@ func main() {
 
 	if err = (&replication.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:             mgr.GetClient(),
-			Scheme:             mgr.GetScheme(),
-			EventRecorder:      eventsRecorder,
-			NewPluginManager:   newPluginManager,
-			RateLimit:          replicationRateLimit,
-			StrictConfigAccess: strictConfigAccess,
+			Client:           mgr.GetClient(),
+			Scheme:           mgr.GetScheme(),
+			EventRecorder:    eventsRecorder,
+			NewPluginManager: newPluginManager,
+			RateLimit:        replicationRateLimit,
 		},
 		Resolver:         resolver,
 		RepositoryScheme: ocirepository.Scheme,
+		Authorizer:       newAuthorizer(strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, replicationConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Replication")
 		os.Exit(1)
@@ -375,13 +380,13 @@ func main() {
 
 	if err = (&discovery.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:             mgr.GetClient(),
-			Scheme:             mgr.GetScheme(),
-			EventRecorder:      eventsRecorder,
-			NewPluginManager:   newPluginManager,
-			RateLimit:          discoveryRateLimit,
-			StrictConfigAccess: strictConfigAccess,
+			Client:           mgr.GetClient(),
+			Scheme:           mgr.GetScheme(),
+			EventRecorder:    eventsRecorder,
+			NewPluginManager: newPluginManager,
+			RateLimit:        discoveryRateLimit,
 		},
+		Authorizer: newAuthorizer(strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, discoveryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Discovery")
 		os.Exit(1)
@@ -403,16 +408,22 @@ func main() {
 			setupLog.Info("controller disabled", "controller", d.kind)
 			continue
 		}
+		// The cluster-scoped Deployer has no service account to review. A NamespacedDeployer impersonates the default
+		// service account if it names none, so it is always reviewed as that one.
+		var authorizer *serviceaccount.Authorizer
+		if d.namespaced {
+			authorizer = newAuthorizer(true)
+		}
 		if err = (&deployer.Reconciler{
 			BaseReconciler: &ocm.BaseReconciler{
-				Client:             mgr.GetClient(),
-				Scheme:             mgr.GetScheme(),
-				EventRecorder:      eventsRecorder,
-				NewPluginManager:   newPluginManager,
-				RateLimit:          d.rateLimit,
-				StrictConfigAccess: strictConfigAccess,
+				Client:           mgr.GetClient(),
+				Scheme:           mgr.GetScheme(),
+				EventRecorder:    eventsRecorder,
+				NewPluginManager: newPluginManager,
+				RateLimit:        d.rateLimit,
 			},
 			Namespaced:           d.namespaced,
+			Authorizer:           authorizer,
 			DownloadCache:        downloadCache,
 			Resolver:             resolver,
 			MaxResourceSizeBytes: maxResourceSizeBytes,

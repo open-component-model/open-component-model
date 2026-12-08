@@ -30,23 +30,13 @@ func Name(name string) string {
 	return name
 }
 
-// Fallback returns the service account that is reviewed for an object that names none: DefaultName if strict, and none
-// otherwise, which leaves such an object to the controller's own permissions.
-func Fallback(strict bool) string {
-	if strict {
-		return DefaultName
-	}
-
-	return ""
-}
-
 // Username defines the user for the service account to check.
 func Username(namespace, name string) string {
 	return fmt.Sprintf("system:serviceaccount:%s:%s", namespace, name)
 }
 
-// Groups returns the groups the API server authenticates a service account of namespace with.
-func Groups(namespace string) []string {
+// groups returns the groups the API server authenticates a service account of namespace with.
+func groups(namespace string) []string {
 	return []string{"system:serviceaccounts", "system:serviceaccounts:" + namespace, "system:authenticated"}
 }
 
@@ -63,13 +53,30 @@ type Authorizer struct {
 	// reviews creates the SubjectAccessReviews. Unlike a SelfSubjectAccessReview the subject is given so
 	// no impersonation is needed.
 	reviews client.Writer
-	// fallback is reviewed for an object that names no service account. If empty, such an object is not reviewed
-	// and reads with the controller's own permissions, which is deprecated.
-	fallback string
+	// reviewDefault reviews DefaultName for an object that names no service account. Without it, such an object is not
+	// reviewed and reads with the controller's own permissions, which is deprecated.
+	reviewDefault bool
 }
 
-func NewAuthorizer(reader client.Reader, reviews client.Writer, fallback string) *Authorizer {
-	return &Authorizer{reader: reader, reviews: reviews, fallback: fallback}
+// Option configures an Authorizer.
+type Option func(*Authorizer)
+
+// WithDefaultFallback reviews the namespace's default service account for an object without spec.serviceAccountName.
+func WithDefaultFallback(enabled bool) Option {
+	return func(a *Authorizer) {
+		a.reviewDefault = enabled
+	}
+}
+
+// NewAuthorizer returns an Authorizer that looks up service accounts with reader and creates its SubjectAccessReviews
+// with reviews.
+func NewAuthorizer(reader client.Reader, reviews client.Writer, opts ...Option) *Authorizer {
+	a := &Authorizer{reader: reader, reviews: reviews}
+	for _, opt := range opts {
+		opt(a)
+	}
+
+	return a
 }
 
 // Watch is a resource that is watched for drift in Namespace. An empty Namespace means cluster-scoped.
@@ -175,11 +182,7 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 		return nil
 	}
 
-	name := obj.GetServiceAccountName()
-	if name == "" {
-		name = a.fallback
-	}
-	if name == "" {
+	if obj.GetServiceAccountName() == "" && !a.reviewDefault {
 		// Kept for a deprecation period, so that objects predating the service account do not break on upgrade.
 		log.FromContext(ctx).Info("deprecated: spec.serviceAccountName is empty, so access is not reviewed and the " +
 			"controller's permissions apply; a future release reviews the default service account of the namespace, " +
@@ -189,7 +192,7 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 	}
 
 	// A review of a missing service account could still be allowed through the groups of its namespace.
-	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: name}
+	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: Name(obj.GetServiceAccountName())}
 	if err := a.reader.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
 		return fmt.Errorf("failed to get service account %s: %w", key, err)
 	}
@@ -206,7 +209,7 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 		review := &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
 				User:   Username(key.Namespace, key.Name),
-				Groups: Groups(key.Namespace),
+				Groups: groups(key.Namespace),
 				ResourceAttributes: &authorizationv1.ResourceAttributes{
 					Namespace: ref.namespace,
 					Verb:      ref.verb,

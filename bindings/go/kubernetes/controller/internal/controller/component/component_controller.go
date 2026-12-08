@@ -46,7 +46,8 @@ type Reconciler struct {
 	// Resolver provides repository resolution and verification for component reconciliation.
 	Resolver *resolution.Resolver
 
-	authorizer *serviceaccount.Authorizer
+	// Authorizer reviews the OCM configuration the reconciled object reads against its service account.
+	Authorizer *serviceaccount.Authorizer
 }
 
 var _ ocm.Reconciler = (*Reconciler)(nil)
@@ -58,7 +59,9 @@ var (
 
 // SetupWithManager sets up the controller with the Manager. Manager bootstrap
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, concurrency int) error {
-	r.authorizer = serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(), serviceaccount.Fallback(r.StrictConfigAccess))
+	if r.Authorizer == nil {
+		return errors.New("an authorizer is required")
+	}
 
 	// Create index for repository reference name from components to make sure to reconcile, when the base ocm-
 	// repository changes.
@@ -251,7 +254,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	logger.Info("reconciling component")
-	configs, err := r.authorizer.EffectiveConfig(ctx, r.GetClient(), component, repo)
+	configs, err := r.Authorizer.EffectiveConfig(ctx, r.GetClient(), component, repo)
 	if err != nil {
 		status.MarkNotReady(r.GetEventRecorder(), component, v1alpha1.GetConfigurationFailedReason, err.Error())
 

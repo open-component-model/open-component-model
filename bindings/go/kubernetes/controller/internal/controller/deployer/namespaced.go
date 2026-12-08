@@ -388,5 +388,5 @@ func (r *Reconciler) authorizeWatches(ctx context.Context, deployer deliveryv1al
 		watches = append(watches, serviceaccount.Watch{Resource: mapping.Resource.GroupResource(), Namespace: namespace})
 	}
 
-	return r.authorizer.AuthorizeWatches(ctx, deployer, watches)
+	return r.Authorizer.AuthorizeWatches(ctx, deployer, watches)
 }
