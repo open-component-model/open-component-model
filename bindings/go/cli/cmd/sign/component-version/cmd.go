@@ -166,6 +166,8 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
 #   Plain - signature stored as hex string; verification needs an external public key
 #   PEM   - signature wrapped in a PEM SIGNATURE block with embedded certificate chain
 #           (experimental; credentials must provide certificates, not bare public keys)
+#           The leaf certificate's subject is recorded in signatures[].signature.issuer
+#           (omitted if it cannot be represented faithfully).
 
     type: generic.config.ocm.software/v1
     configurations:
@@ -245,7 +247,6 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0
 #   - GitHub login   -> https://github.com/login/oauth
 #   - Microsoft login -> https://login.microsoftonline.com
 # Verifiers must use the upstream issuer in certificateOIDCIssuer.
-# OCM also stores this value in signatures[].signature.issuer for convenience.
 
 # Sign with Sigtore using default .ocmconfig file
 #

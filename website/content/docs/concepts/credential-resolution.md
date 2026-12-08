@@ -2,7 +2,7 @@
 title: "Credential Resolution"
 description: "Learn how OCM resolves credentials by building a config and observing which credentials get picked for different requests."
 icon: "🔑"
-weight: 3
+weight: 4
 toc: true
 aliases:
   - /docs/tutorials/credential-resolution/
@@ -48,11 +48,9 @@ When OCM needs credentials for an operation (e.g., pushing to `ghcr.io/my-org/my
 flowchart TB
     req(["Request to ghcr.io/my-org/repo"])
     req --> lookup["Construct lookup identity<br>type + hostname + path"]
-    lookup --> exact{"Exact string<br>match?"}
-    exact -->|"yes"| creds["Use consumer credentials"]
-    exact -->|"no"| wild{"Wildcard match?<br>path glob, hostname-only"}
-    wild -->|"yes"| creds
-    wild -->|"no"| repos{"Repository<br>match?"}
+    lookup --> match{"First matching consumer<br>in config order?"}
+    match -->|"yes"| creds["Use consumer credentials"]
+    match -->|"no"| repos{"Repository<br>match?"}
     repos -->|"yes"| fallback["Use repository credentials"]
     repos -->|"no"| fail["No credentials"]
 
@@ -61,10 +59,10 @@ flowchart TB
 Matching runs three chained matchers **in order** — all three must pass:
 
 1. **Path matcher** — compares `path` as a glob. If the configured entry has no `path`, any request path is accepted. `*` matches within exactly one segment (not across `/`), `**` matches across `/`. For the full syntax, see [Path Patterns]({{< relref "docs/reference/configuration/credential-consumer-identities.md#path-patterns" >}}).
-2. **URL matcher** — compares `scheme`, `hostname`, and `port`. Applies default ports: `https` → `443`, `http` → `80`. Schemes must be equal (if neither side specifies one, they match).
+2. **URL matcher** — compares `scheme`, `hostname`, and `port`. Applies default ports: `https` → `443`, `http` → `80`. Schemes match unless both sides set a different one, so an omitted scheme on either side still matches. When neither side sets a scheme, a well-known port **on the request** supplies the one used for port defaulting (`443` → `https`, `80` → `http`), so a scheme-less `host:443` request matches an entry that omits the port, just like `https://host` does. This inference is request-side only, so an entry with `port: "443"` and no scheme does not match a request that omits the port. An inferred scheme is only used for defaulting, never to override an explicit scheme, so `ssh://host:443` still matches an entry with only `port: "443"`.
 3. **Equality matcher** — all remaining attributes (like `type`) must be exactly equal.
 
-If any matcher fails, the entry is skipped. **First match wins** — OCM returns the first matching entry it finds.
+If any matcher fails, the entry is skipped. **First match wins**: OCM checks the consumer entries in config order and uses the first entry that matches, so put specific entries before general entries. If more than one configuration file defines credentials, the entries of a file that loads later come before the entries of earlier files, so a later file overrides an earlier one. If the same identity occurs in more than one entry, OCM uses it from the first entry and ignores it in the later entries; that is how a later file overrides an earlier one. The other identities of those later entries still apply. OCM logs a warning if an earlier entry matches the identity of a later entry, because the later entry is then never selected for its own identity. This usually means that a general entry comes before a specific one. For example, a hostname-only entry and the same host scoped to `port: "443"` both match a scheme-less `host:443` request, and the entry that comes first wins.
 
 Quick reference:
 
@@ -107,9 +105,10 @@ configurations:
 | --- | --- | --- |
 | `ghcr.io/my-org/my-repo` | ✅ `ghcr-user` | No `path` in config → accepts any path |
 | `ghcr.io/other-org/thing` | ✅ `ghcr-user` | Same — hostname matches, path is unrestricted |
+| `ghcr.io:443/my-org/my-repo` (no scheme) | ✅ `ghcr-user` | Standard port `443` implies `https`, whose default port is `443`, so it collapses against the port-less entry |
 | `docker.io/library/nginx` | ❌ No credentials | `docker.io` ≠ `ghcr.io` |
 
-**Takeaway:** A hostname-only entry is the broadest match. It catches every request to that host regardless of path, scheme, or port.
+**Takeaway:** A hostname-only entry is the broadest match. It catches every request to that host regardless of path, on the default ports (`https`/`443` and `http`/`80`), including a scheme-less `:443` or `:80`. A request on a non-standard port still needs that port configured.
 
 ### Example B: Glob Path Matching with Multiple Consumers
 
@@ -158,11 +157,13 @@ configurations:
 | `ghcr.io/my-org/team/repo` | ❌ | ❌ | ✅ | `*` matches **one** segment — `team/repo` has two. Only C matches |
 | `ghcr.io/other-org/repo` | ❌ | ❌ | ✅ | `other-org` ≠ `my-org`; only the hostname catch-all matches |
 
+Because the first match wins, `ghcr.io/my-org/production` uses `prod-user` (A), `ghcr.io/my-org/staging` uses `org-user` (B), and the other requests use `catchall-user` (C). If C came first, it would match every request.
+
 {{< callout context="note" >}}
 `*` matches exactly one path segment. It does **not** match across `/` separators. To match two levels like `my-org/team/repo`, use `my-org/*/*`, or `my-org/**` for any depth.
 {{< /callout >}}
 
-**Takeaway:** OCM first tries an exact string match on the full identity. If that fails, it iterates all configured entries and returns the first wildcard match.
+**Takeaway:** OCM uses the first entry in config order that matches the request. Order the entries from specific to general.
 
 ### Example B2: Two-Level Wildcard Matching (`*/*`)
 
@@ -173,6 +174,16 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: credentials.config.ocm.software
     consumers:
+      # Consumer B: single-level wildcard, listed first so it wins for my-org
+      - identities:
+          - type: OCIRegistry/v1
+            hostname: ghcr.io
+            path: "my-org/*"
+        credentials:
+          - type: Credentials/v1
+            properties:
+              username: my-org-user
+              password: ghp_my_org_token
       # Consumer A: two-level wildcard for any org/repo
       - identities:
           - type: OCIRegistry/v1
@@ -183,21 +194,11 @@ configurations:
             properties:
               username: org-user
               password: ghp_org_token
-      # Consumer B: single-level wildcard (more specific)
-      - identities:
-          - type: OCIRegistry/v1
-            hostname: ghcr.io
-            path: "my-org/*"
-        credentials:
-          - type: Credentials/v1
-            properties:
-              username: my-org-user
-              password: ghp_my_org_token
 ```
 
 | Request | Consumer A (`*/*`) | Consumer B (`my-org/*`) | Result | Why |
 | --- | --- | --- | --- | --- |
-| `ghcr.io/my-org/repo` | ✅ | ✅ | ✅ `my-org-user` | B matches first (more specific) |
+| `ghcr.io/my-org/repo` | ✅ | ✅ | ✅ `my-org-user` | A and B both match; B comes first in the config |
 | `ghcr.io/other-org/project` | ✅ | ❌ | ✅ `org-user` | Only A matches (two-level wildcard) |
 | `ghcr.io/my-org/team/subteam/repo` | ❌ | ❌ | ❌ No credentials | Path has 4 segments, `*/*` only matches 2 |
 | `ghcr.io/singlelevel` | ❌ | ❌ | ❌ No credentials | Path has 1 segment, `*/*` requires exactly 2 |
@@ -206,7 +207,7 @@ configurations:
 `*/*` matches **exactly** two path segments. For three levels, use `*/*/*`, and so on. Each `*` matches one segment between `/` separators. To match any depth, use `**`.
 {{< /callout >}}
 
-**Takeaway:** Use `*/*` when you want to match any two-segment path structure (like organization/repository) while still being more specific than a hostname-only catch-all.
+**Takeaway:** Use `*/*` when you want to match any two-segment path structure (like organization/repository). Put more specific entries such as `my-org/*` before it, because the first matching entry wins.
 
 ### Example C: URL Normalization — Scheme and Port Defaults
 
@@ -252,9 +253,9 @@ configurations:
 | `http://ghcr.io/repo` | ❌ No credentials | Scheme `http` ≠ `https` |
 | `ghcr.io/repo` (no scheme) | ✅ `secure-user` | Empty scheme on request matches any configured scheme — port `443` is applied via `https` config default |
 | `myregistry.local:5000/repo` | ✅ `local-user` | Port `5000` matches; no scheme on either side |
-| `myregistry.local/repo` (no port) | ❌ No credentials | No scheme means no default port — empty ≠ `5000` |
+| `myregistry.local/repo` (no port) | ❌ No credentials | No scheme and no well-known port means no default port — empty ≠ `5000` |
 
-**Takeaway:** Port defaults only apply when a `scheme` is present. A request with no scheme matches any configured scheme; the non-empty side's scheme is used for port defaulting.
+**Takeaway:** Port defaults apply when a `scheme` is present, and a well-known port (`443`, `80`) on the request supplies the scheme when both sides omit it. A request with no scheme matches any configured scheme; the non-empty side's scheme is used for port defaulting.
 
 ### Example D: The `oci` Scheme
 

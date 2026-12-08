@@ -80,8 +80,9 @@ mapping). For the full pattern syntax, see
 The new OCM still reads `pathprefix`, converts it into the equivalent `path` pattern
 (`pathprefix: open-component-model` becomes `path: "{open-component-model,open-component-model/**}"`), and logs a
 warning that points to this guide. If an entry sets both, `path` wins. Legacy OCM picked the entry with the longest
-matching `pathprefix`; the new OCM does not rank matching entries, so avoid overlapping entries with different
-credentials.
+matching `pathprefix`; the new OCM uses the first matching entry in config order, so put entries with a longer
+prefix before entries with a shorter one. See
+[Migrate to First-Match Credential Lookup]({{< docref "docs/changelog/migrate-credential-first-match.md" >}}).
 {{< /callout >}}
 
 {{< /step >}}
@@ -184,6 +185,7 @@ whole path segments: `pathprefix: org/repo` does not match `org/repo.git`.
 
 ## Related Documentation
 
+- [Key Differences Between OCM v1 and v2]({{< docref "docs/changelog/differences-v1-v2.md#data-compatibility" >}}) - Which OCM v1 data OCM v2 reads, and what fails
 - [Concept: Credential System]({{< docref "/docs/concepts/credential-system.md" >}}) - Learn how the credential system
   automatically finds the right credentials for each operation
 - [Reference: Credential Types]({{< docref "/docs/reference/configuration/credential-types.md" >}}) - All built-in typed credential

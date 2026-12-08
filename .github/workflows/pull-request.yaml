@@ -1,9 +1,7 @@
 name: Pull Request
-# pull_request_target is required to allow labeling on fork PRs (needs write access).
-# No PR code is executed — only the base repository's labeler config is read.
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] intentional: no PR code executed, only base repo config read
-    # make sure that when the PR changes, we also update
+  pull_request:
+    # make sure that when the PR title changes, we verify it again
     types:
       - opened
       - edited
@@ -14,11 +12,10 @@ permissions:
   contents: read
 
 jobs:
-  conventional-commit-labeler:
-    name: Label PR based on Conventional Commit Specification
-    permissions:
-      contents: read
-      pull-requests: write
+  verify-title:
+    # PRs are squash-merged with the PR title as commit title, and the release notes
+    # are generated from these commit titles (see cliff.toml).
+    name: Verify PR title follows Conventional Commits
     runs-on: ubuntu-26.04-arm
     steps:
       - name: Checkout scripts
@@ -28,76 +25,8 @@ jobs:
           persist-credentials: 'false'
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          TYPE_TO_LABEL: |
-            {
-              "feat":["kind/feature"],
-              "fix":["kind/bugfix"],
-              "chore":["kind/chore"],
-              "refactor":["kind/chore"],
-              "docs":["kind/chore","area/documentation"],
-              "test":["kind/chore","area/quality"],
-              "perf":["kind/chore","area/quality"],
-              "revert":["kind/chore"]
-            }
-          SCOPE_TO_LABEL: |
-            {
-              "deps":["kind/dependency"]
-            }
-          BREAKING_CHANGE_LABEL: "!BREAKING-CHANGE!"
+          ALLOWED_TYPES: feat,fix,chore,refactor,docs,test,perf,revert
         with:
           script: |
-            const script = await import('${{ github.workspace }}/.github/scripts/label-from-title.js');
-            await script.default({ github, context, core });
-
-  labeler:
-    needs: [conventional-commit-labeler]
-    name: Label PR based on Config
-    permissions:
-      contents: read
-      pull-requests: write
-    runs-on: ubuntu-26.04-arm
-    steps:
-      # No checkout needed: actions/labeler@v6 reads the configuration from the
-      # base repository via the GitHub API when the file is not present on disk.
-      # The config lives at the action's default path (.github/labeler.yml).
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
-        with:
-          configuration-path: .github/config/labeler.yml
-
-  size-labeler:
-    # codelytv/pr-size-labeler Dockerfile downloads x86_64-only docpars binary.
-    # Serialized after the kind labelers because pr-size-labeler@v1 PUTs the full
-    # label set, which would otherwise race-wipe kind/* labels added in parallel.
-    needs: [conventional-commit-labeler, labeler]
-    runs-on: ubuntu-latest
-    name: Label PR based on size
-    permissions:
-      issues: write
-      pull-requests: write
-    steps:
-      - uses: codelytv/pr-size-labeler@19c335e7695ba922de938806dd129f0a9b992644 # v1.12.0
-        with:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          xs_label: 'size/xs'
-          xs_max_size: '10'
-          s_label: 'size/s'
-          s_max_size: '100'
-          m_label: 'size/m'
-          m_max_size: '500'
-          l_label: 'size/l'
-          l_max_size: '10000'
-          xl_label: 'size/xl'
-          fail_if_xl: 'false'
-          message_if_xl: >
-            This PR exceeds the recommended size of 10000 lines.
-            Please make sure you are NOT addressing multiple issues with one PR.
-            Note this PR might be rejected due to its size.
-          # github_api_url: 'api.github.com'
-          # files_to_ignore: ''
-  verify-labels:
-    needs: [labeler, size-labeler, conventional-commit-labeler]
-    uses: $/.github/workflows/verify-labels.yaml
-    permissions:
-      pull-requests: read
-    with:
-      any_of: kind/chore,kind/bugfix,kind/feature,kind/dependency,kind/refactor
+            const script = await import('${{ github.workspace }}/.github/scripts/verify-pr-title.js');
+            await script.default({ context, core });

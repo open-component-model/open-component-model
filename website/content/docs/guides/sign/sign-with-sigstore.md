@@ -296,8 +296,15 @@ The OCM release workflow publishes a [GitHub artifact attestation](https://docs.
 
 ```bash
 gh attestation verify oci://ghcr.io/open-component-model/cli:0.6.0 \
-  --owner open-component-model
+  --repo open-component-model/open-component-model \
+  --cert-identity-regex \
+    '^https://github\.com/open-component-model/open-component-model/\.github/workflows/(cli|pipeline)\.yml@refs/(heads/(main|releases/v[0-9]+\.[0-9]+)|tags/cli/v0\.7\.0)$'
 ```
+
+The regex accepts only the workflows that build the image (`pipeline.yml`, or `cli.yml` before 0.8.0), running on
+`main`, a `releases/vX.Y` branch, or the tag `cli/v0.7.0` that release 0.7.0 was signed from. Any workflow in the
+repository can create an attestation, so checking only the repository or organization would also accept one signed
+from an unreviewed branch.
 
 {{< /details >}}
 
@@ -395,8 +402,8 @@ Public Sigstore uses Dex (`oauth2.sigstore.dev`) as a federation gateway, but th
 
 The verifier's `certificateOIDCIssuer` field is **not** the same thing as the OCM signature `issuer` field used by the RSA/PEM signing handlers. They are independent concepts that happen to share a name:
 
-- **OCM signature issuer** — a descriptor-level field on the signature, carrying an [RFC 2253](https://datatracker.ietf.org/doc/html/rfc2253) Distinguished Name (e.g. `CN=Signer,O=Acme,C=US`). It is set on the signing side by the RSA/PEM handlers and inspected by their verifiers. Sigstore signatures don't use it.
-- **Sigstore OIDC issuer** — a URL recorded as an [extension on the Fulcio certificate](https://github.com/sigstore/fulcio/blob/main/docs/oid-info.md) inside the Sigstore bundle, identifying which OIDC provider authenticated the signer. The verifier's `certificateOIDCIssuer` is matched against this extension.
+- **OCM signature issuer** — a descriptor-level field on the signature, carrying an [RFC 2253](https://datatracker.ietf.org/doc/html/rfc2253) Distinguished Name (e.g. `CN=Signer,O=Acme,C=US`). The RSA/PEM handler writes the signing certificate's subject there (omitted if the DN cannot be represented faithfully) when signing with `signatureEncodingPolicy: PEM`, and its verifier checks it against the leaf certificate when present. Sigstore signatures don't use it.
+- **Sigstore OIDC issuer** — a URL recorded as an [extension on the Fulcio certificate](https://github.com/sigstore/fulcio/blob/main/docs/certificate-specification.md#issued-certificate) inside the Sigstore bundle, identifying which OIDC provider authenticated the signer. The verifier's `certificateOIDCIssuer` is matched against this extension.
 
 When you configure a verifier for Sigstore, you are configuring the **Sigstore OIDC issuer** check only.
 

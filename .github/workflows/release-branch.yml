@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target_branch:
-        description: 'Branch to cut to, must match regex releases/v0.[0-9]+'
+        description: 'Branch to cut to, must match regex releases/v(0|1).[0-9]+'
         required: true
       source_branch:
         description: 'Branch to cut from (default main)'
@@ -30,7 +30,7 @@ jobs:
 
       - name: Generate App Token
         id: get_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
@@ -51,7 +51,9 @@ jobs:
             const target = process.env.TARGET_BRANCH.trim();
             let source = process.env.SOURCE_BRANCH.trim();
 
-            const regex = /^releases\/v0\.[0-9]+$/;
+            // Major versions 0 and 1 only: bindings/go is tagged with the same
+            // version, and from v2 on Go requires a /v2 module path suffix.
+            const regex = /^releases\/v(0|1)\.[0-9]+$/;
             if (!regex.test(target)) {
               core.setFailed(`Invalid branch name '${target}'. Must match regex '${regex.toString()}'`);
               return;

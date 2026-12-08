@@ -21,6 +21,8 @@ mounts:
     target: data
   - source: data
     target: data
+  - source: ../.github/benchmarks
+    target: data/benchmarks
   - source: layouts
     target: layouts
   - files:
@@ -74,6 +76,7 @@ mounts:
       matrix:
         versions:
           - main
+          - '0.26'
           - '0.25'
           - '0.24'
           - '0.23'
@@ -83,7 +86,6 @@ mounts:
           - '0.17'
           - '0.16'
           - '0.15'
-          - '0.14'
           - legacy
   - source: content/community
     target: content/community
@@ -91,6 +93,7 @@ mounts:
       matrix:
         versions:
           - main
+          - '0.26'
           - '0.25'
           - '0.24'
           - '0.23'
@@ -100,7 +103,6 @@ mounts:
           - '0.17'
           - '0.16'
           - '0.15'
-          - '0.14'
           - legacy
   - source: content/governance
     target: content/governance
@@ -108,6 +110,7 @@ mounts:
       matrix:
         versions:
           - main
+          - '0.26'
           - '0.25'
           - '0.24'
           - '0.23'
@@ -117,7 +120,6 @@ mounts:
           - '0.17'
           - '0.16'
           - '0.15'
-          - '0.14'
           - legacy
   - source: content/docs/changelog
     target: content/docs/changelog
@@ -127,6 +129,7 @@ mounts:
       matrix:
         versions:
           - main
+          - '0.26'
           - '0.25'
           - '0.24'
           - '0.23'
@@ -136,7 +139,6 @@ mounts:
           - '0.17'
           - '0.16'
           - '0.15'
-          - '0.14'
           - legacy
   - files:
       - '! blog/**'
@@ -389,145 +391,6 @@ mounts:
         versions:
           - main
 imports:
-  - path: ocm.software/open-component-model/website
-    version: v0.14.0
-    ignoreImports: true
-    ignoreConfig: true
-    mounts:
-      - files:
-          - '! blog/**'
-          - '! community/**'
-          - '! governance/**'
-          - '! docs/changelog/_index.md'
-        source: content/
-        target: content
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/cli
-    version: v0.14.0
-    mounts:
-      - source: docs/reference
-        target: content/docs/reference/ocm-cli
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/constructor
-    version: v0.0.13
-    mounts:
-      - source: spec/v1/resources
-        target: assets/0.14/schemas/bindings/go/constructor
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/descriptor/v2
-    version: v2.0.3-alpha3
-    mounts:
-      - source: resources
-        target: assets/0.14/schemas/bindings/go/descriptor/v2
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/github
-    version: v0.0.0-20260811140339-29bc20eb921b
-    mounts:
-      - source: spec/credentials/v1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/github/v1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/http
-    version: v0.0.0-20260811140339-29bc20eb921b
-    mounts:
-      - source: spec/config/v1alpha1/schemas
-        target: assets/0.14/schemas/bindings/go/http
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/oci
-    version: v0.0.49
-    mounts:
-      - source: spec/credentials/v1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/oci/v1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/helm
-    version: v0.0.0-20260811140339-29bc20eb921b
-    mounts:
-      - source: spec/credentials/v1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/helm/v1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/rsa
-    version: v0.0.0-20260811140339-29bc20eb921b
-    mounts:
-      - source: spec/credentials/v1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/rsa/v1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/gpg
-    version: v0.0.0-20260811140339-29bc20eb921b
-    mounts:
-      - source: spec/credentials/v1alpha1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/gpg/v1alpha1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/sigstore
-    version: v0.0.0-20260811140339-29bc20eb921b
-    mounts:
-      - source: spec/credentials/oidcidentitytoken/v1alpha1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/sigstore/oidcidentitytoken/v1alpha1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-      - source: spec/credentials/trustedroot/v1alpha1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/sigstore/trustedroot/v1alpha1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/credentials
-    version: v0.0.14
-    mounts:
-      - source: spec/config/v1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/direct/v1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/bindings/go/wget
-    version: v0.0.0-20260811140339-29bc20eb921b
-    mounts:
-      - source: spec/credentials/v1/schemas
-        target: assets/0.14/schemas/bindings/go/credentials/wget/v1
-        sites:
-          matrix:
-            versions:
-              - '0.14'
-  - path: ocm.software/open-component-model/kubernetes/controller
-    version: v0.14.0
-    mounts:
-      - source: config/crd/bases
-        target: assets/0.14/schemas/kubernetes/controller
-        sites:
-          matrix:
-            versions:
-              - '0.14'
   - path: ocm.software/open-component-model/website
     version: v0.15.0
     ignoreImports: true
@@ -2301,3 +2164,250 @@ imports:
           matrix:
             versions:
               - '0.25'
+  - path: ocm.software/open-component-model/website
+    version: v0.26.0
+    ignoreImports: true
+    ignoreConfig: true
+    mounts:
+      - files:
+          - '! blog/**'
+          - '! community/**'
+          - '! governance/**'
+          - '! docs/changelog/_index.md'
+        source: content/
+        target: content
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+  - path: ocm.software/open-component-model/bindings/go
+    version: v0.26.0
+    mounts:
+      - source: constructor/spec/v1/resources
+        target: assets/0.26/schemas/bindings/go/constructor
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: descriptor/v2/resources
+        target: assets/0.26/schemas/bindings/go/descriptor/v2
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: github/spec/credentials/v1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/github/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: http/spec/config/v1alpha1/schemas
+        target: assets/0.26/schemas/bindings/go/http
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: oci/spec/credentials/v1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/oci/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: helm/spec/credentials/v1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/helm/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: rsa/spec/credentials/v1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/rsa/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: gpg/spec/credentials/v1alpha1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/gpg/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: sigstore/spec/credentials/oidcidentitytoken/v1alpha1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/sigstore/oidcidentitytoken/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: sigstore/spec/credentials/trustedroot/v1alpha1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/sigstore/trustedroot/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: credentials/spec/config/v1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/direct/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: wget/spec/credentials/v1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/wget/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: transfer/v1alpha1/spec/schemas
+        target: assets/0.26/schemas/bindings/go/transfer
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: wget/transformation/spec/v1alpha1/schemas
+        target: assets/0.26/schemas/bindings/go/wget/transformation
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: configuration/checksum/http/v1alpha1/spec/schemas
+        target: assets/0.26/schemas/bindings/go/configuration/checksum/http/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: git/spec/credentials/v1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/git/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: input/dir/spec/v1/schemas
+        target: assets/0.26/schemas/bindings/go/input/dir/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: input/file/spec/v1/schemas
+        target: assets/0.26/schemas/bindings/go/input/file/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: input/utf8/spec/v1/schemas
+        target: assets/0.26/schemas/bindings/go/input/utf8/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: helm/spec/input/v1/schemas
+        target: assets/0.26/schemas/bindings/go/input/helm/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: wget/spec/input/v1/schemas
+        target: assets/0.26/schemas/bindings/go/input/wget/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: s3/spec/input/v2/schemas
+        target: assets/0.26/schemas/bindings/go/input/s3/v2
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: git/spec/input/v1/schemas
+        target: assets/0.26/schemas/bindings/go/input/git/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: oci/spec/access/v1/schemas
+        target: assets/0.26/schemas/bindings/go/access/oci/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: descriptor/v2/schemas
+        target: assets/0.26/schemas/bindings/go/access/localblob/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: helm/spec/access/v1/schemas
+        target: assets/0.26/schemas/bindings/go/access/helm/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: github/spec/access/v1/schemas
+        target: assets/0.26/schemas/bindings/go/access/github/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: git/spec/access/v1/schemas
+        target: assets/0.26/schemas/bindings/go/access/git/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: blob/filesystem/spec/access/v1alpha1/schemas
+        target: assets/0.26/schemas/bindings/go/access/file/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: wget/spec/access/v1/schemas
+        target: assets/0.26/schemas/bindings/go/access/wget/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: s3/spec/access/v2/schemas
+        target: assets/0.26/schemas/bindings/go/access/s3/v2
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: configuration/resolvers/v1alpha1/spec/schemas
+        target: assets/0.26/schemas/bindings/go/configuration/resolvers/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: configuration/versioning/v1alpha1/spec/schemas
+        target: assets/0.26/schemas/bindings/go/configuration/versioning/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: oci/spec/config/cache/v1alpha1/schemas
+        target: assets/0.26/schemas/bindings/go/oci/cache/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: s3/spec/credentials/v1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/s3/v1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: signing/tsa/spec/credentials/v1alpha1/schemas
+        target: assets/0.26/schemas/bindings/go/credentials/tsa/v1alpha1
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: cli/docs/reference
+        target: content/docs/reference/ocm-cli
+        sites:
+          matrix:
+            versions:
+              - '0.26'
+      - source: kubernetes/controller/config/crd/bases
+        target: assets/0.26/schemas/kubernetes/controller
+        sites:
+          matrix:
+            versions:
+              - '0.26'
