@@ -80,31 +80,6 @@ func NewAuthorizer(reader client.Reader, reviews client.Writer, opts ...Option) 
 	return a
 }
 
-// reviewResult is what a review ended with.
-type reviewResult string
-
-const (
-	resultAllowed reviewResult = "allowed"
-	resultDenied  reviewResult = "denied"
-	// resultError is a review that failed or that the API server could not evaluate, which is no denial.
-	resultError reviewResult = "error"
-)
-
-// resultOf returns what review ended with, given the error of creating it. An allowed review stays allowed if one of
-// several authorizers of the API server could not evaluate it.
-func resultOf(review *authorizationv1.SubjectAccessReview, err error) reviewResult {
-	switch {
-	case err != nil:
-		return resultError
-	case review.Status.Allowed:
-		return resultAllowed
-	case review.Status.EvaluationError != "":
-		return resultError
-	default:
-		return resultDenied
-	}
-}
-
 // Watch is a resource that is watched for drift in Namespace. An empty Namespace means cluster-scoped.
 type Watch struct {
 	Resource  schema.GroupResource
@@ -118,13 +93,6 @@ var configResources = map[string]schema.GroupResource{
 	v1alpha1.KindRepository: v1alpha1.GroupVersion.WithResource("repositories").GroupResource(),
 	v1alpha1.KindComponent:  v1alpha1.GroupVersion.WithResource("components").GroupResource(),
 	v1alpha1.KindResource:   v1alpha1.GroupVersion.WithResource("resources").GroupResource(),
-}
-
-type reference struct {
-	verb      string
-	resource  schema.GroupResource
-	namespace string
-	name      string
 }
 
 // EffectiveConfig returns the effective OCM configuration of obj, see ocm.GetEffectiveConfig. We first read and check
@@ -184,6 +152,13 @@ func (a *Authorizer) AuthorizeWatches(ctx context.Context, obj Subject, watches 
 	}
 
 	return a.authorize(ctx, obj, refs)
+}
+
+type reference struct {
+	verb      string
+	resource  schema.GroupResource
+	namespace string
+	name      string
 }
 
 // authorize asks the API server with a SubjectAccessReview for each of refs, as a SelfSubjectAccessReview would
@@ -247,4 +222,29 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 	}
 
 	return errors.Join(errs...)
+}
+
+// reviewResult is what a review ended with.
+type reviewResult string
+
+const (
+	resultAllowed reviewResult = "allowed"
+	resultDenied  reviewResult = "denied"
+	// resultError is a review that failed or that the API server could not evaluate, which is no denial.
+	resultError reviewResult = "error"
+)
+
+// resultOf returns what review ended with, given the error of creating it. An allowed review stays allowed if one of
+// several authorizers of the API server could not evaluate it.
+func resultOf(review *authorizationv1.SubjectAccessReview, err error) reviewResult {
+	switch {
+	case err != nil:
+		return resultError
+	case review.Status.Allowed:
+		return resultAllowed
+	case review.Status.EvaluationError != "":
+		return resultError
+	default:
+		return resultDenied
+	}
 }
