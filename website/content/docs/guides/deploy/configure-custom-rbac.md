@@ -119,7 +119,8 @@ kubectl auth can-i create deployments.apps -n my-team \
 
 Keep `list` and `watch` in the service account's rules. Before it applies anything, the controller checks
 with a `SubjectAccessReview` that the service account may `list` and `watch` every deployed kind in its target
-namespace. Otherwise it applies nothing and reports `ApplyFailed`. If the `NamespacedDeployer` references OCM configuration in
+namespace, or cluster-wide if the kind is cluster-scoped, which only a `ClusterRole` bound with a `ClusterRoleBinding`
+grants. Otherwise it applies nothing and reports `ApplyFailed`. If the `NamespacedDeployer` references OCM configuration in
 another namespace, the service account also needs `get` on it, see
 [Configuration Access]({{< relref "/docs/concepts/ocm-controllers.md#configuration-access" >}}).
 
