@@ -2,7 +2,7 @@
 title: "Grant Service Accounts Access to Cross-Namespace OCM Configuration"
 description: "Give the service accounts of OCM Controller objects read access to the Secrets, ConfigMaps and OCM objects their ocmConfig uses from other namespaces."
 icon: "arrow-autofit-right"
-weight: 80
+weight: 85
 toc: true
 ---
 
