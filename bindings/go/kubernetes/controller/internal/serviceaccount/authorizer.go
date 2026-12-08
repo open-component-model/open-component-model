@@ -34,8 +34,8 @@ type Subject interface {
 	GetServiceAccountName() string
 }
 
-// Name returns the name of the service account obj acts as: the one it names, or DefaultName if it names none.
-func Name(obj Subject) string {
+// NameFor returns the name of the service account obj acts as: the one it names, or DefaultName if it names none.
+func NameFor(obj Subject) string {
 	if name := obj.GetServiceAccountName(); name != "" {
 		return name
 	}
@@ -113,7 +113,7 @@ func (a *Authorizer) Authorize(ctx context.Context, obj Subject, requests []Acce
 	}
 
 	// A review of a missing service account could still be allowed through the groups of its namespace.
-	sa := client.ObjectKey{Namespace: obj.GetNamespace(), Name: Name(obj)}
+	sa := client.ObjectKey{Namespace: obj.GetNamespace(), Name: NameFor(obj)}
 	if err := a.reader.Get(ctx, sa, &corev1.ServiceAccount{}); err != nil {
 		return fmt.Errorf("failed to get service account %s: %w", sa, err)
 	}

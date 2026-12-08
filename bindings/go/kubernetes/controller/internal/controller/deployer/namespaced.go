@@ -87,7 +87,7 @@ func (r *Reconciler) applyClient(ctx context.Context, deployer deliveryv1alpha1.
 		return r.Client, r.apiReader, nil
 	}
 
-	key := client.ObjectKey{Namespace: deployer.GetNamespace(), Name: serviceaccount.Name(deployer)}
+	key := client.ObjectKey{Namespace: deployer.GetNamespace(), Name: serviceaccount.NameFor(deployer)}
 	if err := r.apiReader.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
 		return nil, nil, fmt.Errorf("failed to get service account %s: %w", key, err)
 	}
@@ -157,7 +157,7 @@ func (r *Reconciler) blocksOrphanWithoutServiceAccount(ctx context.Context, depl
 
 	status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, fmt.Sprintf(
 		"service account %s is gone (%v), recreate it to release the objects for the Orphan deletion policy",
-		serviceaccount.Name(deployer), saErr))
+		serviceaccount.NameFor(deployer), saErr))
 
 	return true, saErr
 }
@@ -180,7 +180,7 @@ func (r *Reconciler) orphanOnDeletion(ctx context.Context, deployer deliveryv1al
 
 	status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, fmt.Sprintf(
 		"service account %s is gone (%v), orphaning objects outside of namespace %s: %s",
-		serviceaccount.Name(deployer), pruneErr, deployer.GetNamespace(), strings.Join(orphaned, ", ")))
+		serviceaccount.NameFor(deployer), pruneErr, deployer.GetNamespace(), strings.Join(orphaned, ", ")))
 }
 
 // orphanedObjects lists the ApplySet members that are cluster-scoped or in the ApplySet's additional namespaces. The
@@ -289,7 +289,7 @@ func (r *Reconciler) releaseOnDeletion(ctx context.Context, c client.Client, dep
 		msg := fmt.Sprintf("failed to release the objects for the Orphan deletion policy, retrying: %v", err)
 		if apierrors.IsForbidden(err) {
 			msg = fmt.Sprintf("service account %s cannot release the objects for the Orphan deletion policy, "+
-				"restore its permissions to finish the deletion: %v", serviceaccount.Name(deployer), err)
+				"restore its permissions to finish the deletion: %v", serviceaccount.NameFor(deployer), err)
 		}
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, msg)
 
