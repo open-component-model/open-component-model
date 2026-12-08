@@ -308,7 +308,7 @@ func (r *Reconciler) pruneWithApplySet(ctx context.Context, deployer deliveryv1a
 			r.orphanOnDeletion(ctx, deployer, metadata, err)
 			return true, nil
 		}
-		reason := fmt.Sprintf("the controller cannot read service account %s", serviceaccount.NameFor(deployer))
+		reason := fmt.Sprintf("the controller cannot read service account %s", serviceaccount.NameOrDefault(deployer))
 		if !r.blocksDeletion(ctx, deployer, metadata, reason, err) {
 			return true, nil
 		}
@@ -332,7 +332,7 @@ func (r *Reconciler) pruneWithApplySet(ctx context.Context, deployer deliveryv1a
 		PropagationPolicy: propagationPolicy(deployer),
 	})
 	if err != nil {
-		reason := fmt.Sprintf("service account %s cannot prune", serviceaccount.NameFor(deployer))
+		reason := fmt.Sprintf("service account %s cannot prune", serviceaccount.NameOrDefault(deployer))
 		if !r.blocksDeletion(ctx, deployer, metadata, reason, err) {
 			return true, nil
 		}
