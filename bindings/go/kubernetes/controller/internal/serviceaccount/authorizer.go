@@ -22,7 +22,7 @@ import (
 // DefaultName is the name of the default service account in a namespace.
 const DefaultName = "default"
 
-// Name return name or DefaultName.
+// Name returns name, or DefaultName if it is empty.
 func Name(name string) string {
 	if name == "" {
 		return DefaultName
@@ -31,7 +31,7 @@ func Name(name string) string {
 	return name
 }
 
-// Username defines the user for the service account to check.
+// Username returns the user the API server authenticates the service account name of namespace as.
 func Username(namespace, name string) string {
 	return fmt.Sprintf("system:serviceaccount:%s:%s", namespace, name)
 }
@@ -150,9 +150,10 @@ func (a *Authorizer) AuthorizeConfigs(ctx context.Context, obj Subject, configs 
 
 // AuthorizeWatches returns a Forbidden error for every watch the service account of obj may not list and watch.
 func (a *Authorizer) AuthorizeWatches(ctx context.Context, obj Subject, watches []Watch) error {
-	refs := make([]reference, 0, 2*len(watches)) //nolint:mnd // list and watch
+	verbs := []string{"list", "watch"}
+	refs := make([]reference, 0, len(verbs)*len(watches))
 	for _, watch := range watches {
-		for _, verb := range []string{"list", "watch"} {
+		for _, verb := range verbs {
 			refs = append(refs, reference{verb: verb, resource: watch.Resource, namespace: watch.Namespace})
 		}
 	}
