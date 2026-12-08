@@ -3,7 +3,6 @@
 package serviceaccount
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -165,11 +164,10 @@ func (a *Authorizer) AuthorizeConfigs(ctx context.Context, obj Subject, configs 
 
 		// The namespace is the trust boundary, as it is for a Pod that mounts a Secret: whoever creates obj could name
 		// any service account of the namespace.
-		namespace := cmp.Or(config.Namespace, obj.GetNamespace())
-		if namespace == obj.GetNamespace() {
+		if config.Namespace == "" || config.Namespace == obj.GetNamespace() {
 			continue
 		}
-		refs = append(refs, reference{verb: "get", resource: resource, namespace: namespace, name: config.Name})
+		refs = append(refs, reference{verb: "get", resource: resource, namespace: config.Namespace, name: config.Name})
 	}
 
 	return a.authorize(ctx, obj, refs)
