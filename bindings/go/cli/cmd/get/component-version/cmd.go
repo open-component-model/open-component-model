@@ -295,6 +295,9 @@ func processComponentReference(cmd *cobra.Command,
 				SemverConstraint: constraint,
 				LatestOnly:       latestOnly,
 				Registry:         registry,
+				// A component with no version at all fails, as in the table
+				// listing; only a constraint that excludes every version is empty.
+				RequireVersions: true,
 			},
 		}, ref.Component, ref.Version, repo); err != nil {
 			return fmt.Errorf("getting component reference and versions failed: %w", err)

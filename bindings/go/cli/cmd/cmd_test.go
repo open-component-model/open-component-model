@@ -433,6 +433,17 @@ func Test_Get_Component_Version_Constraint_No_Match(t *testing.T) {
 		_, err := test.OCM(t, test.WithArgs("get", "cv", componentRef.String()+":9.9.9", "-o", "json"), test.WithOutput(new(bytes.Buffer)))
 		require.Error(t, err)
 	})
+
+	// A component with no version at all is not a constraint that matched nothing.
+	missingRef := compref.Ref{Repository: &ctfv1.Repository{FilePath: archivePath}, Component: "ocm.software/misspelled"}
+	for _, args := range [][]string{
+		{"-o", "table"}, {"-o", "json"}, {"-o", "yaml"}, {"-o", "ndjson"}, {"-o", "tree"}, {"--recursive"},
+	} {
+		t.Run("component without versions/"+strings.Join(args, " "), func(t *testing.T) {
+			_, err := test.OCM(t, test.WithArgs(append([]string{"get", "cv", missingRef.String()}, args...)...), test.WithOutput(new(bytes.Buffer)))
+			require.ErrorContains(t, err, "no readable component versions")
+		})
+	}
 }
 
 // Test_Get_Component_Version_Formats_Recursive tests the different output formats for the get cv command
