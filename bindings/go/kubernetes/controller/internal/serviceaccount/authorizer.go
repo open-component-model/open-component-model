@@ -240,7 +240,8 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 		start := time.Now()
 		err := a.reviews.Create(ctx, review)
 		result := resultOf(review, err)
-		a.observe(ref, result, start)
+		reviewDuration.WithLabelValues(a.name, ref.verb, ref.resource.String(), string(result)).
+			Observe(time.Since(start).Seconds())
 		if err != nil {
 			return fmt.Errorf("failed to review %s access of service account %s to %s %s/%s: %w",
 				ref.verb, key, ref.resource, ref.namespace, ref.name, err)

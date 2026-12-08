@@ -1,8 +1,6 @@
 package serviceaccount
 
 import (
-	"time"
-
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -25,9 +23,4 @@ var reviewDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 // MustRegisterMetrics registers the metrics of this package with registerer and panics if that fails.
 func MustRegisterMetrics(registerer prometheus.Registerer) {
 	registerer.MustRegister(reviewDuration)
-}
-
-// observe measures a review of ref that started at start and ended with result.
-func (a *Authorizer) observe(ref reference, result reviewResult, start time.Time) {
-	reviewDuration.WithLabelValues(a.name, ref.verb, ref.resource.String(), string(result)).Observe(time.Since(start).Seconds())
 }
