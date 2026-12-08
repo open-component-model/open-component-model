@@ -167,9 +167,8 @@ spec:
       name: ocm-secret
 ```
 
-The secret sits in the namespace of the `Repository`, so by default the controller reads it without further RBAC. A
-secret in another namespace needs a grant as soon as the `Repository` names a service account or the controller
-runs in strict mode, see
+The secret sits in the namespace of the `Repository`, so the controller reads it without further RBAC. A secret in
+another namespace needs a grant for the service account of the `Repository`, see
 [Configuration Access]({{< relref "docs/concepts/ocm-controllers.md#configuration-access" >}}).
 
 Apply the resource:

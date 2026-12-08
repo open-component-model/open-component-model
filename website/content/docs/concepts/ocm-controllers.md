@@ -214,13 +214,10 @@ The review checks the service account, not the user who created the object. Whoe
 namespace can name any service account of that namespace in `spec.serviceAccountName`, and so use whatever that
 account may `get`. This also follows Kubernetes, where a `Pod` can run as any service account of its namespace.
 
-- **No service account set:** nothing is reviewed. The object reads configuration from any namespace with the
-  controller's permissions, as it did before service accounts existed. This fallback is deprecated. A future release
-  reviews the `default` service account of the namespace instead, so set `spec.serviceAccountName` on every object
-  that reads from another namespace, see
+- **No service account set:** the `default` service account of the namespace is reviewed. Every pod that names no
+  service account runs as `default`, so prefer a dedicated service account for an object that reads from another
+  namespace, see
   [Grant Service Accounts Access to Cross-Namespace OCM Configuration]({{< relref "docs/changelog/migrate-to-service-account-config-access.md" >}}).
-  Every pod that names no service account runs as `default`, so prefer a dedicated service account. To review
-  `default` already now, turn on [strict mode](#strict-mode).
 - **The access review doesn't change anything:** the controller never acts as the service account to read
   configuration. It only asks the API server "can this service account read this object?".
 - **`NamespacedDeployer`:** its service account also applies and prunes, and needs `list` and `watch` on every kind it
@@ -233,17 +230,6 @@ the next retry, which backs off up to 5 minutes. Grant access before you create 
 
 Reviews are not cached. The histogram `ocm_system_ocm_k8s_toolkit_access_review_duration_seconds` measures every
 review, with the labels `controller`, `verb`, `resource` and `result` (`allowed`, `denied` or `error`).
-
-### Strict Mode
-
-As long as the fallback exists, an object without a service account still reads another namespace's configuration
-through the controller. To close that now, set the Helm value `manager.configAccess.strict` to `true`, which starts
-the controller with `--strict-config-access`. The controller then reviews an object without `spec.serviceAccountName`
-as the `default` service account of its namespace, which a future release does for every installation.
-
-An object that reads from another namespace without a grant is then not ready with reason `GetConfigurationFailed`.
-[Migrate your objects]({{< relref "docs/changelog/migrate-to-service-account-config-access.md" >}}) before you turn
-it on.
 
 ## Additional Status Fields
 
