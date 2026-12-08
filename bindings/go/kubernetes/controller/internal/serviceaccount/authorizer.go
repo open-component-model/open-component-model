@@ -95,16 +95,17 @@ var configResources = map[string]schema.GroupResource{
 	v1alpha1.KindResource:   v1alpha1.GroupVersion.WithResource("resources").GroupResource(),
 }
 
-// EffectiveConfig returns the effective OCM configuration of obj, see ocm.GetEffectiveConfig. We first read and check
-// every reference. Then, we authorize every object in the gathered configs.
+// EffectiveConfig returns the effective OCM configuration of obj, see ocm.GetEffectiveConfig. Resolving it reads the OCM
+// objects obj references with the permissions of the controller, so these are authorized before. The Secrets and
+// ConfigMaps it resolves to are authorized after.
 func (a *Authorizer) EffectiveConfig(ctx context.Context, c client.Client, obj Subject, parent v1alpha1.ConfigRefProvider) ([]v1alpha1.OCMConfiguration, error) {
-	var objects []v1alpha1.OCMConfiguration
+	var ocmObjects []v1alpha1.OCMConfiguration
 	for _, config := range obj.GetSpecifiedOCMConfig() {
 		if config.Kind != "Secret" && config.Kind != "ConfigMap" {
-			objects = append(objects, config)
+			ocmObjects = append(ocmObjects, config)
 		}
 	}
-	if err := a.AuthorizeConfigs(ctx, obj, objects); err != nil {
+	if err := a.AuthorizeConfigs(ctx, obj, ocmObjects); err != nil {
 		return nil, fmt.Errorf("failed to authorize ocm config: %w", err)
 	}
 
