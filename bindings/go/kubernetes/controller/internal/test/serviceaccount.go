@@ -1,5 +1,4 @@
-// Package serviceaccounttest provides service account fixtures for controller tests.
-package serviceaccounttest
+package test
 
 import (
 	"context"
@@ -10,7 +9,6 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -21,7 +19,7 @@ import (
 func CreateServiceAccount(ctx context.Context, c client.Client, namespace, name string) {
 	GinkgoHelper()
 
-	Expect(createServiceAccount(ctx, c, namespace, name)).To(Succeed())
+	Expect(c.Create(ctx, &corev1.ServiceAccount{Name: name, Namespace: namespace})).To(Succeed())
 }
 
 // GrantOCMConfigReads lets the service account sa of saNamespace get the Secrets, ConfigMaps and OCM objects in
@@ -29,7 +27,25 @@ func CreateServiceAccount(ctx context.Context, c client.Client, namespace, name 
 func GrantOCMConfigReads(ctx context.Context, c client.Client, namespace, saNamespace, sa string) {
 	GinkgoHelper()
 
-	Expect(grantOCMConfigReads(ctx, c, namespace, saNamespace, sa)).To(Succeed())
+	role := &rbacv1.Role{
+		Name: saNamespace + "-" + sa, Namespace: namespace,
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"secrets", "configmaps"}, Verbs: []string{"get"}},
+			{
+				APIGroups: []string{v1alpha1.GroupVersion.Group},
+				Resources: []string{"repositories", "components", "resources"},
+				Verbs:     []string{"get"},
+			},
+		},
+	}
+	Expect(client.IgnoreAlreadyExists(c.Create(ctx, role))).To(Succeed())
+
+	binding := &rbacv1.RoleBinding{
+		Name: role.GetName(), Namespace: namespace,
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.GetName()},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa, Namespace: saNamespace}},
+	}
+	Expect(client.IgnoreAlreadyExists(c.Create(ctx, binding))).To(Succeed())
 }
 
 // CreateConfigSecret creates the Secret "creds" holding an OCM config in namespace.
@@ -70,12 +86,6 @@ func DenyingAuthorizer() *serviceaccount.Authorizer {
 	return serviceaccount.NewAuthorizer(existingServiceAccounts{}, deniedReviews{})
 }
 
-type deniedReviews struct{ client.Writer }
-
-func (deniedReviews) Create(context.Context, client.Object, ...client.CreateOption) error {
-	return nil
-}
-
 type existingServiceAccounts struct{ client.Reader }
 
 func (existingServiceAccounts) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
@@ -92,35 +102,8 @@ func (allowedReviews) Create(_ context.Context, obj client.Object, _ ...client.C
 	return nil
 }
 
-func createServiceAccount(ctx context.Context, c client.Client, namespace, name string) error {
-	return c.Create(ctx, &corev1.ServiceAccount{Name: name, Namespace: namespace})
-}
+type deniedReviews struct{ client.Writer }
 
-func grantOCMConfigReads(ctx context.Context, c client.Client, namespace, saNamespace, sa string) error {
-	role := &rbacv1.Role{
-		Name: saNamespace + "-" + sa, Namespace: namespace,
-		Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{""}, Resources: []string{"secrets", "configmaps"}, Verbs: []string{"get"}},
-			{
-				APIGroups: []string{v1alpha1.GroupVersion.Group},
-				Resources: []string{"repositories", "components", "resources"},
-				Verbs:     []string{"get"},
-			},
-		},
-	}
-	if err := c.Create(ctx, role); err != nil && !apierrors.IsAlreadyExists(err) {
-		return err
-	}
-
-	binding := &rbacv1.RoleBinding{
-		Name: role.GetName(), Namespace: namespace,
-		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.GetName()},
-		Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa, Namespace: saNamespace}},
-	}
-
-	if err := c.Create(ctx, binding); err != nil && !apierrors.IsAlreadyExists(err) {
-		return err
-	}
-
+func (deniedReviews) Create(context.Context, client.Object, ...client.CreateOption) error {
 	return nil
 }

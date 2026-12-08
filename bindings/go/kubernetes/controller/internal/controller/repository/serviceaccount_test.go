@@ -11,7 +11,6 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount/serviceaccounttest"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 )
 
@@ -30,11 +29,11 @@ var _ = Describe("Repository service account", func() {
 		for _, name := range []string{namespace, other} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 		}
-		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
+		test.CreateServiceAccount(ctx, k8sClient, namespace, reader)
 
 		_, specData = test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), nil)
-		local = serviceaccounttest.CreateConfigSecret(ctx, k8sClient, namespace)
-		foreign = serviceaccounttest.CreateConfigSecret(ctx, k8sClient, other)
+		local = test.CreateConfigSecret(ctx, k8sClient, namespace)
+		foreign = test.CreateConfigSecret(ctx, k8sClient, other)
 	})
 
 	newRepository := func(ctx SpecContext, mutate func(*v1alpha1.Repository)) *v1alpha1.Repository {
@@ -52,7 +51,7 @@ var _ = Describe("Repository service account", func() {
 
 	It("denies a Secret in another namespace until the default service account may get it", func(ctx SpecContext) {
 		// envtest runs no controller that would create it.
-		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, serviceaccount.DefaultName)
+		test.CreateServiceAccount(ctx, k8sClient, namespace, serviceaccount.DefaultName)
 		repository := newRepository(ctx, func(r *v1alpha1.Repository) {
 			r.Spec.OCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
 		})
@@ -60,7 +59,7 @@ var _ = Describe("Repository service account", func() {
 		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, repository, v1alpha1.GetConfigurationFailedReason,
 			fmt.Sprintf(`secrets "creds" is forbidden: service account %s/default may not get it in namespace %s`, namespace, other))
 
-		serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, serviceaccount.DefaultName)
+		test.GrantOCMConfigReads(ctx, k8sClient, other, namespace, serviceaccount.DefaultName)
 		test.WaitForReadyObject(ctx, k8sClient, repository, map[string]any{})
 	})
 
@@ -73,7 +72,7 @@ var _ = Describe("Repository service account", func() {
 		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, repository, v1alpha1.GetConfigurationFailedReason,
 			`secrets "creds" is forbidden`)
 
-		serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, reader)
+		test.GrantOCMConfigReads(ctx, k8sClient, other, namespace, reader)
 		test.WaitForReadyObject(ctx, k8sClient, repository, map[string]any{})
 	})
 

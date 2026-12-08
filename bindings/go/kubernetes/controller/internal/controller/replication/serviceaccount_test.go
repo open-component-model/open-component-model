@@ -12,7 +12,6 @@ import (
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount/serviceaccounttest"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 )
 
@@ -36,8 +35,8 @@ var _ = Describe("Replication service account", func() {
 		for _, name := range []string{namespace, other} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 		}
-		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
-		foreign = serviceaccounttest.CreateConfigSecret(ctx, k8sClient, other)
+		test.CreateServiceAccount(ctx, k8sClient, namespace, reader)
+		foreign = test.CreateConfigSecret(ctx, k8sClient, other)
 
 		_, sourceSpecData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), []*descruntime.Descriptor{{
 			Meta: descruntime.Meta{Version: "v2"},
@@ -95,7 +94,7 @@ var _ = Describe("Replication service account", func() {
 
 		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, replication, v1alpha1.GetConfigurationFailedReason, forbidden)
 
-		serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, reader)
+		test.GrantOCMConfigReads(ctx, k8sClient, other, namespace, reader)
 		test.WaitForReadyObject(ctx, k8sClient, replication, map[string]any{"Status.LastTransferredVersion": "1.0.0"})
 	})
 

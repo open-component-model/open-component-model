@@ -28,7 +28,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	internaldiscovery "ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/discovery"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount/serviceaccounttest"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
@@ -62,7 +61,7 @@ func newReconciler(t *testing.T, objs ...client.Object) (*Reconciler, client.Cli
 			EventRecorder:    record.NewFakeRecorder(100),
 			NewPluginManager: test.StaticPluginManager(nil),
 		},
-		Authorizer: serviceaccounttest.PermissiveAuthorizer(),
+		Authorizer: test.PermissiveAuthorizer(),
 	}
 	return r, fakeClient
 }
@@ -454,7 +453,7 @@ func TestReconcile_DeniedConfigurationIsNotReady(t *testing.T) {
 		},
 	}
 	rec, c := newReconciler(t, component, discovery)
-	rec.Authorizer = serviceaccounttest.DenyingAuthorizer()
+	rec.Authorizer = test.DenyingAuthorizer()
 
 	_, err := rec.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(discovery)})
 	r.ErrorContains(err, `secrets "creds" is forbidden`)

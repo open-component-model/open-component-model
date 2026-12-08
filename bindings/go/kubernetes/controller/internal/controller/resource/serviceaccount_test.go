@@ -10,7 +10,6 @@ import (
 
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
-	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount/serviceaccounttest"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	ocispec "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -35,7 +34,7 @@ var _ = Describe("Resource service account", func() {
 		for _, name := range []string{namespace, other} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 		}
-		serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)
+		test.CreateServiceAccount(ctx, k8sClient, namespace, reader)
 
 		_, specData = test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), []*descruntime.Descriptor{{
 			Component: descruntime.Component{
@@ -56,8 +55,8 @@ var _ = Describe("Resource service account", func() {
 				Provider: descruntime.Provider{Name: "ocm.software"},
 			},
 		}})
-		local = serviceaccounttest.CreateConfigSecret(ctx, k8sClient, namespace)
-		foreign = serviceaccounttest.CreateConfigSecret(ctx, k8sClient, other)
+		local = test.CreateConfigSecret(ctx, k8sClient, namespace)
+		foreign = test.CreateConfigSecret(ctx, k8sClient, other)
 	})
 
 	newResource := func(ctx SpecContext, propagated []v1alpha1.OCMConfiguration, mutate func(*v1alpha1.Resource)) *v1alpha1.Resource {
@@ -102,7 +101,7 @@ var _ = Describe("Resource service account", func() {
 		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, resource, v1alpha1.GetConfigurationFailedReason,
 			`secrets "creds" is forbidden`)
 
-		serviceaccounttest.GrantOCMConfigReads(ctx, k8sClient, other, namespace, reader)
+		test.GrantOCMConfigReads(ctx, k8sClient, other, namespace, reader)
 		test.WaitForReadyObject(ctx, k8sClient, resource, map[string]any{"Status.Component.Component": componentName})
 	})
 
