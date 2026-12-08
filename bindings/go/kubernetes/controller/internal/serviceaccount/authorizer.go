@@ -81,12 +81,37 @@ func WithName(name string) Option {
 // NewAuthorizer returns an Authorizer that looks up service accounts with reader and creates its SubjectAccessReviews
 // with reviews.
 func NewAuthorizer(reader client.Reader, reviews client.Writer, opts ...Option) *Authorizer {
-	a := &Authorizer{reader: reader, reviews: reviews}
+	a := &Authorizer{reader: reader, reviews: reviews, name: "unknown"}
 	for _, opt := range opts {
 		opt(a)
 	}
 
 	return a
+}
+
+// reviewResult is what a review ended with.
+type reviewResult string
+
+const (
+	resultAllowed reviewResult = "allowed"
+	resultDenied  reviewResult = "denied"
+	// resultError is a review that failed or that the API server could not evaluate, which is no denial.
+	resultError reviewResult = "error"
+)
+
+// resultOf returns what review ended with, given the error of creating it. An allowed review stays allowed if one of
+// several authorizers of the API server could not evaluate it.
+func resultOf(review *authorizationv1.SubjectAccessReview, err error) reviewResult {
+	switch {
+	case err != nil:
+		return resultError
+	case review.Status.Allowed:
+		return resultAllowed
+	case review.Status.EvaluationError != "":
+		return resultError
+	default:
+		return resultDenied
+	}
 }
 
 // Watch is a resource that is watched for drift in Namespace. An empty Namespace means cluster-scoped.
@@ -232,7 +257,7 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 		}
 		start := time.Now()
 		err := a.reviews.Create(ctx, review)
-		result := reviewResult(review, err)
+		result := resultOf(review, err)
 		a.observe(ref, result, start)
 		if err != nil {
 			return fmt.Errorf("failed to review %s access of service account %s to %s %s/%s: %w",
