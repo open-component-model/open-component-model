@@ -156,7 +156,7 @@ func TestAuthorizeConfigsReportsEvaluationErrors(t *testing.T) {
 
 	err := authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{config("Secret", "team-b")})
 
-	r.ErrorContains(err, "webhook unavailable")
+	r.ErrorContains(err, `failed to evaluate whether service account team-a/reader may get secrets "creds" in namespace team-b: webhook unavailable`)
 	r.False(apierrors.IsForbidden(err), "a review that was not evaluated is no missing permission")
 }
 
@@ -288,4 +288,22 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 
 		r.Equal(map[string]uint64{"get secrets allowed": 1}, observedReviews(t, "unknown"))
 	})
+}
+
+func TestReferenceString(t *testing.T) {
+	secrets := corev1.Resource("secrets")
+	tests := []struct {
+		name string
+		ref  reference
+		want string
+	}{
+		{name: "an object", ref: reference{verb: "get", resource: secrets, namespace: "team-b", name: "creds"}, want: `get secrets "creds" in namespace team-b`},
+		{name: "every object of a namespace", ref: reference{verb: "list", resource: secrets, namespace: "team-b"}, want: "list secrets in namespace team-b"},
+		{name: "every object of the cluster", ref: reference{verb: "watch", resource: corev1.Resource("namespaces")}, want: "watch namespaces cluster-wide"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.ref.String())
+		})
+	}
 }

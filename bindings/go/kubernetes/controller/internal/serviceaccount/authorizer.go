@@ -155,11 +155,31 @@ func (a *Authorizer) AuthorizeWatches(ctx context.Context, obj Subject, watches 
 	return a.authorize(ctx, obj, refs)
 }
 
+// reference is a verb the service account needs on the object name of resource in namespace. An empty name means every
+// object of the resource, an empty namespace cluster-wide.
 type reference struct {
 	verb      string
 	resource  schema.GroupResource
 	namespace string
 	name      string
+}
+
+// scope returns where the verb is needed, as an error message says it.
+func (r reference) scope() string {
+	if r.namespace == "" {
+		return "cluster-wide"
+	}
+
+	return "in namespace " + r.namespace
+}
+
+// String returns the reference as an error message says it, as in `get secrets "creds" in namespace team-b`.
+func (r reference) String() string {
+	if r.name == "" {
+		return fmt.Sprintf("%s %s %s", r.verb, r.resource, r.scope())
+	}
+
+	return fmt.Sprintf("%s %s %q %s", r.verb, r.resource, r.name, r.scope())
 }
 
 // authorize asks the API server with a SubjectAccessReview for each of refs, as a SelfSubjectAccessReview would
@@ -170,59 +190,59 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 	}
 
 	// A review of a missing service account could still be allowed through the groups of its namespace.
-	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: Name(obj.GetServiceAccountName())}
-	if err := a.reader.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
-		return fmt.Errorf("failed to get service account %s: %w", key, err)
+	sa := client.ObjectKey{Namespace: obj.GetNamespace(), Name: Name(obj.GetServiceAccountName())}
+	if err := a.reader.Get(ctx, sa, &corev1.ServiceAccount{}); err != nil {
+		return fmt.Errorf("failed to get service account %s: %w", sa, err)
 	}
 
 	var errs []error
-	// deduplicate references (multiple objects could reference the same object)
-	reviewed := make(map[reference]struct{}, len(refs))
+	// Several configurations may reference the same object.
+	reviewed := make(map[reference]bool, len(refs))
 	for _, ref := range refs {
-		if _, ok := reviewed[ref]; ok {
+		if reviewed[ref] {
 			continue
 		}
-		reviewed[ref] = struct{}{}
+		reviewed[ref] = true
 
-		review := &authorizationv1.SubjectAccessReview{
-			Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:   Username(key.Namespace, key.Name),
-				Groups: groups(key.Namespace),
-				ResourceAttributes: &authorizationv1.ResourceAttributes{
-					Namespace: ref.namespace,
-					Verb:      ref.verb,
-					Group:     ref.resource.Group,
-					Resource:  ref.resource.Resource,
-					Name:      ref.name,
-				},
-			},
-		}
+		review := newReview(sa, ref)
 		start := time.Now()
 		err := a.reviews.Create(ctx, review)
 		result := resultOf(review, err)
 		reviewDuration.WithLabelValues(a.name, ref.verb, ref.resource.String(), string(result)).
 			Observe(time.Since(start).Seconds())
 		if err != nil {
-			return fmt.Errorf("failed to review %s access of service account %s to %s %s/%s: %w",
-				ref.verb, key, ref.resource, ref.namespace, ref.name, err)
+			return fmt.Errorf("failed to review whether service account %s may %s: %w", sa, ref, err)
 		}
 
 		switch result {
 		case resultError:
 			// A review that could not be evaluated is no denial, so granting access would not help.
-			errs = append(errs, fmt.Errorf("failed to evaluate %s access of service account %s to %s %s/%s: %s",
-				ref.verb, key, ref.resource, ref.namespace, ref.name, review.Status.EvaluationError))
+			errs = append(errs, fmt.Errorf("failed to evaluate whether service account %s may %s: %s",
+				sa, ref, review.Status.EvaluationError))
 		case resultDenied:
-			scope := "in namespace " + ref.namespace
-			if ref.namespace == "" {
-				scope = "cluster-wide"
-			}
 			errs = append(errs, apierrors.NewForbidden(ref.resource, ref.name, fmt.Errorf(
-				"service account %s may not %s it %s", key, ref.verb, scope)))
+				"service account %s may not %s it %s", sa, ref.verb, ref.scope())))
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// newReview returns the SubjectAccessReview of ref for the service account sa.
+func newReview(sa client.ObjectKey, ref reference) *authorizationv1.SubjectAccessReview {
+	return &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   Username(sa.Namespace, sa.Name),
+			Groups: groups(sa.Namespace),
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: ref.namespace,
+				Verb:      ref.verb,
+				Group:     ref.resource.Group,
+				Resource:  ref.resource.Resource,
+				Name:      ref.name,
+			},
+		},
+	}
 }
 
 // reviewResult is what a review ended with.
