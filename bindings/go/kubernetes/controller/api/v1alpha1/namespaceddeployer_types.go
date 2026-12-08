@@ -39,7 +39,8 @@ type NamespacedDeployerSpec struct {
 
 	// OCMConfig defines references to secrets, config maps or ocm api
 	// objects providing configuration data including credentials.
-	// The service account in ServiceAccountName must be allowed to get every referenced object in another namespace.
+	// The service account in ServiceAccountName, or the default service account of the namespace if that is empty,
+	// must be allowed to get every referenced object in another namespace.
 	// +optional
 	OCMConfig []OCMConfiguration `json:"ocmConfig,omitempty"`
 
