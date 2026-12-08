@@ -131,8 +131,14 @@
         justify-content: center;
     }
 
-    .container--after-hero {
-        margin-top: 40px;
+    /* Sections below the hero: left-aligned title above full-width content */
+    .lp-section {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        width: 100%;
+        margin-top: 24px;
+        text-align: left;
     }
 
     .hero-button {
@@ -141,7 +147,7 @@
         border-radius: 24px;
         padding: 0 24px;
         line-height: 46px;
-        font-size: 14px;
+        font-size: 16px;
         font-weight: 400;
         text-decoration: none;
         transition: color 0.25s, border-color 0.25s, background-color 0.25s;
@@ -653,6 +659,7 @@ html[data-bs-theme="light"] .neonephos-logo--light {
         border-top-color: var(--lp-c-divider);
     }
 }
+
 /* ============================================
    Adopter Logo Marquee
    ============================================ */
