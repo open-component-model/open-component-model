@@ -64,7 +64,7 @@ func GetAuthorizedEffectiveConfig(
 // AuthorizeConfigs returns a Forbidden error for every referenced object the service account of obj can not GET.
 // References into its own namespace, which an empty namespace means, are not reviewed.
 func AuthorizeConfigs(ctx context.Context, authorizer *serviceaccount.Authorizer, obj serviceaccount.Subject, configs []v1alpha1.OCMConfiguration) error {
-	var accesses []serviceaccount.Access
+	var requests []serviceaccount.AccessRequest
 	for _, config := range configs {
 		resource, ok := configResources[config.Kind]
 		if !ok {
@@ -76,8 +76,8 @@ func AuthorizeConfigs(ctx context.Context, authorizer *serviceaccount.Authorizer
 		if config.Namespace == "" || config.Namespace == obj.GetNamespace() {
 			continue
 		}
-		accesses = append(accesses, serviceaccount.Access{Verb: "get", Resource: resource, Namespace: config.Namespace, Name: config.Name})
+		requests = append(requests, serviceaccount.AccessRequest{Verb: "get", Resource: resource, Namespace: config.Namespace, Name: config.Name})
 	}
 
-	return authorizer.Authorize(ctx, obj, accesses)
+	return authorizer.Authorize(ctx, obj, requests)
 }

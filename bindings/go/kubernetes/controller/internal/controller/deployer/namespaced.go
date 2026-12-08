@@ -375,7 +375,7 @@ func (r *Reconciler) authorizeWatches(ctx context.Context, deployer deliveryv1al
 
 	// An informer lists and then watches.
 	verbs := []string{"list", "watch"}
-	accesses := make([]serviceaccount.Access, 0, len(verbs)*len(objs))
+	requests := make([]serviceaccount.AccessRequest, 0, len(verbs)*len(objs))
 	for _, obj := range objs {
 		gvk := obj.GroupVersionKind()
 		mapping, err := r.resourceRESTMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
@@ -388,9 +388,9 @@ func (r *Reconciler) authorizeWatches(ctx context.Context, deployer deliveryv1al
 			namespace = ""
 		}
 		for _, verb := range verbs {
-			accesses = append(accesses, serviceaccount.Access{Verb: verb, Resource: mapping.Resource.GroupResource(), Namespace: namespace})
+			requests = append(requests, serviceaccount.AccessRequest{Verb: verb, Resource: mapping.Resource.GroupResource(), Namespace: namespace})
 		}
 	}
 
-	return r.Authorizer.Authorize(ctx, deployer, accesses)
+	return r.Authorizer.Authorize(ctx, deployer, requests)
 }
