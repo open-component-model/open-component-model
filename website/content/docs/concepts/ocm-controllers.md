@@ -231,6 +231,9 @@ account may `get`. This also follows Kubernetes, where a `Pod` can run as any se
 Reviews run on every reconcile, but the controller does not watch RBAC. A new `Role` or `RoleBinding` takes effect on
 the next retry, which backs off up to 5 minutes. Grant access before you create the object to avoid the wait.
 
+Reviews are not cached. The histogram `ocm_system_ocm_k8s_toolkit_access_review_duration_seconds` measures every
+review, with the labels `controller`, `verb`, `resource` and `result` (`allowed`, `denied` or `error`).
+
 ### Strict Mode
 
 As long as the fallback exists, an object without a service account still reads another namespace's configuration

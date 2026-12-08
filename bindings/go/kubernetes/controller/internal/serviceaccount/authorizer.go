@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -56,6 +57,8 @@ type Authorizer struct {
 	// reviewDefault reviews DefaultName for an object that names no service account. Without it, such an object is not
 	// reviewed and reads with the controller's own permissions, which is deprecated.
 	reviewDefault bool
+	// name is the controller label of the metrics.
+	name string
 }
 
 // Option configures an Authorizer.
@@ -65,6 +68,13 @@ type Option func(*Authorizer)
 func WithDefaultFallback(enabled bool) Option {
 	return func(a *Authorizer) {
 		a.reviewDefault = enabled
+	}
+}
+
+// WithName names the controller the Authorizer reviews for in its metrics.
+func WithName(name string) Option {
+	return func(a *Authorizer) {
+		a.name = name
 	}
 }
 
@@ -219,20 +229,21 @@ func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []referenc
 				},
 			},
 		}
-		if err := a.reviews.Create(ctx, review); err != nil {
+		start := time.Now()
+		err := a.reviews.Create(ctx, review)
+		result := reviewResult(review, err)
+		a.observe(ref, result, start)
+		if err != nil {
 			return fmt.Errorf("failed to review %s access of service account %s to %s %s/%s: %w",
 				ref.verb, key, ref.resource, ref.namespace, ref.name, err)
 		}
 
-		// A review that could not be evaluated is no denial, so granting access would not help.
-		if !review.Status.Allowed && review.Status.EvaluationError != "" {
+		switch result {
+		case resultError:
+			// A review that could not be evaluated is no denial, so granting access would not help.
 			errs = append(errs, fmt.Errorf("failed to evaluate %s access of service account %s to %s %s/%s: %s",
 				ref.verb, key, ref.resource, ref.namespace, ref.name, review.Status.EvaluationError))
-
-			continue
-		}
-
-		if !review.Status.Allowed {
+		case resultDenied:
 			scope := "in namespace " + ref.namespace
 			if ref.namespace == "" {
 				scope = "cluster-wide"

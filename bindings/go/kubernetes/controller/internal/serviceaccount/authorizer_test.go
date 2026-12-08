@@ -2,8 +2,10 @@ package serviceaccount
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -35,19 +37,22 @@ func (s *serviceAccounts) Get(_ context.Context, key client.ObjectKey, _ client.
 	return nil
 }
 
-// reviews records the namespaces of the reviewed objects and allows none of them.
+// reviews records the namespaces of the reviewed objects and allows none of them, unless allowed is set.
 type reviews struct {
 	client.Writer
 	namespaces      []string
+	allowed         bool
 	evaluationError string
+	err             error
 }
 
 func (r *reviews) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
 	review := obj.(*authorizationv1.SubjectAccessReview)
 	r.namespaces = append(r.namespaces, review.Spec.ResourceAttributes.Namespace)
+	review.Status.Allowed = r.allowed
 	review.Status.EvaluationError = r.evaluationError
 
-	return nil
+	return r.err
 }
 
 func component(serviceAccount string, configs ...v1alpha1.OCMConfiguration) *v1alpha1.Component {
@@ -184,5 +189,74 @@ func TestEffectiveConfig(t *testing.T) {
 
 		r.ErrorContains(err, `repositories.delivery.ocm.software "creds" is forbidden`)
 		r.Equal([]string{"team-b"}, recorded.namespaces)
+	})
+}
+
+// observedReviews returns the number of reviews measured for controller, keyed by "verb resource result".
+func observedReviews(t *testing.T, controller string) map[string]uint64 {
+	t.Helper()
+
+	registry := prometheus.NewRegistry()
+	MustRegisterMetrics(registry)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+
+	observed := map[string]uint64{}
+	for _, family := range families {
+		require.Equal(t, "ocm_system_ocm_k8s_toolkit_access_review_duration_seconds", family.GetName())
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["controller"] == controller {
+				observed[labels["verb"]+" "+labels["resource"]+" "+labels["result"]] = metric.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+
+	return observed
+}
+
+func TestAuthorizeMeasuresReviews(t *testing.T) {
+	foreign := func(kind, name string) v1alpha1.OCMConfiguration {
+		cfg := config(kind, "team-b")
+		cfg.Name = name
+
+		return cfg
+	}
+
+	tests := []struct {
+		name     string
+		reviews  *reviews
+		observed map[string]uint64
+	}{
+		{name: "allowed", reviews: &reviews{allowed: true}, observed: map[string]uint64{"get secrets allowed": 2, "get repositories.delivery.ocm.software allowed": 1}},
+		{name: "denied", reviews: &reviews{}, observed: map[string]uint64{"get secrets denied": 2, "get repositories.delivery.ocm.software denied": 1}},
+		{name: "not evaluated", reviews: &reviews{evaluationError: "webhook unavailable"}, observed: map[string]uint64{"get secrets error": 2, "get repositories.delivery.ocm.software error": 1}},
+		{name: "allowed despite an evaluation error", reviews: &reviews{allowed: true, evaluationError: "webhook unavailable"}, observed: map[string]uint64{"get secrets allowed": 2, "get repositories.delivery.ocm.software allowed": 1}},
+		{name: "failed", reviews: &reviews{err: errors.New("connection refused")}, observed: map[string]uint64{"get secrets error": 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, tt.reviews, WithName(t.Name()))
+
+			// The own namespace is not reviewed and a reference is reviewed once, so neither is measured twice.
+			_ = authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{
+				config("Secret", namespace),
+				foreign("Secret", "a"), foreign("Secret", "a"), foreign("Secret", "b"),
+				foreign(v1alpha1.KindRepository, "a"),
+			})
+
+			require.Equal(t, tt.observed, observedReviews(t, t.Name()))
+		})
+	}
+
+	t.Run("watches", func(t *testing.T) {
+		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, &reviews{}, WithName(t.Name()))
+
+		_ = authorizer.AuthorizeWatches(t.Context(), component(reader), []Watch{{Resource: corev1.Resource("configmaps"), Namespace: namespace}})
+
+		require.Equal(t, map[string]uint64{"list configmaps denied": 1, "watch configmaps denied": 1}, observedReviews(t, t.Name()))
 	})
 }

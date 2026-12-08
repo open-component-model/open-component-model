@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 
 	// to ensure that exec-entrypoint and run can make use of them.
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -66,6 +67,7 @@ func init() {
 
 	dynamic.MustRegisterMetrics(metrics.Registry)
 	cache.MustRegisterMetrics(metrics.Registry)
+	serviceaccount.MustRegisterMetrics(metrics.Registry)
 }
 
 //nolint:funlen,maintidx // the main function is complex enough as it is - we don't want to separate the initialization
@@ -314,9 +316,10 @@ func main() {
 	eventsRecorder := mgr.GetEventRecorderFor("ocm-k8s-toolkit") //nolint:staticcheck,nolintlint
 
 	resolver := resolution.NewResolver(&setupLog)
-	newAuthorizer := func(reviewDefault bool) *serviceaccount.Authorizer {
+	// Named as controller-runtime names the controller of kind in its own metrics.
+	newAuthorizer := func(kind string, reviewDefault bool) *serviceaccount.Authorizer {
 		return serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithDefaultFallback(reviewDefault))
+			serviceaccount.WithName(strings.ToLower(kind)), serviceaccount.WithDefaultFallback(reviewDefault))
 	}
 	if err = (&repository.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
@@ -327,7 +330,7 @@ func main() {
 			RateLimit:        repositoryRateLimit,
 		},
 		Resolver:   resolver,
-		Authorizer: newAuthorizer(strictConfigAccess),
+		Authorizer: newAuthorizer(v1alpha1.KindRepository, strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, repositoryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Repository")
 		os.Exit(1)
@@ -341,7 +344,7 @@ func main() {
 			RateLimit:        componentRateLimit,
 		},
 		Resolver:   resolver,
-		Authorizer: newAuthorizer(strictConfigAccess),
+		Authorizer: newAuthorizer(v1alpha1.KindComponent, strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, componentConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Component")
 		os.Exit(1)
@@ -356,7 +359,7 @@ func main() {
 			RateLimit:        resourceRateLimit,
 		},
 		Resolver:   resolver,
-		Authorizer: newAuthorizer(strictConfigAccess),
+		Authorizer: newAuthorizer(v1alpha1.KindResource, strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, resourceConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Resource")
 		os.Exit(1)
@@ -372,7 +375,7 @@ func main() {
 		},
 		Resolver:         resolver,
 		RepositoryScheme: ocirepository.Scheme,
-		Authorizer:       newAuthorizer(strictConfigAccess),
+		Authorizer:       newAuthorizer(v1alpha1.KindReplication, strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, replicationConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Replication")
 		os.Exit(1)
@@ -386,7 +389,7 @@ func main() {
 			NewPluginManager: newPluginManager,
 			RateLimit:        discoveryRateLimit,
 		},
-		Authorizer: newAuthorizer(strictConfigAccess),
+		Authorizer: newAuthorizer(v1alpha1.KindDiscovery, strictConfigAccess),
 	}).SetupWithManager(ctx, mgr, discoveryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Discovery")
 		os.Exit(1)
@@ -412,7 +415,7 @@ func main() {
 		// service account if it names none, so it is always reviewed as that one.
 		var authorizer *serviceaccount.Authorizer
 		if d.namespaced {
-			authorizer = newAuthorizer(true)
+			authorizer = newAuthorizer(d.kind, true)
 		}
 		if err = (&deployer.Reconciler{
 			BaseReconciler: &ocm.BaseReconciler{
