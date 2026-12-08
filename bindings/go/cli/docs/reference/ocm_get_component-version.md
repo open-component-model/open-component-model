@@ -41,8 +41,8 @@ Two forms are accepted, each with sha256 or sha512:
 If no type is given, the repository path is interpreted based on introspection and heuristics.
 
 When the reference is a repository (no component), every component in the repository is listed. Components
-that cannot be read (for example missing pull permission, or with a descriptor format an unsupported descriptor
-schema) are reported and skipped; the command still succeeds unless no component can be read. A single version
+that cannot be read (for example missing pull permission, or an unsupported descriptor schema) are reported
+and skipped; the command still succeeds unless no component can be read. A single version
 that cannot be read is logged and left out, but its component does not count as skipped.
 
 A listing (a repository, or repo//component without a version) prints a COMPONENT and VERSION table that is

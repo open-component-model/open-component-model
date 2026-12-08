@@ -145,6 +145,49 @@ func TestTracker_LogBufferInjection(t *testing.T) {
 	assert.NotNil(t, vis.buf)
 }
 
+// drainingVisualizer mirrors the bar visualizer: End writes the buffered log
+// lines to the output and drains the buffer.
+type drainingVisualizer struct {
+	noopVisualizer
+	out io.Writer
+	buf *SyncBuffer
+}
+
+func (v *drainingVisualizer) SetLogBuffer(buf *SyncBuffer) { v.buf = buf }
+
+func (v *drainingVisualizer) End(error) {
+	if v.buf != nil {
+		_, _ = io.WriteString(v.out, v.buf.DrainString())
+	}
+}
+
+func TestTracker_Stop_FlushesLogsAfterLastFinish(t *testing.T) {
+	originalLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+	var out bytes.Buffer
+	tracker := &Tracker[any]{
+		out:        &out,
+		isTerminal: true,
+		factory: func(w io.Writer, _ int) Visualizer[any] {
+			return &drainingVisualizer{out: w}
+		},
+	}
+
+	op := tracker.StartOperation("test")
+	slog.InfoContext(t.Context(), "during operation")
+	op.Finish(nil)
+	slog.InfoContext(t.Context(), "after finish")
+
+	tracker.Stop()
+	tracker.Stop()
+
+	assert.Equal(t, 1, strings.Count(out.String(), "during operation"))
+	assert.Equal(t, 1, strings.Count(out.String(), "after finish"))
+	assert.True(t, strings.HasSuffix(out.String(), "\n"))
+	assert.Equal(t, originalLogger, slog.Default())
+}
+
 // --- Operation tests ---
 
 func TestOperation_Finish_Success(t *testing.T) {

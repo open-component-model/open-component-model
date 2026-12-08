@@ -67,8 +67,6 @@ func WithHTTPConfig(cfg *httpv1alpha1.Config) Option {
 	})
 }
 
-// WithSubPath sets the repository prefix path used for the OCM repository.
-// The OCM based artifacts will use this path as a repository prefix.
 // WithSubPath sets the OCM repository prefix. Surrounding slashes are trimmed
 // so a subPath like "foo/" from a config file resolves to "foo/component-descriptors/<name>".
 func WithSubPath(subPath string) Option {
