@@ -10,7 +10,6 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -60,15 +59,15 @@ func (subject) GetNamespace() string { return namespace }
 
 func (s subject) GetServiceAccountName() string { return string(s) }
 
-func secret(namespace, name string) AccessRequest {
-	return AccessRequest{Verb: "get", Resource: corev1.Resource("secrets"), Namespace: namespace, Name: name}
+func secret(namespace, name string) authorizationv1.ResourceAttributes {
+	return authorizationv1.ResourceAttributes{Verb: "get", Resource: "secrets", Namespace: namespace, Name: name}
 }
 
 func TestAuthorize(t *testing.T) {
 	tests := []struct {
 		name           string
 		serviceAccount string
-		requests       []AccessRequest
+		requests       []authorizationv1.ResourceAttributes
 		reviewed       []string
 		lookups        int
 		err            string
@@ -80,7 +79,7 @@ func TestAuthorize(t *testing.T) {
 		{
 			name:           "reviews a request once, its own namespace included",
 			serviceAccount: reader,
-			requests:       []AccessRequest{secret(namespace, "creds"), secret("team-b", "creds"), secret("team-b", "creds")},
+			requests:       []authorizationv1.ResourceAttributes{secret(namespace, "creds"), secret("team-b", "creds"), secret("team-b", "creds")},
 			reviewed:       []string{namespace, "team-b"},
 			lookups:        1,
 			err:            `secrets "creds" is forbidden: service account team-a/reader may not get it in namespace team-b`,
@@ -88,21 +87,21 @@ func TestAuthorize(t *testing.T) {
 		{
 			name:           "reviews cluster-wide without a namespace",
 			serviceAccount: reader,
-			requests:       []AccessRequest{{Verb: "watch", Resource: corev1.Resource("namespaces")}},
+			requests:       []authorizationv1.ResourceAttributes{{Verb: "watch", Resource: "namespaces"}},
 			reviewed:       []string{""},
 			lookups:        1,
 			err:            "service account team-a/reader may not watch it cluster-wide",
 		},
 		{
 			name:     "does not review for a missing default service account",
-			requests: []AccessRequest{secret("team-b", "creds")},
+			requests: []authorizationv1.ResourceAttributes{secret("team-b", "creds")},
 			lookups:  1,
 			err:      `serviceaccounts "default" not found`,
 		},
 		{
 			name:           "does not review for a missing service account",
 			serviceAccount: "missing",
-			requests:       []AccessRequest{secret("team-b", "creds")},
+			requests:       []authorizationv1.ResourceAttributes{secret("team-b", "creds")},
 			lookups:        1,
 			err:            `serviceaccounts "missing" not found`,
 		},
@@ -133,7 +132,7 @@ func TestAuthorizeReviewsTheDefaultServiceAccountWithoutOne(t *testing.T) {
 	recorded := &reviews{}
 	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded)
 
-	err := authorizer.Authorize(t.Context(), subject(""), []AccessRequest{secret("team-b", "creds")})
+	err := authorizer.Authorize(t.Context(), subject(""), []authorizationv1.ResourceAttributes{secret("team-b", "creds")})
 
 	r.True(apierrors.IsForbidden(err))
 	r.ErrorContains(err, "service account team-a/default may not get it in namespace team-b")
@@ -145,7 +144,7 @@ func TestAuthorizeReportsEvaluationErrors(t *testing.T) {
 	recorded := &reviews{evaluationError: "webhook unavailable"}
 	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded)
 
-	err := authorizer.Authorize(t.Context(), subject(reader), []AccessRequest{secret("team-b", "creds")})
+	err := authorizer.Authorize(t.Context(), subject(reader), []authorizationv1.ResourceAttributes{secret("team-b", "creds")})
 
 	r.ErrorContains(err, `failed to evaluate whether service account team-a/reader may get secrets "creds" in namespace team-b: webhook unavailable`)
 	r.False(apierrors.IsForbidden(err), "a review that was not evaluated is no missing permission")
@@ -182,7 +181,7 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 	reviewDuration.Reset()
 	t.Cleanup(reviewDuration.Reset)
 
-	deployment := AccessRequest{Verb: "get", Resource: schema.GroupResource{Group: "apps", Resource: "deployments"}, Namespace: "team-b", Name: "a"}
+	deployment := authorizationv1.ResourceAttributes{Verb: "get", Group: "apps", Resource: "deployments", Namespace: "team-b", Name: "a"}
 
 	tests := []struct {
 		name     string
@@ -201,7 +200,7 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 			authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, tt.reviews, WithControllerName(t.Name()))
 
 			// A request is reviewed once, so it is not measured twice.
-			err := authorizer.Authorize(t.Context(), subject(reader), []AccessRequest{
+			err := authorizer.Authorize(t.Context(), subject(reader), []authorizationv1.ResourceAttributes{
 				secret("team-b", "a"), secret("team-b", "a"), secret("team-b", "b"), deployment,
 			})
 
@@ -218,26 +217,42 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 		r := require.New(t)
 		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, &reviews{allowed: true})
 
-		r.NoError(authorizer.Authorize(t.Context(), subject(reader), []AccessRequest{secret("team-b", "creds")}))
+		r.NoError(authorizer.Authorize(t.Context(), subject(reader), []authorizationv1.ResourceAttributes{secret("team-b", "creds")}))
 
 		r.Equal(map[string]uint64{"get secrets allowed": 1}, observedReviews(t, "unknown"))
 	})
 }
 
-func TestAccessRequestString(t *testing.T) {
-	secrets := corev1.Resource("secrets")
+func TestDescribe(t *testing.T) {
 	tests := []struct {
 		name    string
-		request AccessRequest
+		request authorizationv1.ResourceAttributes
 		want    string
 	}{
-		{name: "an object", request: AccessRequest{Verb: "get", Resource: secrets, Namespace: "team-b", Name: "creds"}, want: `get secrets "creds" in namespace team-b`},
-		{name: "every object of a namespace", request: AccessRequest{Verb: "list", Resource: secrets, Namespace: "team-b"}, want: "list secrets in namespace team-b"},
-		{name: "every object of the cluster", request: AccessRequest{Verb: "watch", Resource: corev1.Resource("namespaces")}, want: "watch namespaces cluster-wide"},
+		{
+			name:    "an object",
+			request: authorizationv1.ResourceAttributes{Verb: "get", Resource: "secrets", Namespace: "team-b", Name: "creds"},
+			want:    `get secrets "creds" in namespace team-b`,
+		},
+		{
+			name:    "an object of a group",
+			request: authorizationv1.ResourceAttributes{Verb: "get", Group: "apps", Resource: "deployments", Namespace: "team-b", Name: "a"},
+			want:    `get deployments.apps "a" in namespace team-b`,
+		},
+		{
+			name:    "every object of a namespace",
+			request: authorizationv1.ResourceAttributes{Verb: "list", Resource: "secrets", Namespace: "team-b"},
+			want:    "list secrets in namespace team-b",
+		},
+		{
+			name:    "every object of the cluster",
+			request: authorizationv1.ResourceAttributes{Verb: "watch", Resource: "namespaces"},
+			want:    "watch namespaces cluster-wide",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, tt.request.String())
+			require.Equal(t, tt.want, describe(tt.request))
 		})
 	}
 }

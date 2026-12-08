@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -370,7 +371,7 @@ func (r *Reconciler) authorizeWatches(ctx context.Context, deployer deliveryv1al
 
 	// An informer lists and then watches.
 	verbs := []string{"list", "watch"}
-	requests := make([]serviceaccount.AccessRequest, 0, len(verbs)*len(objs))
+	requests := make([]authorizationv1.ResourceAttributes, 0, len(verbs)*len(objs))
 	for _, obj := range objs {
 		gvk := obj.GroupVersionKind()
 		mapping, err := r.resourceRESTMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
@@ -383,7 +384,9 @@ func (r *Reconciler) authorizeWatches(ctx context.Context, deployer deliveryv1al
 			namespace = ""
 		}
 		for _, verb := range verbs {
-			requests = append(requests, serviceaccount.AccessRequest{Verb: verb, Resource: mapping.Resource.GroupResource(), Namespace: namespace})
+			requests = append(requests, authorizationv1.ResourceAttributes{
+				Verb: verb, Group: mapping.Resource.Group, Resource: mapping.Resource.Resource, Namespace: namespace,
+			})
 		}
 	}
 
