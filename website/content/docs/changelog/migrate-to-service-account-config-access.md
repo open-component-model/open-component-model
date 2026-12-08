@@ -124,8 +124,12 @@ Between the upgrade and this step a listed object is reviewed as `default`. It i
 secrets "registry-credentials" is forbidden: service account my-team/default may not get it in namespace shared-credentials
 ```
 
-To avoid that gap, also bind the `Role` to the `default` service account before you upgrade, and delete that binding
-once the object names its own service account:
+Nothing is removed in that time. Objects that a deployer already applied stay, and updates wait until the object is
+ready again.
+
+To avoid the gap, also bind the `Role` to the `default` service account before you upgrade. Every pod that runs as
+`default` in the namespace can then read the referenced objects too, so delete that binding once the object names its
+own service account:
 
 ```bash
 kubectl create rolebinding ocm-config-reader-default -n shared-credentials \
