@@ -57,7 +57,7 @@ const componentRefIndex = "spec.componentRef.name"
 
 // SetupWithManager sets up the Discovery controller with the Manager.
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, concurrency int) error {
-	r.authorizer = serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(), r.ReviewSameNamespaceConfig, serviceaccount.Fallback(r.StrictConfigAccess))
+	r.authorizer = serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(), serviceaccount.Fallback(r.StrictConfigAccess))
 
 	// Build index for discoveries that reference a component to make sure that we
 	// get notified when a component changes.

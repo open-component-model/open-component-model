@@ -187,7 +187,8 @@ The controller reads OCM configuration with its own identity, which can read eve
 object from reading another team's credentials through the controller:
 
 - **The object's own namespace is trusted.** An object reads the `Secrets`, `ConfigMaps` and OCM objects of its
-  namespace without any RBAC, the same way a `Pod` mounts a `Secret` of its namespace.
+  namespace without any RBAC, the same way a
+  [`Pod` mounts a `Secret` of its namespace](https://kubernetes.io/docs/concepts/security/rbac-good-practices/#workload-creation).
 - **Another namespace needs a grant.** Before it reads a reference into another namespace, the controller asks the
   API server whether the object's service account may `get` the referenced object.
 
@@ -208,6 +209,10 @@ The check is a
 It covers the object's own `ocmConfig` and everything it inherits through propagation. Therefore a `Component` that
 inherits a `Secret` in another namespace from its `Repository` needs `get` on that `Secret` as well. If any review
 fails, the object is not ready with reason `GetConfigurationFailed`.
+
+The review checks the service account, not the user who created the object. Whoever may create an OCM object in a
+namespace can name any service account of that namespace in `spec.serviceAccountName`, and so use whatever that
+account may `get`. This also follows Kubernetes, where a `Pod` can run as any service account of its namespace.
 
 - **No service account set:** nothing is reviewed. The object reads configuration from any namespace with the
   controller's permissions, as it did before service accounts existed. This fallback is deprecated. A future release
@@ -236,18 +241,6 @@ as the `default` service account of its namespace, which a future release does f
 An object that reads from another namespace without a grant is then not ready with reason `GetConfigurationFailed`.
 [Migrate your objects]({{< relref "docs/changelog/migrate-to-service-account-config-access.md" >}}) before you turn
 it on.
-
-### Review the Same Namespace
-
-Trusting the namespace means that whoever may create an OCM object in a namespace can make the controller use the
-`Secrets` of that namespace. To review those references as well, set the Helm value
-`manager.configAccess.reviewSameNamespace` to `true`, which starts the controller with
-`--review-same-namespace-config`. The service account then needs `get` on the configuration in its own namespace too.
-An object without a service account is not reviewed here either, unless [strict mode](#strict-mode) is on.
-
-The review checks the service account, not the user who created the object. Whoever may create an OCM object in a
-namespace can name any service account of that namespace in `spec.serviceAccountName`, and so use whatever that
-account may `get`. The same holds for references into other namespaces.
 
 ## Additional Status Fields
 

@@ -63,16 +63,13 @@ type Authorizer struct {
 	// reviews creates the SubjectAccessReviews. Unlike a SelfSubjectAccessReview the subject is given so
 	// no impersonation is needed.
 	reviews client.Writer
-	// reviewSameNamespace also reviews configuration in the namespace of the object. Without it the namespace is the
-	// trust boundary, as it is for a Pod that mounts a Secret.
-	reviewSameNamespace bool
 	// fallback is reviewed for an object that names no service account. If empty, such an object is not reviewed
 	// and reads with the controller's own permissions, which is deprecated.
 	fallback string
 }
 
-func NewAuthorizer(reader client.Reader, reviews client.Writer, reviewSameNamespace bool, fallback string) *Authorizer {
-	return &Authorizer{reader: reader, reviews: reviews, reviewSameNamespace: reviewSameNamespace, fallback: fallback}
+func NewAuthorizer(reader client.Reader, reviews client.Writer, fallback string) *Authorizer {
+	return &Authorizer{reader: reader, reviews: reviews, fallback: fallback}
 }
 
 // Watch is a resource that is watched for drift in Namespace. An empty Namespace means cluster-scoped.
@@ -114,7 +111,7 @@ func (a *Authorizer) EffectiveConfig(ctx context.Context, c client.Client, obj S
 }
 
 // AuthorizeConfigs returns a Forbidden error for every referenced object the service account of obj can not GET.
-// References into its own namespace, which an empty namespace means, pass unless the same namespace is reviewed.
+// References into its own namespace, which an empty namespace means, are not reviewed.
 func (a *Authorizer) AuthorizeConfigs(ctx context.Context, obj Subject, configs []v1alpha1.OCMConfiguration) error {
 	var refs []reference
 	for _, config := range configs {
@@ -123,7 +120,9 @@ func (a *Authorizer) AuthorizeConfigs(ctx context.Context, obj Subject, configs 
 			return err
 		}
 
-		if !a.reviewSameNamespace && ref.namespace == obj.GetNamespace() {
+		// The namespace is the trust boundary, as it is for a Pod that mounts a Secret: whoever creates obj could name
+		// any service account of the namespace.
+		if ref.namespace == obj.GetNamespace() {
 			continue
 		}
 		refs = append(refs, ref)

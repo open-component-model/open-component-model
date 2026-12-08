@@ -138,7 +138,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, con
 	r.apiReader = mgr.GetAPIReader()
 	r.restConfig = mgr.GetConfig()
 	// A NamespacedDeployer without a service account is reviewed as the default one it impersonates.
-	r.authorizer = serviceaccount.NewAuthorizer(r.apiReader, mgr.GetClient(), r.ReviewSameNamespaceConfig, serviceaccount.DefaultName)
+	r.authorizer = serviceaccount.NewAuthorizer(r.apiReader, mgr.GetClient(), serviceaccount.DefaultName)
 	r.memberLookup = informerManager
 
 	// Build index for deployers that reference a resource to get notified about resource changes.

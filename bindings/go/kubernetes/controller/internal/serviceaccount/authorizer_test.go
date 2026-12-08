@@ -67,14 +67,13 @@ func config(kind, namespace string) v1alpha1.OCMConfiguration {
 
 func TestAuthorizeConfigs(t *testing.T) {
 	tests := []struct {
-		name                string
-		reviewSameNamespace bool
-		fallback            string
-		serviceAccount      string
-		configs             []v1alpha1.OCMConfiguration
-		reviewed            []string
-		lookups             int
-		err                 string
+		name           string
+		fallback       string
+		serviceAccount string
+		configs        []v1alpha1.OCMConfiguration
+		reviewed       []string
+		lookups        int
+		err            string
 	}{
 		{
 			name:           "trusts its own namespace without looking up the service account",
@@ -99,11 +98,6 @@ func TestAuthorizeConfigs(t *testing.T) {
 			configs: []v1alpha1.OCMConfiguration{config("Secret", "team-b")},
 		},
 		{
-			name:                "does not review its own namespace without a service account",
-			reviewSameNamespace: true,
-			configs:             []v1alpha1.OCMConfiguration{config("Secret", "")},
-		},
-		{
 			name:     "reviews the fallback without a service account",
 			fallback: reader,
 			configs:  []v1alpha1.OCMConfiguration{config("Secret", "team-b")},
@@ -118,15 +112,6 @@ func TestAuthorizeConfigs(t *testing.T) {
 			lookups:        1,
 			err:            `serviceaccounts "missing" not found`,
 		},
-		{
-			name:                "reviews its own namespace if asked to",
-			reviewSameNamespace: true,
-			serviceAccount:      reader,
-			configs:             []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", "team-b")},
-			reviewed:            []string{namespace, "team-b"},
-			lookups:             1,
-			err:                 "service account team-a/reader may not get it in namespace team-a",
-		},
 	}
 
 	for _, tt := range tests {
@@ -134,7 +119,7 @@ func TestAuthorizeConfigs(t *testing.T) {
 			r := require.New(t)
 			accounts := &serviceAccounts{existing: reader}
 			recorded := &reviews{}
-			authorizer := NewAuthorizer(accounts, recorded, tt.reviewSameNamespace, tt.fallback)
+			authorizer := NewAuthorizer(accounts, recorded, tt.fallback)
 
 			err := authorizer.AuthorizeConfigs(t.Context(), component(tt.serviceAccount), tt.configs)
 
@@ -152,7 +137,7 @@ func TestAuthorizeConfigs(t *testing.T) {
 func TestStrictReviewsTheDefaultServiceAccount(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{}
-	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded, false, Fallback(true))
+	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded, Fallback(true))
 
 	err := authorizer.AuthorizeConfigs(t.Context(), component(""), []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", "team-b")})
 
@@ -164,7 +149,7 @@ func TestStrictReviewsTheDefaultServiceAccount(t *testing.T) {
 func TestAuthorizeConfigsReportsEvaluationErrors(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{evaluationError: "webhook unavailable"}
-	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, false, "")
+	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, "")
 
 	err := authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{config("Secret", "team-b")})
 
@@ -175,7 +160,7 @@ func TestAuthorizeConfigsReportsEvaluationErrors(t *testing.T) {
 func TestAuthorizeWatchesReviewsItsOwnNamespace(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{}
-	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, false, "")
+	authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, "")
 	configMaps := Watch{Resource: corev1.Resource("configmaps"), Namespace: namespace}
 
 	err := authorizer.AuthorizeWatches(t.Context(), component(reader), []Watch{configMaps, configMaps})
@@ -190,7 +175,7 @@ func TestEffectiveConfig(t *testing.T) {
 	t.Run("reviews a Secret of the spec once", func(t *testing.T) {
 		r := require.New(t)
 		recorded := &reviews{}
-		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, false, "")
+		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, "")
 
 		// Without a client, as Secrets are not read to resolve the configuration.
 		_, err := authorizer.EffectiveConfig(t.Context(), nil, component(reader, config("Secret", "team-b")), nil)
@@ -202,7 +187,7 @@ func TestEffectiveConfig(t *testing.T) {
 	t.Run("reviews an OCM object of the spec before reading it", func(t *testing.T) {
 		r := require.New(t)
 		recorded := &reviews{}
-		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, false, "")
+		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, recorded, "")
 
 		// Without a client, as reading the Repository would panic.
 		_, err := authorizer.EffectiveConfig(t.Context(), nil, component(reader, config(v1alpha1.KindRepository, "team-b")), nil)

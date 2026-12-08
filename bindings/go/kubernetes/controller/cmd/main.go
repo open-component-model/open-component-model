@@ -102,7 +102,6 @@ func main() {
 		namespacedDeployerRateLimitQPS string
 		enableDeployer                 bool
 		enableNamespacedDeployer       bool
-		reviewSameNamespaceConfig      bool
 		strictConfigAccess             bool
 	)
 
@@ -170,12 +169,6 @@ func main() {
 		"Run the controller for the cluster-scoped Deployer.")
 	flag.BoolVar(&enableNamespacedDeployer, "enable-namespaced-deployer", true,
 		"Run the controller for the NamespacedDeployer.")
-	flag.BoolVar(&reviewSameNamespaceConfig, "review-same-namespace-config", false,
-		"Review OCM configuration in the namespace of an object against its service account as well. "+
-			"By default only configuration in other namespaces is reviewed. "+
-			"An object without spec.serviceAccountName is not reviewed unless --strict-config-access is set, "+
-			"except a NamespacedDeployer, which is reviewed as the default service account it impersonates. "+
-			"The cluster-scoped Deployer has no service account and is never reviewed.")
 	flag.BoolVar(&strictConfigAccess, "strict-config-access", false,
 		"Review the default service account of the namespace for an object without spec.serviceAccountName. "+
 			"By default such an object is not reviewed and reads OCM configuration from any namespace with the "+
@@ -322,13 +315,12 @@ func main() {
 	resolver := resolution.NewResolver(&setupLog)
 	if err = (&repository.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:                    mgr.GetClient(),
-			Scheme:                    mgr.GetScheme(),
-			EventRecorder:             eventsRecorder,
-			NewPluginManager:          newPluginManager,
-			RateLimit:                 repositoryRateLimit,
-			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
-			StrictConfigAccess:        strictConfigAccess,
+			Client:             mgr.GetClient(),
+			Scheme:             mgr.GetScheme(),
+			EventRecorder:      eventsRecorder,
+			NewPluginManager:   newPluginManager,
+			RateLimit:          repositoryRateLimit,
+			StrictConfigAccess: strictConfigAccess,
 		},
 		Resolver: resolver,
 	}).SetupWithManager(ctx, mgr, repositoryConcurrency); err != nil {
@@ -337,13 +329,12 @@ func main() {
 	}
 	if err = (&component.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:                    mgr.GetClient(),
-			Scheme:                    mgr.GetScheme(),
-			EventRecorder:             eventsRecorder,
-			NewPluginManager:          newPluginManager,
-			RateLimit:                 componentRateLimit,
-			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
-			StrictConfigAccess:        strictConfigAccess,
+			Client:             mgr.GetClient(),
+			Scheme:             mgr.GetScheme(),
+			EventRecorder:      eventsRecorder,
+			NewPluginManager:   newPluginManager,
+			RateLimit:          componentRateLimit,
+			StrictConfigAccess: strictConfigAccess,
 		},
 		Resolver: resolver,
 	}).SetupWithManager(ctx, mgr, componentConcurrency); err != nil {
@@ -353,13 +344,12 @@ func main() {
 
 	if err = (&resource.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:                    mgr.GetClient(),
-			Scheme:                    mgr.GetScheme(),
-			EventRecorder:             eventsRecorder,
-			NewPluginManager:          newPluginManager,
-			RateLimit:                 resourceRateLimit,
-			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
-			StrictConfigAccess:        strictConfigAccess,
+			Client:             mgr.GetClient(),
+			Scheme:             mgr.GetScheme(),
+			EventRecorder:      eventsRecorder,
+			NewPluginManager:   newPluginManager,
+			RateLimit:          resourceRateLimit,
+			StrictConfigAccess: strictConfigAccess,
 		},
 		Resolver: resolver,
 	}).SetupWithManager(ctx, mgr, resourceConcurrency); err != nil {
@@ -369,13 +359,12 @@ func main() {
 
 	if err = (&replication.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:                    mgr.GetClient(),
-			Scheme:                    mgr.GetScheme(),
-			EventRecorder:             eventsRecorder,
-			NewPluginManager:          newPluginManager,
-			RateLimit:                 replicationRateLimit,
-			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
-			StrictConfigAccess:        strictConfigAccess,
+			Client:             mgr.GetClient(),
+			Scheme:             mgr.GetScheme(),
+			EventRecorder:      eventsRecorder,
+			NewPluginManager:   newPluginManager,
+			RateLimit:          replicationRateLimit,
+			StrictConfigAccess: strictConfigAccess,
 		},
 		Resolver:         resolver,
 		RepositoryScheme: ocirepository.Scheme,
@@ -386,13 +375,12 @@ func main() {
 
 	if err = (&discovery.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
-			Client:                    mgr.GetClient(),
-			Scheme:                    mgr.GetScheme(),
-			EventRecorder:             eventsRecorder,
-			NewPluginManager:          newPluginManager,
-			RateLimit:                 discoveryRateLimit,
-			ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
-			StrictConfigAccess:        strictConfigAccess,
+			Client:             mgr.GetClient(),
+			Scheme:             mgr.GetScheme(),
+			EventRecorder:      eventsRecorder,
+			NewPluginManager:   newPluginManager,
+			RateLimit:          discoveryRateLimit,
+			StrictConfigAccess: strictConfigAccess,
 		},
 	}).SetupWithManager(ctx, mgr, discoveryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Discovery")
@@ -417,13 +405,12 @@ func main() {
 		}
 		if err = (&deployer.Reconciler{
 			BaseReconciler: &ocm.BaseReconciler{
-				Client:                    mgr.GetClient(),
-				Scheme:                    mgr.GetScheme(),
-				EventRecorder:             eventsRecorder,
-				NewPluginManager:          newPluginManager,
-				RateLimit:                 d.rateLimit,
-				ReviewSameNamespaceConfig: reviewSameNamespaceConfig,
-				StrictConfigAccess:        strictConfigAccess,
+				Client:             mgr.GetClient(),
+				Scheme:             mgr.GetScheme(),
+				EventRecorder:      eventsRecorder,
+				NewPluginManager:   newPluginManager,
+				RateLimit:          d.rateLimit,
+				StrictConfigAccess: strictConfigAccess,
 			},
 			Namespaced:           d.namespaced,
 			DownloadCache:        downloadCache,

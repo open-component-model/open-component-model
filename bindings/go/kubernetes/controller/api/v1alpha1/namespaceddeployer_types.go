@@ -29,11 +29,10 @@ type NamespacedDeployerSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="resourceRef.name must be set"
 	ResourceRef corev1.LocalObjectReference `json:"resourceRef"`
 
-	// ServiceAccountName is the name of the service account in the same namespace that is impersonated
-	// to apply and prune the deployed objects. Its RBAC permissions define what the deployer may deploy.
-	// It must also be allowed to list and watch the deployed kinds, and to get every Secret, ConfigMap and
-	// OCM object in another namespace the effective OCM configuration references. Configuration in the same
-	// namespace is only reviewed if the controller is started with --review-same-namespace-config.
+	// ServiceAccountName is the name of the service account in the same namespace that is impersonated to apply and
+	// prune the deployed objects. Its RBAC permissions define what the deployer may deploy. It must also be allowed to
+	// list and watch the deployed kinds, and to get every Secret, ConfigMap and OCM object in another namespace the
+	// effective OCM configuration references. Configuration in the same namespace is not reviewed.
 	// If empty, the default service account of the namespace is impersonated.
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`

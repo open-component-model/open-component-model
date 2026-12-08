@@ -25,9 +25,8 @@ objects are migrated.
 
 A `NamespacedDeployer` has no fallback. It is reviewed from this release on, as the service account it impersonates.
 
-By default, configuration in the object's own namespace is not affected. If all your `ocmConfig` references stay
-within one namespace, you have nothing to do, unless you turn on
-[the review of the same namespace]({{< relref "docs/concepts/ocm-controllers.md#review-the-same-namespace" >}}).
+Configuration in the object's own namespace is not affected. If all your `ocmConfig` references stay within one
+namespace, you have nothing to do.
 {{< /callout >}}
 
 ## You'll end up with
@@ -152,14 +151,6 @@ namespace, which is what a future release does without the value.
 account that does not exist in the object's namespace.
 
 **Fix:** Create the service account or fix the name.
-
-### Symptom: objects in one namespace report `GetConfigurationFailed` for their own namespace
-
-**Cause:** The controller runs with `manager.configAccess.reviewSameNamespace`, so it reviews configuration in the
-object's own namespace as well.
-
-**Fix:** Grant the service account `get` on that configuration too, or turn the value off, see
-[Review the Same Namespace]({{< relref "docs/concepts/ocm-controllers.md#review-the-same-namespace" >}}).
 
 ### Symptom: an object without a service account reports `service account my-team/default may not get it`
 
