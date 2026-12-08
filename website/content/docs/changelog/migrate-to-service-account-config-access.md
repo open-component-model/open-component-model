@@ -24,9 +24,12 @@ the fallback now, turn on [strict mode]({{< relref "docs/concepts/ocm-controller
 objects are migrated.
 
 A `NamespacedDeployer` has no fallback. It is reviewed from this release on, as the service account it impersonates.
+That service account now also needs `list` and `watch` on every kind the `NamespacedDeployer` deploys, in the
+namespace it deploys to. Without them the `NamespacedDeployer` is no longer ready after the upgrade and reports
+`ApplyFailed`, see [Configure Custom RBAC]({{< relref "docs/guides/deploy/configure-custom-rbac.md" >}}).
 
 Configuration in the object's own namespace is not affected. If all your `ocmConfig` references stay within one
-namespace, you have nothing to do.
+namespace and you run no `NamespacedDeployer`, you have nothing to do.
 {{< /callout >}}
 
 ## You'll end up with
