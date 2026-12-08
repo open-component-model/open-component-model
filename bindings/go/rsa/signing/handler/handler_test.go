@@ -1591,6 +1591,11 @@ func Test_RSA_Verify_PEM_SignerRestriction(t *testing.T) {
 			wantErr: "compile certificateSubjectRegexp",
 		},
 		{
+			name:    "unbalanced regexp cannot escape the anchoring",
+			cfg:     v1alpha1.Config{CertificateSubjectRegexp: "CN=nobody)|(.*"},
+			wantErr: "compile certificateSubjectRegexp",
+		},
+		{
 			name:    "malformed attribute is rejected instead of dropped",
 			cfg:     v1alpha1.Config{CertificateSubject: "O=Acme,release-bot-1"},
 			wantErr: `missing '=' in AVA "release-bot-1"`,

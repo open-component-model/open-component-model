@@ -4,8 +4,9 @@
 //  2. PEM: a SIGNATURE PEM block with an embedded X.509 chain.
 //
 // For PEM verification, the leaf public key is taken from the chain after
-// the chain validates against system roots and/or an optional trust anchor
-// provided via credentials.
+// the chain validates against a trust anchor provided via credentials or,
+// only when certificateSubject or certificateSubjectRegexp is set, against
+// the system roots.
 package handler
 
 import (
@@ -317,6 +318,8 @@ func signerRestrictionFromConfig(rawCfg runtime.Typed) (signerRestriction, error
 		}
 		return signerRestriction{subject: &name}, nil
 	case cfg.CertificateSubjectRegexp != "":
+		// Not redundant: an unbalanced pattern such as `x)|(y` compiles once
+		// wrapped below and would escape the anchoring.
 		if _, err := regexp.Compile(cfg.CertificateSubjectRegexp); err != nil {
 			return signerRestriction{}, fmt.Errorf("compile certificateSubjectRegexp %q: %w", cfg.CertificateSubjectRegexp, err)
 		}
