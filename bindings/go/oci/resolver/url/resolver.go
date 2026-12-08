@@ -52,8 +52,6 @@ type CachingResolver struct {
 	// httpConfig is the central HTTP client configuration, if any.
 	httpConfig *httpv1alpha1.Config
 
-	DisableCacheProxy bool
-
 	// chunkSize and chunkThreshold configure chunked blob upload on the
 	// RemoteStores this resolver hands out. See WithChunkedPush. Zero disables
 	// chunking (monolithic push).
