@@ -104,6 +104,12 @@ func TestAuthorizeConfigs(t *testing.T) {
 			err:     `serviceaccounts "default" not found`,
 		},
 		{
+			name:           "rejects a kind that is no OCM configuration",
+			serviceAccount: reader,
+			configs:        []v1alpha1.OCMConfiguration{config("Pod", "team-b")},
+			err:            "unsupported reference kind: Pod",
+		},
+		{
 			name:           "does not review for a missing service account",
 			serviceAccount: "missing",
 			configs:        []v1alpha1.OCMConfiguration{config("Secret", "team-b")},

@@ -3,6 +3,7 @@
 package serviceaccount
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -111,6 +112,15 @@ type Watch struct {
 	Namespace string
 }
 
+// configResources are the resources of the kinds an OCM configuration may reference.
+var configResources = map[string]schema.GroupResource{
+	"Secret":                corev1.Resource("secrets"),
+	"ConfigMap":             corev1.Resource("configmaps"),
+	v1alpha1.KindRepository: v1alpha1.GroupVersion.WithResource("repositories").GroupResource(),
+	v1alpha1.KindComponent:  v1alpha1.GroupVersion.WithResource("components").GroupResource(),
+	v1alpha1.KindResource:   v1alpha1.GroupVersion.WithResource("resources").GroupResource(),
+}
+
 type reference struct {
 	verb      string
 	resource  schema.GroupResource
@@ -148,17 +158,18 @@ func (a *Authorizer) EffectiveConfig(ctx context.Context, c client.Client, obj S
 func (a *Authorizer) AuthorizeConfigs(ctx context.Context, obj Subject, configs []v1alpha1.OCMConfiguration) error {
 	var refs []reference
 	for _, config := range configs {
-		ref, err := configReference(obj.GetNamespace(), config)
-		if err != nil {
-			return err
+		resource, ok := configResources[config.Kind]
+		if !ok {
+			return fmt.Errorf("unsupported reference kind: %s", config.Kind)
 		}
 
 		// The namespace is the trust boundary, as it is for a Pod that mounts a Secret: whoever creates obj could name
 		// any service account of the namespace.
-		if ref.namespace == obj.GetNamespace() {
+		namespace := cmp.Or(config.Namespace, obj.GetNamespace())
+		if namespace == obj.GetNamespace() {
 			continue
 		}
-		refs = append(refs, ref)
+		refs = append(refs, reference{verb: "get", resource: resource, namespace: namespace, name: config.Name})
 	}
 
 	return a.authorize(ctx, obj, refs)
@@ -175,31 +186,6 @@ func (a *Authorizer) AuthorizeWatches(ctx context.Context, obj Subject, watches 
 	}
 
 	return a.authorize(ctx, obj, refs)
-}
-
-// configReference returns the reference to get the object of config, which defaults to namespace.
-func configReference(namespace string, config v1alpha1.OCMConfiguration) (reference, error) {
-	ref := reference{verb: "get", namespace: config.Namespace, name: config.Name}
-	if ref.namespace == "" {
-		ref.namespace = namespace
-	}
-
-	switch config.Kind {
-	case "Secret":
-		ref.resource = corev1.Resource("secrets")
-	case "ConfigMap":
-		ref.resource = corev1.Resource("configmaps")
-	case v1alpha1.KindRepository:
-		ref.resource = v1alpha1.GroupVersion.WithResource("repositories").GroupResource()
-	case v1alpha1.KindComponent:
-		ref.resource = v1alpha1.GroupVersion.WithResource("components").GroupResource()
-	case v1alpha1.KindResource:
-		ref.resource = v1alpha1.GroupVersion.WithResource("resources").GroupResource()
-	default:
-		return reference{}, fmt.Errorf("unsupported reference kind: %s", config.Kind)
-	}
-
-	return ref, nil
 }
 
 // authorize asks the API server with a SubjectAccessReview for each of refs, as a SelfSubjectAccessReview would
