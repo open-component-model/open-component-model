@@ -51,25 +51,25 @@ type Authorizer struct {
 	// reviews creates the SubjectAccessReviews. Unlike a SelfSubjectAccessReview the subject is given so
 	// no impersonation is needed.
 	reviews client.Writer
-	// name is the controller label of the metrics.
-	name string
+	// controller is the controller label of the metrics.
+	controller string
 }
 
 // Option configures an Authorizer.
 type Option func(*Authorizer)
 
-// WithName names the controller the Authorizer reviews for in its metrics. Use the name controller-runtime gives the
-// controller, which is the lowercase kind, so that the metrics of both can be joined.
-func WithName(name string) Option {
+// WithControllerName names the controller the Authorizer reviews for in its metrics. Use the name controller-runtime
+// gives the controller, which is the lowercase kind, so that the metrics of both can be joined.
+func WithControllerName(name string) Option {
 	return func(a *Authorizer) {
-		a.name = name
+		a.controller = name
 	}
 }
 
 // NewAuthorizer returns an Authorizer that looks up service accounts with reader and creates its SubjectAccessReviews
 // with reviews.
 func NewAuthorizer(reader client.Reader, reviews client.Writer, opts ...Option) *Authorizer {
-	a := &Authorizer{reader: reader, reviews: reviews, name: "unknown"}
+	a := &Authorizer{reader: reader, reviews: reviews, controller: "unknown"}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -131,7 +131,7 @@ func (a *Authorizer) Authorize(ctx context.Context, obj Subject, requests []Acce
 		start := time.Now()
 		err := a.reviews.Create(ctx, review)
 		result := resultOf(review, err)
-		reviewDuration.WithLabelValues(a.name, request.Verb, request.Resource.String(), string(result)).
+		reviewDuration.WithLabelValues(a.controller, request.Verb, request.Resource.String(), string(result)).
 			Observe(time.Since(start).Seconds())
 		if err != nil {
 			return fmt.Errorf("failed to review whether service account %s may %s: %w", sa, request, err)

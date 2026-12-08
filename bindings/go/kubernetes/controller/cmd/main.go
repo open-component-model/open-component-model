@@ -319,7 +319,7 @@ func main() {
 		},
 		Resolver: resolver,
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("repository")),
+			serviceaccount.WithControllerName("repository")),
 	}).SetupWithManager(ctx, mgr, repositoryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Repository")
 		os.Exit(1)
@@ -334,7 +334,7 @@ func main() {
 		},
 		Resolver: resolver,
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("component")),
+			serviceaccount.WithControllerName("component")),
 	}).SetupWithManager(ctx, mgr, componentConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Component")
 		os.Exit(1)
@@ -350,7 +350,7 @@ func main() {
 		},
 		Resolver: resolver,
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("resource")),
+			serviceaccount.WithControllerName("resource")),
 	}).SetupWithManager(ctx, mgr, resourceConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Resource")
 		os.Exit(1)
@@ -367,7 +367,7 @@ func main() {
 		Resolver:         resolver,
 		RepositoryScheme: ocirepository.Scheme,
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("replication")),
+			serviceaccount.WithControllerName("replication")),
 	}).SetupWithManager(ctx, mgr, replicationConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Replication")
 		os.Exit(1)
@@ -382,7 +382,7 @@ func main() {
 			RateLimit:        discoveryRateLimit,
 		},
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("discovery")),
+			serviceaccount.WithControllerName("discovery")),
 	}).SetupWithManager(ctx, mgr, discoveryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Discovery")
 		os.Exit(1)
@@ -423,7 +423,7 @@ func main() {
 			},
 			Namespaced: true,
 			Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-				serviceaccount.WithName("namespaceddeployer")),
+				serviceaccount.WithControllerName("namespaceddeployer")),
 			DownloadCache:        downloadCache,
 			Resolver:             resolver,
 			MaxResourceSizeBytes: maxResourceSizeBytes,

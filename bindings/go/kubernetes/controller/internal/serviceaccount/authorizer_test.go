@@ -198,7 +198,7 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := require.New(t)
-			authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, tt.reviews, WithName(t.Name()))
+			authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, tt.reviews, WithControllerName(t.Name()))
 
 			// A request is reviewed once, so it is not measured twice.
 			err := authorizer.Authorize(t.Context(), subject(reader), []AccessRequest{
@@ -214,7 +214,7 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 		})
 	}
 
-	t.Run("without a name", func(t *testing.T) {
+	t.Run("without a controller name", func(t *testing.T) {
 		r := require.New(t)
 		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, &reviews{allowed: true})
 
