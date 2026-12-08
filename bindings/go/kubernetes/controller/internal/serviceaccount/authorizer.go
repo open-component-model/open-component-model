@@ -18,15 +18,6 @@ import (
 // DefaultName is the name of the default service account in a namespace.
 const DefaultName = "default"
 
-// Name returns name, or DefaultName if it is empty.
-func Name(name string) string {
-	if name == "" {
-		return DefaultName
-	}
-
-	return name
-}
-
 // Username returns the user the API server authenticates the service account name of namespace as.
 func Username(namespace, name string) string {
 	return fmt.Sprintf("system:serviceaccount:%s:%s", namespace, name)
@@ -41,6 +32,15 @@ func groups(namespace string) []string {
 type Subject interface {
 	GetNamespace() string
 	GetServiceAccountName() string
+}
+
+// Name returns the name of the service account obj acts as: the one it names, or DefaultName if it names none.
+func Name(obj Subject) string {
+	if name := obj.GetServiceAccountName(); name != "" {
+		return name
+	}
+
+	return DefaultName
 }
 
 // Authorizer reviews what the service account of an object may access. An object that names none is reviewed as the
@@ -113,7 +113,7 @@ func (a *Authorizer) Authorize(ctx context.Context, obj Subject, requests []Acce
 	}
 
 	// A review of a missing service account could still be allowed through the groups of its namespace.
-	sa := client.ObjectKey{Namespace: obj.GetNamespace(), Name: Name(obj.GetServiceAccountName())}
+	sa := client.ObjectKey{Namespace: obj.GetNamespace(), Name: Name(obj)}
 	if err := a.reader.Get(ctx, sa, &corev1.ServiceAccount{}); err != nil {
 		return fmt.Errorf("failed to get service account %s: %w", sa, err)
 	}

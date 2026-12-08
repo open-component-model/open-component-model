@@ -79,20 +79,15 @@ func (r *Reconciler) ownerReferenceOptions() []controllerutil.OwnerReferenceOpti
 	return nil
 }
 
-// serviceAccountName returns the service account a NamespacedDeployer impersonates. Without one in its spec it falls
-// back to the namespace's default service account, never to the controller's identity.
-func serviceAccountName(deployer deliveryv1alpha1.DeployerObject) string {
-	return serviceaccount.Name(deployer.GetServiceAccountName())
-}
-
 // applyClient returns the client that applies and prunes the deployed objects, and the uncached reader for ApplySet
-// conflict detection. A NamespacedDeployer impersonates its service account in both, a Deployer uses its own identity.
+// conflict detection. A NamespacedDeployer impersonates its service account in both, the default one of its namespace
+// if it names none and never the identity of the controller. A Deployer uses the identity of the controller.
 func (r *Reconciler) applyClient(ctx context.Context, deployer deliveryv1alpha1.DeployerObject) (client.Client, client.Reader, error) {
 	if !r.Namespaced {
 		return r.Client, r.apiReader, nil
 	}
 
-	key := client.ObjectKey{Namespace: deployer.GetNamespace(), Name: serviceAccountName(deployer)}
+	key := client.ObjectKey{Namespace: deployer.GetNamespace(), Name: serviceaccount.Name(deployer)}
 	if err := r.apiReader.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
 		return nil, nil, fmt.Errorf("failed to get service account %s: %w", key, err)
 	}
@@ -162,7 +157,7 @@ func (r *Reconciler) blocksOrphanWithoutServiceAccount(ctx context.Context, depl
 
 	status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, fmt.Sprintf(
 		"service account %s is gone (%v), recreate it to release the objects for the Orphan deletion policy",
-		serviceAccountName(deployer), saErr))
+		serviceaccount.Name(deployer), saErr))
 
 	return true, saErr
 }
@@ -185,7 +180,7 @@ func (r *Reconciler) orphanOnDeletion(ctx context.Context, deployer deliveryv1al
 
 	status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, fmt.Sprintf(
 		"service account %s is gone (%v), orphaning objects outside of namespace %s: %s",
-		serviceAccountName(deployer), pruneErr, deployer.GetNamespace(), strings.Join(orphaned, ", ")))
+		serviceaccount.Name(deployer), pruneErr, deployer.GetNamespace(), strings.Join(orphaned, ", ")))
 }
 
 // orphanedObjects lists the ApplySet members that are cluster-scoped or in the ApplySet's additional namespaces. The
@@ -294,7 +289,7 @@ func (r *Reconciler) releaseOnDeletion(ctx context.Context, c client.Client, dep
 		msg := fmt.Sprintf("failed to release the objects for the Orphan deletion policy, retrying: %v", err)
 		if apierrors.IsForbidden(err) {
 			msg = fmt.Sprintf("service account %s cannot release the objects for the Orphan deletion policy, "+
-				"restore its permissions to finish the deletion: %v", serviceAccountName(deployer), err)
+				"restore its permissions to finish the deletion: %v", serviceaccount.Name(deployer), err)
 		}
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, msg)
 
