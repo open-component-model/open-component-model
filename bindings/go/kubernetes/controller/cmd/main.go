@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"strconv"
-	"strings"
 
 	// to ensure that exec-entrypoint and run can make use of them.
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -316,11 +315,6 @@ func main() {
 	eventsRecorder := mgr.GetEventRecorderFor("ocm-k8s-toolkit") //nolint:staticcheck,nolintlint
 
 	resolver := resolution.NewResolver(&setupLog)
-	// Named as controller-runtime names the controller of kind in its own metrics.
-	newAuthorizer := func(kind string, reviewDefault bool) *serviceaccount.Authorizer {
-		return serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName(strings.ToLower(kind)), serviceaccount.WithDefaultFallback(reviewDefault))
-	}
 	if err = (&repository.Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{
 			Client:           mgr.GetClient(),
@@ -329,8 +323,9 @@ func main() {
 			NewPluginManager: newPluginManager,
 			RateLimit:        repositoryRateLimit,
 		},
-		Resolver:   resolver,
-		Authorizer: newAuthorizer(v1alpha1.KindRepository, strictConfigAccess),
+		Resolver: resolver,
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithName("repository"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
 	}).SetupWithManager(ctx, mgr, repositoryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Repository")
 		os.Exit(1)
@@ -343,8 +338,9 @@ func main() {
 			NewPluginManager: newPluginManager,
 			RateLimit:        componentRateLimit,
 		},
-		Resolver:   resolver,
-		Authorizer: newAuthorizer(v1alpha1.KindComponent, strictConfigAccess),
+		Resolver: resolver,
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithName("component"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
 	}).SetupWithManager(ctx, mgr, componentConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Component")
 		os.Exit(1)
@@ -358,8 +354,9 @@ func main() {
 			NewPluginManager: newPluginManager,
 			RateLimit:        resourceRateLimit,
 		},
-		Resolver:   resolver,
-		Authorizer: newAuthorizer(v1alpha1.KindResource, strictConfigAccess),
+		Resolver: resolver,
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithName("resource"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
 	}).SetupWithManager(ctx, mgr, resourceConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Resource")
 		os.Exit(1)
@@ -375,7 +372,8 @@ func main() {
 		},
 		Resolver:         resolver,
 		RepositoryScheme: ocirepository.Scheme,
-		Authorizer:       newAuthorizer(v1alpha1.KindReplication, strictConfigAccess),
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithName("replication"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
 	}).SetupWithManager(ctx, mgr, replicationConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Replication")
 		os.Exit(1)
@@ -389,7 +387,8 @@ func main() {
 			NewPluginManager: newPluginManager,
 			RateLimit:        discoveryRateLimit,
 		},
-		Authorizer: newAuthorizer(v1alpha1.KindDiscovery, strictConfigAccess),
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithName("discovery"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
 	}).SetupWithManager(ctx, mgr, discoveryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Discovery")
 		os.Exit(1)
@@ -398,24 +397,23 @@ func main() {
 	downloadCache := cache.NewMemoryDigestObjectCache[string, []*unstructured.Unstructured]("deployer_download_cache", deployerDownloadCacheSize, func(k string, v []*unstructured.Unstructured) {
 		setupLog.Info("evicting deployment objects from cache", "key", k, "count", len(v))
 	})
+	// A NamespacedDeployer impersonates the default service account if it names none, so it is always reviewed as that
+	// one. The cluster-scoped Deployer has no service account and therefore no authorizer.
+	namespacedDeployerAuthorizer := serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+		serviceaccount.WithName("namespaceddeployer"), serviceaccount.WithDefaultFallback(true))
 	for _, d := range []struct {
 		kind       string
 		rateLimit  ocm.RateLimit
 		enabled    bool
 		namespaced bool
+		authorizer *serviceaccount.Authorizer
 	}{
 		{kind: v1alpha1.KindDeployer, rateLimit: deployerRateLimit, enabled: enableDeployer},
-		{kind: v1alpha1.KindNamespacedDeployer, rateLimit: namespacedDeployerRateLimit, enabled: enableNamespacedDeployer, namespaced: true},
+		{kind: v1alpha1.KindNamespacedDeployer, rateLimit: namespacedDeployerRateLimit, enabled: enableNamespacedDeployer, namespaced: true, authorizer: namespacedDeployerAuthorizer},
 	} {
 		if !d.enabled {
 			setupLog.Info("controller disabled", "controller", d.kind)
 			continue
-		}
-		// The cluster-scoped Deployer has no service account to review. A NamespacedDeployer impersonates the default
-		// service account if it names none, so it is always reviewed as that one.
-		var authorizer *serviceaccount.Authorizer
-		if d.namespaced {
-			authorizer = newAuthorizer(d.kind, true)
 		}
 		if err = (&deployer.Reconciler{
 			BaseReconciler: &ocm.BaseReconciler{
@@ -426,7 +424,7 @@ func main() {
 				RateLimit:        d.rateLimit,
 			},
 			Namespaced:           d.namespaced,
-			Authorizer:           authorizer,
+			Authorizer:           d.authorizer,
 			DownloadCache:        downloadCache,
 			Resolver:             resolver,
 			MaxResourceSizeBytes: maxResourceSizeBytes,

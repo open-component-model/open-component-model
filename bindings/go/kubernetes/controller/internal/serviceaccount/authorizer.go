@@ -71,7 +71,8 @@ func WithDefaultFallback(enabled bool) Option {
 	}
 }
 
-// WithName names the controller the Authorizer reviews for in its metrics.
+// WithName names the controller the Authorizer reviews for in its metrics. Use the name controller-runtime gives the
+// controller, which is the lowercase kind, so that the metrics of both can be joined.
 func WithName(name string) Option {
 	return func(a *Authorizer) {
 		a.name = name
