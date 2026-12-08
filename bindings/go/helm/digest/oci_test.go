@@ -50,8 +50,8 @@ func TestProcessResourceDigest_OCIExistingDigest(t *testing.T) {
 			wantError: "digest value mismatch",
 		},
 		{
-			name:      "generic blob digest of other content",
-			existing:  descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: godigest.FromString("other").Encoded()},
+			name:     "generic blob digest of other content",
+			existing: descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: godigest.FromString("other").Encoded()},
 			wantError: "digest value mismatch: expected " + godigest.FromString("other").Encoded() +
 				", got manifest " + manifest.Encoded() + " and chart layer " + layer.Encoded(),
 		},
