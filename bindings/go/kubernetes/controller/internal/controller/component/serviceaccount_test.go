@@ -77,14 +77,6 @@ var _ = Describe("Component service account", func() {
 		test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{"Status.Component.Version": Version1})
 	})
 
-	It("reads a Secret in another namespace without a service account", func(ctx SpecContext) {
-		component := newComponent(ctx, func(c *v1alpha1.Component) {
-			c.Spec.OCMConfig = []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}
-		})
-
-		test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{"Status.Component.Version": Version1})
-	})
-
 	Context("with a service account", func() {
 		It("denies config a Repository propagates from another namespace", func(ctx SpecContext) {
 			serviceaccounttest.CreateServiceAccount(ctx, k8sClient, namespace, reader)

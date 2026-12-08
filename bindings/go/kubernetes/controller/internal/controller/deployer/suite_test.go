@@ -137,7 +137,7 @@ var _ = BeforeSuite(func() {
 	for _, namespaced := range []bool{false, true} {
 		var authorizer *serviceaccount.Authorizer
 		if namespaced {
-			authorizer = serviceaccount.NewAuthorizer(k8sManager.GetAPIReader(), k8sManager.GetClient(), serviceaccount.WithDefaultFallback(true))
+			authorizer = serviceaccount.NewAuthorizer(k8sManager.GetAPIReader(), k8sManager.GetClient())
 		}
 		Expect((&Reconciler{
 			BaseReconciler: &ocm.BaseReconciler{

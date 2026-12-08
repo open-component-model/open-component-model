@@ -94,12 +94,6 @@ var _ = Describe("Resource service account", func() {
 		return resource
 	}
 
-	It("reads config a Component propagates from another namespace without a service account", func(ctx SpecContext) {
-		resource := newResource(ctx, []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}, func(*v1alpha1.Resource) {})
-
-		test.WaitForReadyObject(ctx, k8sClient, resource, map[string]any{"Status.Component.Component": componentName})
-	})
-
 	It("denies config a Component propagates from another namespace until its service account may get it", func(ctx SpecContext) {
 		resource := newResource(ctx, []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)}, func(r *v1alpha1.Resource) {
 			r.Spec.ServiceAccountName = reader

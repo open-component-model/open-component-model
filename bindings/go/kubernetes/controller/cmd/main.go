@@ -104,7 +104,6 @@ func main() {
 		namespacedDeployerRateLimitQPS string
 		enableDeployer                 bool
 		enableNamespacedDeployer       bool
-		strictConfigAccess             bool
 	)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metric endpoint binds to. "+
@@ -171,11 +170,6 @@ func main() {
 		"Run the controller for the cluster-scoped Deployer.")
 	flag.BoolVar(&enableNamespacedDeployer, "enable-namespaced-deployer", true,
 		"Run the controller for the NamespacedDeployer.")
-	flag.BoolVar(&strictConfigAccess, "strict-config-access", false,
-		"Review the default service account of the namespace for an object without spec.serviceAccountName. "+
-			"By default such an object is not reviewed and reads OCM configuration from any namespace with the "+
-			"controller's permissions, which is deprecated. A future release always reviews it. "+
-			"A NamespacedDeployer is reviewed as the default service account either way.")
 
 	opts := zap.Options{
 		Development: true,
@@ -325,7 +319,7 @@ func main() {
 		},
 		Resolver: resolver,
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("repository"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
+			serviceaccount.WithName("repository")),
 	}).SetupWithManager(ctx, mgr, repositoryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Repository")
 		os.Exit(1)
@@ -340,7 +334,7 @@ func main() {
 		},
 		Resolver: resolver,
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("component"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
+			serviceaccount.WithName("component")),
 	}).SetupWithManager(ctx, mgr, componentConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Component")
 		os.Exit(1)
@@ -356,7 +350,7 @@ func main() {
 		},
 		Resolver: resolver,
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("resource"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
+			serviceaccount.WithName("resource")),
 	}).SetupWithManager(ctx, mgr, resourceConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Resource")
 		os.Exit(1)
@@ -373,7 +367,7 @@ func main() {
 		Resolver:         resolver,
 		RepositoryScheme: ocirepository.Scheme,
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("replication"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
+			serviceaccount.WithName("replication")),
 	}).SetupWithManager(ctx, mgr, replicationConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Replication")
 		os.Exit(1)
@@ -388,7 +382,7 @@ func main() {
 			RateLimit:        discoveryRateLimit,
 		},
 		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-			serviceaccount.WithName("discovery"), serviceaccount.WithDefaultFallback(strictConfigAccess)),
+			serviceaccount.WithName("discovery")),
 	}).SetupWithManager(ctx, mgr, discoveryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Discovery")
 		os.Exit(1)
@@ -428,10 +422,8 @@ func main() {
 				RateLimit:        namespacedDeployerRateLimit,
 			},
 			Namespaced: true,
-			// A NamespacedDeployer impersonates the default service account if it names none, so it is always
-			// reviewed as that one.
 			Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
-				serviceaccount.WithName("namespaceddeployer"), serviceaccount.WithDefaultFallback(true)),
+				serviceaccount.WithName("namespaceddeployer")),
 			DownloadCache:        downloadCache,
 			Resolver:             resolver,
 			MaxResourceSizeBytes: maxResourceSizeBytes,

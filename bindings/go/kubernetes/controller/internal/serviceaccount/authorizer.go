@@ -13,7 +13,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
@@ -47,29 +46,20 @@ type Subject interface {
 	GetServiceAccountName() string
 }
 
-// Authorizer reviews what the service account of an OCM object may read or watch.
+// Authorizer reviews what the service account of an OCM object may read or watch. An object that names none is reviewed
+// as the default service account of its namespace.
 type Authorizer struct {
 	// reader reads service accounts uncached to avoid a cluster-wide informer for them.
 	reader client.Reader
 	// reviews creates the SubjectAccessReviews. Unlike a SelfSubjectAccessReview the subject is given so
 	// no impersonation is needed.
 	reviews client.Writer
-	// reviewDefault reviews DefaultName for an object that names no service account. Without it, such an object is not
-	// reviewed and reads with the controller's own permissions, which is deprecated.
-	reviewDefault bool
 	// name is the controller label of the metrics.
 	name string
 }
 
 // Option configures an Authorizer.
 type Option func(*Authorizer)
-
-// WithDefaultFallback reviews the namespace's default service account for an object without spec.serviceAccountName.
-func WithDefaultFallback(enabled bool) Option {
-	return func(a *Authorizer) {
-		a.reviewDefault = enabled
-	}
-}
 
 // WithName names the controller the Authorizer reviews for in its metrics. Use the name controller-runtime gives the
 // controller, which is the lowercase kind, so that the metrics of both can be joined.
@@ -216,15 +206,6 @@ func configReference(namespace string, config v1alpha1.OCMConfiguration) (refere
 // review the controller. The service account is only looked up if there is something to review.
 func (a *Authorizer) authorize(ctx context.Context, obj Subject, refs []reference) error {
 	if len(refs) == 0 {
-		return nil
-	}
-
-	if obj.GetServiceAccountName() == "" && !a.reviewDefault {
-		// Kept for a deprecation period, so that objects predating the service account do not break on upgrade.
-		log.FromContext(ctx).Info("deprecated: spec.serviceAccountName is empty, so access is not reviewed and the " +
-			"controller's permissions apply; a future release reviews the default service account of the namespace, " +
-			"as --strict-config-access does now")
-
 		return nil
 	}
 

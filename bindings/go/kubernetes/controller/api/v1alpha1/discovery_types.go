@@ -77,9 +77,7 @@ type DiscoverySpec struct {
 	// ServiceAccountName is the name of the service account in the same namespace that must be allowed to get every
 	// Secret, ConfigMap and OCM object in another namespace the effective OCM configuration references, including the
 	// configuration propagated from the Component. Configuration in the same namespace is not reviewed.
-	// If empty, the configuration is read with the controller's own permissions and is not reviewed. Leaving it empty
-	// is deprecated: a future release reviews the default service account of the namespace instead, as the controller
-	// already does if started with --strict-config-access.
+	// If empty, the default service account of the namespace is reviewed.
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 

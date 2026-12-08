@@ -67,14 +67,6 @@
                         }
                     }
                 },
-                "configAccess": {
-                    "type": "object",
-                    "properties": {
-                        "strict": {
-                            "type": "boolean"
-                        }
-                    }
-                },
                 "deployer": {
                     "type": "object",
                     "properties": {

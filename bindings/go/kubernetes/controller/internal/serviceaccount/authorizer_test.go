@@ -98,8 +98,10 @@ func TestAuthorizeConfigs(t *testing.T) {
 			err:            "service account team-a/reader may not get it in namespace team-b",
 		},
 		{
-			name:    "does not review without a service account",
+			name:    "does not review for a missing default service account",
 			configs: []v1alpha1.OCMConfiguration{config("Secret", "team-b")},
+			lookups: 1,
+			err:     `serviceaccounts "default" not found`,
 		},
 		{
 			name:           "does not review for a missing service account",
@@ -130,10 +132,10 @@ func TestAuthorizeConfigs(t *testing.T) {
 	}
 }
 
-func TestDefaultFallbackReviewsTheDefaultServiceAccount(t *testing.T) {
+func TestAuthorizeConfigsReviewsTheDefaultServiceAccountWithoutOne(t *testing.T) {
 	r := require.New(t)
 	recorded := &reviews{}
-	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded, WithDefaultFallback(true))
+	authorizer := NewAuthorizer(&serviceAccounts{existing: DefaultName}, recorded)
 
 	err := authorizer.AuthorizeConfigs(t.Context(), component(""), []v1alpha1.OCMConfiguration{config("Secret", ""), config("Secret", "team-b")})
 

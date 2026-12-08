@@ -90,12 +90,6 @@ var _ = Describe("Replication service account", func() {
 		return replication
 	}
 
-	It("reads a Secret in another namespace without a service account", func(ctx SpecContext) {
-		replication := newReplication(ctx, "", []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)})
-
-		test.WaitForReadyObject(ctx, k8sClient, replication, map[string]any{"Status.LastTransferredVersion": "1.0.0"})
-	})
-
 	It("denies a Secret in another namespace until its service account may get it", func(ctx SpecContext) {
 		replication := newReplication(ctx, reader, []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(foreign)})
 
