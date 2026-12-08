@@ -90,6 +90,7 @@ var _ = BeforeSuite(func() {
 		}
 	}()
 
+	repositoryKey = "metadata.name"
 	mgrDone := startManager(ctx, cfg, recorder)
 
 	DeferCleanup(func() {
@@ -144,7 +145,6 @@ func startManager(ctx context.Context, cfg *rest.Config, recorder record.EventRe
 	resolutionLogger := logf.Log.WithName("resolution")
 	resolver := resolution.NewResolver(&resolutionLogger)
 
-	repositoryKey = "metadata.name"
 	// Register reconcilers
 	Expect((&Reconciler{
 		BaseReconciler: &ocm.BaseReconciler{

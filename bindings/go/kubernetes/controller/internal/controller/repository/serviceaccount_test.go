@@ -92,15 +92,19 @@ var _ = Describe("Repository service account in strict mode", Ordered, func() {
 		strictEnv := test.NewEnvTest()
 		strictCfg, err := strictEnv.Start()
 		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			Expect(strictEnv.Stop()).To(Succeed())
+		})
 		strictClient, err = client.New(strictCfg, client.Options{Scheme: scheme.Scheme})
 		Expect(err).NotTo(HaveOccurred())
 
 		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
 		mgrDone := startManager(ctx, strictCfg, &record.FakeRecorder{}, serviceaccount.WithDefaultFallback(true))
+		// Runs before the control plane stops, as cleanups run in reverse order.
 		DeferCleanup(func() {
 			cancel()
 			<-mgrDone
-			Expect(strictEnv.Stop()).To(Succeed())
 		})
 	})
 
