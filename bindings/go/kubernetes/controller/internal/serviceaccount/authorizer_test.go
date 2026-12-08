@@ -219,6 +219,10 @@ func observedReviews(t *testing.T, controller string) map[string]uint64 {
 }
 
 func TestAuthorizeMeasuresReviews(t *testing.T) {
+	// The histogram is shared by the package, so earlier tests and runs must not count.
+	reviewDuration.Reset()
+	t.Cleanup(reviewDuration.Reset)
+
 	foreign := func(kind, name string) v1alpha1.OCMConfiguration {
 		cfg := config(kind, "team-b")
 		cfg.Name = name
@@ -239,24 +243,41 @@ func TestAuthorizeMeasuresReviews(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
 			authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, tt.reviews, WithName(t.Name()))
 
 			// The own namespace is not reviewed and a reference is reviewed once, so neither is measured twice.
-			_ = authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{
+			err := authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{
 				config("Secret", namespace),
 				foreign("Secret", "a"), foreign("Secret", "a"), foreign("Secret", "b"),
 				foreign(v1alpha1.KindRepository, "a"),
 			})
 
-			require.Equal(t, tt.observed, observedReviews(t, t.Name()))
+			if tt.reviews.allowed {
+				r.NoError(err)
+			} else {
+				r.Error(err)
+			}
+			r.Equal(tt.observed, observedReviews(t, t.Name()))
 		})
 	}
 
 	t.Run("watches", func(t *testing.T) {
+		r := require.New(t)
 		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, &reviews{}, WithName(t.Name()))
 
-		_ = authorizer.AuthorizeWatches(t.Context(), component(reader), []Watch{{Resource: corev1.Resource("configmaps"), Namespace: namespace}})
+		err := authorizer.AuthorizeWatches(t.Context(), component(reader), []Watch{{Resource: corev1.Resource("configmaps"), Namespace: namespace}})
 
-		require.Equal(t, map[string]uint64{"list configmaps denied": 1, "watch configmaps denied": 1}, observedReviews(t, t.Name()))
+		r.Error(err)
+		r.Equal(map[string]uint64{"list configmaps denied": 1, "watch configmaps denied": 1}, observedReviews(t, t.Name()))
+	})
+
+	t.Run("without a name", func(t *testing.T) {
+		r := require.New(t)
+		authorizer := NewAuthorizer(&serviceAccounts{existing: reader}, &reviews{allowed: true})
+
+		r.NoError(authorizer.AuthorizeConfigs(t.Context(), component(reader), []v1alpha1.OCMConfiguration{config("Secret", "team-b")}))
+
+		r.Equal(map[string]uint64{"get secrets allowed": 1}, observedReviews(t, "unknown"))
 	})
 }
