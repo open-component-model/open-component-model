@@ -1,6 +1,6 @@
 ---
 title: "From Scanner Output to Signed Verdict"
-description: "Sign scan verdicts with in-toto SVR, attach them as OCI referrers to OCM components, and surface the evidence as machine-readable OSCAL compliance input."
+description: "Sign scan results with in-toto attestations, attach them as OCI referrers to OCM components, and surface the evidence as machine-readable OSCAL compliance input."
 date: 2026-12-02T00:00:00+01:00
 contributors: []
 tags: ["supply-chain", "security", "attestation", "compliance", "oscal"]
