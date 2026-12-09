@@ -48,7 +48,7 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
 # bindings/go/sigstore/signing/handler/internal/.env (Renovate group "OCM cosign";
 # pin_sync_test.go there fails if they diverge). The sigstore signing handler in
 # bindings/go/sigstore shells out to this binary.
-FROM ghcr.io/open-component-model/cosign:v3.1.6-ocm.3@sha256:76d7dd358cf6f2781f585684f9b24ca4ab59450efc5a197f613df931f20e7e8a AS cosign
+FROM ghcr.io/open-component-model/cosign:v3.1.6-ocm.4@sha256:02ede2a04c1ddeaafad7fa33a60e297c3a0a26a6405005b9001bb12546bef0f1 AS cosign
 
 # Garden Linux FIPS image: source of the CA bundle for OCI/registry TLS, which
 # the final image copies by its path so nothing else from this image reaches
