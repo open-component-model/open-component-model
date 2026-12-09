@@ -23,6 +23,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
@@ -116,7 +117,8 @@ var _ = BeforeSuite(func() {
 			EventRecorder:    recorder,
 			NewPluginManager: test.StaticPluginManager(pm),
 		},
-		Resolver: resolver,
+		Resolver:   resolver,
+		Authorizer: serviceaccount.NewAuthorizer(k8sManager.GetAPIReader(), k8sManager.GetClient()),
 	}).SetupWithManager(ctx, k8sManager, 1)).To(Succeed())
 
 	mgrDone := make(chan struct{})

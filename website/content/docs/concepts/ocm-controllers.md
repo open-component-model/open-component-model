@@ -181,6 +181,56 @@ it doesn't have credentials for. Use `Always` when namespaces MUST NOT share reg
 will verify access, before serving a cached blob.
 {{</callout>}}
 
+## Configuration Access
+
+The controller reads OCM configuration with its own identity, which can read every namespace. Two rules keep an
+object from reading another team's credentials through the controller:
+
+- **The object's own namespace is trusted.** An object reads the `Secrets`, `ConfigMaps` and OCM objects of its
+  namespace without any RBAC, the same way a
+  [`Pod` mounts a `Secret` of its namespace](https://kubernetes.io/docs/concepts/security/rbac-good-practices/#workload-creation).
+- **Another namespace needs a grant.** Before it reads a reference into another namespace, the controller asks the
+  API server whether the object's service account may `get` the referenced object.
+
+Every namespaced kind (`Repository`, `Component`, `Resource`, `NamespacedDeployer`, `Discovery`, `Replication`) names
+that service account in its spec. It sits in the object's own namespace:
+
+```yaml
+spec:
+  serviceAccountName: my-team-reader
+  ocmConfig:
+    - kind: Secret
+      name: registry-credentials
+      namespace: shared-credentials
+```
+
+The check is a
+[SubjectAccessReview](https://kubernetes.io/docs/reference/access-authn-authz/authorization/#checking-api-access).
+It covers the object's own `ocmConfig` and everything it inherits through propagation. Therefore a `Component` that
+inherits a `Secret` in another namespace from its `Repository` needs `get` on that `Secret` as well. If any review
+fails, the object is not ready with reason `GetConfigurationFailed`.
+
+The review checks the service account, not the user who created the object. Whoever may create an OCM object in a
+namespace can name any service account of that namespace in `spec.serviceAccountName`, and so use whatever that
+account may `get`. This also follows Kubernetes, where a `Pod` can run as any service account of its namespace.
+
+- **No service account set:** the `default` service account of the namespace is reviewed. Every pod that names no
+  service account runs as `default`, so prefer a dedicated service account for an object that reads from another
+  namespace, see
+  [Grant Service Accounts Access to Cross-Namespace OCM Configuration]({{< relref "docs/changelog/migrate-to-service-account-config-access.md" >}}).
+- **The access review doesn't change anything:** the controller never acts as the service account to read
+  configuration. It only asks the API server "can this service account read this object?".
+- **`NamespacedDeployer`:** its service account also applies and prunes, and needs `list` and `watch` on every kind it
+  deploys, in its own namespace too, because the drift watches run with the controller's identity as well. Without
+  `spec.serviceAccountName` it impersonates `default` and is reviewed as `default`, never as the controller.
+- **`Deployer`:** it is cluster-scoped and has no service account, so its configuration is not reviewed.
+
+Reviews run on every reconcile, but the controller does not watch RBAC. A new `Role` or `RoleBinding` takes effect on
+the next retry, which backs off up to 5 minutes. Grant access before you create the object to avoid the wait.
+
+Reviews are not cached. The histogram `ocm_system_ocm_k8s_toolkit_access_review_duration_seconds` measures every
+review, with the labels `controller`, `verb`, `resource` and `result` (`allowed`, `denied` or `error`).
+
 ## Additional Status Fields
 
 The `Resource` object supports `additionalStatusFields`, a map of field names to [CEL](https://github.com/google/cel-spec) expressions evaluated against the resource descriptor:
