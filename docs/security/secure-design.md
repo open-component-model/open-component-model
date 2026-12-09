@@ -170,24 +170,65 @@ The Kubernetes controller Dockerfile (`bindings/go/kubernetes/controller/Dockerf
 
 ## Plugin Isolation
 
-Reference: [ADR-0001](../adr/0001_plugins.md)
+Reference: [ADR-0001](../adr/0001_plugins.md), [ADR-0036](../adr/0036_plugin_sandboxing_and_portability.md)
 
-### Process-Level Isolation
+### Plugin Kinds
 
-OCM plugins run as separate binaries communicating over Unix domain sockets or TCP connections. This provides:
+OCM recognizes three plugin kinds ([ADR-0036](../adr/0036_plugin_sandboxing_and_portability.md)):
+
+- **internal**: compiled into the OCM binary and run in-process (the `RegisterInternal*` /
+  `RegisterPluginImplementationForTypeAndCapabilities` path). Used for core functionality OCM
+  cannot work without, or that practically every user wants (e.g. the OCI and CTF repositories).
+  Fully trusted; sandboxing does not apply.
+- **native**: a standalone native OS binary (the external-plugin model of ADR-0001). It runs
+  with the user's full privileges and is **not** sandboxed. It is a **discouraged** escape hatch
+  for capabilities impossible under WebAssembly.
+- **portable**: a sandboxed, cross-OS WebAssembly plugin executed by the wazero runtime. It is
+  the **preferred** kind and has no ambient authority.
+
+### Process-Level Isolation (native plugins)
+
+`native` OCM plugins run as separate binaries communicating over Unix domain sockets or TCP
+connections. This provides:
 
 - **Language independence**: Plugins can be written in any language that can listen on a socket and follow the contract.
 - **Fault isolation**: A crashing or misbehaving plugin does not bring down the core process.
 - **Lazy loading**: Plugins are started on demand and only when their capability is needed.
 
+Process separation provides *fault* and *memory* isolation but **not** privilege isolation: a
+`native` plugin runs with the invoking user's full privileges and can access any file, network
+endpoint, or credential the user can. This is why `native` plugins are discouraged in favor of
+`portable` plugins.
+
+### Capability Isolation (portable plugins)
+
+`portable` plugins run as WebAssembly modules on the pure-Go wazero runtime
+([ADR-0036](../adr/0036_plugin_sandboxing_and_portability.md)). This adds **privilege** isolation
+on top of fault/memory isolation:
+
+- **No ambient authority**: a WebAssembly guest has no filesystem, network, environment, or
+  socket access unless the host grants it. Capabilities are additive and host-mediated.
+- **Deny-by-default, user-granted privileges**: a portable plugin declares the privileges it
+  needs (for example reading its inputs, writing its outputs, a framework-provided temp area,
+  host-mediated network fetch, credential resolution, or repository operations). The user opts
+  in to each, and every host-function call is enforced against that grant via a policy engine
+  (casbin). A plugin not granted a capability cannot perform it.
+- **Cross-platform**: the same WebAssembly artifact runs on every OS the CLI supports, with no
+  CGO and no external sandbox binary.
+- **In-process communication**: the core calls exported WebAssembly functions and exchanges
+  data through linear memory; there is no socket or port, removing the local-IPC surface that
+  `native` plugins have.
+
 ### Plugin Contracts
 
-Each plugin exposes two commands:
+Each `native` plugin exposes two commands:
 
 - `capabilities`: Declares the types and capabilities the plugin supports.
 - `server`: Starts the plugin with a configuration specifying connection type (socket or TCP) and location.
 
 The plugin manager controls the connection location, preventing plugins from choosing arbitrary network endpoints.
+A `portable` plugin instead exports one WebAssembly function per contract method and advertises
+the privileges it requires, so the user can review and grant them before the plugin runs.
 
 ### Built-in Plugin Registration
 
