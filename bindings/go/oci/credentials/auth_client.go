@@ -12,11 +12,11 @@ import (
 // AuthClient builds an ORAS auth client for a registry from the shared HTTP
 // client, the consumer identity and the credentials. It keeps the distribution
 // spec token flow for basic credentials instead of attempting OAuth2 first,
-// which not all registries implement. userAgent is sent on authenticated
-// requests.
+// which not all registries implement. userAgent is added to every request
+// made through the client, including token requests.
 //
-// It is the single place that wires the auth client, so all OCI clients use
-// the same token flow.
+// OCI clients that resolve against an OCIRegistryIdentity should use it so
+// they share the same token flow.
 func AuthClient(httpClient *http.Client, identity *identityv1.OCIRegistryIdentity, credentials *v1.OCICredentials, userAgent string) *auth.Client {
 	header := http.Header{"User-Agent": {userAgent}}
 	return &auth.Client{
