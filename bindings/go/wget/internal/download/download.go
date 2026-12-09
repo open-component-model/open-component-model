@@ -185,7 +185,11 @@ func (f *fetcher) clone() (*http.Request, error) {
 func (f *fetcher) send(r *http.Request) (representation, error) {
 	resp, err := f.client.Do(r)
 	if err != nil {
-		return representation{}, fmt.Errorf("error performing HTTP request to %s: %w", f.safeURL, err)
+		err = fmt.Errorf("error performing HTTP request to %s: %w", f.safeURL, err)
+		if !f.repeatable() {
+			return representation{}, &nonRepeatableRequestError{err: err}
+		}
+		return representation{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()
@@ -212,3 +216,13 @@ func CloneClientWithNoRedirect(original *http.Client) *http.Client {
 	}
 	return &c
 }
+
+// nonRepeatableRequestError marks a failure on a non-repeatable HTTP method
+// (anything other than GET/HEAD) as permanent so higher-level retry loops
+// (such as constructor or the transfer graph runtime) do not resend a request
+// whose side effects may already have occurred.
+type nonRepeatableRequestError struct{ err error }
+
+func (e *nonRepeatableRequestError) Error() string   { return e.err.Error() }
+func (e *nonRepeatableRequestError) Unwrap() error   { return e.err }
+func (e *nonRepeatableRequestError) Permanent() bool { return true }

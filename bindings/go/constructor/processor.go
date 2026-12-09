@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"ocm.software/open-component-model/bindings/go/constructor/internal/log"
 	constructor "ocm.software/open-component-model/bindings/go/constructor/runtime"
 	"ocm.software/open-component-model/bindings/go/dag"
 	syncdag "ocm.software/open-component-model/bindings/go/dag/sync"
@@ -139,52 +140,61 @@ func (p *processor) processConstructorComponent(ctx context.Context, component *
 	return nil
 }
 
-func (p *processor) processExternalComponent(ctx context.Context, descriptor *DescriptorWithLocalBlobs) error {
+func (p *processor) processExternalComponent(ctx context.Context, ext *DescriptorWithLocalBlobs) error {
 	if p.constructor.opts.ExternalComponentVersionCopyPolicy == ExternalComponentVersionCopyPolicySkip {
 		slog.DebugContext(ctx, "external component was skipped")
 
-		if err := p.processedDescriptors.store(ctx, descriptor.Descriptor); err != nil {
+		if err := p.processedDescriptors.store(ctx, ext.Descriptor); err != nil {
 			return fmt.Errorf("failed to store processed descriptor: %w", err)
 		}
 		return nil
 	}
 
-	constructorComponent := constructor.ConvertFromDescriptorComponent(&descriptor.Component)
+	constructorComponent := constructor.ConvertFromDescriptorComponent(&ext.Component)
 	repo, err := p.constructor.opts.GetTargetRepository(ctx, constructorComponent)
 	if err != nil {
-		return fmt.Errorf("error getting target repository for component %q: %w", descriptor.Component.ToIdentity(), err)
+		return fmt.Errorf("error getting target repository for component %q: %w", ext.Component.ToIdentity(), err)
 	}
 
 	eg, egctx := errgroup.WithContext(ctx)
 	var mu sync.Mutex
-	for _, idx := range descriptor.Local {
+	for _, idx := range ext.Local {
 		eg.Go(func() error {
-			identity := descriptor.Component.Resources[idx].ToIdentity()
-			content, resource, err := descriptor.Source.GetLocalResource(egctx, descriptor.Component.Name, descriptor.Component.Version, identity)
+			identity := ext.Component.Resources[idx].ToIdentity()
+			resLogger := log.Base().With("component", ext.Component.ToIdentity(), "resource", identity)
+			uploaded, err := retryTransient(egctx, resLogger, "copying external local resource", p.constructor.retryMaxAttempts, p.constructor.retryBackoff, func() (*descriptor.Resource, error) {
+				content, resource, err := ext.Source.GetLocalResource(egctx, ext.Component.Name, ext.Component.Version, identity)
+				if err != nil {
+					return nil, fmt.Errorf("error getting local resource %q for component %q: %w", identity, ext.Component.ToIdentity(), err)
+				}
+				uploaded, err := repo.AddLocalResource(egctx,
+					ext.Component.Name, ext.Component.Version, resource, content)
+				if err != nil {
+					return nil, fmt.Errorf("error uploading local resource %q for component %q: %w", identity, ext.Component.ToIdentity(), err)
+				}
+				return uploaded, nil
+			})
 			if err != nil {
-				return fmt.Errorf("error getting local resource %q for component %q: %w", identity, descriptor.Component.ToIdentity(), err)
-			}
-			uploaded, err := repo.AddLocalResource(egctx,
-				descriptor.Component.Name, descriptor.Component.Version, resource, content)
-			if err != nil {
-				return fmt.Errorf("error uploading local resource %q for component %q: %w", identity, descriptor.Component.ToIdentity(), err)
+				return err
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			descriptor.Component.Resources[idx] = *uploaded
+			ext.Component.Resources[idx] = *uploaded
 			return nil
 		})
 	}
 	if err := eg.Wait(); err != nil {
-		return fmt.Errorf("error uploading local resources for component %q: %w", descriptor.Component.ToIdentity(), err)
+		return fmt.Errorf("error uploading local resources for component %q: %w", ext.Component.ToIdentity(), err)
 	}
 
-	if err := repo.AddComponentVersion(ctx, descriptor.Descriptor); err != nil {
+	if _, err := retryTransient(ctx, log.Base().With("component", ext.Component.ToIdentity()), "adding external component version", p.constructor.retryMaxAttempts, p.constructor.retryBackoff, func() (struct{}, error) {
+		return struct{}{}, repo.AddComponentVersion(ctx, ext.Descriptor)
+	}); err != nil {
 		return fmt.Errorf("error adding component version to target: %w", err)
 	}
 	slog.DebugContext(ctx, "external component added to target repository")
 
-	if err := p.processedDescriptors.store(ctx, descriptor.Descriptor); err != nil {
+	if err := p.processedDescriptors.store(ctx, ext.Descriptor); err != nil {
 		return fmt.Errorf("failed to store processed descriptor: %w", err)
 	}
 

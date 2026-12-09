@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -59,6 +60,8 @@ type DefaultConstructor struct {
 	constructor            *constructor.ComponentConstructor
 	constructMutex         sync.Mutex
 	opts                   Options
+	retryMaxAttempts       int
+	retryBackoff           time.Duration
 }
 
 var _ Constructor = (*DefaultConstructor)(nil)
@@ -248,7 +251,9 @@ func (c *DefaultConstructor) constructComponent(ctx context.Context, component *
 		return nil, fmt.Errorf("component %q failed version validation: %w", component.Name, err)
 	}
 
-	if err := repo.AddComponentVersion(ctx, desc); err != nil {
+	if _, err := retryTransient(ctx, logger, "adding component version", c.retryMaxAttempts, c.retryBackoff, func() (struct{}, error) {
+		return struct{}{}, repo.AddComponentVersion(ctx, desc)
+	}); err != nil {
 		return nil, fmt.Errorf("error adding component version to target: %w", err)
 	}
 
@@ -365,7 +370,9 @@ func (c *DefaultConstructor) processDescriptor(
 					return fmt.Errorf("error starting resource construction for %q: %w", resource.ToIdentity(), err)
 				}
 			}
-			res, err := c.processResource(egctx, targetRepo, &resource, component.Name, component.Version)
+			res, err := retryTransient(egctx, resourceLogger, "processing resource", c.retryMaxAttempts, c.retryBackoff, func() (*descriptor.Resource, error) {
+				return c.processResource(egctx, targetRepo, resource.DeepCopy(), component.Name, component.Version)
+			})
 			if c.opts.OnEndResourceConstruct != nil {
 				if err := c.opts.OnEndResourceConstruct(egctx, res, err); err != nil {
 					return fmt.Errorf("error ending resource construction for %q: %w", resource.ToIdentity(), err)
@@ -400,7 +407,9 @@ func (c *DefaultConstructor) processDescriptor(
 					return fmt.Errorf("error starting source construction for %q: %w", source.ToIdentity(), err)
 				}
 			}
-			src, err := c.processSource(egctx, targetRepo, &source, component.Name, component.Version)
+			src, err := retryTransient(egctx, sourceLogger, "processing source", c.retryMaxAttempts, c.retryBackoff, func() (*descriptor.Source, error) {
+				return c.processSource(egctx, targetRepo, source.DeepCopy(), component.Name, component.Version)
+			})
 			if c.opts.OnEndSourceConstruct != nil {
 				if err := c.opts.OnEndSourceConstruct(egctx, src, err); err != nil {
 					return fmt.Errorf("error ending source construction for %q: %w", source.ToIdentity(), err)

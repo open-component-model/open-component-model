@@ -385,6 +385,9 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 		return n, io.EOF
 	}
 	if err != nil {
+		if !r.blob.fetch.repeatable() {
+			err = &nonRepeatableRequestError{err: err}
+		}
 		r.err = err
 	}
 	return n, err

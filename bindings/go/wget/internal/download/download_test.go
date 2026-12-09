@@ -883,3 +883,53 @@ func TestDownload_MaxDownloadSize(t *testing.T) {
 		})
 	}
 }
+
+func TestDownload_NonRepeatableErrorsArePermanent(t *testing.T) {
+	t.Parallel()
+
+	type permanentErr interface {
+		error
+		Permanent() bool
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("partial"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		verb          string
+		wantPermanent bool
+	}{
+		{verb: http.MethodGet, wantPermanent: false},
+		{verb: http.MethodPost, wantPermanent: true},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			t.Parallel()
+			r := require.New(t)
+
+			b, err := download.Download(t.Context(), download.Request{URL: srv.URL, Verb: tc.verb},
+				download.WithClient(srv.Client()))
+			r.NoError(err)
+
+			rc, err := b.ReadCloser()
+			r.NoError(err)
+			_, readErr := io.ReadAll(rc)
+			_ = rc.Close()
+			r.Error(readErr)
+
+			var p permanentErr
+			isPerm := errors.As(readErr, &p) && p.Permanent()
+			r.Equal(tc.wantPermanent, isPerm)
+		})
+	}
+}
