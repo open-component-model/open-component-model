@@ -207,6 +207,8 @@ ocm get cv ./transport-archive/ -o yaml | grep -A6 artifact-references
         value:
         - identity:
             name: ocm-cli
+      name: ocm-cli-sbom
+      relation: local
 ```
 
 This means, that the label's value is now immutable as it is part of the signature.

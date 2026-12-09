@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"ocm.software/open-component-model/bindings/go/cli/cmd/configuration"
+	"ocm.software/open-component-model/bindings/go/cli/internal/componentlister"
 	ocmctx "ocm.software/open-component-model/bindings/go/cli/internal/context"
 	"ocm.software/open-component-model/bindings/go/cli/internal/flags/enum"
 	"ocm.software/open-component-model/bindings/go/cli/internal/render"
@@ -69,7 +70,10 @@ and the version may be omitted. With a normalized digest, "@jsonNormalisation.v4
 is specific to the source repository; a normalized digest also matches the transferred copy.
 When the version is omitted (and no OCI digest is given), all versions of the component are discovered and transferred.
 When the source is a repository reference (without a component), every component version
-the repository contains is transferred (component listing is currently CTF-only).
+the repository contains is transferred (component listing works for CTF archives and for
+OCI registries that implement the /v2/_catalog endpoint). If a listed component cannot be
+read, the transfer fails before anything is transferred, so a mirror is never left
+incomplete.
 Use --constraint to restrict which versions are selected, and --latest to transfer
 only the newest matching version. Both apply per component.
 
@@ -494,26 +498,23 @@ func resolveSource(
 	cfg *genericv1.Config,
 	resolutionEvents chan<- resolutionEvent,
 ) (fromSpec *compref.Ref, repoProvider resolvers.ComponentVersionRepositoryResolver, sourceComponents []string, err error) {
-	fromSpec, compErr := compref.Parse(source, compref.IgnoreSemverCompatibility())
-
+	parsed, err := ocm.ParseComponentOrRepository(source)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid source reference: %w", err)
+	}
 	var sourceRepository runtime.Typed
-	if compErr != nil {
-		repo, repoErr := compref.ParseRepository(source)
-		if repoErr != nil {
-			return nil, nil, nil, fmt.Errorf("invalid source reference: must be either a component reference or a repository reference: %w", errors.Join(compErr, repoErr))
-		}
-		sourceRepository = repo
+	if parsed.IsRepository() {
+		sourceRepository = parsed.Repository
+	} else {
+		fromSpec = parsed.Component
 	}
 
 	resolverOpts := []ocm.RepositoryResolverOption{ocm.WithConfig(cfg)}
 	if sourceRepository != nil {
 		// Component names must be discovered before the resolver is built so they can
 		// be registered as high-priority patterns for the source repository.
-		if sourceComponents, err = listComponentsFromRepository(ctx, pm, sourceRepository); err != nil {
-			return nil, nil, nil, fmt.Errorf("could not list components in source repository: %w", err)
-		}
-		if len(sourceComponents) == 0 {
-			return nil, nil, nil, fmt.Errorf("no components found in source repository")
+		if sourceComponents, err = componentlister.List(ctx, pm, credGraph, sourceRepository, source); err != nil {
+			return nil, nil, nil, err
 		}
 		resolverOpts = append(resolverOpts, ocm.WithRepository(sourceRepository), ocm.WithComponentPatterns(sourceComponents))
 	} else {
@@ -590,23 +591,49 @@ func collectComponentIDs(
 	}
 
 	var componentIDs []transfer.ComponentID
+	var unreadable []error
 	for _, component := range components {
 		repo, err := repoProvider.GetComponentVersionRepositoryForComponent(ctx, component, "")
 		if err != nil {
-			return nil, fmt.Errorf("could not access ocm repository: %w", err)
+			if !repositorySource {
+				return nil, fmt.Errorf("could not access ocm repository: %w", err)
+			}
+			slog.ErrorContext(ctx, "component in source repository could not be read", "component", component, "error", err)
+			unreadable = append(unreadable, fmt.Errorf("%s: %w", component, err))
+			continue
 		}
+		// For a repository source, a component that lists no version at all
+		// (for example only tags that are not OCM descriptors) is unreadable,
+		// with or without a constraint. An empty result after filtering means
+		// that the constraint excluded every version, which is not a failure.
 		versions, err := ocm.VersionsWithFiltering(ctx, component, repo, ocm.VersionOptions{
 			SemverConstraint: constraint,
 			LatestOnly:       latestOnly,
 			Registry:         registry,
+			RequireVersions:  repositorySource,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("listing and filtering component versions failed: %w", err)
+			if !repositorySource {
+				return nil, fmt.Errorf("listing and filtering component versions failed: %w", err)
+			}
+			slog.ErrorContext(ctx, "component in source repository could not be read", "component", component, "error", err)
+			unreadable = append(unreadable, fmt.Errorf("%s: %w", component, err))
+			continue
 		}
 		for _, v := range versions {
 			componentIDs = append(componentIDs, transfer.ComponentID{Component: component, Version: v})
 		}
 	}
+
+	// A whole-registry transfer must not silently drop components. If any listed
+	// component could not be read, fail before transferring anything, naming
+	// every unreadable component, so the mirror is never left incomplete with a
+	// zero exit code.
+	if len(unreadable) > 0 {
+		return nil, fmt.Errorf("%d of %d components in the source repository could not be read; no transfer was started: %w",
+			len(unreadable), len(components), errors.Join(unreadable...))
+	}
+
 	if len(componentIDs) == 0 {
 		msg := "no versions found"
 		if !repositorySource {
@@ -622,30 +649,6 @@ func collectComponentIDs(
 	}
 
 	return componentIDs, nil
-}
-
-// listComponentsFromRepository lists the component names contained in a repository.
-// Component listing currently supports CTF repositories only, which covers the common
-// "transfer a whole transport archive" case.
-func listComponentsFromRepository(ctx context.Context, pm *manager.PluginManager, repository runtime.Typed) ([]string, error) {
-	if _, ok := repository.(*ctfv1.Repository); !ok {
-		return nil, fmt.Errorf("component listing in repositories of type %T is not supported; specify a component in the source reference", repository)
-	}
-
-	lister, err := pm.ComponentListerRegistry.GetComponentLister(ctx, repository, nil)
-	if err != nil {
-		return nil, fmt.Errorf("could not get component lister: %w", err)
-	}
-
-	var componentNames []string
-	if err := lister.ListComponents(ctx, "", func(names []string) error {
-		componentNames = append(componentNames, names...)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("could not list components: %w", err)
-	}
-
-	return componentNames, nil
 }
 
 func renderTGD(tgd *transformv1alpha1.TransformationGraphDefinition, format string) (io.ReadCloser, error) {

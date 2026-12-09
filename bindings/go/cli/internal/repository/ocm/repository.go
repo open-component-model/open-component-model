@@ -2,6 +2,7 @@ package ocm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -90,7 +91,17 @@ type VersionOptions struct {
 	// Registry defines the versioning schemes used to compare, sort, and filter
 	// versions. When nil, the loose-semver default is used.
 	Registry *versioning.Registry
+	// RequireVersions makes VersionsWithFiltering return ErrNoReadableVersions
+	// when the component lists no version before any filter applies. An empty
+	// result with a nil error then always means that the constraint excluded
+	// every version.
+	RequireVersions bool
 }
+
+// ErrNoReadableVersions reports that a component lists no version at all. Version
+// listing drops tags that are not OCM component descriptors, so a repository
+// that holds only other artifacts lists as empty instead of failing.
+var ErrNoReadableVersions = errors.New("no readable component versions")
 
 // registry returns the configured versioning registry, or the loose-semver
 // default when none is set.
@@ -107,6 +118,9 @@ func VersionsWithFiltering(ctx context.Context, component string, repo repositor
 	versions, err := repo.ListComponentVersions(ctx, component)
 	if err != nil {
 		return nil, fmt.Errorf("listing component versions failed: %w", err)
+	}
+	if opts.RequireVersions && len(versions) == 0 {
+		return nil, ErrNoReadableVersions
 	}
 
 	reg := opts.registry()

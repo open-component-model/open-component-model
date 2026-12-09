@@ -40,6 +40,18 @@ Two forms are accepted, each with sha256 or sha512:
 
 If no type is given, the repository path is interpreted based on introspection and heuristics.
 
+When the reference is a repository (no component), every component in the repository is listed. Components
+that cannot be read (for example missing pull permission, or an unsupported descriptor schema) are reported
+and skipped; the command still succeeds unless no component can be read. A single version
+that cannot be read is logged and left out, but its component does not count as skipped.
+
+A listing (a repository, or repo//component without a version) prints a COMPONENT and VERSION table that is
+read from the tags and their manifests, without fetching descriptors. A pinned reference
+(repo//component:version or @digest) and --recursive print a tree. -o yaml, json, ndjson, tree and widetree
+fetch the descriptors.
+
+To list only the component names of a repository, use "ocm get components <repository>".
+
 
 ```
 ocm get component-version {reference} [flags]
@@ -55,6 +67,14 @@ get cv ./path/to/ctf//ocm.software/cli:0.12.0
 get cv ./path/to/ctf/component-descriptors/ocm.software/cli:0.12.0
 get cv ghcr.io/open-component-model//ocm.software/cli@sha256:<oci-digest>
 get cv ghcr.io/open-component-model//ocm.software/cli:0.12.0@jsonNormalisation.v4alpha3+sha256:<signed-digest>
+
+Listing components of a repository (no component in the reference):
+
+get components ghcr.io/open-component-model                  # component names only (fastest)
+get cvs ghcr.io/open-component-model                         # COMPONENT and VERSION table (from the tags)
+get cvs ghcr.io/open-component-model --latest
+get cvs ghcr.io/open-component-model -o yaml                 # descriptors
+get cv ghcr.io/open-component-model//ocm.software/cli        # versions of one component
 
 Listing many component versions:
 
@@ -86,8 +106,8 @@ repository is deprecated and fails without it (see https://ocm.software/docs/cha
                               (must be one of [live static]) (default static)
   -h, --help[=true|false]     help for component-version
       --latest[=true|false]   if set, only the latest version of the component is returned
-  -o, --output enum           output format of the component descriptors
-                              (must be one of [json ndjson table tree widetree yaml]) (default tree)
+  -o, --output enum           output format; for a listing, table reads the tags and their manifests but no descriptors. The other formats, a pinned reference and --recursive fetch the descriptors. Without -o, a listing uses table, and a pinned reference or --recursive uses tree
+                              (must be one of [json ndjson table tree widetree yaml]) (default table)
       --recursive int[=-1]    depth of recursion for resolving referenced component versions (0=none, -1=unlimited, >0=levels (not implemented yet))
 ```
 

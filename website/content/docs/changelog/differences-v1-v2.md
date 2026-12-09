@@ -139,11 +139,13 @@ types and their fields. Configuration types are not listed; see
   `http://` needs `plainHTTP`, see
   [Migrate from http:// Prefixes]({{< docref "docs/changelog/migrate-from-http-prefixes.md" >}}).
 - **Archives.** OCM v2 writes CTF directories only. To ship a `tgz`, pack the directory with `tar`.
-- **Output.** `ocm get cv` prints a tree by default, newest version first. A script that takes the last line of the v1
-  table now gets the oldest version. `-o json` prints a list instead of `{"items": [...]}`, and `-o yaml` prints one
+- **Output.** `ocm get cv` lists versions newest first: a listing (a repository, or a component without a version)
+  prints a `COMPONENT | VERSION` table, and a pinned component version prints a tree. A script that takes the last
+  line of the v1 table now gets the oldest version. `-o json` prints a list instead of `{"items": [...]}`, and `-o yaml` prints one
   YAML list instead of one document per component version. `-o wide` is gone.
-- **Exit codes.** `ocm get cv` with a `--constraint` that matches no version, and `ocm verify cv` on a component
-  version without signatures, exit 1. OCM v1 exited 0.
+- **Exit codes.** `ocm verify cv` on a component version without signatures exits 1. OCM v1 exited 0. `ocm get cv`
+  with a `--constraint` that matches no version exits 0 with an empty result (`[]` for `-o json` and `-o yaml`), as
+  in OCM v1. A pinned version that does not exist exits 1.
 - **Logging.** INFO messages go to stderr by default. Use `--loglevel warn` to quiet them. `--logfile`,
   `--logconfig` and `--logkeys` are gone.
 - **Transfer.** `--overwrite`, `--enforce`, `--script`, `--uploader`, `--copy-local-resources` and

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -202,24 +203,36 @@ func (r *Registry) Valid(version string) bool {
 	return false
 }
 
+// Comparator returns compare, which orders versions like [Registry.Compare] but
+// has the signature that [slices.SortStableFunc] and similar functions need,
+// and err, which returns the first error a scheme's Compare reported. After an
+// error, compare returns 0 for all further calls. Check err after the sort; on
+// error the slice may be left partially reordered. The pair is not safe for
+// concurrent use.
+func (r *Registry) Comparator() (compare func(a, b string) int, err func() error) {
+	var cmpErr error
+	compare = func(a, b string) int {
+		if cmpErr != nil {
+			return 0
+		}
+		c, e := r.Compare(a, b)
+		if e != nil {
+			cmpErr = e
+			return 0
+		}
+		return c
+	}
+	return compare, func() error { return cmpErr }
+}
+
 // SortDescending sorts versions in place, newest first, using [Registry.Compare].
 // The sort is stable so equal versions retain their input order. It returns the
 // first error a scheme's Compare reports; on error the slice may be left
 // partially reordered.
 func (r *Registry) SortDescending(versions []string) error {
-	var cmpErr error
-	sort.SliceStable(versions, func(i, j int) bool {
-		if cmpErr != nil {
-			return false
-		}
-		c, err := r.Compare(versions[i], versions[j])
-		if err != nil {
-			cmpErr = err
-			return false
-		}
-		return c > 0
-	})
-	return cmpErr
+	compare, err := r.Comparator()
+	slices.SortStableFunc(versions, func(a, b string) int { return compare(b, a) })
+	return err()
 }
 
 // Filter returns the versions satisfying the given constraint.
