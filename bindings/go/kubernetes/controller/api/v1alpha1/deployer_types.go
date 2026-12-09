@@ -17,6 +17,7 @@ type DeployerSpec struct {
 
 	// OCMConfig defines references to secrets, config maps or ocm api
 	// objects providing configuration data including credentials.
+	// A Deployer has no service account, so the references are not reviewed.
 	// +optional
 	OCMConfig []OCMConfiguration `json:"ocmConfig,omitempty"`
 
