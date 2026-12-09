@@ -3154,3 +3154,22 @@ func TestGetOCMConfigForCommand(t *testing.T) {
 		r.Equal("credentials.config.ocm.software", cfg.Configurations[0].GetType().String())
 	})
 }
+
+// A component separator without a component must fail, not select the whole
+// repository (for example after an unset shell variable).
+func Test_Component_Separator_Without_Component(t *testing.T) {
+	desc := createTestDescriptor("ocm.software/test-component", "0.0.1")
+	archivePath, err := setupTestRepositoryWithDescriptorLibrary(t, desc)
+	require.NoError(t, err)
+
+	for name, args := range map[string][]string{
+		"get cv":      {"get", "cv", archivePath + "//"},
+		"transfer cv": {"transfer", "cv", archivePath + "//", filepath.Join(t.TempDir(), "target")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := test.OCM(t, test.WithArgs(args...), test.WithOutput(new(bytes.Buffer)))
+			require.ErrorContains(t, err, "no component after the separator")
+			require.ErrorContains(t, err, "did you mean")
+		})
+	}
+}

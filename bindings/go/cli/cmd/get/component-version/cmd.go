@@ -131,14 +131,8 @@ func componentOrRepositoryReferenceAsFirstPositional(_ *cobra.Command, args []st
 	if len(args) == 0 {
 		return fmt.Errorf("missing component reference as first positional argument")
 	}
-	var compErr, repoErr error
-	if _, compErr = compref.Parse(args[0]); compErr == nil {
-		return nil
-	}
-	if _, repoErr = compref.ParseRepository(args[0]); repoErr == nil {
-		return nil
-	}
-	return fmt.Errorf("first position argument %q must be either a component reference or repository reference: %w", args[0], errors.Join(compErr, repoErr))
+	// RunE parses the reference, so the parse (and its warnings) runs once.
+	return nil
 }
 
 func GetComponentVersion(cmd *cobra.Command, args []string) error {
@@ -190,24 +184,17 @@ func GetComponentVersion(cmd *cobra.Command, args []string) error {
 
 	reference := args[0]
 
-	// We want to allow non-semver compatible versions to be used in component references.
-	// Therefore, we ignore semver compatibility errors during parsing here.
-	ref, compErr := compref.Parse(reference, []compref.Option{
-		compref.IgnoreSemverCompatibility(),
-	}...)
-	if compErr != nil {
-		// If not a component reference, check if it is a repository reference.
-		repository, repoErr := compref.ParseRepository(args[0])
-		if repoErr != nil {
-			return fmt.Errorf("first position argument %q must be either a component reference or repository reference: %w", reference, errors.Join(compErr, repoErr))
-		}
-		slog.DebugContext(cmd.Context(), "parsed repository reference", "reference", reference, "parsed", repository)
-
-		return processRepositoryReference(cmd, pluginManager, credentialGraph, config, params, repository)
+	parsed, err := ocm.ParseComponentOrRepository(reference)
+	if err != nil {
+		return err
 	}
-	slog.DebugContext(cmd.Context(), "parsed component reference", "reference", reference, "parsed", ref)
+	if parsed.IsRepository() {
+		slog.DebugContext(cmd.Context(), "parsed repository reference", "reference", reference, "parsed", parsed.Repository)
+		return processRepositoryReference(cmd, pluginManager, credentialGraph, config, params, parsed.Repository)
+	}
+	slog.DebugContext(cmd.Context(), "parsed component reference", "reference", reference, "parsed", parsed.Component)
 
-	return processComponentReference(cmd, pluginManager, credentialGraph, config, params, ref)
+	return processComponentReference(cmd, pluginManager, credentialGraph, config, params, parsed.Component)
 }
 
 func processComponentReference(cmd *cobra.Command,
