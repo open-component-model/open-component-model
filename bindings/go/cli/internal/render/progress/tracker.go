@@ -196,16 +196,22 @@ func (t *Tracker[T]) StartOperation(name string, opts ...OperationOption[T]) Ope
 
 // interceptSlog redirects slog to a buffer and passes it to the visualizer
 // if it supports [LogBufferAware].
+//
+// The buffer lives for the whole tracker, not per operation: records logged
+// between two operations land in it and are rendered by the next visualizer
+// (or flushed by [Tracker.Stop]) instead of being lost in a discarded buffer.
 func (t *Tracker[T]) interceptSlog(vis Visualizer[T]) {
 	lba, ok := vis.(LogBufferAware)
 	if !ok {
 		return
 	}
-	if t.previousLogger == nil {
-		t.previousLogger = slog.Default()
+	if t.logBuffer == nil {
+		if t.previousLogger == nil {
+			t.previousLogger = slog.Default()
+		}
+		t.logBuffer = &SyncBuffer{}
+		slog.SetDefault(slog.New(newBufferedHandler(t.logBuffer, t.previousLogger.Handler())))
 	}
-	t.logBuffer = &SyncBuffer{}
-	slog.SetDefault(slog.New(newBufferedHandler(t.logBuffer, t.previousLogger.Handler())))
 	lba.SetLogBuffer(t.logBuffer)
 }
 
@@ -218,7 +224,11 @@ func isTerminal(out io.Writer) bool {
 
 // Stop flushes log lines buffered after the last operation finished to the
 // output and restores the original slog logger. Must be called when done.
-// Safe to call on a nil receiver and multiple times.
+// Safe to call on a nil receiver and multiple times. A later
+// [Tracker.StartOperation] intercepts slog again.
+//
+// Stop must not run concurrently with [Tracker.StartOperation] or
+// [Operation.Finish]: call it after the last Finish has returned.
 func (t *Tracker[T]) Stop() {
 	if t == nil {
 		return
