@@ -498,12 +498,8 @@ func resolveSource(
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("invalid source reference: %w", err)
 	}
-	var sourceRepository runtime.Typed
-	if parsed.IsRepository() {
-		sourceRepository = parsed.Repository
-	} else {
-		fromSpec = parsed.Component
-	}
+	sourceRepository := parsed.Repository()
+	fromSpec = parsed.Component()
 
 	resolverOpts := []ocm.RepositoryResolverOption{ocm.WithConfig(cfg)}
 	if sourceRepository != nil {

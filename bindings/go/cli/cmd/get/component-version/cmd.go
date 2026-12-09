@@ -49,7 +49,7 @@ func New() *cobra.Command {
 		Aliases:    []string{"cv", "component-versions", "cvs", "componentversion", "componentversions", "component", "components", "comp", "comps", "c"},
 		SuggestFor: []string{"version", "versions"},
 		Short:      "Get component version(s) from an OCM repository",
-		Args:       cobra.MatchAll(cobra.ExactArgs(1), componentOrRepositoryReferenceAsFirstPositional),
+		Args:       cobra.ExactArgs(1),
 		Long: fmt.Sprintf(`Get component version(s) from an OCM repository.
 
 The format of a component reference is:
@@ -127,14 +127,6 @@ repository is deprecated and fails without it (see https://ocm.software/docs/cha
 	return cmd
 }
 
-func componentOrRepositoryReferenceAsFirstPositional(_ *cobra.Command, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("missing component reference as first positional argument")
-	}
-	// RunE parses the reference, so the parse (and its warnings) runs once.
-	return nil
-}
-
 func GetComponentVersion(cmd *cobra.Command, args []string) error {
 	pluginManager := ocmctx.FromContext(cmd.Context()).PluginManager()
 	if pluginManager == nil {
@@ -189,12 +181,12 @@ func GetComponentVersion(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if parsed.IsRepository() {
-		slog.DebugContext(cmd.Context(), "parsed repository reference", "reference", reference, "parsed", parsed.Repository)
-		return processRepositoryReference(cmd, pluginManager, credentialGraph, config, params, parsed.Repository)
+		slog.DebugContext(cmd.Context(), "parsed repository reference", "reference", reference, "parsed", parsed.Repository())
+		return processRepositoryReference(cmd, pluginManager, credentialGraph, config, params, parsed.Repository())
 	}
-	slog.DebugContext(cmd.Context(), "parsed component reference", "reference", reference, "parsed", parsed.Component)
+	slog.DebugContext(cmd.Context(), "parsed component reference", "reference", reference, "parsed", parsed.Component())
 
-	return processComponentReference(cmd, pluginManager, credentialGraph, config, params, parsed.Component)
+	return processComponentReference(cmd, pluginManager, credentialGraph, config, params, parsed.Component())
 }
 
 func processComponentReference(cmd *cobra.Command,
