@@ -104,11 +104,17 @@ func TestURLPathResolver_ComponentVersionReferenceWithSubPath(t *testing.T) {
 			expected:  "http://example.com/org/team/project/component-descriptors/ocm.software/test-component:v2.1.0",
 		},
 		{
-			// A subPath from a config file may carry surrounding slashes; they
-			// are trimmed so the reference does not get a double slash.
 			name:      "with trailing slash in subPath",
 			baseURL:   "http://example.com",
 			subPath:   "org/",
+			component: "ocm.software/test-component",
+			version:   "v1.0.0",
+			expected:  "http://example.com/org/component-descriptors/ocm.software/test-component:v1.0.0",
+		},
+		{
+			name:      "with leading and trailing slash in subPath",
+			baseURL:   "http://example.com",
+			subPath:   "/org/",
 			component: "ocm.software/test-component",
 			version:   "v1.0.0",
 			expected:  "http://example.com/org/component-descriptors/ocm.software/test-component:v1.0.0",
@@ -153,6 +159,18 @@ func TestURLPathResolver_BasePath(t *testing.T) {
 			baseURL:  "registry.example.com:5000",
 			subPath:  "org/team/project",
 			expected: "registry.example.com:5000/org/team/project/component-descriptors",
+		},
+		{
+			name:     "with trailing slash in subPath",
+			baseURL:  "http://example.com",
+			subPath:  "org/",
+			expected: "http://example.com/org/component-descriptors",
+		},
+		{
+			name:     "with leading and trailing slash in subPath",
+			baseURL:  "http://example.com",
+			subPath:  "/org/",
+			expected: "http://example.com/org/component-descriptors",
 		},
 	}
 

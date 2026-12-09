@@ -504,8 +504,6 @@ func TestParseRepository(t *testing.T) {
 			},
 		},
 		{
-			// A trailing slash must not leak into SubPath; otherwise the
-			// reference becomes "org//component-descriptors/...".
 			name:         "OCI Registry - trailing slash",
 			repoRef:      "ghcr.io/org/",
 			expectedType: runtime.NewVersionedType(ociv1.Type, ociv1.Version),

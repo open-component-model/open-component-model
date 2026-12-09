@@ -3,6 +3,7 @@ package internal
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	ocispecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 
@@ -197,7 +198,7 @@ func RepositoryEqual(a, b runtime.Typed) bool {
 	switch at := a.(type) {
 	case *oci.Repository:
 		bt, ok := b.(*oci.Repository)
-		return ok && at.BaseUrl == bt.BaseUrl && at.SubPath == bt.SubPath
+		return ok && at.BaseUrl == bt.BaseUrl && strings.Trim(at.SubPath, "/") == strings.Trim(bt.SubPath, "/")
 	case *ctfv1.Repository:
 		bt, ok := b.(*ctfv1.Repository)
 		return ok && at.FilePath == bt.FilePath && at.AccessMode == bt.AccessMode
