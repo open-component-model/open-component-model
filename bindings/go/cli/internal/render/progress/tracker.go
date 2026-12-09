@@ -216,11 +216,18 @@ func isTerminal(out io.Writer) bool {
 	return false
 }
 
-// Stop restores the original slog logger. Must be called when done.
+// Stop flushes log lines buffered after the last operation finished to the
+// output and restores the original slog logger. Must be called when done.
 // Safe to call on a nil receiver and multiple times.
 func (t *Tracker[T]) Stop() {
 	if t == nil {
 		return
+	}
+	if t.logBuffer != nil {
+		if t.logBuffer.Len() > 0 {
+			_, _ = io.WriteString(t.out, t.logBuffer.DrainString())
+		}
+		t.logBuffer = nil
 	}
 	if t.previousLogger != nil {
 		slog.SetDefault(t.previousLogger)
