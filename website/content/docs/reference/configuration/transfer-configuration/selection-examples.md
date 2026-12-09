@@ -67,11 +67,7 @@ configurations:
         + resource.access.toOCI().repository
         + (resource.access.toOCI().tag == "" ? "" : ":" + resource.access.toOCI().tag)}
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
-    match: >-
-      target.type == "OCIRepository"
-      && resource.access.isType("Helm")
-      && has(resource.access.helmRepository)
-      && resource.access.helmRepository.startsWith("oci://")
+    match: target.type == "OCIRepository" && resource.access.isType("Helm")
     # imageReference omitted: the Helm default applies
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
     match: >-
@@ -232,7 +228,7 @@ configurations:
 | `notes`  | local blob |
 | `docs`   | local blob |
 
-`chart` goes through GetHelmChart → ConvertHelmToOCI → OCIAddLocalResource;
+`chart`, an `oci://` chart, is streamed as its original OCI artifact by a single TransferOCIArtifactToOCILocalBlob node;
 `docs` through DownloadWgetResource → OCIAddLocalResource. The OCI images `app`
 and `nginx` are streamed by a single TransferOCIArtifactToOCILocalBlob node each, and
 `bundle` and `notes`, which are local blobs already, by a single

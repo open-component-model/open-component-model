@@ -12,17 +12,22 @@ Downloads a selected resource and embeds it in the target as a local blob. This
 is the same operation the baseline applies to local blobs, extended to any
 supported access type: OCI images are streamed via `TransferOCIArtifactToOCILocalBlob`
 (OCI registry target) or `TransferOCIArtifactToCTFLocalBlob` (CTF target), Helm charts
-are downloaded via `GetHelmChart`, and wget, S3, Git and GitHub resources are
-downloaded through their access-specific downloaders. Not every access type is
-streamed; see [Temporary Disk Usage](#temporary-disk-usage).
+are streamed the same way or downloaded via `GetHelmChart` (see below), and wget, S3, Git and
+GitHub resources are downloaded through their access-specific downloaders. Not
+every access type is streamed; see [Temporary Disk Usage](#temporary-disk-usage).
+
+A chart from an `oci://` repository is streamed like an OCI image: the local
+blob holds Helm's original OCI artifact, unchanged and with its `.prov` layer.
+A recorded `ociArtifactDigest/v1` digest pins the copy, so a moved tag does not
+change it, and the digest and signatures stay valid. A chart recorded with
+`genericBlobDigest/v1` gets a new digest and its signature no longer verifies, see
+[OCI Uploader]({{< relref "docs/reference/configuration/transfer-configuration/oci-uploader.md" >}}).
 
 An HTTP(S) Helm chart is copied as its `.tgz` into a local blob and keeps its
 digest, so signatures stay valid. Its Helm provenance (`.prov`) file is not
-copied, because the local blob holds only the chart `.tgz`. A chart from an
-`oci://` repository is converted to OCI via `ConvertHelmToOCI` and stored as an
-OCI artifact in the local blob.
+copied, because the local blob holds only the chart `.tgz`.
 
-To download the copied chart, use `ocm download resource` with
+To download an HTTP(S) chart copied as `.tgz`, use `ocm download resource` with
 `--extraction-policy disable`: the local blob is already the chart archive.
 `--transformer helm` works only for charts stored as OCI artifacts.
 
@@ -74,8 +79,8 @@ first downloaded to a temporary file on the machine that runs the transfer:
 | `LocalBlob`                     | Streamed, no temporary file                            |
 | `OCIImage`, `OCIImageLayer`     | Streamed, no temporary file                            |
 | `Wget`, `S3`                    | Downloaded to a temporary file, then uploaded          |
+| `Helm` (`oci://` repository)    | Streamed, no temporary file                            |
 | `Helm` (HTTP(S) repository)     | Downloaded to a temporary file, then uploaded          |
-| `Helm` (`oci://` repository)    | Downloaded and converted to OCI in temporary files     |
 | `Git`, `GitHub`                 | Downloaded to a temporary file, then uploaded          |
 | `relativeOciReference` (OCM v1) | Downloaded to a temporary file, then uploaded          |
 

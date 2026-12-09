@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	godigest "github.com/opencontainers/go-digest"
@@ -267,7 +268,7 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 }
 
 // The registry serves no blobs, so every case also shows that only the manifest is read.
-func TestResolveOCIChartLayerDigest(t *testing.T) {
+func TestResolveOCIChartDigests(t *testing.T) {
 	chart := godigest.FromString("chart archive")
 	prov := ociImageSpecV1.Descriptor{MediaType: registry.ProvLayerMediaType, Digest: godigest.FromString("provenance")}
 	tests := []struct {
@@ -293,59 +294,58 @@ func TestResolveOCIChartLayerDigest(t *testing.T) {
 			want:   chart,
 		},
 		{
-			name:   "chart layer after a provenance layer",
-			layers: []ociImageSpecV1.Descriptor{prov, {MediaType: registry.ChartLayerMediaType, Digest: chart}},
-			want:   chart,
-		},
-		{
-			name:    "no chart layer",
-			layers:  []ociImageSpecV1.Descriptor{prov},
-			wantErr: "manifest has no chart layer",
+			// The manifest digest is still known, so it can still be compared.
+			name:   "no chart layer",
+			layers: []ociImageSpecV1.Descriptor{prov},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			got, err := resolveLayerDigestOf(t, tc.layers)
+			manifest, err := json.Marshal(ociImageSpecV1.Manifest{
+				Versioned: specs.Versioned{SchemaVersion: 2},
+				MediaType: ociImageSpecV1.MediaTypeImageManifest,
+				Layers:    tc.layers,
+			}, runtime.JSONOptions)
+			r.NoError(err)
+			var mu sync.Mutex
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				ref, ok := strings.CutPrefix(req.URL.Path, "/v2/charts/mychart/manifests/")
+				if !ok {
+					http.NotFound(w, req)
+					return
+				}
+				mu.Lock()
+				requests = append(requests, req.Method+" "+ref)
+				mu.Unlock()
+				w.Header().Set("Content-Type", ociImageSpecV1.MediaTypeImageManifest)
+				w.Header().Set("Docker-Content-Digest", godigest.FromBytes(manifest).String())
+				w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
+				if req.Method != http.MethodHead {
+					_, _ = w.Write(manifest)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			gotManifest, gotLayer, err := ResolveOCIChartDigests(t.Context(), "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				return
 			}
 			r.NoError(err)
-			r.Equal(tc.want, got)
+			r.Equal(godigest.FromBytes(manifest), gotManifest)
+			r.Equal(tc.want, gotLayer)
+			// One request: both digests come from the same manifest even if the tag moves.
+			mu.Lock()
+			defer mu.Unlock()
+			r.Equal([]string{"GET 0.1.0"}, requests)
 		})
 	}
 }
 
-// resolveLayerDigestOf resolves the chart layer digest from a registry whose only content is a
-// chart manifest with the given layers.
-func resolveLayerDigestOf(t *testing.T, layers []ociImageSpecV1.Descriptor) (godigest.Digest, error) {
-	t.Helper()
-	manifest, err := json.Marshal(ociImageSpecV1.Manifest{
-		Versioned: specs.Versioned{SchemaVersion: 2},
-		MediaType: ociImageSpecV1.MediaTypeImageManifest,
-		Layers:    layers,
-	}, runtime.JSONOptions)
-	require.NoError(t, err)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !strings.HasPrefix(req.URL.Path, "/v2/charts/mychart/manifests/") {
-			http.NotFound(w, req)
-			return
-		}
-		w.Header().Set("Content-Type", ociImageSpecV1.MediaTypeImageManifest)
-		w.Header().Set("Docker-Content-Digest", godigest.FromBytes(manifest).String())
-		w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
-		if req.Method != http.MethodHead {
-			_, _ = w.Write(manifest)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	return ResolveOCIChartLayerDigest(t.Context(), "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
-}
-
 // The registry never answers, so only cancelling lets the call return.
-func TestResolveOCIChartLayerDigest_ReturnsOnCancel(t *testing.T) {
+func TestResolveOCIChartDigests_ReturnsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	release := make(chan struct{})
@@ -356,6 +356,6 @@ func TestResolveOCIChartLayerDigest_ReturnsOnCancel(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 
-	_, err := ResolveOCIChartLayerDigest(ctx, "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
+	_, _, err := ResolveOCIChartDigests(ctx, "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
 	require.ErrorIs(t, err, context.Canceled)
 }

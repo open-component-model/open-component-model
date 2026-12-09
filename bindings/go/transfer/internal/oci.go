@@ -146,36 +146,6 @@ func ociArtifactTargetResource(resource descriptorv2.Resource, imageReference st
 	return targetResource
 }
 
-// ociAddArtifact creates an AddOCIArtifact transformation that pushes the artifact
-// produced by the getResourceID step to imageReference and records an OCI image access
-// for it on the resource.
-func ociAddArtifact(addResourceID, getResourceID, imageReference, label string) transformv1alpha1.GenericTransformation {
-	return transformv1alpha1.GenericTransformation{
-		TransformationMeta: meta.TransformationMeta{
-			Type:  runtime.NewVersionedType(ociv1alpha1.AddOCIArtifactType, ociv1alpha1.Version),
-			ID:    addResourceID,
-			Label: label,
-		},
-		Spec: &runtime.Unstructured{Data: map[string]any{
-			"resource": map[string]any{
-				"name":     fmt.Sprintf("${%s.output.resource.name}", getResourceID),
-				"version":  fmt.Sprintf("${%s.output.resource.version}", getResourceID),
-				"type":     fmt.Sprintf("${%s.output.resource.type}", getResourceID),
-				"relation": fmt.Sprintf("${%s.output.resource.relation}", getResourceID),
-				"access": map[string]interface{}{
-					"type":           runtime.NewVersionedType(ociv1.LegacyType, ociv1.LegacyTypeVersion).String(),
-					"imageReference": imageReference,
-				},
-				"digest":        fmt.Sprintf("${has(%s.output.resource.digest) ? %s.output.resource.digest : null}", getResourceID, getResourceID),
-				"labels":        fmt.Sprintf("${has(%s.output.resource.labels) ? %s.output.resource.labels  : []}", getResourceID, getResourceID),
-				"extraIdentity": fmt.Sprintf("${has(%s.output.resource.extraIdentity) ? %s.output.resource.extraIdentity  : {}}", getResourceID, getResourceID),
-				"srcRefs":       fmt.Sprintf("${has(%s.output.resource.srcRefs) ? %s.output.resource.srcRefs  : []}", getResourceID, getResourceID),
-			},
-			"file": fmt.Sprintf("${%s.output.file}", getResourceID),
-		}},
-	}
-}
-
 // processOCIImageLayer streams an OCIImageLayer resource into the target as a local blob
 // (TransferOCIArtifactTo{OCI,CTF}LocalBlob, whose download path handles the layer access). A layer
 // addresses one blob inside an OCI repository rather than a whole artifact, so there is no

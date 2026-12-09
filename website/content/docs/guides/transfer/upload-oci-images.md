@@ -17,7 +17,7 @@ verification; the steps below only add the OCI uploader configuration.
 
 ## Goal
 
-Transfer a component version so that its container images (and `oci://` Helm charts) land
+Transfer a component version so that its container images (and Helm charts) land
 in the target registry as **separate OCI artifacts**, directly addressable and
 pullable with standard OCI tooling such as `docker`, `oras`, or `crane`, instead
 of staying referenced in place or embedded as local blobs.
@@ -30,9 +30,8 @@ artifact in the target registry. The resource is stored independently of the
 component version, so it is directly pullable.
 
 With no `match` field, the uploader uses its default selection: on OCI registry
-targets it uploads `OCIImage` resources (all aliases), `Helm` chart resources from
-`oci://` repositories, and `LocalBlob` resources that hold an OCI manifest and
-carry a `referenceName`. It skips HTTP(S) Helm charts. That
+targets it uploads `OCIImage` resources (all aliases), `Helm` chart resources from `oci://` repositories, and
+`LocalBlob` resources that hold an OCI manifest and carry a `referenceName`. That
 is exactly the scope of the deprecated `--upload-as ociArtifact` flag. With no
 `imageReference` field, the uploader derives the target reference automatically
 from each resource's access type.
@@ -53,7 +52,7 @@ from each resource's access type.
 
 Add a catch-all uploader entry to your `.ocmconfig` (or any OCM configuration you
 pass with `--config`). Omitting `match` and `imageReference` uses the defaults,
-which cover OCI images and `oci://` Helm charts:
+which cover OCI images and Helm charts:
 
 ```yaml
 # .ocmconfig
@@ -100,18 +99,15 @@ docker pull ghcr.io/<target-namespace>/org/image:v1
 The OCI uploader's default selection also covers `Helm` chart resources
 (a `helmChart` resource with `Helm/v1` access, see
 [Add Helm Chart Resources]({{< relref "docs/guides/pack/add-helm-chart-resources.md" >}})
-for authoring one). A chart from an `oci://` repository is converted to an OCI
-artifact and, with the uploader applied, uploaded as a separate image in the
-target registry. Without the uploader the chart stays by reference. With
-`--copy-resources` it is embedded as a local blob instead, coupled to the
+for authoring one). A chart from an `oci://` repository is copied as its original OCI artifact and,
+with the uploader applied, uploaded as a separate image in the target registry.
+Without the uploader the chart stays embedded as a local blob, coupled to the
 component version and not pullable with the Helm CLI.
 
-The OCI uploader does not upload an HTTP(S) Helm chart. With `--copy-resources`,
-the chart is copied as its `.tgz` into a local blob and keeps its digest, so
-signatures stay valid. It is not pullable with the Helm CLI either.
-To download the copied chart, use `ocm download resource` with
-`--extraction-policy disable`: the local blob is already the chart archive.
-`--transformer helm` works only for charts stored as OCI artifacts.
+The OCI uploader does not upload an HTTP(S) Helm chart. With
+`--copy-resources`, the chart is copied as its `.tgz` into a local blob and
+keeps its digest, so signatures stay valid. It is not pullable with the Helm
+CLI either.
 
 Inspect the component descriptor to find the resulting reference:
 

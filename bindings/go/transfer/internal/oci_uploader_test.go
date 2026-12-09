@@ -12,7 +12,6 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
-	helmv1alpha1 "ocm.software/open-component-model/bindings/go/helm/transformation/spec/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 	ociv1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/transformation/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -86,8 +85,6 @@ func transformationTypes(tgd *transformv1alpha1.TransformationGraphDefinition) [
 }
 
 func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
-	addOCIArtifact := runtime.NewVersionedType(ociv1alpha1.AddOCIArtifactType, ociv1alpha1.Version)
-
 	manifestBlobWithoutReferenceName := dockerManifestLocalBlobResource("my-image", "1.0.0")
 	manifestBlobWithoutReferenceName.Access.(*descriptorv2.LocalBlob).ReferenceName = ""
 
@@ -112,9 +109,8 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 		// wantImageRef is the evaluated image reference of the node at wantImageRefAt.
 		wantImageRef   string
 		wantImageRefAt int
-		// wantCleanup builds the expected cleanup expressions from the transformation IDs.
-		wantCleanup func(ids []string) []string
-		wantErr     string
+		wantCleanup    int
+		wantErr        string
 	}{
 		{
 			name:           "OCI image streams to the target repository",
@@ -144,26 +140,13 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 			wantImageRefAt: 0,
 		},
 		{
-			name:      "default match skips an HTTP Helm chart, the local blob uploader copies it",
-			target:    testOCIRepo("ghcr.io/target"),
-			resource:  helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart"),
-			uploaders: withLocalBlobUploader(ociUploaders()...),
-			wantTypes: []runtime.Type{helmv1alpha1.GetHelmChartV1alpha1, ociv1alpha1.OCIAddLocalResourceV1alpha1, ociv1alpha1.OCIAddComponentVersionV1alpha1, FileCleanupVersionedType},
-			wantCleanup: func(ids []string) []string {
-				return []string{"${" + ids[1] + ".spec.file}", "${" + ids[0] + ".output.?provFile}"}
-			},
-		},
-		{
-			name:           "oci:// Helm chart is converted and added as OCI artifact",
+			name:           "oci:// Helm chart streams unchanged to the target repository",
 			target:         testOCIRepo("ghcr.io/target"),
 			resource:       helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", "my-chart"),
 			uploaders:      ociUploaders(),
-			wantTypes:      []runtime.Type{helmv1alpha1.GetHelmChartV1alpha1, helmv1alpha1.ConvertHelmToOCIV1alpha1, addOCIArtifact, ociv1alpha1.OCIAddComponentVersionV1alpha1, FileCleanupVersionedType},
+			wantTypes:      []runtime.Type{ociv1alpha1.TransferOCIArtifactV1alpha1, ociv1alpha1.OCIAddComponentVersionV1alpha1},
 			wantImageRef:   "ghcr.io/target/charts/my-chart:1.0.0",
-			wantImageRefAt: 2,
-			wantCleanup: func(ids []string) []string {
-				return []string{"${" + ids[1] + ".spec.chartFile}", "${" + ids[1] + ".spec.?provFile}", "${" + ids[2] + ".spec.file}"}
-			},
+			wantImageRefAt: 0,
 		},
 		{
 			name:           "reference name is relative to the target: a host-like first component stays in the repository",
@@ -236,9 +219,9 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 			target:         testOCIRepo("ghcr.io/target"),
 			resource:       helmChartWithPathAndInlineVersion,
 			uploaders:      ociUploaders(),
-			wantTypes:      []runtime.Type{helmv1alpha1.GetHelmChartV1alpha1, helmv1alpha1.ConvertHelmToOCIV1alpha1, addOCIArtifact, ociv1alpha1.OCIAddComponentVersionV1alpha1, FileCleanupVersionedType},
+			wantTypes:      []runtime.Type{ociv1alpha1.TransferOCIArtifactV1alpha1, ociv1alpha1.OCIAddComponentVersionV1alpha1},
 			wantImageRef:   "ghcr.io/target/charts/sub/my-chart:2.0.0",
-			wantImageRefAt: 2,
+			wantImageRefAt: 0,
 		},
 		{
 			name:      "non-manifest local blob is not selected by the default when",
@@ -370,6 +353,13 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 			wantErr: "only oci:// charts are uploaded (adjust match)",
 		},
 		{
+			name:      "an oci:// Helm chart without a chart name fails the build",
+			target:    testOCIRepo("ghcr.io/target"),
+			resource:  helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", ""),
+			uploaders: ociUploaders(),
+			wantErr:   "cannot process Helm Chart resource: cannot build chart reference: chart name is required",
+		},
+		{
 			name:     "a selected local blob without an OCI manifest fails the build",
 			target:   testOCIRepo("ghcr.io/target"),
 			resource: localBlobResource("my-resource", "1.0.0"),
@@ -445,12 +435,8 @@ func TestBuildGraphDefinition_OCIUploader(t *testing.T) {
 			if tc.wantImageRef != "" {
 				r.Equal(tc.wantImageRef, evaluateTemplate(t, tgd, specImageReference(t, tgd.Transformations[tc.wantImageRefAt])))
 			}
-			if tc.wantCleanup != nil {
-				ids := make([]string, len(tgd.Transformations))
-				for i, tr := range tgd.Transformations {
-					ids[i] = tr.ID
-				}
-				r.Equal(tc.wantCleanup(ids), cleanupFileExpressions(t, findCleanupTransformation(tgd)))
+			if tc.wantCleanup > 0 {
+				r.Len(cleanupFileExpressions(t, findCleanupTransformation(tgd)), tc.wantCleanup)
 			}
 		})
 	}

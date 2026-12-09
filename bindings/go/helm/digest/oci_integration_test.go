@@ -26,7 +26,6 @@ func TestProcessResourceDigest_RealOCIRepo(t *testing.T) {
 		NormalisationAlgorithm: "genericBlobDigest/v1",
 		Value:                  processed.Digest.Value,
 	}
-	legacy, err := digest.NewDigestProcessor("").ProcessResourceDigest(t.Context(), resource, nil)
-	r.NoError(err)
-	r.Equal(resource.Digest, legacy.Digest)
+	_, err = digest.NewDigestProcessor("").ProcessResourceDigest(t.Context(), resource, nil)
+	r.ErrorContains(err, "normalisation algorithm mismatch")
 }

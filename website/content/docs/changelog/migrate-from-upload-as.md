@@ -105,14 +105,12 @@ expression. Without an explicit `match`, the OCI uploader uses this default:
 ```yaml
 match: >-
   target.type == "OCIRepository"
-  && (resource.access.isType(["OCIImage", "relativeOciReference"])
+  && (resource.access.isType("OCIImage")
     || (resource.access.isType("Helm")
       && has(resource.access.helmRepository)
       && resource.access.helmRepository.startsWith("oci://"))
     || (resource.access.isType("LocalBlob")
-      && has(resource.access.mediaType)
-      && (isOCIManifest(resource.access.mediaType)
-        || isArtifactSetMediaType(resource.access.mediaType))
+      && has(resource.access.mediaType) && isOCIManifest(resource.access.mediaType)
       && has(resource.access.referenceName)))
 ```
 
@@ -277,10 +275,15 @@ configs (`LookupUploaderConfigs`).
   without an explicit `match` therefore also uploads OCI image and Helm
   resources (they previously stayed by reference when using the old
   `--upload-as` flag), which is why the local-blob-only row above exists.
-- The default `match` selects only `oci://` Helm charts and copies them as OCI
-  artifacts. An HTTP(S) Helm chart falls through to the next uploader. With
-  `--copy-resources` that is the local blob uploader: it copies the chart as
-  its `.tgz` and keeps its digest, so signatures stay valid.
+- The default `match` selects only `oci://` Helm charts and copies each as its
+  original OCI artifact, unchanged and with its `.prov` layer. A chart recorded
+  with `ociArtifactDigest/v1` keeps its digest. A chart recorded with
+  `genericBlobDigest/v1` (by OCM v1, or by OCM v2 before v0.21.0) gets
+  `ociArtifactDigest/v1` of the manifest, so a signature over the component
+  version no longer verifies on the target. An HTTP(S) Helm chart falls
+  through to the next uploader. With `--copy-resources` that is the local blob
+  uploader: it copies the chart as its `.tgz` and keeps its digest, so
+  signatures stay valid.
 - There is no fall-through: if a selected resource cannot be uploaded (an
   explicit `match` selects a `Wget` resource, or `imageReference` does not
   evaluate for it), the transfer fails instead of silently copying the resource
@@ -301,7 +304,7 @@ The following table shows what the default `match` selects:
 | Source access type | Selected when | Name used in the default `imageReference` |
 | --- | --- | --- |
 | `OCIImage` (all aliases) | OCI registry target | `resource.access.toOCI().repository` + tag. E.g. `ghcr.io/org/image:v1` → `org/image:v1` (registry and digest dropped). |
-| `Helm` | OCI registry target and an `oci://` repository | `oci://` charts: Helm repository URL path + chart name, tagged with version. E.g. chart `podinfo:6.5.0` from `oci://ghcr.io/stefanprodan/charts` → `stefanprodan/charts/podinfo:6.5.0`. An HTTP(S) chart is not selected. A local blob uploader can copy it as a local blob. |
+| `Helm` | OCI registry target and an `oci://` repository | `oci://` charts: Helm repository URL path + chart name, tagged with version. E.g. chart `podinfo:6.5.0` from `oci://ghcr.io/stefanprodan/charts` → `stefanprodan/charts/podinfo:6.5.0`. The chart is copied as its original OCI artifact. An HTTP(S) chart is not selected. A local blob uploader can copy it as a `.tgz` local blob. |
 | `LocalBlob` | OCI registry target, OCI manifest media type, and a `referenceName` | `resource.access.referenceName` verbatim. E.g. `stefanprodan/podinfo:6.5.0` → `stefanprodan/podinfo:6.5.0`; `ghcr.io/org/image:v1` → `ghcr.io/org/image:v1`. |
 | anything else (Wget, S3, GitHub, …) | never | — |
 
@@ -429,14 +432,9 @@ The `target` identifier is replaced by a map literal of the target spec and
 `resource` by the resource's path in the graph environment. The expression
 evaluates during the transfer to `ghcr.io/target-org/ocm/stefanprodan/podinfo:6.5.0`.
 
-For a Helm chart from an `oci://` repository, you will see `GetHelmChart`,
-`ConvertHelmToOCI`, and then `AddOCIArtifact/v1alpha1` whose
-`spec.resource.access.imageReference` evaluates to
-`ghcr.io/target-org/ocm/stefanprodan/charts/podinfo:6.5.0`. The OCI uploader
-does not select an HTTP(S) chart. If a local blob uploader selects it, for
-example with `--copy-resources`, you will see `GetHelmChart` and then an add
-step that stores the chart `.tgz` as a local blob. If no uploader selects it,
-the chart stays by reference and the dry-run shows no step for it.
+For a Helm chart from an `oci://` repository, you will see one
+`TransferOCIArtifact/v1alpha1` step whose `spec.targetResource.access.imageReference`
+evaluates to `ghcr.io/target-org/ocm/stefanprodan/charts/podinfo:6.5.0`.
 
 With a relocation template and a CTF target, the dry-run shows the unevaluated
 CEL expression with the `resource` identifier expanded:
@@ -498,17 +496,11 @@ The full error names the uploader and the resource, for example
 
 **Cause:** An explicit `match` selected a resource the OCI uploader cannot
 upload. The
-OCI uploader uploads OCI images, `oci://` Helm charts, and local blobs holding an
-OCI manifest. A local blob that is not an OCI manifest fails with
-`not an OCI manifest` instead, and an HTTP(S) Helm chart fails with
-`only oci:// charts are uploaded`.
+OCI uploader uploads OCI images, `oci://` Helm charts, and local blobs holding an OCI
+manifest. A local blob that is not an OCI manifest fails with
+`not an OCI manifest` instead, and an HTTP(S) Helm chart fails with `only oci:// charts are uploaded`.
 
-**Fix:** Narrow `match`, e.g. add
-`&& (resource.access.isType("OCIImage") || (resource.access.isType("Helm") && has(resource.access.helmRepository) && resource.access.helmRepository.startsWith("oci://")))`.
-`isType("Helm")` alone still selects HTTP(S) charts. With the `oci://` check
-the OCI uploader skips them. A later local blob uploader entry, or
-`--copy-resources`, then copies them as local blobs. Without one they stay by
-reference.
+**Fix:** Narrow `match`, e.g. add `&& (resource.access.isType("OCIImage") || (resource.access.isType("Helm") && has(resource.access.helmRepository) && resource.access.helmRepository.startsWith("oci://")))`.
 
 ### Symptom: `imageReference does not evaluate`
 

@@ -48,11 +48,8 @@ preference:
    the chart must travel self-contained inside the component.
 
 Referenced charts are marked `relation: external`. On transfer, OCM resolves the
-chart. With the OCI uploader applied, an OCI-hosted chart lands as a standalone
-OCI artifact in the target registry. The OCI uploader's default `match` skips
-an HTTP(S) chart with `Helm/v1` access. A custom `match` that selects such a
-chart fails the transfer, so exclude it there. With `--copy-resources` the chart
-is copied as its `.tgz` into a local blob and keeps its digest (see
+chart and, with the OCI uploader applied, uploads it as a standalone OCI artifact
+in the target registry. The OCI uploader does not upload an HTTP(S) chart (see
 [Upload OCI Images]({{< relref "docs/guides/transfer/upload-oci-images.md" >}})).
 
 ## Prerequisites

@@ -3,7 +3,6 @@ package download
 import (
 	"context"
 	"crypto/fips140"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,7 +14,6 @@ import (
 	"strings"
 
 	godigest "github.com/opencontainers/go-digest"
-	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/downloader"
@@ -379,50 +377,13 @@ func newClients(opt *option, caFile, username, password string, plainHTTP bool) 
 	return httpClient, indexClient, regClient, nil
 }
 
-// ResolveOCIManifestDigest resolves the manifest digest an oci:// chart reference points to.
-func ResolveOCIManifestDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
-	return resolveOCIDigest(ctx, chartReference, credentials, httpConfig, func(client *registry.Client, ref string) (string, error) {
-		desc, err := client.Resolve(ref)
-		if err != nil {
-			return "", err
-		}
-		return desc.Digest.String(), nil
-	})
-}
-
-// ResolveOCIChartLayerDigest returns the digest of the chart .tgz layer of an oci:// chart
-// reference. OCM v1 records this digest for oci:// charts, not the manifest digest. It reads
-// only the manifest and does not download the chart.
-func ResolveOCIChartLayerDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
-	return resolveOCIDigest(ctx, chartReference, credentials, httpConfig, func(client *registry.Client, ref string) (string, error) {
-		generic := client.Generic()
-		// Allowing only the manifest media type skips the config and the chart layers.
-		pulled, err := generic.PullGeneric(ref, registry.GenericPullOptions{AllowedMediaTypes: []string{ociImageSpecV1.MediaTypeImageManifest}})
-		if err != nil {
-			return "", err
-		}
-		raw, err := generic.GetDescriptorData(pulled.MemoryStore, pulled.Manifest)
-		if err != nil {
-			return "", err
-		}
-		var manifest ociImageSpecV1.Manifest
-		if err := json.Unmarshal(raw, &manifest); err != nil {
-			return "", fmt.Errorf("error decoding manifest: %w", err)
-		}
-		for _, layer := range manifest.Layers {
-			if layer.MediaType == registry.ChartLayerMediaType || layer.MediaType == registry.LegacyChartLayerMediaType {
-				return layer.Digest.String(), nil
-			}
-		}
-		return "", errors.New("manifest has no chart layer")
-	})
-}
-
-// resolveOCIDigest runs resolve against the registry of an oci:// chart reference and parses the
-// digest it returns.
-func resolveOCIDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config, resolve func(client *registry.Client, ref string) (string, error)) (godigest.Digest, error) {
+// ResolveOCIChartDigests reads the manifest of an oci:// chart reference with one request and
+// returns its digest and the digest of its chart layer ("" if it has none). Both come from the
+// same response, so they belong to the same manifest even if the tag moves. It does not download
+// the chart.
+func ResolveOCIChartDigests(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (manifest, layer godigest.Digest, err error) {
 	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("context cancelled before resolving OCI digest: %w", err)
+		return "", "", fmt.Errorf("context cancelled before resolving OCI digest: %w", err)
 	}
 
 	ref := strings.TrimPrefix(chartReference, "oci://")
@@ -444,40 +405,40 @@ func resolveOCIDigest(ctx context.Context, chartReference string, credentials *o
 	}
 	plainHTTP, err := chartPlainHTTP(ctx, chartReference, httpConfig)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if plainHTTP {
 		regClientOpts = append(regClientOpts, registry.ClientOptPlainHTTP())
 	}
 	regClient, err := registry.NewClient(regClientOpts...)
 	if err != nil {
-		return "", fmt.Errorf("error creating registry client: %w", err)
+		return "", "", fmt.Errorf("error creating registry client: %w", err)
 	}
 
-	// Helm's registry client does not accept a context, so we run it in a
+	// Helm's registry Resolve does not accept a context, so we run it in a
 	// goroutine and select on the context to allow cancellation.
 	type resolveResult struct {
-		digest string
-		err    error
+		manifest, layer godigest.Digest
+		err             error
 	}
 	ch := make(chan resolveResult, 1)
 	go func() {
-		d, resolveErr := resolve(regClient, ref)
-		ch <- resolveResult{digest: d, err: resolveErr}
+		m, l, resolveErr := readOCIChartDigests(regClient, ref)
+		if resolveErr != nil {
+			ch <- resolveResult{err: resolveErr}
+			return
+		}
+		ch <- resolveResult{manifest: m, layer: l}
 	}()
 
 	select {
 	case <-ctx.Done():
-		return "", fmt.Errorf("context cancelled while resolving OCI chart reference %q: %w", ref, ctx.Err())
+		return "", "", fmt.Errorf("context cancelled while resolving OCI chart reference %q: %w", ref, ctx.Err())
 	case res := <-ch:
 		if res.err != nil {
-			return "", fmt.Errorf("error resolving OCI chart reference %q: %w", ref, res.err)
+			return "", "", fmt.Errorf("error resolving OCI chart reference %q: %w", ref, res.err)
 		}
-		d, err := godigest.Parse(res.digest)
-		if err != nil {
-			return "", fmt.Errorf("error resolving OCI chart reference %q: invalid digest %q: %w", ref, res.digest, err)
-		}
-		return d, nil
+		return res.manifest, res.layer, nil
 	}
 }
 

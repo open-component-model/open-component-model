@@ -8,13 +8,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	godigest "github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/specs-go"
+	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v4/pkg/registry"
 
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/helm/digest"
@@ -476,6 +480,64 @@ func TestProcessResourceDigest_CancelEndsStalledChartDownload(t *testing.T) {
 	}
 }
 
+func TestProcessResourceDigest_OCI(t *testing.T) {
+	tgz, err := os.ReadFile("../testdata/mychart-0.1.0.tgz")
+	require.NoError(t, err)
+	srv, manifest := newPlainChartRegistry(t, tgz)
+	helmRepository := "oci://" + strings.TrimPrefix(srv.URL, "http://") + "/charts"
+	layer := godigest.FromBytes(tgz)
+
+	for _, test := range []struct {
+		name string
+		// existing is the digest the resource carries; nil means none.
+		existing *descruntime.Digest
+		// want is the completed digest; empty means the existing digest must stay as recorded.
+		want      descruntime.Digest
+		wantError string
+	}{
+		{
+			name: "no digest",
+			want: descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: manifest.Encoded()},
+		},
+		{
+			name:     "partial chart archive digest",
+			existing: &descruntime.Digest{NormalisationAlgorithm: "genericBlobDigest/v1", Value: layer.Encoded()},
+			want:     descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: layer.Encoded()},
+		},
+		{
+			name:     "chart archive digest as OCM v1 records it",
+			existing: &descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: layer.Encoded()},
+		},
+		{
+			name:     "generic blob digest of other content",
+			existing: &descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: godigest.FromString("other").Encoded()},
+			wantError: "digest value mismatch: expected " + godigest.FromString("other").Encoded() +
+				", got manifest " + manifest.Encoded() + " and chart layer " + layer.Encoded(),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := require.New(t)
+			resource := helmAccessResource(t, helmRepository, "mychart:0.1.0")
+			want := test.want
+			if test.existing != nil {
+				resource.Digest = test.existing.DeepCopy()
+				if want == (descruntime.Digest{}) {
+					want = *test.existing
+				}
+			}
+
+			processed, err := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig())).
+				ProcessResourceDigest(t.Context(), resource, nil)
+			if test.wantError != "" {
+				r.ErrorContains(err, test.wantError)
+				return
+			}
+			r.NoError(err)
+			r.Equal(want, *processed.Digest, "an accepted digest must stay as recorded: it is signed")
+		})
+	}
+}
+
 func TestProcessResourceDigest_RealRepo(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real repository test in short mode")
@@ -493,4 +555,34 @@ func TestProcessResourceDigest_RealRepo(t *testing.T) {
 	assert.Equal(t, "SHA-256", result.Digest.HashAlgorithm)
 	assert.Equal(t, "genericBlobDigest/v1", result.Digest.NormalisationAlgorithm)
 	assert.Equal(t, "b244a04ccfac950853080eede6bf1b716b2966ca707e69f6f3623b3d690e36b8", result.Digest.Value)
+}
+
+// newPlainChartRegistry serves tgz as the helm chart charts/mychart:0.1.0 over plain HTTP and
+// returns the server and the chart's manifest digest. It serves only the manifest: the digest
+// processor reads nothing else.
+func newPlainChartRegistry(t *testing.T, tgz []byte) (*httptest.Server, godigest.Digest) {
+	t.Helper()
+	manifest, err := json.Marshal(ociImageSpecV1.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ociImageSpecV1.MediaTypeImageManifest,
+		Layers: []ociImageSpecV1.Descriptor{{
+			MediaType: registry.ChartLayerMediaType,
+			Digest:    godigest.FromBytes(tgz),
+			Size:      int64(len(tgz)),
+		}},
+	}, runtime.JSONOptions)
+	require.NoError(t, err)
+	manifestDigest := godigest.FromBytes(manifest)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/v2/charts/mychart/manifests/0.1.0" {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", ociImageSpecV1.MediaTypeImageManifest)
+		w.Header().Set("Docker-Content-Digest", manifestDigest.String())
+		_, _ = w.Write(manifest)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, manifestDigest
 }

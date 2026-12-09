@@ -195,11 +195,7 @@ configurations:
     imageReference: |-
 %s
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
-    match: >-
-      target.type == "OCIRepository"
-      && resource.access.isType("Helm")
-      && has(resource.access.helmRepository)
-      && resource.access.helmRepository.startsWith("oci://")
+    match: target.type == "OCIRepository" && resource.access.isType("Helm")
     imageReference: |-
 %s
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1

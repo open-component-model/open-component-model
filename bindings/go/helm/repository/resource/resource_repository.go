@@ -211,13 +211,14 @@ func (r *ResourceRepository) manifestPin(ctx context.Context, resource *descript
 	switch resource.Digest.NormalisationAlgorithm {
 	case descriptor.OCIArtifactDigestV1:
 		return want, nil
-	case descriptor.GenericBlobDigestV1, "":
-		// OCM v1 records the chart .tgz digest here, OCM v2 historically the manifest digest.
+	case "":
+		// Without a label the digest may name the manifest or the chart .tgz, so ask the registry.
+		// genericBlobDigest/v1 always names the .tgz and is left to the content check.
 		// Resolve reports the registry's SHA-256 manifest digest, which another algorithm never equals.
 		if want.Algorithm() != digest.SHA256 {
 			return "", nil
 		}
-		m, err := helmdownload.ResolveOCIManifestDigest(ctx, helmURL, creds, r.httpConfig)
+		m, _, err := helmdownload.ResolveOCIChartDigests(ctx, helmURL, creds, r.httpConfig)
 		if err != nil {
 			// Not knowing the manifest only means the .tgz content check decides instead.
 			slog.WarnContext(ctx, "could not resolve the manifest digest of the helm chart, verifying the chart archive instead",

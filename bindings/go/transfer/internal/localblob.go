@@ -166,21 +166,10 @@ func processRelativeOCIReference(resource descriptorv2.Resource, reference, id s
 //
 // referenceName is a legacy OCI compatibility field: it names the global OCI artifact the
 // local blob can additionally be exposed as, and only makes sense for blobs that hold an OCI
-// manifest. It is set only by the OCI-family callers (OCI artifacts, Helm charts converted to
-// OCI, relativeOciReference). Non-OCI content types (git, github, s3, wget, HTTP Helm charts)
-// pass an empty referenceName, in which case the field is omitted from the generated access
-// entirely.
-//
-// The blob is read from the file output of the Get transformation; use
-// uploadFileAsLocalResource when the file sits in another output field.
+// manifest. It is set only by the OCI-family callers (OCI artifacts, Helm charts copied as
+// OCI, relativeOciReference). Non-OCI content types (git, github, s3, wget) pass an empty
+// referenceName, in which case the field is omitted from the generated access entirely.
 func uploadAsLocalResource(toSpec runtime.Typed, component, version, addResourceID, getResourceID, referenceName, label string) (transformv1alpha1.GenericTransformation, error) {
-	return uploadFileAsLocalResource(toSpec, component, version, addResourceID, getResourceID, fmt.Sprintf("${%s.output.file}", getResourceID), referenceName, label)
-}
-
-// uploadFileAsLocalResource is uploadAsLocalResource with the file to upload given by the
-// caller: a CEL expression of a file spec, or a file spec map whose fields may hold CEL
-// expressions, such as one that overrides the media type of the chartFile of GetHelmChart.
-func uploadFileAsLocalResource(toSpec runtime.Typed, component, version, addResourceID, getResourceID string, file any, referenceName, label string) (transformv1alpha1.GenericTransformation, error) {
 	addLocalResourceType, err := chooseAddLocalResourceType(toSpec)
 	if err != nil {
 		return transformv1alpha1.GenericTransformation{}, fmt.Errorf("choosing add local resource type for target repository: %w", err)
@@ -219,7 +208,7 @@ func uploadFileAsLocalResource(toSpec runtime.Typed, component, version, addReso
 				"extraIdentity": fmt.Sprintf("${has(%s.output.resource.extraIdentity) ? %s.output.resource.extraIdentity  : {}}", getResourceID, getResourceID),
 				"srcRefs":       fmt.Sprintf("${has(%s.output.resource.srcRefs) ? %s.output.resource.srcRefs  : []}", getResourceID, getResourceID),
 			},
-			"file": file,
+			"file": fmt.Sprintf("${%s.output.file}", getResourceID),
 		}},
 	}
 	return addResourceTransform, nil

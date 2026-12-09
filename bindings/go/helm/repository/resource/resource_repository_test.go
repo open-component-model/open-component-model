@@ -343,9 +343,8 @@ func TestManifestPin(t *testing.T) {
 			want:   other,
 		},
 		{
-			name:   "genericBlobDigest/v1 naming the manifest pins",
+			name:   "genericBlobDigest/v1 naming the manifest does not pin",
 			digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: manifest.Encoded()},
-			want:   manifest,
 		},
 		{
 			name:   "empty normalisation naming the manifest pins",
@@ -361,13 +360,13 @@ func TestManifestPin(t *testing.T) {
 			digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v1", Value: manifest.Encoded()},
 		},
 		{
-			name:   "non-SHA-256 genericBlobDigest/v1 does not pin",
-			digest: &descriptor.Digest{HashAlgorithm: "SHA-512", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: digest.SHA512.FromBytes(tgz).Encoded()},
+			name:   "non-SHA-256 empty normalisation does not pin",
+			digest: &descriptor.Digest{HashAlgorithm: "SHA-512", Value: digest.SHA512.FromBytes(tgz).Encoded()},
 		},
 		{
 			name:     "unresolvable reference does not pin",
 			chartRef: "oci://" + strings.TrimPrefix(srv.URL, "https://") + "/charts/missing:0.1.0",
-			digest:   &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: manifest.Encoded()},
+			digest:   &descriptor.Digest{HashAlgorithm: "SHA-256", Value: manifest.Encoded()},
 		},
 		{
 			name:    "invalid digest fails",

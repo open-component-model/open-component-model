@@ -58,7 +58,6 @@ func TestResourceLabels(t *testing.T) {
 	r.Equal("test@0.1.0 [Get myapp]", getLabel(c, "myapp"))
 	r.Equal("test@0.1.0 [Add icons as LocalBlob to CTF ./out]", addLabel(c, "icons", "LocalBlob", ctfTgt))
 	r.Equal("test@0.1.0 [Add icons as OCIArtifact to OCI ghcr.io/t]", addLabel(c, "icons", "OCIArtifact", ociTgt))
-	r.Equal("test@0.1.0 [Convert chart to OCIArtifact]", convertLabel(c, "chart"))
 	r.Equal("test@0.1.0 [Transfer icons as OCIArtifact to OCI ghcr.io/t]", transferLabel(c, "icons", "OCIArtifact", ociTgt))
 	r.Equal("test@0.1.0 [Transfer icons as LocalBlob to CTF ./out]", transferLabel(c, "icons", "LocalBlob", ctfTgt))
 }

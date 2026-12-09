@@ -142,10 +142,6 @@ func NewDefaultBuilder(
 		CredentialProvider: credentialProvider,
 		TempDir:            tempDir,
 	}
-	convertHelmToOCI := &helmtransformer.ConvertHelmChartToOCI{
-		Scheme:  transformerScheme,
-		TempDir: tempDir,
-	}
 
 	// Wget transformer
 	downloadWget := &wgettransformer.DownloadWgetResource{
@@ -231,7 +227,6 @@ func NewDefaultBuilder(
 		WithTransformer(&ociv1alpha1.TransferOCIArtifactToOCILocalBlob{}, transferOCIArtifactToLocalBlob).
 		WithTransformer(&ociv1alpha1.TransferOCIArtifactToCTFLocalBlob{}, transferOCIArtifactToLocalBlob).
 		WithTransformer(&helmv1alpha1.GetHelmChart{}, getHelmChart).
-		WithTransformer(&helmv1alpha1.ConvertHelmToOCI{}, convertHelmToOCI).
 		WithTransformer(&wgetv1alpha1.DownloadWgetResource{}, downloadWget).
 		WithTransformer(&s3v1alpha1.DownloadS3Resource{}, downloadS3).
 		WithTransformer(&githubv1alpha1.GetGitHubCommit{}, getGitHubCommit).

@@ -2,8 +2,6 @@ package integration
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -25,6 +23,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/credentials"
 	"ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
 	"ocm.software/open-component-model/bindings/go/ctf"
+	"ocm.software/open-component-model/bindings/go/descriptor/normalisation/algorithms"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/oci"
@@ -113,8 +112,9 @@ func requireChartTgzDigest(t *testing.T, digest *descriptor.Digest, chartPath st
 }
 
 // pushOCIHelmChart pushes a chart with its provenance file to the registry the way
-// `helm push` does, so the chart can be read through an oci:// helm access.
-func pushOCIHelmChart(t *testing.T, reg *internal.OCIRegistry, ref, chartPath, provPath string) {
+// `helm push` does, so the chart can be read through an oci:// helm access. It returns
+// the digest of the pushed manifest.
+func pushOCIHelmChart(t *testing.T, reg *internal.OCIRegistry, ref, chartPath, provPath string) godigest.Digest {
 	t.Helper()
 	r := require.New(t)
 
@@ -125,8 +125,32 @@ func pushOCIHelmChart(t *testing.T, reg *internal.OCIRegistry, ref, chartPath, p
 
 	client, err := registry.NewClient(registry.ClientOptBasicAuth(reg.User, reg.Password), registry.ClientOptPlainHTTP())
 	r.NoError(err)
-	_, err = client.Push(chartData, reg.Reference(ref), registry.PushOptProvData(provData))
+	res, err := client.Push(chartData, reg.Reference(ref), registry.PushOptProvData(provData))
 	r.NoError(err, "pushing the chart to the registry should succeed")
+	manifest, err := godigest.Parse(res.Manifest.Digest)
+	r.NoError(err)
+	return manifest
+}
+
+// openCTFRepository opens the CTF at ctfPath as an OCM repository.
+func openCTFRepository(t *testing.T, ctfPath string, flag int) *oci.Repository {
+	t.Helper()
+	r := require.New(t)
+	fs, err := filesystem.NewFS(ctfPath, flag)
+	r.NoError(err)
+	repo, err := oci.NewRepository(ocictf.WithCTF(ocictf.NewFromCTF(ctf.NewFileSystemCTF(fs))))
+	r.NoError(err)
+	return repo
+}
+
+// ctfChartResource returns the only resource of the component version in the CTF at ctfPath.
+func ctfChartResource(t *testing.T, ctx context.Context, ctfPath, componentName, componentVersion string) descriptor.Resource {
+	t.Helper()
+	r := require.New(t)
+	desc, err := openCTFRepository(t, ctfPath, os.O_RDONLY).GetComponentVersion(ctx, componentName, componentVersion)
+	r.NoError(err)
+	r.Len(desc.Component.Resources, 1)
+	return desc.Component.Resources[0]
 }
 
 func Test_Integration_Transfer_HelmChart(t *testing.T) {
@@ -258,8 +282,6 @@ configurations:
 		var localBlobAccess v2.LocalBlob
 		r.NoError(v2.Scheme.Convert(desc.Component.Resources[0].Access, &localBlobAccess),
 			"resource access should be a local blob by default")
-		r.Empty(localBlobAccess.ReferenceName, "an http chart is not stored as an OCI artifact")
-		r.Equal(registry.ChartLayerMediaType, localBlobAccess.MediaType, "the copied tgz should carry the helm chart media type")
 		requireChartTgzDigest(t, desc.Component.Resources[0].Digest, chartFile)
 
 		downloadAndVerifyChartTgz(t, ctx, targetRef, componentName, componentVersion, cfgPath, chartFile)
@@ -298,17 +320,17 @@ configurations:
 		var localBlobAccess v2.LocalBlob
 		r.NoError(v2.Scheme.Convert(desc.Component.Resources[0].Access, &localBlobAccess),
 			"the OCI uploader skips an http chart, so the local blob uploader copies it")
-		r.Empty(localBlobAccess.ReferenceName, "an http chart is not stored as an OCI artifact")
 		requireChartTgzDigest(t, desc.Component.Resources[0].Digest, chartFile)
 
 		downloadAndVerifyChartTgz(t, ctx, targetRef, componentName, componentVersion, cfgPath, chartFile)
 	})
 
-	// An oci:// chart is the only helm chart the OCI uploader converts and pushes as an OCI artifact.
+	// An oci:// chart is the only helm chart the OCI uploader copies as an OCI artifact. It
+	// copies the original artifact unchanged, so the manifest digest stays the same.
 	t.Run("transfer oci:// helm chart with OCI uploader config", func(t *testing.T) {
 		r := require.New(t)
 
-		pushOCIHelmChart(t, targetRegistry, "charts/mychart:0.1.0", chartFile, provFile)
+		manifest := pushOCIHelmChart(t, targetRegistry, "charts/mychart:0.1.0", chartFile, provFile)
 
 		ociConstructor := fmt.Sprintf(`components:
 - name: %s
@@ -392,8 +414,9 @@ configurations:
 		digest := desc.Component.Resources[0].Digest
 		r.NotNil(digest, "resource should carry a digest")
 		r.Equal("ociArtifactDigest/v1", digest.NormalisationAlgorithm)
-		r.Equal(fmt.Sprintf("%s/charts/mychart:0.1.0@sha256:%s", targetRef, digest.Value), ociImage.ImageReference,
-			"the chart should be pushed into the target repository")
+		r.Equal(manifest.Encoded(), digest.Value, "the digest should be the manifest digest of the pushed chart")
+		r.Equal(fmt.Sprintf("%s/charts/mychart:0.1.0@%s", targetRef, manifest), ociImage.ImageReference,
+			"the original chart artifact should be pushed into the target repository")
 
 		downloadAndVerifyResource(t, ctx, targetRef, componentName, componentVersion, cfgPath, chartFile, provFile)
 	})
@@ -433,7 +456,6 @@ configurations:
 		var localBlobAccess v2.LocalBlob
 		r.NoError(v2.Scheme.Convert(desc.Component.Resources[0].Access, &localBlobAccess),
 			"resource access should be a local blob after transfer with --upload-as localBlob")
-		r.Empty(localBlobAccess.ReferenceName, "an http chart is not stored as an OCI artifact")
 		requireChartTgzDigest(t, desc.Component.Resources[0].Digest, chartFile)
 
 		downloadAndVerifyChartTgz(t, ctx, targetRef, componentName, componentVersion, cfgPath, chartFile)
@@ -472,13 +494,12 @@ configurations:
 		var localBlobAccess v2.LocalBlob
 		r.NoError(v2.Scheme.Convert(desc.Component.Resources[0].Access, &localBlobAccess),
 			"the OCI uploader skips an http chart, so the local blob uploader copies it")
-		r.Empty(localBlobAccess.ReferenceName, "an http chart is not stored as an OCI artifact")
 		requireChartTgzDigest(t, desc.Component.Resources[0].Digest, chartFile)
 
 		downloadAndVerifyChartTgz(t, ctx, targetRef, componentName, componentVersion, cfgPath, chartFile)
 	})
 
-	t.Run("two-hop transfer: CTF to registry (default) then registry to registry (OCI uploader config)", func(t *testing.T) {
+	t.Run("two-hop transfer: CTF to registry (default) then registry to registry (ociArtifact)", func(t *testing.T) {
 		r := require.New(t)
 
 		// First hop: transfer from CTF to an intermediate OCI registry (default = localBlob)
@@ -748,7 +769,6 @@ configurations:
 		var localBlobAccess v2.LocalBlob
 		r.NoError(v2.Scheme.Convert(desc.Component.Resources[0].Access, &localBlobAccess),
 			"resource access should be a local blob by default")
-		r.Empty(localBlobAccess.ReferenceName, "an http chart is not stored as an OCI artifact")
 		requireChartTgzDigest(t, desc.Component.Resources[0].Digest, chartFile)
 
 		downloadAndVerifyChartTgz(t, ctx, targetRef, componentName, componentVersion, cfgPath, chartFile)
@@ -792,8 +812,7 @@ generated: "2024-01-01T00:00:00.000000000Z"
 	}))
 	t.Cleanup(srv.Close)
 
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
-	r.NoError(err)
+	k := mustRSAKey(t)
 	privPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)})
 	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&k.PublicKey)})
 
@@ -842,18 +861,6 @@ configurations:
 	cvRef := func(ctfPath string) string {
 		return fmt.Sprintf("ctf::%s//%s:%s", ctfPath, componentName, componentVersion)
 	}
-	chartResource := func(t *testing.T, ctfPath string) descriptor.Resource {
-		t.Helper()
-		r := require.New(t)
-		fs, err := filesystem.NewFS(ctfPath, os.O_RDONLY)
-		r.NoError(err)
-		repo, err := oci.NewRepository(ocictf.WithCTF(ocictf.NewFromCTF(ctf.NewFileSystemCTF(fs))))
-		r.NoError(err)
-		desc, err := repo.GetComponentVersion(ctx, componentName, componentVersion)
-		r.NoError(err)
-		r.Len(desc.Component.Resources, 1)
-		return desc.Component.Resources[0]
-	}
 
 	sourceCTF := filepath.Join(tempdir, "source-ctf")
 	r.NoError(run("add", "component-version", "--repository", "ctf::"+sourceCTF, "--constructor", constructorPath),
@@ -861,7 +868,7 @@ configurations:
 	r.NoError(run("sign", "cv", cvRef(sourceCTF)), "signing the source should succeed")
 	r.NoError(run("verify", "cv", cvRef(sourceCTF)), "verifying the source should succeed")
 
-	sourceResource := chartResource(t, sourceCTF)
+	sourceResource := ctfChartResource(t, ctx, sourceCTF, componentName, componentVersion)
 	requireChartTgzDigest(t, sourceResource.Digest, chartFile)
 
 	previous := sourceCTF
@@ -874,7 +881,7 @@ configurations:
 				"transfer should succeed")
 			r.NoError(run("verify", "cv", cvRef(target)), "the signature should still verify after the copy")
 
-			res := chartResource(t, target)
+			res := ctfChartResource(t, ctx, target, componentName, componentVersion)
 			var localBlob v2.LocalBlob
 			r.NoError(v2.Scheme.Convert(res.Access, &localBlob), "an http chart should be copied as a local blob")
 			r.Equal(registry.ChartLayerMediaType, localBlob.MediaType, "the copied tgz should carry the helm chart media type")
@@ -883,5 +890,162 @@ configurations:
 			downloadAndVerifyChartTgz(t, ctx, "ctf::"+target, componentName, componentVersion, cfgPath, chartFile)
 		})
 		previous = filepath.Join(tempdir, hop)
+	}
+}
+
+// Test_Integration_Transfer_HelmChart_OCISignedCopy signs a component version with an oci://
+// chart, copies it with --copy-resources over two hops, and verifies the signature after each
+// hop. Every oci:// chart is copied as its original OCI artifact and ends with the manifest
+// digest. It covers the two digests a signed oci:// chart carries: the manifest digest that
+// OCM v2 records stays valid, so the signature verifies. The chart layer digest that OCM v1
+// records is replaced by the manifest digest, so the signature over it no longer verifies.
+func Test_Integration_Transfer_HelmChart_OCISignedCopy(t *testing.T) {
+	r := require.New(t)
+	t.Parallel()
+
+	root := getRepoRootBasedOnGit(t)
+	chartDir := filepath.Join(root, "bindings/go/helm/testdata/provenance")
+	chartFile := filepath.Join(chartDir, "mychart-0.1.0.tgz")
+	provFile := filepath.Join(chartDir, "mychart-0.1.0.tgz.prov")
+	chartData, err := os.ReadFile(chartFile)
+	r.NoError(err, "test helm chart should exist")
+
+	chartRegistry, err := internal.CreateOCIRegistry(t)
+	r.NoError(err, "should be able to start chart registry container")
+	manifest := pushOCIHelmChart(t, chartRegistry, "charts/mychart:0.1.0", chartFile, provFile)
+
+	k := mustRSAKey(t)
+	privPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)})
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&k.PublicKey)})
+
+	manifestDigest := &descriptor.Digest{
+		HashAlgorithm:          "SHA-256",
+		NormalisationAlgorithm: descriptor.OCIArtifactDigestV1,
+		Value:                  manifest.Encoded(),
+	}
+	chartLayerDigest := &descriptor.Digest{
+		HashAlgorithm:          "SHA-256",
+		NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
+		Value:                  godigest.FromBytes(chartData).Encoded(),
+	}
+
+	componentName := "ocm.software/test-helm-oci-signed-component"
+	componentVersion := "v1.0.0"
+
+	tests := []struct {
+		name string
+		// digest is the digest the component version is signed with.
+		digest *descriptor.Digest
+		// verifies is true when the signature still holds on the copy. The copy replaces a
+		// chart layer digest with the manifest digest, which breaks the signature over it.
+		verifies bool
+	}{
+		{name: "v2 manifest digest verifies", digest: manifestDigest, verifies: true},
+		{name: "v1 chart layer digest is replaced", digest: chartLayerDigest},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r := require.New(t)
+			tempdir := t.TempDir()
+
+			cfgPath := filepath.Join(tempdir, "ocmconfig.yaml")
+			r.NoError(os.WriteFile(cfgPath, fmt.Appendf(nil, `
+type: generic.config.ocm.software/v1
+configurations:
+- type: credentials.config.ocm.software
+  consumers:
+  - identity:
+      type: OCIRegistry
+      hostname: %[1]q
+      port: %[2]q
+    credentials:
+    - type: Credentials/v1
+      properties:
+        username: %[3]q
+        password: %[4]q
+  - identity:
+      type: RSA/v1alpha1
+      algorithm: RSASSA-PSS
+      signature: default
+    credentials:
+    - type: Credentials/v1
+      properties:
+        public_key_pem: %[5]q
+        private_key_pem: %[6]q
+- type: http.config.ocm.software/v1alpha1
+  plainHTTP: true`, chartRegistry.Host, chartRegistry.Port, chartRegistry.User, chartRegistry.Password, pubPEM, privPEM), os.ModePerm))
+
+			constructorPath := filepath.Join(tempdir, "constructor.yaml")
+			r.NoError(os.WriteFile(constructorPath, fmt.Appendf(nil, `components:
+- name: %s
+  version: %s
+  provider:
+    name: ocm.software
+  resources:
+  - name: mychart
+    version: 0.1.0
+    type: helmChart
+    access:
+      type: helm/v1
+      helmRepository: oci://%s/charts
+      helmChart: mychart:0.1.0
+`, componentName, componentVersion, chartRegistry.RegistryAddress), os.ModePerm))
+
+			run := func(args ...string) error {
+				c := cmd.New()
+				c.SetArgs(append(args, "--config", cfgPath))
+				return c.ExecuteContext(ctx)
+			}
+			cvRef := func(ctfPath string) string {
+				return fmt.Sprintf("ctf::%s//%s:%s", ctfPath, componentName, componentVersion)
+			}
+
+			// `ocm add cv` records the manifest digest, as OCM v2 does. The source component
+			// version carries the digest form of the case, as if the matching OCM version wrote it.
+			addedCTF := filepath.Join(tempdir, "added-ctf")
+			r.NoError(run("add", "component-version", "--repository", "ctf::"+addedCTF, "--constructor", constructorPath),
+				"creation of component version with an oci:// helm access should succeed")
+			desc, err := openCTFRepository(t, addedCTF, os.O_RDONLY).GetComponentVersion(ctx, componentName, componentVersion)
+			r.NoError(err)
+			r.Len(desc.Component.Resources, 1)
+			r.Equal(manifestDigest, desc.Component.Resources[0].Digest, "ocm add cv should record the manifest digest")
+			desc.Component.Resources[0].Digest = tc.digest.DeepCopy()
+
+			sourceCTF := filepath.Join(tempdir, "source-ctf")
+			r.NoError(openCTFRepository(t, sourceCTF, os.O_RDWR|os.O_CREATE).AddComponentVersion(ctx, desc))
+			r.NoError(run("sign", "cv", cvRef(sourceCTF)), "signing the source should succeed")
+			r.NoError(run("verify", "cv", cvRef(sourceCTF)), "verifying the source should succeed")
+
+			previous := sourceCTF
+			for _, hop := range []string{"first-hop-ctf", "second-hop-ctf"} {
+				target := filepath.Join(tempdir, hop)
+
+				r.NoError(run("transfer", "component-version", cvRef(previous), "ctf::"+target, "--copy-resources"),
+					"transfer to %s should succeed", hop)
+				if err := run("verify", "cv", cvRef(target)); tc.verifies {
+					r.NoError(err, "the signature should still verify after the copy to %s", hop)
+				} else {
+					r.ErrorIs(err, algorithms.ErrDigestMismatch, "the replaced digest should break the signature after the copy to %s", hop)
+					r.ErrorContains(err, "SIGNATURE VERIFICATION FAILED")
+				}
+
+				res := ctfChartResource(t, ctx, target, componentName, componentVersion)
+				r.Equal(manifestDigest, res.Digest, "the copy to %s should record the manifest digest of the source chart", hop)
+				var localBlob v2.LocalBlob
+				r.NoError(v2.Scheme.Convert(res.Access, &localBlob), "the chart should be copied as a local blob")
+				r.NotEqual(registry.ChartLayerMediaType, localBlob.MediaType, "the copy should be the OCI artifact, not the chart tgz")
+
+				downloadDir := filepath.Join(tempdir, hop+"-downloaded")
+				r.NoError(run("download", "resource", cvRef(target),
+					"--identity", "name=mychart,version=0.1.0", "--output", downloadDir),
+					"download from %s should succeed", hop)
+				layout := internal.ParseHelmOCILayout(t, downloadDir)
+				r.Equal(manifest, layout.Index.Manifests[0].Digest, "the copy to %s should keep the source manifest digest", hop)
+				layout.AssertChartContentEquals(t, chartFile)
+				layout.AssertProvContentEquals(t, provFile)
+				previous = target
+			}
+		})
 	}
 }

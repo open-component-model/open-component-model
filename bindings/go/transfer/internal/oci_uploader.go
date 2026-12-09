@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"helm.sh/helm/v4/pkg/registry"
+
 	celparser "ocm.software/open-component-model/bindings/go/cel/expression/parser"
 	"ocm.software/open-component-model/bindings/go/ctf"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
@@ -67,9 +69,8 @@ func uploaderTemplate(ctx context.Context, field, template string, aliases map[s
 
 // processOCIUploader emits the transformations that upload resource, selected by u, as a
 // separate OCI artifact. A resource the uploader cannot upload is an error: the uploader's
-// match selected it, so the config must be adjusted. This includes a Helm chart from an
-// HTTP(S) repository: it is not an OCI artifact, and converting it would change its digest.
-// It returns the CEL spec-field expressions of the file buffers produced, for cleanup.
+// match selected it, so the config must be adjusted. It returns the CEL spec-field
+// expressions of the file buffers produced, for cleanup.
 func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, access runtime.Typed, u *transferv1alpha1.OCIUploaderConfig, aliases map[string]string, env *uploaderEnv, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int) ([]string, error) {
 	var defaultImageReference string
 	switch acc := access.(type) {
@@ -78,7 +79,7 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 	case *ociv1.RelativeOCIReference:
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceRelative
 	case *helmv1.Helm:
-		if isHTTPHelmChart(acc) {
+		if !registry.IsOCI(acc.HelmRepository) {
 			return nil, fmt.Errorf("oci uploader cannot upload helm chart from HTTP repository %q: only oci:// charts are uploaded (adjust match)", acc.HelmRepository)
 		}
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceHelm
@@ -96,8 +97,7 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 		return nil, err
 	}
 
-	resourceID := identityToTransformationID(resource.ToIdentity())
-	switch access.(type) {
+	switch acc := access.(type) {
 	case *ociv1.OCIImage:
 		// Streaming (TransferOCIArtifact) produces no temp file, so there is nothing to clean up.
 		if err := processOCIArtifactStreaming(resource, id, tgd, resourceTransformIDs, i, imageReference, transferLabel(&val.Descriptor.Component, resource.Name, "OCIArtifact", toSpec)); err != nil {
@@ -105,10 +105,14 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 		}
 		return nil, nil
 	case *helmv1.Helm:
-		if err := processHelm(resource, id, val, tgd, toSpec, resourceTransformIDs, i, imageReference); err != nil {
+		ociResource, err := helmOCIArtifactResource(ctx, &val.Descriptor.Component, resource, acc)
+		if err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
 		}
-		return helmFileExpressions(id, resourceID), nil
+		if err := processOCIArtifactStreaming(ociResource, id, tgd, resourceTransformIDs, i, imageReference, transferLabel(&val.Descriptor.Component, resource.Name, "OCIArtifact", toSpec)); err != nil {
+			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
+		}
+		return nil, nil
 	default: // *descriptorv2.LocalBlob holding an OCI manifest or artifact set, or *ociv1.RelativeOCIReference
 		// Streamed (TransferLocalBlobToOCIArtifact): no file buffer to clean up.
 		if err := processLocalBlob(resource, id, val, tgd, toSpec, resourceTransformIDs, i, imageReference); err != nil {

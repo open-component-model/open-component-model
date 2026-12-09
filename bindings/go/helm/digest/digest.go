@@ -121,20 +121,14 @@ func (p *DigestProcessor) ProcessResourceDigest(
 		if ref, err = helm.ChartReference(); err != nil {
 			return nil, fmt.Errorf("error constructing chart reference: %w", err)
 		}
-		resolvedDigest, err = download.ResolveOCIManifestDigest(ctx, ref, ociCreds, p.httpConfig)
-		if err == nil && mayRecordChartArchive(resource.Digest, resolvedDigest) {
-			// OCM v1 records genericBlobDigest/v1 of the chart .tgz for an oci:// chart, OCM v2
-			// historically the manifest digest under the same label. Only the value tells them apart.
-			var layerDigest godigest.Digest
-			if layerDigest, err = download.ResolveOCIChartLayerDigest(ctx, ref, ociCreds, p.httpConfig); err != nil {
-				return nil, err
+		var layer godigest.Digest
+		if resolvedDigest, layer, err = download.ResolveOCIChartDigests(ctx, ref, ociCreds, p.httpConfig); err != nil {
+			return nil, err
+		}
+		if resource.Digest != nil {
+			if resolvedDigest, normalisation, err = download.MatchOCIChartDigest(resource.Digest, resolvedDigest, layer); err != nil {
+				return nil, fmt.Errorf("failed to verify digest of resource: %w", err)
 			}
-			if layerDigest.Encoded() != resource.Digest.Value {
-				// Both digests were compared, so name both: either may be the one the recorder meant.
-				return nil, fmt.Errorf("failed to verify digest of resource: digest value mismatch: expected %s, got manifest %s and chart layer %s",
-					resource.Digest.Value, resolvedDigest.Encoded(), layerDigest.Encoded())
-			}
-			resolvedDigest, normalisation = layerDigest, genericBlobDigestV1
 		}
 	} else {
 		var helmCreds *helmcredsv1.HelmHTTPCredentials
@@ -343,13 +337,6 @@ func parseDigest(raw string) (godigest.Digest, error) {
 	return d, d.Validate()
 }
 
-// mayRecordChartArchive reports whether the digest of an oci:// chart may be the digest of its
-// chart .tgz: it is labelled genericBlobDigest/v1 and is not the manifest digest.
-func mayRecordChartArchive(recorded *runtime.Digest, manifest godigest.Digest) bool {
-	return recorded != nil && recorded.NormalisationAlgorithm == genericBlobDigestV1 &&
-		recorded.Value != "" && recorded.Value != manifest.Encoded()
-}
-
 func applyDigest(target *runtime.Digest, d godigest.Digest, normalisation string) error {
 	algo := algorithmName(d.Algorithm())
 	if algo == "" {
@@ -366,8 +353,7 @@ func verifyDigest(target *runtime.Digest, d godigest.Digest, normalisation strin
 		return fmt.Errorf("target digest is nil")
 	}
 	complete := target.HashAlgorithm != "" && target.NormalisationAlgorithm != "" && target.Value != ""
-	if target.NormalisationAlgorithm != "" && target.NormalisationAlgorithm != normalisation &&
-		(normalisation != ociArtifactDigestV1 || target.NormalisationAlgorithm != genericBlobDigestV1) {
+	if target.NormalisationAlgorithm != "" && target.NormalisationAlgorithm != normalisation {
 		return fmt.Errorf("normalisation algorithm mismatch: expected %s, got %s", normalisation, target.NormalisationAlgorithm)
 	}
 	if target.Value != "" && target.Value != d.Encoded() {

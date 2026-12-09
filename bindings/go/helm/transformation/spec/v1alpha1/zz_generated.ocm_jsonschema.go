@@ -9,15 +9,6 @@ import (
 	_ "embed"
 )
 
-//go:embed schemas/ConvertHelmToOCI.schema.json
-var schemaConvertHelmToOCI []byte
-
-//go:embed schemas/ConvertHelmToOCIOutput.schema.json
-var schemaConvertHelmToOCIOutput []byte
-
-//go:embed schemas/ConvertHelmToOCISpec.schema.json
-var schemaConvertHelmToOCISpec []byte
-
 //go:embed schemas/GetHelmChart.schema.json
 var schemaGetHelmChart []byte
 
@@ -26,21 +17,6 @@ var schemaGetHelmChartOutput []byte
 
 //go:embed schemas/GetHelmChartSpec.schema.json
 var schemaGetHelmChartSpec []byte
-
-// JSONSchema returns the JSON Schema for ConvertHelmToOCI.
-func (ConvertHelmToOCI) JSONSchema() []byte {
-	return schemaConvertHelmToOCI
-}
-
-// JSONSchema returns the JSON Schema for ConvertHelmToOCIOutput.
-func (ConvertHelmToOCIOutput) JSONSchema() []byte {
-	return schemaConvertHelmToOCIOutput
-}
-
-// JSONSchema returns the JSON Schema for ConvertHelmToOCISpec.
-func (ConvertHelmToOCISpec) JSONSchema() []byte {
-	return schemaConvertHelmToOCISpec
-}
 
 // JSONSchema returns the JSON Schema for GetHelmChart.
 func (GetHelmChart) JSONSchema() []byte {
