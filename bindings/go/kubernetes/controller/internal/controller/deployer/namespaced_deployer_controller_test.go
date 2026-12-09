@@ -30,6 +30,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/applyset"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/oci"
 	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
@@ -446,8 +447,10 @@ metadata:
 		Expect(errors.IsNotFound(err)).To(BeTrue())
 	})
 
-	It("rejects ocm configuration from another namespace", func(ctx SpecContext) {
+	It("reads foreign ocm configuration only if allowed", func(ctx SpecContext) {
 		createServiceAccount(ctx, namespace.GetName(), true)
+		other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace.GetName() + "-config"}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
 		resourceObj := mockYAMLResource(ctx, namespace.GetName(), `apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -459,11 +462,108 @@ metadata:
 				APIVersion: corev1.SchemeGroupVersion.String(),
 				Kind:       "Secret",
 				Name:       "foreign-credentials",
-				Namespace:  metav1.NamespaceDefault,
+				Namespace:  other.GetName(),
 			},
 			Policy: v1alpha1.ConfigurationPolicyDoNotPropagate,
 		}})
-		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.GetConfigurationFailedReason, "outside of namespace")
+		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.GetConfigurationFailedReason,
+			`secrets "foreign-credentials" is forbidden`)
+
+		By("passing the review once the service account may get it")
+		test.GrantOCMConfigReads(ctx, k8sClient, other.GetName(), namespace.GetName(), namespacedDeployerSA)
+		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.GetConfigurationFailedReason,
+			`Secret "foreign-credentials" not found`)
+	})
+
+	It("does not watch deployed objects its service account may not watch", func(ctx SpecContext) {
+		createServiceAccount(ctx, namespace.GetName(), false)
+		role := &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: namespacedDeployerSA, Namespace: namespace.GetName()},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{""},
+				Resources: []string{"configmaps"},
+				Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
+			}},
+		}
+		Expect(k8sClient.Create(ctx, role)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: namespacedDeployerSA, Namespace: namespace.GetName()},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.GetName()},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: namespacedDeployerSA, Namespace: namespace.GetName()}},
+		})).To(Succeed())
+		resourceObj := mockYAMLResource(ctx, namespace.GetName(), `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nd-unwatched-cm
+`)
+
+		deployer := createNamespacedDeployer(ctx, namespace.GetName(), resourceObj.GetName(), nil)
+		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ApplyFailed, "may not watch it")
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "nd-unwatched-cm", Namespace: namespace.GetName()}}
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm))).To(BeTrue())
+
+		By("applying and watching once the service account may")
+		role.Rules[0].Verbs = append(role.Rules[0].Verbs, "watch")
+		Expect(k8sClient.Update(ctx, role)).To(Succeed())
+		test.WaitForReadyObject(ctx, k8sClient, deployer, map[string]any{})
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm)).To(Succeed())
+	})
+
+	It("reviews the watch of a cluster-scoped object cluster-wide even if its manifest sets a namespace", func(ctx SpecContext) {
+		createServiceAccount(ctx, namespace.GetName(), false)
+		subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: namespacedDeployerSA, Namespace: namespace.GetName()}}
+
+		By("granting everything but watch on ClusterRoles cluster-wide")
+		writer := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "nd-writer-" + namespace.GetName()},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{rbacv1.GroupName},
+				Resources: []string{"clusterroles"},
+				Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
+			}},
+		}
+		Expect(k8sClient.Create(ctx, writer)).To(Succeed())
+		writerBinding := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: writer.GetName()},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: writer.GetName()},
+			Subjects:   subjects,
+		}
+		Expect(k8sClient.Create(ctx, writerBinding)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			test.DeleteObject(ctx, k8sClient, writerBinding)
+			test.DeleteObject(ctx, k8sClient, writer)
+		})
+
+		By("granting watch on ClusterRoles in the namespace only, which does not allow the cluster-wide watch")
+		watcher := &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "nd-watcher", Namespace: namespace.GetName()},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{rbacv1.GroupName},
+				Resources: []string{"clusterroles"},
+				Verbs:     []string{"watch"},
+			}},
+		}
+		Expect(k8sClient.Create(ctx, watcher)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: watcher.GetName(), Namespace: namespace.GetName()},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: watcher.GetName()},
+			Subjects:   subjects,
+		})).To(Succeed())
+
+		clusterRole := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "nd-scoped-" + namespace.GetName()}}
+		resourceObj := mockYAMLResource(ctx, namespace.GetName(), fmt.Sprintf(`apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: %s
+  namespace: %s
+`, clusterRole.GetName(), namespace.GetName()))
+		DeferCleanup(func(ctx SpecContext) {
+			test.DeleteObject(ctx, k8sClient, clusterRole)
+		})
+
+		deployer := createNamespacedDeployer(ctx, namespace.GetName(), resourceObj.GetName(), nil)
+		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ApplyFailed, "may not watch it cluster-wide")
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(clusterRole), &rbacv1.ClusterRole{}))).To(BeTrue())
 	})
 
 	It("falls back to the default service account", func(ctx SpecContext) {
@@ -474,7 +574,7 @@ metadata:
 `)
 		// envtest runs no service account controller, so the default service account has to be created.
 		Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{
-			ObjectMeta: metav1.ObjectMeta{Name: defaultServiceAccount, Namespace: namespace.GetName()},
+			ObjectMeta: metav1.ObjectMeta{Name: serviceaccount.DefaultName, Namespace: namespace.GetName()},
 		})).To(Succeed())
 
 		deployer := &v1alpha1.NamespacedDeployer{
@@ -489,12 +589,12 @@ metadata:
 		})
 
 		By("not applying with the controller's permissions")
-		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ApplyFailed, "system:serviceaccount:"+namespace.GetName()+":"+defaultServiceAccount)
+		test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployer, v1alpha1.ApplyFailed, "service account "+namespace.GetName()+"/"+serviceaccount.DefaultName)
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "nd-no-sa-cm", Namespace: namespace.GetName()}}
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm))).To(BeTrue())
 
 		By("applying once the default service account is granted")
-		grantConfigMaps(ctx, namespace.GetName(), namespace.GetName(), defaultServiceAccount)
+		grantConfigMaps(ctx, namespace.GetName(), namespace.GetName(), serviceaccount.DefaultName)
 		test.WaitForReadyObject(ctx, k8sClient, deployer, map[string]any{})
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm)).To(Succeed())
 
