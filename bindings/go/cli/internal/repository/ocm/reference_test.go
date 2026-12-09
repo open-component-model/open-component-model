@@ -37,6 +37,9 @@ func TestParseComponentOrRepository(t *testing.T) {
 		{input: "ghcr.io/org/component-descriptors//", wantErr: "is not a valid component reference"},
 		{input: "https://ghcr.io/org/component-descriptors/ocm.software/", wantErr: "is not a valid component reference"},
 		{input: "ctf::./archive//Invalid", wantErr: "is not a valid component reference"},
+		{input: `ctf::C:\archive\component-descriptors\..`, wantErr: "is not a valid component reference"},
+		{input: `C:\archive\\ocm.software\`, wantErr: "is not a valid component reference"},
+		{input: `C:\archive\sub`, wantRepo: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {

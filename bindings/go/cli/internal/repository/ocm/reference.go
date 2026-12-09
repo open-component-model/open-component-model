@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -72,6 +73,11 @@ func hasComponentSeparator(input string) bool {
 	if _, after, found := strings.Cut(location, typeSeparator); found {
 		location = after
 	}
+	// compref.Parse reads backslashes in a Windows absolute path as separators,
+	// so "C:\archive\component-descriptors\.." must be caught here as well.
+	if isWindowsAbsPath(location) {
+		location = strings.ReplaceAll(location, `\`, "/")
+	}
 	if scheme, after, found := strings.Cut(location, "://"); found && scheme != "" && !strings.ContainsAny(scheme, `/\.`) {
 		location = after
 	}
@@ -110,4 +116,9 @@ func repositoryHint(reference string) string {
 		return ""
 	}
 	return parent
+}
+
+// isWindowsAbsPath matches the drive-letter check in compref.Parse.
+func isWindowsAbsPath(s string) bool {
+	return len(s) >= 3 && unicode.IsLetter(rune(s[0])) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')
 }
