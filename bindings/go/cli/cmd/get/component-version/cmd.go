@@ -178,7 +178,7 @@ func GetComponentVersion(cmd *cobra.Command, args []string) error {
 
 	parsed, err := ocm.ParseComponentOrRepository(reference)
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid reference: %w", err)
 	}
 	if parsed.IsRepository() {
 		slog.DebugContext(cmd.Context(), "parsed repository reference", "reference", reference, "parsed", parsed.Repository())
