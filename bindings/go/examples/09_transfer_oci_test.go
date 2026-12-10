@@ -1,7 +1,6 @@
 package examples
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -9,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"encoding/json/v2"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
