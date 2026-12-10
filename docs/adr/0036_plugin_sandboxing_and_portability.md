@@ -420,13 +420,16 @@ sources can always be inspected with `ocm get config`, which serves as the verif
 after granting (by command or by hand). The OCM CLI performs **no interactive prompting** for
 privileges.
 
-**Enforcement — startup abort, with management commands exempt.** Granting is
-**deny-by-default**: the casbin policy the framework enforces is compiled from the grants in
-configuration, and any required privilege not granted is denied. To fail fast in batch rather
-than deep inside a run, the CLI checks grants at **startup**: if any discovered `portable`
-plugin is missing one or more of its declared **required** privileges, the CLI **aborts** with
-an actionable error that names the plugin, the missing privileges, and the `ocm plugin grant`
-remedy. (Optional declared privileges do not trigger an abort.)
+**Enforcement — two enforcement points.** Granting is **deny-by-default**, and enforcement
+happens at two distinct points. These are complementary: the startup gate is a coarse, early,
+fail-fast check, while the per-call check is the authoritative one.
+
+*Startup gate (coarse, fail-fast).* To fail fast in batch rather than deep inside a run, the CLI
+checks grants at **startup**: if any discovered `portable` plugin is missing one or more of its
+declared **required** privilege KINDS, the CLI **aborts** with an actionable error that names the
+plugin, the missing privileges, and the `ocm plugin grant` remedy. (Optional declared privileges
+do not trigger an abort.) This gate only answers "is each required privilege kind granted at
+all?" — it is a configuration sanity check, not the security boundary.
 
 Because discovery sees every installed plugin, a strict startup abort would otherwise let a
 single ungranted plugin break every command — including the very commands needed to fix it. The
@@ -435,6 +438,30 @@ single ungranted plugin break every command — including the very commands need
 always inspect requirements and produce the missing grant. Every other command aborts until the
 required privileges are granted. This keeps real (batch) runs fail-fast and unambiguous while
 avoiding a lock-out.
+
+*Per-call enforcement (authoritative).* **Every host-function call is checked by casbin at the
+time of the call**, against the actual runtime argument, regardless of what the startup gate
+concluded. This is the real security boundary, and it is necessary — not merely a duplicate of
+the startup gate — for two reasons:
+
+- **Scoped (parameterized) privileges can only be decided at call time.** A grant may be
+  value-scoped (for example `net:fetch` limited to a host pattern, `ocm:repository-read` /
+  `ocm:repository-write` limited to a specific repository reference, or an `fs` privilege
+  limited to specific paths). At startup the core knows the *grant* but not the concrete
+  argument the plugin will pass, so whether a given call is within scope is only knowable when
+  the call is made. The startup gate can therefore only check the un-parameterized
+  "granted at all?"; the in-scope decision is inherently a per-call check.
+- **A plugin can change between the startup check and its use.** Because `portable` plugins are
+  discovered lazily and the module on disk could be replaced after the startup gate ran, the
+  startup assertion may be stale by the time the plugin is invoked. Per-call enforcement closes
+  this gap for what matters: a swapped module still cannot *escalate* privilege, because every
+  capability it invokes is checked at call time against the user's grant and the sandbox bounds
+  it to host functions regardless. (The swap can make the startup message stale; it cannot make
+  the plugin exceed its granted, scoped privileges.)
+
+So the startup gate is a usability/fail-fast convenience, and the per-call casbin check is the
+authoritative least-privilege boundary. A privilege-denied call returns a permission error to
+the plugin (written to its `error` descriptor), failing the operation rather than performing it.
 
 #### Contract
 
