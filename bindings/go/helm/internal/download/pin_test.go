@@ -268,7 +268,7 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 }
 
 // The registry serves no blobs, so every case also shows that only the manifest is read.
-func TestResolveOCIChartDigests(t *testing.T) {
+func TestResolveOCIManifestDigest(t *testing.T) {
 	chart := godigest.FromString("chart archive")
 	prov := ociImageSpecV1.Descriptor{MediaType: registry.ProvLayerMediaType, Digest: godigest.FromString("provenance")}
 	tests := []struct {
@@ -328,7 +328,7 @@ func TestResolveOCIChartDigests(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			gotManifest, gotLayer, err := ResolveOCIChartDigests(t.Context(), "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
+			gotManifest, gotLayer, err := ResolveOCIManifestDigest(t.Context(), "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				return
@@ -345,7 +345,7 @@ func TestResolveOCIChartDigests(t *testing.T) {
 }
 
 // The registry never answers, so only cancelling lets the call return.
-func TestResolveOCIChartDigests_ReturnsOnCancel(t *testing.T) {
+func TestResolveOCIManifestDigest_ReturnsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	release := make(chan struct{})
@@ -356,6 +356,6 @@ func TestResolveOCIChartDigests_ReturnsOnCancel(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 
-	_, _, err := ResolveOCIChartDigests(ctx, "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
+	_, _, err := ResolveOCIManifestDigest(ctx, "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
 	require.ErrorIs(t, err, context.Canceled)
 }

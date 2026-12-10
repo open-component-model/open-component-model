@@ -122,8 +122,8 @@ func (p *DigestProcessor) ProcessResourceDigest(
 			return nil, fmt.Errorf("error constructing chart reference: %w", err)
 		}
 		var layer godigest.Digest
-		if resolvedDigest, layer, err = download.ResolveOCIChartDigests(ctx, ref, ociCreds, p.httpConfig); err != nil {
-			return nil, err
+		if resolvedDigest, layer, err = download.ResolveOCIManifestDigest(ctx, ref, ociCreds, p.httpConfig); err != nil {
+			return nil, fmt.Errorf("failed to resolve digest of resource: %w", err)
 		}
 		if resource.Digest != nil {
 			if resolvedDigest, normalisation, err = download.MatchOCIChartDigest(resource.Digest, resolvedDigest, layer); err != nil {

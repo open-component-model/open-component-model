@@ -377,11 +377,10 @@ func newClients(opt *option, caFile, username, password string, plainHTTP bool) 
 	return httpClient, indexClient, regClient, nil
 }
 
-// ResolveOCIChartDigests reads the manifest of an oci:// chart reference with one request and
-// returns its digest and the digest of its chart layer ("" if it has none). Both come from the
-// same response, so they belong to the same manifest even if the tag moves. It does not download
-// the chart.
-func ResolveOCIChartDigests(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (manifest, layer godigest.Digest, err error) {
+// ResolveOCIManifestDigest resolves the manifest digest an oci:// chart reference points to.
+// It also returns the digest of the chart layer ("" if the manifest has none). Both come from one
+// response, so they belong to the same manifest even if the tag moves. The chart is not downloaded.
+func ResolveOCIManifestDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (manifest, layer godigest.Digest, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", fmt.Errorf("context cancelled before resolving OCI digest: %w", err)
 	}

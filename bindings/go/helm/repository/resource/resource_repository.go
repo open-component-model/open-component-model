@@ -218,7 +218,7 @@ func (r *ResourceRepository) manifestPin(ctx context.Context, resource *descript
 		if want.Algorithm() != digest.SHA256 {
 			return "", nil
 		}
-		m, _, err := helmdownload.ResolveOCIChartDigests(ctx, helmURL, creds, r.httpConfig)
+		m, _, err := helmdownload.ResolveOCIManifestDigest(ctx, helmURL, creds, r.httpConfig)
 		if err != nil {
 			// Not knowing the manifest only means the .tgz content check decides instead.
 			slog.WarnContext(ctx, "could not resolve the manifest digest of the helm chart, verifying the chart archive instead",
