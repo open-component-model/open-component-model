@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
@@ -24,17 +25,13 @@ import (
 
 	deliveryv1alpha1 "ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/applyset"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
 )
 
-const (
-	// defaultServiceAccount exists in every namespace and has no permissions unless an operator grants them.
-	defaultServiceAccount = "default"
-
-	// namespacedDeployerAnnotation maps a deployed object back to its NamespacedDeployer ("namespace/name"), as
-	// cluster-scoped and cross-namespace objects cannot carry an owner reference to a namespaced owner.
-	namespacedDeployerAnnotation = "delivery.ocm.software/namespaced-deployer"
-)
+// namespacedDeployerAnnotation maps a deployed object back to its NamespacedDeployer ("namespace/name"), as
+// cluster-scoped and cross-namespace objects do not have an owner reference to a namespaced owner.
+const namespacedDeployerAnnotation = "delivery.ocm.software/namespaced-deployer"
 
 func (r *Reconciler) newObject() deliveryv1alpha1.DeployerObject {
 	if r.Namespaced {
@@ -82,29 +79,20 @@ func (r *Reconciler) ownerReferenceOptions() []controllerutil.OwnerReferenceOpti
 	return nil
 }
 
-// serviceAccountName returns the service account a NamespacedDeployer impersonates. Without one in its spec it falls
-// back to the namespace's default service account, never to the controller's identity.
-func serviceAccountName(deployer deliveryv1alpha1.DeployerObject) string {
-	if name := deployer.GetServiceAccountName(); name != "" {
-		return name
-	}
-
-	return defaultServiceAccount
-}
-
 // applyClient returns the client that applies and prunes the deployed objects, and the uncached reader for ApplySet
-// conflict detection. A NamespacedDeployer impersonates its service account in both, a Deployer uses its own identity.
+// conflict detection. A NamespacedDeployer impersonates its service account in both, the default one of its namespace
+// if it names none and never the identity of the controller. A Deployer uses the identity of the controller.
 func (r *Reconciler) applyClient(ctx context.Context, deployer deliveryv1alpha1.DeployerObject) (client.Client, client.Reader, error) {
 	if !r.Namespaced {
 		return r.Client, r.apiReader, nil
 	}
 
-	key := client.ObjectKey{Namespace: deployer.GetNamespace(), Name: serviceAccountName(deployer)}
+	key := client.ObjectKey{Namespace: deployer.GetNamespace(), Name: serviceaccount.NameOrDefault(deployer)}
 	if err := r.apiReader.Get(ctx, key, &corev1.ServiceAccount{}); err != nil {
 		return nil, nil, fmt.Errorf("failed to get service account %s: %w", key, err)
 	}
 
-	username := fmt.Sprintf("system:serviceaccount:%s:%s", key.Namespace, key.Name)
+	username := serviceaccount.Username(key.Namespace, key.Name)
 	cfg := rest.CopyConfig(r.restConfig)
 	cfg.Impersonate = rest.ImpersonationConfig{UserName: username}
 	c, err := client.New(cfg, client.Options{Scheme: r.Scheme, Mapper: r.resourceRESTMapper})
@@ -169,7 +157,7 @@ func (r *Reconciler) blocksOrphanWithoutServiceAccount(ctx context.Context, depl
 
 	status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, fmt.Sprintf(
 		"service account %s is gone (%v), recreate it to release the objects for the Orphan deletion policy",
-		serviceAccountName(deployer), saErr))
+		serviceaccount.NameOrDefault(deployer), saErr))
 
 	return true, saErr
 }
@@ -192,7 +180,7 @@ func (r *Reconciler) orphanOnDeletion(ctx context.Context, deployer deliveryv1al
 
 	status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, fmt.Sprintf(
 		"service account %s is gone (%v), orphaning objects outside of namespace %s: %s",
-		serviceAccountName(deployer), pruneErr, deployer.GetNamespace(), strings.Join(orphaned, ", ")))
+		serviceaccount.NameOrDefault(deployer), pruneErr, deployer.GetNamespace(), strings.Join(orphaned, ", ")))
 }
 
 // orphanedObjects lists the ApplySet members that are cluster-scoped or in the ApplySet's additional namespaces. The
@@ -301,7 +289,7 @@ func (r *Reconciler) releaseOnDeletion(ctx context.Context, c client.Client, dep
 		msg := fmt.Sprintf("failed to release the objects for the Orphan deletion policy, retrying: %v", err)
 		if apierrors.IsForbidden(err) {
 			msg = fmt.Sprintf("service account %s cannot release the objects for the Orphan deletion policy, "+
-				"restore its permissions to finish the deletion: %v", serviceAccountName(deployer), err)
+				"restore its permissions to finish the deletion: %v", serviceaccount.NameOrDefault(deployer), err)
 		}
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.DeletionFailedReason, msg)
 
@@ -352,19 +340,52 @@ type ignoreCreate struct{ handler.EventHandler }
 func (ignoreCreate) Create(context.Context, event.CreateEvent, workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 }
 
-// validateConfigNamespaces rejects configuration references outside the namespace of a NamespacedDeployer, so
-// tenants cannot read configuration and credentials of other namespaces through the controller.
-func (r *Reconciler) validateConfigNamespaces(deployer deliveryv1alpha1.DeployerObject, configs []deliveryv1alpha1.OCMConfiguration) error {
+// watchedObjects returns the objects to watch for drift, with the namespace defaulted as on apply, so that
+// authorizeWatches checks the namespace the objects were applied to.
+func (r *Reconciler) watchedObjects(ctx context.Context, deployer deliveryv1alpha1.DeployerObject, objs []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	if !r.Namespaced {
+		return objs, nil
+	}
+
+	watched := make([]*unstructured.Unstructured, 0, len(objs))
+	for _, obj := range objs {
+		// The objects come from the shared download cache.
+		obj := obj.DeepCopy()
+		if _, err := r.defaultObj(ctx, obj, r.defaultNamespace(deployer)); err != nil {
+			return nil, fmt.Errorf("failed to default object %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
+		}
+		watched = append(watched, obj)
+	}
+
+	return watched, nil
+}
+
+// authorizeWatches returns a Forbidden error if the service account of a NamespacedDeployer may not list and watch
+// the deployed objects. The controller watches them for drift with its own identity, which must not see more than
+// the service account could.
+func (r *Reconciler) authorizeWatches(ctx context.Context, deployer deliveryv1alpha1.DeployerObject, objs []*unstructured.Unstructured) error {
 	if !r.Namespaced {
 		return nil
 	}
 
-	for _, cfg := range configs {
-		if cfg.Namespace != "" && cfg.Namespace != deployer.GetNamespace() {
-			return fmt.Errorf("ocm configuration %s %s/%s is outside of namespace %s",
-				cfg.Kind, cfg.Namespace, cfg.Name, deployer.GetNamespace())
+	// An informer lists and then watches.
+	verbs := []string{"list", "watch"}
+	requests := make([]serviceaccount.AccessRequest, 0, len(verbs)*len(objs))
+	for _, obj := range objs {
+		gvk := obj.GroupVersionKind()
+		mapping, err := r.resourceRESTMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		if err != nil {
+			return fmt.Errorf("failed to map %s: %w", gvk, err)
+		}
+		// A manifest may set a namespace on a cluster-scoped object, which the API server ignores.
+		namespace := obj.GetNamespace()
+		if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
+			namespace = ""
+		}
+		for _, verb := range verbs {
+			requests = append(requests, serviceaccount.AccessRequest{Verb: verb, Resource: mapping.Resource.GroupResource(), Namespace: namespace})
 		}
 	}
 
-	return nil
+	return r.Authorizer.Authorize(ctx, deployer, requests)
 }

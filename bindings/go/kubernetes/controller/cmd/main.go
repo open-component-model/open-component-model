@@ -39,6 +39,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/resource"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	ocicachev1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/config/cache/v1alpha1"
 	ocirepository "ocm.software/open-component-model/bindings/go/oci/spec/repository"
@@ -65,6 +66,7 @@ func init() {
 
 	dynamic.MustRegisterMetrics(metrics.Registry)
 	cache.MustRegisterMetrics(metrics.Registry)
+	serviceaccount.MustRegisterMetrics(metrics.Registry)
 }
 
 //nolint:funlen,maintidx // the main function is complex enough as it is - we don't want to separate the initialization
@@ -316,6 +318,8 @@ func main() {
 			RateLimit:        repositoryRateLimit,
 		},
 		Resolver: resolver,
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithControllerName("repository")),
 	}).SetupWithManager(ctx, mgr, repositoryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Repository")
 		os.Exit(1)
@@ -329,6 +333,8 @@ func main() {
 			RateLimit:        componentRateLimit,
 		},
 		Resolver: resolver,
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithControllerName("component")),
 	}).SetupWithManager(ctx, mgr, componentConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Component")
 		os.Exit(1)
@@ -343,6 +349,8 @@ func main() {
 			RateLimit:        resourceRateLimit,
 		},
 		Resolver: resolver,
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithControllerName("resource")),
 	}).SetupWithManager(ctx, mgr, resourceConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Resource")
 		os.Exit(1)
@@ -358,6 +366,8 @@ func main() {
 		},
 		Resolver:         resolver,
 		RepositoryScheme: ocirepository.Scheme,
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithControllerName("replication")),
 	}).SetupWithManager(ctx, mgr, replicationConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Replication")
 		os.Exit(1)
@@ -371,6 +381,8 @@ func main() {
 			NewPluginManager: newPluginManager,
 			RateLimit:        discoveryRateLimit,
 		},
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+			serviceaccount.WithControllerName("discovery")),
 	}).SetupWithManager(ctx, mgr, discoveryConcurrency); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Discovery")
 		os.Exit(1)
@@ -379,35 +391,48 @@ func main() {
 	downloadCache := cache.NewMemoryDigestObjectCache[string, []*unstructured.Unstructured]("deployer_download_cache", deployerDownloadCacheSize, func(k string, v []*unstructured.Unstructured) {
 		setupLog.Info("evicting deployment objects from cache", "key", k, "count", len(v))
 	})
-	for _, d := range []struct {
-		kind       string
-		rateLimit  ocm.RateLimit
-		enabled    bool
-		namespaced bool
-	}{
-		{kind: v1alpha1.KindDeployer, rateLimit: deployerRateLimit, enabled: enableDeployer},
-		{kind: v1alpha1.KindNamespacedDeployer, rateLimit: namespacedDeployerRateLimit, enabled: enableNamespacedDeployer, namespaced: true},
-	} {
-		if !d.enabled {
-			setupLog.Info("controller disabled", "controller", d.kind)
-			continue
-		}
+	// The cluster-scoped Deployer has no service account, so it has no authorizer.
+	if enableDeployer {
 		if err = (&deployer.Reconciler{
 			BaseReconciler: &ocm.BaseReconciler{
 				Client:           mgr.GetClient(),
 				Scheme:           mgr.GetScheme(),
 				EventRecorder:    eventsRecorder,
 				NewPluginManager: newPluginManager,
-				RateLimit:        d.rateLimit,
+				RateLimit:        deployerRateLimit,
 			},
-			Namespaced:           d.namespaced,
 			DownloadCache:        downloadCache,
 			Resolver:             resolver,
 			MaxResourceSizeBytes: maxResourceSizeBytes,
 		}).SetupWithManager(ctx, mgr, deployerConcurrency); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", d.kind)
+			setupLog.Error(err, "unable to create controller", "controller", v1alpha1.KindDeployer)
 			os.Exit(1)
 		}
+	} else {
+		setupLog.Info("controller disabled", "controller", v1alpha1.KindDeployer)
+	}
+
+	if enableNamespacedDeployer {
+		if err = (&deployer.Reconciler{
+			BaseReconciler: &ocm.BaseReconciler{
+				Client:           mgr.GetClient(),
+				Scheme:           mgr.GetScheme(),
+				EventRecorder:    eventsRecorder,
+				NewPluginManager: newPluginManager,
+				RateLimit:        namespacedDeployerRateLimit,
+			},
+			Namespaced: true,
+			Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient(),
+				serviceaccount.WithControllerName("namespaceddeployer")),
+			DownloadCache:        downloadCache,
+			Resolver:             resolver,
+			MaxResourceSizeBytes: maxResourceSizeBytes,
+		}).SetupWithManager(ctx, mgr, deployerConcurrency); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", v1alpha1.KindNamespacedDeployer)
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("controller disabled", "controller", v1alpha1.KindNamespacedDeployer)
 	}
 	if err = (&v1alpha1.Component{}).SetupWebhookWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "Component")
