@@ -32,13 +32,21 @@ func TestParseComponentOrRepository(t *testing.T) {
 		{input: "ghcr.io/org//:1.0.0", wantErr: "no component after the separator", wantHint: true},
 		{input: "ghcr.io/org/component-descriptors/", wantErr: "no component after the separator", wantHint: true},
 		{input: "ghcr.io/org/component-descriptors/:1.0.0", wantErr: "no component after the separator", wantHint: true},
-		// Neither is an invalid component after a separator.
+		// An OCI path cannot hold a separator, so an invalid component after one
+		// is an error, not the repository.
 		{input: "ghcr.io/org//ocm.software/", wantErr: "is not a valid component reference"},
+		{input: "ghcr.io/org//Invalid", wantErr: "is not a valid component reference"},
+		{input: "oci::ghcr.io/org//ocm.software/", wantErr: "is not a valid component reference"},
 		{input: "ghcr.io/org/component-descriptors//", wantErr: "is not a valid component reference"},
+		{input: "ghcr.io/component-descriptors/Invalid", wantErr: "is not a valid component reference"},
 		{input: "https://ghcr.io/org/component-descriptors/ocm.software/", wantErr: "is not a valid component reference"},
-		{input: "ctf::./archive//Invalid", wantErr: "is not a valid component reference"},
-		{input: `ctf::C:\archive\component-descriptors\..`, wantErr: "is not a valid component reference"},
-		{input: `C:\archive\\ocm.software\`, wantErr: "is not a valid component reference"},
+		// A CTF path may contain "//" (for example "$TMPDIR/archive" on macOS,
+		// where $TMPDIR ends in "/"), so it stays a repository reference.
+		{input: "/tmp//archive", wantRepo: true},
+		{input: "./out//archive", wantRepo: true},
+		{input: "ctf::/tmp//archive", wantRepo: true},
+		{input: "file:///tmp//archive", wantRepo: true},
+		{input: `C:\tmp\\archive`, wantRepo: true},
 		{input: `C:\archive\sub`, wantRepo: true},
 	}
 	for _, tt := range tests {

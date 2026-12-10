@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode"
 
 	"ocm.software/open-component-model/bindings/go/oci/compref"
+	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -35,10 +35,10 @@ func (r Reference) Repository() runtime.Typed { return r.repository }
 
 // ParseComponentOrRepository parses input first as a component reference and,
 // as a fallback, as a repository reference. Semver incompatibility is ignored,
-// so non-semver component versions can be addressed. Input that contains a
-// component separator ("//" or "/component-descriptors/") is never parsed as a
-// repository reference. When input is neither, the returned error joins both
-// parse failures.
+// so non-semver component versions can be addressed. An OCI reference whose
+// path holds a component separator ("//" or "/component-descriptors/") is
+// never parsed as a repository reference. When input is neither, the returned
+// error joins both parse failures.
 func ParseComponentOrRepository(input string) (Reference, error) {
 	ref, compErr := compref.Parse(input, compref.IgnoreSemverCompatibility())
 	if compErr == nil {
@@ -53,35 +53,24 @@ func ParseComponentOrRepository(input string) (Reference, error) {
 		}
 		return Reference{}, err
 	}
-	// ParseRepository would accept the separator as part of an OCI sub-path, so
-	// an invalid component (for example "repo//${NAME}/" with NAME unset) would
-	// also select the whole repository.
-	if hasComponentSeparator(input) {
-		return Reference{}, fmt.Errorf("argument %q is not a valid component reference: %w", input, compErr)
-	}
 	repo, repoErr := compref.ParseRepository(input)
 	if repoErr != nil {
 		return Reference{}, fmt.Errorf("argument %q must be either a component reference or a repository reference: %w", input, errors.Join(compErr, repoErr))
 	}
+	// An OCI repository path cannot hold a component separator, so the input was
+	// meant as a component reference with an invalid component. CTF is not
+	// checked: "//" is a valid file path there (for example "$TMPDIR/archive" on
+	// macOS, where $TMPDIR ends in "/").
+	if oci, ok := repo.(*ociv1.Repository); ok && hasComponentSeparator(oci.SubPath) {
+		return Reference{}, fmt.Errorf("argument %q is not a valid component reference: %w", input, compErr)
+	}
 	return Reference{repository: repo}, nil
 }
 
-// hasComponentSeparator reports whether input, after an optional type prefix
-// and URL scheme, contains "//" or "/component-descriptors/".
-func hasComponentSeparator(input string) bool {
-	location := input
-	if _, after, found := strings.Cut(location, typeSeparator); found {
-		location = after
-	}
-	// compref.Parse reads backslashes in a Windows absolute path as separators,
-	// so "C:\archive\component-descriptors\.." must be caught here as well.
-	if isWindowsAbsPath(location) {
-		location = strings.ReplaceAll(location, `\`, "/")
-	}
-	if scheme, after, found := strings.Cut(location, "://"); found && scheme != "" && !strings.ContainsAny(scheme, `/\.`) {
-		location = after
-	}
-	return strings.Contains(location, "//") || strings.Contains(location, "/"+compref.DefaultPrefix+"/")
+// hasComponentSeparator reports whether an OCI repository sub-path contains a
+// component separator ("//" or "/component-descriptors/").
+func hasComponentSeparator(subPath string) bool {
+	return strings.Contains(subPath, "//") || strings.Contains("/"+subPath, "/"+compref.DefaultPrefix+"/")
 }
 
 // repositoryHint suggests the parent repository when a reference ends in a
@@ -116,9 +105,4 @@ func repositoryHint(reference string) string {
 		return ""
 	}
 	return parent
-}
-
-// isWindowsAbsPath matches the drive-letter check in compref.Parse.
-func isWindowsAbsPath(s string) bool {
-	return len(s) >= 3 && unicode.IsLetter(rune(s[0])) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')
 }

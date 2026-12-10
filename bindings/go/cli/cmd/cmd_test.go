@@ -3173,3 +3173,29 @@ func Test_Component_Separator_Without_Component(t *testing.T) {
 		})
 	}
 }
+
+// A CTF path with a doubled slash, as "$TMPDIR/archive" expands to on macOS
+// where $TMPDIR ends in "/", is still the repository at that path.
+func Test_CTF_Path_With_Double_Slash(t *testing.T) {
+	desc := createTestDescriptor("ocm.software/test-component", "0.0.1")
+	archivePath, err := setupTestRepositoryWithDescriptorLibrary(t, desc)
+	require.NoError(t, err)
+	doubled := filepath.Dir(archivePath) + "//" + filepath.Base(archivePath)
+
+	t.Run("get cv", func(t *testing.T) {
+		out := new(bytes.Buffer)
+		_, err := test.OCM(t, test.WithArgs("get", "cv", doubled, "--output=yaml"), test.WithOutput(out))
+		require.NoError(t, err)
+		require.Contains(t, out.String(), "ocm.software/test-component")
+	})
+	t.Run("transfer cv", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), "target")
+		_, err := test.OCM(t, test.WithArgs("transfer", "cv", doubled, target), test.WithOutput(new(bytes.Buffer)))
+		require.NoError(t, err)
+
+		out := new(bytes.Buffer)
+		_, err = test.OCM(t, test.WithArgs("get", "cv", target, "--output=yaml"), test.WithOutput(out))
+		require.NoError(t, err)
+		require.Contains(t, out.String(), "ocm.software/test-component")
+	})
+}
