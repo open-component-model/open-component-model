@@ -8,8 +8,13 @@ import (
 // Plugin has information about the given plugin backed by the constructed CMD. This command will be called
 // during the fetch operation to actually start plugin.
 type Plugin struct {
-	ID     string
-	Path   string
+	ID   string
+	Path string
+	// Kind classifies how the plugin is delivered and executed (internal,
+	// native, or portable). It is set during discovery and determines trust
+	// and whether the plugin is sandboxed. See
+	// docs/adr/0036_plugin_sandboxing_and_portability.md.
+	Kind   PluginKind
 	Config Config
 	Cmd    *exec.Cmd
 	// Stderr pipe will contain a link to the commands stderr output to stream back
