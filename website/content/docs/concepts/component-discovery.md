@@ -2,7 +2,7 @@
 title: "Kubernetes Component Discovery"
 description: "How the Discovery controller resolves a Component's transitive reference graph, filters it with CEL selectors, and projects it into status."
 icon: "🔎"
-weight: 5
+weight: 6
 toc: true
 hasMermaid: true
 ---
@@ -167,6 +167,10 @@ Discovery uses the shared OCM configuration propagation of the controller chain:
   entries marked `Propagate`.
 - **Explicit `spec.ocmConfig`:** resolve those entries instead of the implicit
   inheritance.
+
+If the `Discovery` names a service account, that account must be allowed to `get` every effective entry in another
+namespace, inherited ones included, and every OCM object in another namespace that `spec.ocmConfig` names, see
+[Configuration Access]({{< relref "ocm-controllers.md#configuration-access" >}}).
 
 The effective configuration is published in `status.effectiveOCMConfig` and used
 uniformly for the root and all transitive fetches, including any resolvers it

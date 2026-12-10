@@ -22,8 +22,8 @@ import (
 	"ocm.software/open-component-model/bindings/go/git/repository"
 	"ocm.software/open-component-model/bindings/go/git/spec/access"
 	v1 "ocm.software/open-component-model/bindings/go/git/spec/access/v1"
+	testgit "ocm.software/open-component-model/bindings/go/internal/testutils/git"
 	"ocm.software/open-component-model/bindings/go/runtime"
-	testgit "ocm.software/open-component-model/bindings/go/testutils/git"
 )
 
 func TestResourceDigestPinning(t *testing.T) {
@@ -109,6 +109,102 @@ func TestDownloadResourceVerifiesWhileStreaming(t *testing.T) {
 	files, err := os.ReadDir(dir)
 	r.NoError(err)
 	r.Empty(files)
+}
+
+// OCM v1 records the digest of a files-only archive for the legacy spellings, which v2
+// cannot reproduce, so a mismatch on read names the legacy type. The archive is fetched
+// only by the read, never up front. Git/v1 keeps its plain error.
+func TestLegacyAccessDigestMismatchNamesType(t *testing.T) {
+	fixture := newRepository(t)
+	dir := t.TempDir()
+	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &dir})
+	wrong := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: digest.FromString("other").Encoded()}
+
+	for _, typ := range []runtime.Type{
+		runtime.NewUnversionedType("git"),
+		runtime.NewVersionedType("git", "v1alpha1"),
+		runtime.NewVersionedType("Git", "v1alpha1"),
+	} {
+		t.Run(typ.String(), func(t *testing.T) {
+			r := require.New(t)
+			res := &descriptor.Resource{Access: &v1.Git{Type: typ, Repository: fixture.URL, Commit: fixture.First.String()}, Digest: wrong}
+
+			_, err := repo.DownloadResource(t.Context(), res, nil)
+			r.NoError(err)
+
+			_, err = readResource(t.Context(), repo, res)
+			r.ErrorContains(err, "digest mismatch")
+			r.ErrorContains(err, "legacy git access type")
+			r.ErrorContains(err, typ.String())
+
+			_, err = repo.ProcessResourceDigest(t.Context(), res, nil)
+			r.ErrorContains(err, "legacy git access type")
+		})
+	}
+
+	// v2 also records digests for the legacy spellings. The code cannot tell such a digest
+	// from a v1 one, so after the commit is repointed the error must not claim a v1 quirk
+	// as fact: it keeps the plain mismatch and says the content may simply not match.
+	t.Run("v2 recorded digest then repointed", func(t *testing.T) {
+		r := require.New(t)
+		res := &descriptor.Resource{Access: &v1.Git{Type: runtime.NewUnversionedType("git"), Repository: fixture.URL, Commit: fixture.First.String()}}
+		pinned, err := repo.ProcessResourceDigest(t.Context(), res, nil)
+		r.NoError(err)
+		_, err = readResource(t.Context(), repo, pinned)
+		r.NoError(err)
+
+		pinned.Access = &v1.Git{Type: runtime.NewUnversionedType("git"), Repository: fixture.URL, Commit: fixture.Second.String()}
+		for _, read := range []func() error{
+			func() error { _, err := readResource(t.Context(), repo, pinned); return err },
+			func() error { _, err := repo.ProcessResourceDigest(t.Context(), pinned, nil); return err },
+		} {
+			err := read()
+			r.ErrorContains(err, "digest mismatch")
+			r.ErrorContains(err, "if OCM v1 recorded its digest")
+			r.ErrorContains(err, "otherwise the content does not match the recorded digest")
+		}
+	})
+
+	for _, typ := range []runtime.Type{runtime.NewVersionedType("Git", "v1"), runtime.NewUnversionedType("Git")} {
+		t.Run(typ.String(), func(t *testing.T) {
+			r := require.New(t)
+			res := &descriptor.Resource{Access: &v1.Git{Type: typ, Repository: fixture.URL, Commit: fixture.First.String()}, Digest: wrong}
+
+			_, err := readResource(t.Context(), repo, res)
+			r.ErrorContains(err, "digest mismatch")
+			r.NotContains(err.Error(), "legacy")
+		})
+	}
+}
+
+// A digest excluded from verification (NO-DIGEST, EXCLUDE-FROM-SIGNATURE, either one alone)
+// is not checked, so the legacy types download like Git/v1.
+func TestDownloadResourceExcludedDigest(t *testing.T) {
+	fixture := newRepository(t)
+	dir := t.TempDir()
+	repo := repository.NewResourceRepository(&filesystemv1alpha1.Config{TempFolder: &dir})
+
+	for _, typ := range []runtime.Type{
+		runtime.NewUnversionedType("git"),
+		runtime.NewVersionedType("Git", "v1alpha1"),
+		runtime.NewVersionedType("Git", "v1"),
+	} {
+		for name, d := range map[string]*descriptor.Digest{
+			"NO-DIGEST and EXCLUDE-FROM-SIGNATURE": descriptor.NewExcludeFromSignatureDigest(),
+			"NO-DIGEST":                            {HashAlgorithm: descriptor.NoDigest, Value: descriptor.NoDigest},
+			"EXCLUDE-FROM-SIGNATURE":               {HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.ExcludeFromSignature, Value: descriptor.NoDigest},
+			"empty":                                {},
+		} {
+			t.Run(typ.String()+" "+name, func(t *testing.T) {
+				r := require.New(t)
+				res := &descriptor.Resource{Access: &v1.Git{Type: typ, Repository: fixture.URL, Commit: fixture.First.String()}, Digest: d}
+
+				data, err := readResource(t.Context(), repo, res)
+				r.NoError(err)
+				r.NotEmpty(data)
+			})
+		}
+	}
 }
 
 // readResource downloads res and reads it to its end, which is when a download fails.
