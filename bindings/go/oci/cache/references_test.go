@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -110,6 +111,49 @@ func TestReferenceCache_Resolve_TagResolvesUpstreamEveryTime(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, second, got2, "a moved tag must not be served from cache")
 	assert.EqualValues(t, 2, calls.Load())
+}
+
+func TestReferenceCache_Resolve_UnchangedDescriptorDoesNotRewriteSnapshot(t *testing.T) {
+	r := require.New(t)
+	c := newTestRefCache(t, Options{})
+
+	desc := ociImageSpecV1.Descriptor{
+		MediaType: ociImageSpecV1.MediaTypeImageManifest,
+		Digest:    digest.FromBytes([]byte("m")),
+		Size:      1,
+	}
+	moved := ociImageSpecV1.Descriptor{
+		MediaType: ociImageSpecV1.MediaTypeImageManifest,
+		Digest:    digest.FromBytes([]byte("moved")),
+		Size:      5,
+	}
+	current := desc
+	upstream := resolverFn(func(context.Context, string) (ociImageSpecV1.Descriptor, error) {
+		return current, nil
+	})
+
+	// A tag, so that every Resolve reaches upstream and gets to the write.
+	ref, err := properties.NewReference("ghcr.io/owner/repo:v1")
+	r.NoError(err)
+	snapshot := c.pathForNamespace("ghcr.io/owner/repo")
+
+	_, err = c.Resolve(t.Context(), upstream, ref)
+	r.NoError(err)
+	before, err := os.ReadFile(snapshot)
+	r.NoError(err)
+
+	_, err = c.Resolve(t.Context(), upstream, ref)
+	r.NoError(err)
+	after, err := os.ReadFile(snapshot)
+	r.NoError(err)
+	r.Equal(string(before), string(after), "the descriptor is already recorded, so nothing needs writing")
+
+	current = moved
+	_, err = c.Resolve(t.Context(), upstream, ref)
+	r.NoError(err)
+	got, ok := c.Lookup(ref)
+	r.True(ok)
+	r.Equal(moved, got, "a moved tag must replace the recorded descriptor")
 }
 
 func TestReferenceCache_Invalidate_RemovesEntryAndSurvivesRestart(t *testing.T) {
@@ -215,46 +259,51 @@ func TestReferenceCache_Load_KeepsFreshEntriesWithinTTL(t *testing.T) {
 	assert.Equal(t, desc, got)
 }
 
-func TestReferenceCache_Resolve_CollapsesConcurrentMisses(t *testing.T) {
+func TestReferenceCache_Resolve_ConcurrentMissesResolveIndependently(t *testing.T) {
 	c := newTestRefCache(t, Options{})
-	desc := ociImageSpecV1.Descriptor{
-		MediaType: ociImageSpecV1.MediaTypeImageManifest,
-		Digest:    digest.FromBytes([]byte("m")),
-		Size:      1,
-	}
+	synctest.Test(t, func(t *testing.T) {
+		desc := ociImageSpecV1.Descriptor{
+			MediaType: ociImageSpecV1.MediaTypeImageManifest,
+			Digest:    digest.FromBytes([]byte("m")),
+			Size:      1,
+		}
+		// A digest reference, so that a later call can be served from the cache.
+		ref, err := properties.NewReference("ghcr.io/ns@" + desc.Digest.String())
+		require.NoError(t, err)
 
-	// Gate the upstream so all goroutines pile up on the same in-flight
-	// resolve before the leader completes.
-	release := make(chan struct{})
-	var calls atomic.Int64
-	upstream := resolverFn(func(_ context.Context, _ string) (ociImageSpecV1.Descriptor, error) {
-		calls.Add(1)
-		<-release
-		return desc, nil
-	})
-
-	ref, err := properties.NewReference("ghcr.io/ns:v1")
-	require.NoError(t, err)
-
-	const N = 8
-	var wg sync.WaitGroup
-	results := make([]ociImageSpecV1.Descriptor, N)
-	for i := range N {
-		wg.Go(func() {
-			got, err := c.Resolve(t.Context(), upstream, ref)
-			require.NoError(t, err)
-			results[i] = got
+		release := make(chan struct{})
+		var calls atomic.Int64
+		upstream := resolverFn(func(context.Context, string) (ociImageSpecV1.Descriptor, error) {
+			calls.Add(1)
+			<-release
+			return desc, nil
 		})
-	}
-	// Give the goroutines time to coalesce on the singleflight key.
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	wg.Wait()
 
-	for i := range results {
-		assert.Equal(t, desc, results[i], "resolver %d", i)
-	}
-	assert.EqualValues(t, 1, calls.Load(), "concurrent misses must collapse into a single upstream resolve")
+		const N = 8
+		var wg sync.WaitGroup
+		results := make([]ociImageSpecV1.Descriptor, N)
+		for i := range N {
+			wg.Go(func() {
+				got, err := c.Resolve(t.Context(), upstream, ref)
+				assert.NoError(t, err)
+				results[i] = got
+			})
+		}
+		// Every caller reaches upstream on its own, none waits for another.
+		synctest.Wait()
+		require.EqualValues(t, N, calls.Load(), "one upstream resolve per caller")
+		close(release)
+		wg.Wait()
+
+		for i := range results {
+			assert.Equal(t, desc, results[i], "resolver %d", i)
+		}
+
+		got, err := c.Resolve(t.Context(), upstream, ref)
+		require.NoError(t, err)
+		assert.Equal(t, desc, got)
+		assert.EqualValues(t, N, calls.Load(), "a later call must be served from the cache")
+	})
 }
 
 func TestReferenceCache_Resolve_NamespacesIsolateCollisions(t *testing.T) {

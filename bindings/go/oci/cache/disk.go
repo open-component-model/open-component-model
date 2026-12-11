@@ -32,8 +32,7 @@ func pathFor(dir string, dgst digest.Digest) string {
 // upstream.
 //
 // Concurrent writers for the same digest race on the rename; the last
-// rename wins. Both yield identical content, so the LRU bookkeeping is
-// expected to dedupe via singleflight before reaching writeAtomic.
+// rename wins. Both yield identical content, so either result is valid.
 func writeAtomic(dir string, dgst digest.Digest, maxSize int64, r io.Reader) (string, int64, error) {
 	if err := dgst.Validate(); err != nil {
 		return "", 0, fmt.Errorf("invalid digest: %w", err)
