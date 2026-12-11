@@ -117,7 +117,8 @@ func TestOCIImageLayer_ReadPathsAccepted(t *testing.T) {
 		repo := NewResourceRepository(nil)
 		identity, err := repo.GetResourceCredentialConsumerIdentity(t.Context(), layerResource(t, ref))
 		r.NoError(err)
-		r.Equal("nonexistent.invalid", identity["hostname"])
+		r.Equal("nonexistent.invalid", identity[runtime.IdentityAttributeHostname])
+		r.Equal("test", identity[runtime.IdentityAttributePath])
 	})
 
 	t.Run("digest processor identity", func(t *testing.T) {
@@ -125,7 +126,8 @@ func TestOCIImageLayer_ReadPathsAccepted(t *testing.T) {
 		repo := NewResourceRepository(nil)
 		identity, err := repo.GetResourceDigestProcessorCredentialConsumerIdentity(t.Context(), layerResource(t, ref))
 		r.NoError(err)
-		r.Equal("nonexistent.invalid", identity["hostname"])
+		r.Equal("nonexistent.invalid", identity[runtime.IdentityAttributeHostname])
+		r.Equal("test", identity[runtime.IdentityAttributePath])
 	})
 
 	t.Run("digest processing reaches the registry", func(t *testing.T) {
@@ -495,4 +497,127 @@ func TestCredentialFunc_HostCaseInsensitive(t *testing.T) {
 			r.True(saw, "request went out unauthenticated")
 		})
 	}
+}
+
+func TestResourceRepository_GetCredentialConsumerIdentity(t *testing.T) {
+	dgst := digest.FromString("manifest").String()
+
+	rawOCIImage := func(t *testing.T, imageRef string) *descriptor.Resource {
+		t.Helper()
+		raw := &runtime.Raw{}
+		require.NoError(t, ociaccess.Scheme.Convert(&v1.OCIImage{
+			Type:           runtime.NewVersionedType(v1.OCIImageType, v1.Version),
+			ImageReference: imageRef,
+		}, raw))
+		return &descriptor.Resource{
+			ElementMeta: descriptor.ElementMeta{
+				ObjectMeta: descriptor.ObjectMeta{Name: "test", Version: "1.0.0"},
+			},
+			Type:   "ociArtifact",
+			Access: raw,
+		}
+	}
+
+	tests := []struct {
+		name     string
+		resource *descriptor.Resource
+		want     runtime.Identity
+	}{
+		{
+			name:     "OCIImage with nested subpath and tag",
+			resource: rawOCIImage(t, "ghcr.io/my-org/team/app:v1.0.0"),
+			want: runtime.Identity{
+				runtime.IdentityAttributeType:     "OCIRegistry",
+				runtime.IdentityAttributeHostname: "ghcr.io",
+				runtime.IdentityAttributePath:     "my-org/team/app",
+			},
+		},
+		{
+			name:     "OCIImage with oci scheme and subpath",
+			resource: rawOCIImage(t, "oci://ghcr.io/my-org/charts/demo:1.0.0"),
+			want: runtime.Identity{
+				runtime.IdentityAttributeType:     "OCIRegistry",
+				runtime.IdentityAttributeScheme:   "oci",
+				runtime.IdentityAttributeHostname: "ghcr.io",
+				runtime.IdentityAttributePath:     "my-org/charts/demo",
+			},
+		},
+		{
+			name:     "OCIImage with https scheme, port, subpath and digest",
+			resource: rawOCIImage(t, "https://registry.example.com:8443/org/img@"+dgst),
+			want: runtime.Identity{
+				runtime.IdentityAttributeType:     "OCIRegistry",
+				runtime.IdentityAttributeScheme:   "https",
+				runtime.IdentityAttributeHostname: "registry.example.com",
+				runtime.IdentityAttributePort:     "8443",
+				runtime.IdentityAttributePath:     "org/img",
+			},
+		},
+		{
+			name:     "OCIImage with host, port, tag and digest",
+			resource: rawOCIImage(t, "localhost:5000/org/img:v1@"+dgst),
+			want: runtime.Identity{
+				runtime.IdentityAttributeType:     "OCIRegistry",
+				runtime.IdentityAttributeHostname: "localhost",
+				runtime.IdentityAttributePort:     "5000",
+				runtime.IdentityAttributePath:     "org/img",
+			},
+		},
+		{
+			name:     "OCIImageLayer with http scheme, port and subpath",
+			resource: layerResource(t, "http://localhost:5000/charts/demo@"+dgst),
+			want: runtime.Identity{
+				runtime.IdentityAttributeType:     "OCIRegistry",
+				runtime.IdentityAttributeScheme:   "http",
+				runtime.IdentityAttributeHostname: "localhost",
+				runtime.IdentityAttributePort:     "5000",
+				runtime.IdentityAttributePath:     "charts/demo",
+			},
+		},
+	}
+
+	repo := NewResourceRepository(nil)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			got, err := repo.GetResourceCredentialConsumerIdentity(t.Context(), tt.resource)
+			r.NoError(err)
+			r.Equal(tt.want, got)
+
+			gotDigest, err := repo.GetResourceDigestProcessorCredentialConsumerIdentity(t.Context(), tt.resource)
+			r.NoError(err)
+			r.Equal(tt.want, gotDigest)
+		})
+	}
+
+	t.Run("path-scoped consumer identities match OCIImage lookup identity", func(t *testing.T) {
+		r := require.New(t)
+		lookup, err := repo.GetResourceCredentialConsumerIdentity(t.Context(), rawOCIImage(t, "ghcr.io/my-org/team/app:v1.0.0"))
+		r.NoError(err)
+
+		r.True(lookup.Match(runtime.Identity{
+			runtime.IdentityAttributeType:     "OCIRegistry",
+			runtime.IdentityAttributeHostname: "ghcr.io",
+			runtime.IdentityAttributePath:     "my-org/**",
+		}))
+		r.True(lookup.Match(runtime.Identity{
+			runtime.IdentityAttributeType:     "OCIRegistry",
+			runtime.IdentityAttributeHostname: "ghcr.io",
+			runtime.IdentityAttributePath:     "my-org/team/*",
+		}))
+		r.True(lookup.Match(runtime.Identity{
+			runtime.IdentityAttributeType:     "OCIRegistry",
+			runtime.IdentityAttributeHostname: "ghcr.io",
+			runtime.IdentityAttributePath:     "my-org/team/app",
+		}))
+		r.True(lookup.Match(runtime.Identity{
+			runtime.IdentityAttributeType:     "OCIRegistry",
+			runtime.IdentityAttributeHostname: "ghcr.io",
+		}))
+		r.False(lookup.Match(runtime.Identity{
+			runtime.IdentityAttributeType:     "OCIRegistry",
+			runtime.IdentityAttributeHostname: "ghcr.io",
+			runtime.IdentityAttributePath:     "other-org/**",
+		}))
+	})
 }
