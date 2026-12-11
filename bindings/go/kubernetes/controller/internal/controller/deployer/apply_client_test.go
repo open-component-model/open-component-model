@@ -13,6 +13,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 )
 
 func TestApplyClientConflictReader(t *testing.T) {
@@ -20,7 +21,7 @@ func TestApplyClientConflictReader(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	managerClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	apiReader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{Name: defaultServiceAccount, Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: serviceaccount.DefaultName, Namespace: "default"},
 	}).Build()
 
 	newReconciler := func(namespaced bool) *Reconciler {
