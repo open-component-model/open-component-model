@@ -1166,13 +1166,11 @@ func (r *Reconciler) getEffectiveComponentDescriptor(
 		resource.Spec.Resource.ByReference.ReferencePath,
 		resolveOpts,
 	)
-	if errReferencePath != nil && !errors.Is(errReferencePath, resolution.ErrNotSafelyDigestible) {
+	if errReferencePath != nil {
 		return nil, fmt.Errorf("failed to resolve resource reference path: %w", errReferencePath)
 	}
 
-	// Join potential errors of type ErrNotSafelyDigestible to be handled by the calling function.
-	err = errors.Join(err, errReferencePath)
-
+	// err may carry ErrNotSafelyDigestible of the parent, which the caller reports as an event.
 	return resourceDescriptor, err
 }
 

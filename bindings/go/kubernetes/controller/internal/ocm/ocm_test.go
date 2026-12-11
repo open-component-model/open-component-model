@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/oci"
@@ -754,4 +755,41 @@ var _ = Describe("ocm utility", func() {
 			Expect(err.Error()).To(ContainSubstring("failed to check reconciled version"))
 		})
 	})
+})
+
+var _ = Describe("extractDigest", func() {
+	reference := func(d descruntime.Digest) *descruntime.Reference {
+		return &descruntime.Reference{
+			ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "child", Version: "1.0.0"}},
+			Component:   "ocm.software/child",
+			Digest:      d,
+		}
+	}
+
+	It("returns nil for an absent digest", func() {
+		got, err := extractDigest(reference(descruntime.Digest{}))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(BeNil())
+	})
+
+	It("returns a complete digest", func() {
+		got, err := extractDigest(reference(descruntime.Digest{
+			HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
+		}))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(&v2.Digest{
+			HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
+		}))
+	})
+
+	DescribeTable("rejects a partial digest",
+		func(d descruntime.Digest) {
+			got, err := extractDigest(reference(d))
+			Expect(err).To(MatchError(ContainSubstring("a digest must be complete or absent")))
+			Expect(got).To(BeNil())
+		},
+		Entry("value only", descruntime.Digest{Value: "abcd"}),
+		Entry("hash and value without normalisation", descruntime.Digest{HashAlgorithm: "SHA-256", Value: "abcd"}),
+		Entry("normalisation only", descruntime.Digest{NormalisationAlgorithm: "jsonNormalisation/v4alpha1"}),
+	)
 })

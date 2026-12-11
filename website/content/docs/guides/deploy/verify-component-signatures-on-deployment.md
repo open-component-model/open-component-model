@@ -237,6 +237,9 @@ Component references can carry digests. When the controller resolves a reference
 digest, it computes a fresh digest of the referenced component and compares it against the
 recorded value. If they do not match, reconciliation fails.
 
+A reference without a digest is resolved without verification. A reference with only some digest
+fields set is rejected: a digest must be complete or absent.
+
 Reference digests are computed and added automatically by `ocm add cv`. The `ocm sign cv`
 command checks that the component version is safely digestible and warns if any reference or
 resource digests are missing.
