@@ -15,37 +15,98 @@ import (
 func TestCredentialConsumerIdentity(t *testing.T) {
 	t.Parallel()
 
+	helmType := runtime.NewUnversionedType(helmaccess.LegacyHelmChartConsumerType).String()
+	ociType := ocicredentialsspecv1.Type.String()
+
 	tests := []struct {
 		name             string
 		repository       string
-		expectedType     runtime.Type
-		expectedIdentity map[string]string
+		chart            string
+		expectedIdentity runtime.Identity
 		expectedErr      string
 	}{
 		{
-			name:         "returns HelmChartRepository identity for HTTPS repository",
-			repository:   "https://charts.example.com/stable",
-			expectedType: runtime.NewUnversionedType(helmaccess.LegacyHelmChartConsumerType),
-			expectedIdentity: map[string]string{
+			name:       "HTTPS repository identifies the repository, not the chart",
+			repository: "https://charts.example.com/stable",
+			chart:      "mychart",
+			expectedIdentity: runtime.Identity{
+				"type":     helmType,
 				"scheme":   "https",
 				"hostname": "charts.example.com",
+				"path":     "stable",
 			},
 		},
 		{
-			name:         "returns HelmChartRepository identity for HTTP repository",
-			repository:   "http://charts.example.com:8080/repo",
-			expectedType: runtime.NewUnversionedType(helmaccess.LegacyHelmChartConsumerType),
-			expectedIdentity: map[string]string{
+			name:       "HTTP repository with port",
+			repository: "http://charts.example.com:8080/repo",
+			chart:      "mychart",
+			expectedIdentity: runtime.Identity{
+				"type":     helmType,
 				"scheme":   "http",
 				"hostname": "charts.example.com",
 				"port":     "8080",
+				"path":     "repo",
 			},
 		},
 		{
-			name:         "returns OCIRegistry identity for OCI repository",
-			repository:   "oci://registry.example.com/charts/mychart:1.0.0",
-			expectedType: ocicredentialsspecv1.Type,
-			expectedIdentity: map[string]string{
+			name:       "OCI repository joins the chart name into the path",
+			repository: "oci://registry.example.com/charts",
+			chart:      "mychart",
+			expectedIdentity: runtime.Identity{
+				"type":     ociType,
+				"scheme":   "oci",
+				"hostname": "registry.example.com",
+				"path":     "charts/mychart",
+			},
+		},
+		{
+			name:       "OCI repository with trailing slash and port",
+			repository: "oci://registry.example.com:5000/charts/",
+			chart:      "mychart",
+			expectedIdentity: runtime.Identity{
+				"type":     ociType,
+				"scheme":   "oci",
+				"hostname": "registry.example.com",
+				"port":     "5000",
+				"path":     "charts/mychart",
+			},
+		},
+		{
+			name:       "OCI repository without path uses the chart name as path",
+			repository: "oci://registry.example.com",
+			chart:      "mychart",
+			expectedIdentity: runtime.Identity{
+				"type":     ociType,
+				"scheme":   "oci",
+				"hostname": "registry.example.com",
+				"path":     "mychart",
+			},
+		},
+		{
+			name:       "OCI reference with tag and no chart name (helm input) strips the tag",
+			repository: "oci://registry.example.com/charts/mychart:1.0.0",
+			expectedIdentity: runtime.Identity{
+				"type":     ociType,
+				"scheme":   "oci",
+				"hostname": "registry.example.com",
+				"path":     "charts/mychart",
+			},
+		},
+		{
+			name:       "OCI reference with tag and digest strips both",
+			repository: "oci://registry.example.com/charts/mychart:1.0.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			expectedIdentity: runtime.Identity{
+				"type":     ociType,
+				"scheme":   "oci",
+				"hostname": "registry.example.com",
+				"path":     "charts/mychart",
+			},
+		},
+		{
+			name:       "OCI repository without path and chart name has no path",
+			repository: "oci://registry.example.com",
+			expectedIdentity: runtime.Identity{
+				"type":     ociType,
 				"scheme":   "oci",
 				"hostname": "registry.example.com",
 			},
@@ -65,7 +126,7 @@ func TestCredentialConsumerIdentity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			identity, err := internal.CredentialConsumerIdentity(tt.repository)
+			identity, err := internal.CredentialConsumerIdentity(tt.repository, tt.chart)
 
 			if tt.expectedErr != "" {
 				require.ErrorContains(t, err, tt.expectedErr)
@@ -74,11 +135,7 @@ func TestCredentialConsumerIdentity(t *testing.T) {
 			}
 
 			require.NoError(t, err)
-			require.NotNil(t, identity)
-			assert.Equal(t, tt.expectedType, identity.GetType())
-			for key, value := range tt.expectedIdentity {
-				assert.Equal(t, value, identity[key])
-			}
+			assert.Equal(t, tt.expectedIdentity, identity)
 		})
 	}
 }
