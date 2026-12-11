@@ -6,8 +6,12 @@ import (
 
 var Scheme = runtime.NewScheme()
 
-var GetHelmChartV1alpha1 = runtime.NewVersionedType(GetHelmChartType, Version)
+var (
+	GetHelmChartV1alpha1     = runtime.NewVersionedType(GetHelmChartType, Version)
+	ConvertHelmToOCIV1alpha1 = runtime.NewVersionedType(ConvertHelmToOCIType, Version)
+)
 
 func init() {
 	Scheme.MustRegisterWithAlias(&GetHelmChart{}, GetHelmChartV1alpha1)
+	Scheme.MustRegisterWithAlias(&ConvertHelmToOCI{}, ConvertHelmToOCIV1alpha1)
 }
