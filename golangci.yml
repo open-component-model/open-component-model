@@ -251,6 +251,50 @@ linters:
           deny:
             - pkg: "ocm.software/open-component-model/bindings/go/"
               desc: "blob must not import bindings outside its allowed set"
+        bootstrap:
+          list-mode: lax
+          files: ["**/bindings/go/bootstrap/**"]
+          allow:
+            - "ocm.software/open-component-model/bindings/go/blob"
+            - "ocm.software/open-component-model/bindings/go/bootstrap"
+            - "ocm.software/open-component-model/bindings/go/cel"
+            - "ocm.software/open-component-model/bindings/go/configuration"
+            - "ocm.software/open-component-model/bindings/go/constructor"
+            - "ocm.software/open-component-model/bindings/go/credentials"
+            - "ocm.software/open-component-model/bindings/go/ctf"
+            - "ocm.software/open-component-model/bindings/go/dag"
+            - "ocm.software/open-component-model/bindings/go/descriptor/normalisation"
+            - "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+            - "ocm.software/open-component-model/bindings/go/descriptor/v2"
+            - "ocm.software/open-component-model/bindings/go/git"
+            - "ocm.software/open-component-model/bindings/go/github"
+            - "ocm.software/open-component-model/bindings/go/gpg"
+            - "ocm.software/open-component-model/bindings/go/helm"
+            - "ocm.software/open-component-model/bindings/go/http"
+            - "ocm.software/open-component-model/bindings/go/input/dir"
+            - "ocm.software/open-component-model/bindings/go/input/file"
+            - "ocm.software/open-component-model/bindings/go/input/utf8"
+            - "ocm.software/open-component-model/bindings/go/oci"
+            - "ocm.software/open-component-model/bindings/go/plugin"
+            - "ocm.software/open-component-model/bindings/go/repository"
+            - "ocm.software/open-component-model/bindings/go/rsa"
+            - "ocm.software/open-component-model/bindings/go/runtime"
+            - "ocm.software/open-component-model/bindings/go/s3"
+            - "ocm.software/open-component-model/bindings/go/signing"
+            - "ocm.software/open-component-model/bindings/go/sigstore"
+            - "ocm.software/open-component-model/bindings/go/transfer"
+            - "ocm.software/open-component-model/bindings/go/transform"
+            - "ocm.software/open-component-model/bindings/go/wget"
+            - "ocm.software/open-component-model/bindings/go/internal/testutils"
+          deny:
+            - pkg: "ocm.software/open-component-model/bindings/go/"
+              desc: "bootstrap must not import bindings outside its allowed set (notably cli)"
+            - pkg: "github.com/spf13/cobra"
+              desc: "bootstrap must not import cobra"
+            - pkg: "github.com/spf13/pflag"
+              desc: "bootstrap must not import pflag"
+            - pkg: "github.com/spf13/viper"
+              desc: "bootstrap must not import viper"
         cel:
           list-mode: lax
           files: ["**/bindings/go/cel/**"]
@@ -638,6 +682,7 @@ linters:
           files: ["**/bindings/go/cli/**"]
           allow:
             - "ocm.software/open-component-model/bindings/go/blob"
+            - "ocm.software/open-component-model/bindings/go/bootstrap"
             - "ocm.software/open-component-model/bindings/go/cel"
             - "ocm.software/open-component-model/bindings/go/cli"
             - "ocm.software/open-component-model/bindings/go/configuration"
