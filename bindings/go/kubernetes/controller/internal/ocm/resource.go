@@ -16,6 +16,7 @@ import (
 	ociaccess "ocm.software/open-component-model/bindings/go/oci/spec/access"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	"ocm.software/open-component-model/bindings/go/repository"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -86,6 +87,24 @@ func VerifyResource(ctx context.Context, pm *manager.PluginManager, resource *de
 	}
 
 	return digestResource, nil
+}
+
+// RequireResourceDigest enforces the Resource "Always" policy: res must record a digest. Without
+// one, verification would compare the content with a digest derived from that same content.
+//
+// The hash algorithm and the value must both be set and parse. A digest that keeps the content
+// out of the signature ("NO-DIGEST"/"EXCLUDE-FROM-SIGNATURE") is not one to verify against. The
+// normalisation algorithm is not checked here: the verification that follows rejects one it does
+// not support.
+func RequireResourceDigest(res *descriptor.Resource) error {
+	parsed, err := integrity.ParseDigest(res.Digest)
+	if err != nil {
+		return fmt.Errorf("resource %q has an invalid digest: %w", res.Name, err)
+	}
+	if parsed == "" {
+		return fmt.Errorf("resource %q has no digest to verify, set verificationPolicy Never on the Resource to skip verification", res.Name)
+	}
+	return nil
 }
 
 // ResolveReferencePath walks a reference path from a parent component version to a final component version.

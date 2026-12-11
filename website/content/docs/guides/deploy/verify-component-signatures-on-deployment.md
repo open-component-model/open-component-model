@@ -306,6 +306,36 @@ version.
 **Fix:** Rebuild the parent component version so that its references carry digests (`ocm add cv`
 computes them), re-sign it, and then publish it.
 
+### Symptom: "has no digest to verify" or "has an invalid digest"
+
+A `Resource`, `Deployer` or `NamespacedDeployer` is not Ready with reason `GetOCMResourceFailed`
+and one of these messages.
+
+**Cause:** With `verificationPolicy: Always` (the default), the resource that a `Resource` selects
+must record a digest in the component version: a hash algorithm and a value. The controller
+checks the content against that digest and does not compute a missing one from the content it is
+about to use.
+
+- `has no digest to verify`: the resource records no digest, or one that keeps it out of the
+  signature (`NO-DIGEST`, `EXCLUDE-FROM-SIGNATURE`).
+- `has an invalid digest`: the hash algorithm or the value is missing, the value is malformed, or
+  the hash algorithm is not SHA-256 or SHA-512.
+
+**Fix:** Rebuild the component version so that the resource records its digest, re-sign it, and
+then publish it. `ocm add cv` records the digest for the access types it supports, unless
+`--skip-reference-digest-processing` is set. For an access type it does not support, it warns and
+adds the resource without a digest. The controller cannot verify such a resource under `Always`
+either.
+
+For `has no digest to verify`, you can instead set `verificationPolicy: Never` on the `Resource`
+to use the resource without checking its content. An invalid digest has to be corrected in the
+component version: `Never` lets the `Resource` become Ready, but a `Deployer` can still fail on
+the recorded digest when it downloads the content.
+
+`verificationPolicy` covers the content of the selected resource only. Whether the component
+version that records the digest is authentic depends on the signature verification and the
+reference digests described on this page.
+
 ### Symptom: "not safely digestible" event
 
 The `Component` becomes Ready, but a Kubernetes event with severity error is emitted containing
