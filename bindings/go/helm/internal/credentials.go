@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
+	"ocm.software/open-component-model/bindings/go/oci/looseref"
 	ocicredentialsspecv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -38,21 +39,34 @@ func CredentialConsumerIdentity(helmRepository, chartName string) (runtime.Ident
 	}
 
 	identity.SetType(ocicredentialsspecv1.Type)
-	if repo := ociRepositoryPath(identity[runtime.IdentityAttributePath], chartName); repo != "" {
-		identity[runtime.IdentityAttributePath] = repo
-	} else {
+	repo, err := ociRepository(helmRepository, chartName)
+	if err != nil {
+		return nil, err
+	}
+	if repo == "" {
 		delete(identity, runtime.IdentityAttributePath)
+	} else {
+		identity[runtime.IdentityAttributePath] = repo
 	}
 
 	return identity, nil
 }
 
-// ociRepositoryPath joins repoPath and chartName and strips a trailing tag or
-// digest. OCI repository names cannot contain ':' or '@', so both only occur
-// as reference separators.
-func ociRepositoryPath(repoPath, chartName string) string {
-	repo := strings.Trim(path.Join(repoPath, chartName), "/")
-	repo, _, _ = strings.Cut(repo, "@")
-	repo, _, _ = strings.Cut(repo, ":")
-	return repo
+// ociRepository returns the OCI repository of the chart, parsed with looseref
+// like the chart reference that is pulled.
+func ociRepository(helmRepository, chartName string) (string, error) {
+	u, err := runtime.ParseURLAndAllowNoScheme(helmRepository)
+	if err != nil {
+		return "", fmt.Errorf("error parsing helm repository URL: %w", err)
+	}
+	repoPath := strings.Trim(path.Join(u.Path, chartName), "/")
+	if repoPath == "" {
+		// looseref reads a bare host as a repository name.
+		return "", nil
+	}
+	ref, err := looseref.ParseReference(u.Host + "/" + repoPath)
+	if err != nil {
+		return "", fmt.Errorf("error parsing OCI chart reference: %w", err)
+	}
+	return ref.Repository, nil
 }

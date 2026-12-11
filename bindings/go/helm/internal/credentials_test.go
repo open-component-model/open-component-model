@@ -72,6 +72,18 @@ func TestCredentialConsumerIdentity(t *testing.T) {
 			},
 		},
 		{
+			name:       "OCI repository on an IPv6 host",
+			repository: "oci://[::1]:5000/charts",
+			chart:      "mychart",
+			expectedIdentity: runtime.Identity{
+				"type":     ociType,
+				"scheme":   "oci",
+				"hostname": "::1",
+				"port":     "5000",
+				"path":     "charts/mychart",
+			},
+		},
+		{
 			name:       "OCI repository without path uses the chart name as path",
 			repository: "oci://registry.example.com",
 			chart:      "mychart",
@@ -120,6 +132,12 @@ func TestCredentialConsumerIdentity(t *testing.T) {
 				"scheme":   "oci",
 				"hostname": "registry.example.com",
 			},
+		},
+		{
+			name:        "returns error for an invalid OCI repository name",
+			repository:  "oci://registry.example.com/Charts",
+			chart:       "mychart",
+			expectedErr: "error parsing OCI chart reference",
 		},
 		{
 			name:        "returns error for empty repository (local helm input)",
