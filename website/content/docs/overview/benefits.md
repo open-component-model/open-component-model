@@ -1,6 +1,6 @@
 ---
 title: "Benefits of OCM"
-description: "The specific problems OCM solves: a delivery manifest per release, signatures that survive transfer, air-gapped delivery, and sovereign day-2."
+description: "The specific problems OCM solves: a delivery manifest per release, one signature per release, air-gapped delivery, and sovereign day-2."
 icon: "✨"
 weight: 20
 toc: true
@@ -16,11 +16,11 @@ OCM gives every release a single **component descriptor**: a machine-readable ma
 
 Unlike a Software Bill of Materials (SBOM), which describes dependencies inside a running application, an SBoD covers everything needed to deploy it: images, charts, configuration, and all supporting artifacts. If your images already carry SBOMs, OCM discovers and transfers them as part of the delivery. See [Software Bills of Materials]({{< relref "docs/concepts/sboms.md" >}}).
 
-## Signatures that survive any transfer
+## One signature for the whole release
 
-OCI image signatures are tied to the registry they were created in. Copy an image to a new registry and the original signature may no longer be verifiable there. This breaks the trust chain exactly where it matters most: at the boundary between environments.
+A single OCI image signed with Cosign can be copied to another registry and verified there, as long as the copy brings the signature along. The signature is a separate artifact next to the image, so every copy tool in the path has to carry it, and some drop it without warning. A release also consists of more than one image: charts, configuration, and other artifacts, each needing its own signature. A signature on an image says who signed that image. It does not say which release the image belongs to.
 
-OCM signs the **component descriptor**, not individual files. The descriptor records the content digest of each artifact it covers, so one signature protects all of them. Registry addresses are not part of what gets signed, so the signature stays valid after any number of transfers. The signature covers *what the artifacts contain*, not *where they are stored*.
+OCM signs the **component descriptor**, not individual files. The descriptor holds the content digest of every artifact in the release, so one signature covers the entire delivery, including which artifacts belong together. The signature is stored in the descriptor and travels with it, so it does not depend on a copy tool preserving separate signature artifacts. Registry addresses are excluded from what gets signed: the signed content is *what the artifacts contain*, not *where they are stored*. Artifacts can move to other registries or storage locations and the signature stays valid.
 
 The result: sign once in your build pipeline. Verify anywhere, including in a cluster that cannot reach the registry the component was originally signed in.
 

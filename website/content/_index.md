@@ -34,7 +34,7 @@ benefits:
   - icon: "shield-lock"
     title: "Protect Your Supply Chain"
     description: "Secure the integrity and provenance of your software with built-in signing and verification."
-    link: "benefits.md#signatures-that-survive-any-transfer"
+    link: "benefits.md#one-signature-for-the-whole-release"
   - icon: "world-down"
     title: "Deploy Anywhere, Even Air-Gapped"
     description: "Deliver across any system or environment without losing traceability."
