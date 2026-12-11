@@ -12,18 +12,27 @@ CI runs this scenario alongside the sovereign scenario in the conformance
 workflow after the shared builds. It downloads that build's artifact and runs
 `task conformance/compatibility:test OCM_V2_BIN=<path>` without rebuilding the CLI.
 
-The test invokes OCM v1 to create three component versions in temporary CTFs.
-The signed version uses an uppercase prerelease and contains a local text resource.
+The tests invoke OCM v1 to create component versions in temporary CTFs.
+One signed version uses an uppercase prerelease and contains a local text resource.
 OCM v2 reads and verifies it, then lists and transfers the whole v1-produced TGZ
 repository. It verifies the transferred signature, downloads the resource bytes,
-and checks the recorded digest. The second
+and checks the recorded digest. Another
 version contains v1 Helm, OCI, Git, and S3 access specifications; OCM v2 reads
 each one and checks its type and fields. OCM v1 creates that version with
 digest generation disabled because its external resources are deliberately
-not contacted. The third version uses local Helm and Git inputs; OCM v2 reads
+not contacted. A further version uses local Helm and Git inputs; OCM v2 reads
 their generated local-blob access and digest metadata, and downloads the Git
-archive to check its recorded digest. Generated artifacts and keys are
-temporary; the repository does not commit v1-generated blob trees.
+archive to check its recorded digest. Two more versions, a component and the
+component it references, carry signed labels with `value: null`. OCM v1 signs
+them with `jsonNormalisation/v3`; OCM v2 verifies that signature, resolves a v3
+digest pin, and checks the v3 reference digest in a recursive transfer.
+Further versions cover the signer of a certificate signature: OCM v1 expects
+the certificate subject to match the signature name, and both versions must
+reject a certificate of another signer under the same root CA whose signature
+was renamed to the expected name. A plain v1 signature is verified with the
+signer certificate as its public key.
+Generated artifacts and keys are temporary; the repository does not commit
+v1-generated blob trees.
 
 This lane checks v1-produced data with v2, not cross-technology transfers.
 The external access cases currently cover descriptor compatibility, not

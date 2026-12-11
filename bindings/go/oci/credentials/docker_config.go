@@ -34,6 +34,7 @@ func MapCredentials(credentials *v1.OCICredentials) remotecredentials.Credential
 }
 
 // CredentialFunc creates a function that returns credentials based on host and port matching.
+// An identity without a port matches the hostname on any port; an identity with a port matches only that port.
 // It takes an identity map and [credentialsv1.OCICredentials] as input and returns a function that can be
 // used with the ORAS client for authentication.
 //
@@ -52,7 +53,7 @@ func MapCredentials(credentials *v1.OCICredentials) remotecredentials.Credential
 //		Username: "user",
 //		Password: "pass",
 //	}
-//	credFunc := CredentialFuncTyped(identity, credentials)
+//	credFunc := CredentialFunc(identity, credentials)
 //
 // This will create a function that checks if the host and port match "example.com:443",
 // and returns the provided credentials if they do. If the host and port don't match,
@@ -74,7 +75,11 @@ func CredentialFunc(identity *identityv1.OCIRegistryIdentity, credentials *v1.OC
 			if !portIsMissing {
 				return remotecredentials.Credential{}, fmt.Errorf("failed to split host and port: %w", err)
 			}
+			// Unlike url.Hostname, the registry keeps the brackets of a portless IPv6 address.
 			actualHost = hostport
+			if strings.HasPrefix(actualHost, "[") && strings.HasSuffix(actualHost, "]") {
+				actualHost = actualHost[1 : len(actualHost)-1]
+			}
 		}
 		// Host names are case-insensitive, but the identity keeps the case written in the base URL.
 		// Docker Hub identities may use either docker.io or the registry-1.docker.io endpoint.

@@ -43,6 +43,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/event"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/util"
@@ -83,8 +84,15 @@ type Reconciler struct {
 	// impersonating its service account, or the default service account of its namespace if it names none.
 	Namespaced bool
 
+	// Authorizer reviews the OCM configuration a NamespacedDeployer reads and the objects it watches for drift against
+	// its service account. A Deployer is cluster-scoped, has no service account and needs none.
+	Authorizer *serviceaccount.Authorizer
+
 	// apiReader reads service accounts uncached to avoid a cluster-wide informer for them.
 	apiReader client.Reader
+	// memberLookup is the drift detection cache, which holds every object a deployer of this kind applied. Conflict
+	// detection skips the read of an object it shows as the deployer's own.
+	memberLookup applyset.MemberLookup
 	// restConfig is the base config impersonated clients are derived from.
 	restConfig *rest.Config
 
@@ -125,6 +133,10 @@ var _ ocm.Reconciler = (*Reconciler)(nil)
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, concurrency int) error {
+	if r.Namespaced && r.Authorizer == nil {
+		return errors.New("an authorizer is required for the NamespacedDeployer")
+	}
+
 	informerManager, err := r.setupDynamicResourceWatcherWithManager(mgr)
 	if err != nil {
 		return err
@@ -132,6 +144,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, con
 
 	r.apiReader = mgr.GetAPIReader()
 	r.restConfig = mgr.GetConfig()
+	r.memberLookup = informerManager
 
 	// Build index for deployers that reference a resource to get notified about resource changes.
 	const fieldName = ".spec.resourceRef"
@@ -279,12 +292,12 @@ func (r *Reconciler) pruneWithApplySet(ctx context.Context, deployer deliveryv1a
 	logger := log.FromContext(ctx).WithValues("deployer", deployer.GetName(), "namespace", deployer.GetNamespace())
 
 	// The projection only reads the parent's annotations, so it does not depend on the apply client.
-	metadata, err := r.createApplySet(r.GetClient(), deployer, logger).Project(nil)
+	metadata, err := r.createApplySet(r.GetClient(), r.apiReader, deployer, logger).Project(nil)
 	if err != nil {
 		return false, fmt.Errorf("failed to project ApplySet: %w", err)
 	}
 
-	applyClient, err := r.applyClient(ctx, deployer)
+	applyClient, applyReader, err := r.applyClient(ctx, deployer)
 	if err != nil {
 		if r.Namespaced && apierrors.IsNotFound(err) {
 			if blocked, blockErr := r.blocksOrphanWithoutServiceAccount(ctx, deployer, err); blocked {
@@ -295,7 +308,7 @@ func (r *Reconciler) pruneWithApplySet(ctx context.Context, deployer deliveryv1a
 			r.orphanOnDeletion(ctx, deployer, metadata, err)
 			return true, nil
 		}
-		reason := fmt.Sprintf("the controller cannot read service account %s", serviceAccountName(deployer))
+		reason := fmt.Sprintf("the controller cannot read service account %s", serviceaccount.NameOrDefault(deployer))
 		if !r.blocksDeletion(ctx, deployer, metadata, reason, err) {
 			return true, nil
 		}
@@ -309,7 +322,7 @@ func (r *Reconciler) pruneWithApplySet(ctx context.Context, deployer deliveryv1a
 		return true, nil
 	}
 
-	set := r.createApplySet(applyClient, deployer, logger)
+	set := r.createApplySet(applyClient, applyReader, deployer, logger)
 
 	logger.Info("pruning ApplySet", "scope", metadata.PruneScope())
 	result, err := set.Prune(ctx, applyset.PruneOptions{
@@ -319,7 +332,7 @@ func (r *Reconciler) pruneWithApplySet(ctx context.Context, deployer deliveryv1a
 		PropagationPolicy: propagationPolicy(deployer),
 	})
 	if err != nil {
-		reason := fmt.Sprintf("service account %s cannot prune", serviceAccountName(deployer))
+		reason := fmt.Sprintf("service account %s cannot prune", serviceaccount.NameOrDefault(deployer))
 		if !r.blocksDeletion(ctx, deployer, metadata, reason, err) {
 			return true, nil
 		}
@@ -409,6 +422,19 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 		return ctrl.Result{}, err
 	}
 
+	// The Resource controller already requires a recorded digest, but the Deployer does not reuse
+	// its result: it resolved the descriptor again above and downloads from that copy. The download
+	// verifies content only against a recorded digest and skips verification without one. Repeat
+	// the check so that a descriptor that changed since the Resource became Ready cannot lead to
+	// unverified content being applied.
+	if resource.Spec.VerificationPolicy != deliveryv1alpha1.VerificationPolicyNever {
+		if err := ocm.RequireResourceDigest(matchedResource); err != nil {
+			status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.GetOCMResourceFailedReason, err.Error())
+
+			return ctrl.Result{}, fmt.Errorf("failed to verify resource: %w", err)
+		}
+	}
+
 	key := buildResourceCacheKey(matchedResource, componentDescriptor, cfg, resource.Spec.Resource.ByReference.Resource.String())
 
 	objs, err := r.DownloadCache.Load(key, func() ([]*unstructured.Unstructured, error) {
@@ -420,6 +446,20 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 		return ctrl.Result{}, fmt.Errorf("failed to download resource from OCM or retrieve it from the cache: %w", err)
 	}
 
+	watched, err := r.watchedObjects(ctx, deployer, objs)
+	if err != nil {
+		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ApplyFailed, err.Error())
+
+		return ctrl.Result{}, fmt.Errorf("failed to determine watched resources: %w", err)
+	}
+
+	// Authorized before the apply, so that a deployer whose objects cannot be watched for drift deploys nothing.
+	if err = r.authorizeWatches(ctx, deployer, watched); err != nil {
+		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ApplyFailed, err.Error())
+
+		return ctrl.Result{}, fmt.Errorf("failed to authorize resource watches: %w", err)
+	}
+
 	if err = r.applyWithApplySet(ctx, resource, deployer, objs); err != nil {
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ApplyFailed, err.Error())
 
@@ -427,7 +467,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 	}
 
 	// Track the applied objects for the dynamic informer manager
-	if err = r.trackConcurrently(ctx, deployer, objs); err != nil {
+	if err = r.trackConcurrently(ctx, deployer, watched); err != nil {
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ResourceNotSynced, err.Error())
 
 		return ctrl.Result{}, fmt.Errorf("failed to sync deployed resources: %w", err)
@@ -487,32 +527,26 @@ func (r *Reconciler) resolveResource(
 	return resource, nil
 }
 
-// resolveConfiguration loads the effective OCM configuration for the deployer.
-// Sets deployer.Status.EffectiveOCMConfig as a side effect.
+// resolveConfiguration loads the effective OCM configuration for the deployer. A NamespacedDeployer has it authorized
+// against its service account. Sets deployer.Status.EffectiveOCMConfig as a side effect.
 func (r *Reconciler) resolveConfiguration(
 	ctx context.Context,
 	deployer deliveryv1alpha1.DeployerObject,
 	resource *deliveryv1alpha1.Resource,
 ) (*configuration.Configuration, error) {
-	if err := r.validateConfigNamespaces(deployer, deployer.GetSpecifiedOCMConfig()); err != nil {
-		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.GetConfigurationFailedReason, err.Error())
-
-		return nil, err
+	var configs []deliveryv1alpha1.OCMConfiguration
+	var err error
+	if r.Namespaced {
+		configs, err = ocm.GetAuthorizedEffectiveConfig(ctx, r.GetClient(), r.Authorizer, deployer, resource)
+	} else {
+		configs, err = ocm.GetEffectiveConfig(ctx, r.GetClient(), deployer, resource)
 	}
-
-	configs, err := ocm.GetEffectiveConfig(ctx, r.GetClient(), deployer, resource)
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.GetConfigurationFailedReason, err.Error())
 
 		return nil, fmt.Errorf("failed to get effective config: %w", err)
 	}
 
-	// Configuration propagated from the Resource may still point to other namespaces.
-	if err := r.validateConfigNamespaces(deployer, configs); err != nil {
-		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.GetConfigurationFailedReason, err.Error())
-
-		return nil, err
-	}
 	deployer.GetDeployerStatus().EffectiveOCMConfig = configs
 
 	cfg, err := configuration.LoadConfigurations(ctx, r.Client, deployer.GetNamespace(), configs)
@@ -870,13 +904,16 @@ func buildResourceCacheKey(
 	return key
 }
 
-func (r *Reconciler) createApplySet(c client.Client, deployer deliveryv1alpha1.DeployerObject, logger logr.Logger) *applyset.ApplySet {
+func (r *Reconciler) createApplySet(c client.Client, reader client.Reader, deployer deliveryv1alpha1.DeployerObject, logger logr.Logger) *applyset.ApplySet {
 	cfg := applyset.Config{
 		Client:          c,
+		Reader:          reader,
+		Members:         r.memberLookup,
 		RESTMapper:      r.resourceRESTMapper,
 		Log:             logger,
 		ParentNamespace: deployer.GetNamespace(),
 	}
+
 	return applyset.New(cfg, deployer)
 }
 
@@ -891,14 +928,14 @@ func (r *Reconciler) createApplySet(c client.Client, deployer deliveryv1alpha1.D
 func (r *Reconciler) applyWithApplySet(ctx context.Context, resource *deliveryv1alpha1.Resource, deployer deliveryv1alpha1.DeployerObject, objs []*unstructured.Unstructured) error {
 	logger := log.FromContext(ctx).WithValues("deployer", deployer.GetName(), "namespace", deployer.GetNamespace())
 
-	applyClient, err := r.applyClient(ctx, deployer)
+	applyClient, applyReader, err := r.applyClient(ctx, deployer)
 	if err != nil {
 		return err
 	}
 
 	// Use the deployer as the ApplySet parent
 	// This allows us to track all resources deployed by this deployer
-	set := r.createApplySet(applyClient, deployer, logger)
+	set := r.createApplySet(applyClient, applyReader, deployer, logger)
 
 	logger.Info("adding objects to ApplySet", "count", len(objs))
 

@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	helmrepo "helm.sh/helm/v4/pkg/repo/v1"
 
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -99,22 +98,21 @@ func TestGetVersion(t *testing.T) {
 }
 
 func TestConstructTLSOptions(t *testing.T) {
-	t.Run("no options returns no error", func(t *testing.T) {
-		tlsOpt, _, err := constructTLSOptions(t.TempDir())
+	t.Run("no options returns no CA file", func(t *testing.T) {
+		caFile, err := constructTLSOptions(t.TempDir())
 		require.NoError(t, err)
-		assert.NotNil(t, tlsOpt)
+		assert.Empty(t, caFile)
 	})
 
 	t.Run("empty targetDir returns error", func(t *testing.T) {
-		_, _, err := constructTLSOptions("")
+		_, err := constructTLSOptions("")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "target directory")
 	})
 
 	t.Run("nil credentials returns no error", func(t *testing.T) {
-		tlsOpt, _, err := constructTLSOptions(t.TempDir(), withCredentials(nil))
+		_, err := constructTLSOptions(t.TempDir(), withCredentials(nil))
 		require.NoError(t, err)
-		assert.NotNil(t, tlsOpt)
 	})
 
 	t.Run("CACertFile is used when set", func(t *testing.T) {
@@ -122,29 +120,28 @@ func TestConstructTLSOptions(t *testing.T) {
 		caFile := filepath.Join(tmpDir, "ca.pem")
 		require.NoError(t, os.WriteFile(caFile, []byte("fake-ca-cert"), 0o600))
 
-		tlsOpt, _, err := constructTLSOptions(tmpDir, withCACertFile(caFile))
+		got, err := constructTLSOptions(tmpDir, withCACertFile(caFile))
 		require.NoError(t, err)
-		assert.NotNil(t, tlsOpt)
+		assert.Equal(t, caFile, got)
 	})
 
 	t.Run("CACert creates temp file", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		caCert := "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----"
-		tlsOpt, _, err := constructTLSOptions(tmpDir, withCACert(caCert))
+		caFile, err := constructTLSOptions(tmpDir, withCACert(caCert))
 		require.NoError(t, err)
-		assert.NotNil(t, tlsOpt)
 
 		// Verify a temp CA cert file was created in the target dir
 		matches, err := filepath.Glob(filepath.Join(tmpDir, "caCert-*.pem"))
 		require.NoError(t, err)
-		assert.Len(t, matches, 1, "expected one temporary CA cert file")
+		assert.Equal(t, []string{caFile}, matches, "expected one temporary CA cert file")
 	})
 
 	t.Run("CACertFile takes precedence over CACert", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		caFile := filepath.Join(tmpDir, "ca.pem")
 		require.NoError(t, os.WriteFile(caFile, []byte("fake-ca-cert"), 0o600))
-		_, _, err := constructTLSOptions(tmpDir, withCACertFile(caFile), withCACert("should-be-ignored"))
+		_, err := constructTLSOptions(tmpDir, withCACertFile(caFile), withCACert("should-be-ignored"))
 		require.NoError(t, err)
 
 		// No temp file should be created since CACertFile was used
@@ -154,7 +151,7 @@ func TestConstructTLSOptions(t *testing.T) {
 	})
 
 	t.Run("certFile credential that does not exist returns error", func(t *testing.T) {
-		_, _, err := constructTLSOptions(t.TempDir(), withCredentials(&helmcredsv1.HelmHTTPCredentials{
+		_, err := constructTLSOptions(t.TempDir(), withCredentials(&helmcredsv1.HelmHTTPCredentials{
 			CertFile: "/nonexistent/cert.pem",
 		}))
 		require.Error(t, err)
@@ -163,7 +160,7 @@ func TestConstructTLSOptions(t *testing.T) {
 	})
 
 	t.Run("keyFile credential that does not exist returns error", func(t *testing.T) {
-		_, _, err := constructTLSOptions(t.TempDir(), withCredentials(&helmcredsv1.HelmHTTPCredentials{
+		_, err := constructTLSOptions(t.TempDir(), withCredentials(&helmcredsv1.HelmHTTPCredentials{
 			KeyFile: "/nonexistent/key.pem",
 		}))
 		require.Error(t, err)
@@ -178,12 +175,11 @@ func TestConstructTLSOptions(t *testing.T) {
 		require.NoError(t, os.WriteFile(certFile, []byte("fake-cert"), 0o600))
 		require.NoError(t, os.WriteFile(keyFile, []byte("fake-key"), 0o600))
 
-		tlsOpt, _, err := constructTLSOptions(tmpDir, withCredentials(&helmcredsv1.HelmHTTPCredentials{
+		_, err := constructTLSOptions(tmpDir, withCredentials(&helmcredsv1.HelmHTTPCredentials{
 			CertFile: certFile,
 			KeyFile:  keyFile,
 		}))
 		require.NoError(t, err)
-		assert.NotNil(t, tlsOpt)
 	})
 }
 
@@ -341,6 +337,45 @@ func TestNewReadOnlyChartFromRemote_HTTPRepoResolvesViaIndexYAML(t *testing.T) {
 	r.NotNil(chart)
 	assert.Equal(t, "mychart", chart.Name)
 	assert.Equal(t, "0.1.0", chart.Version)
+}
+
+// TestNewReadOnlyChartFromRemote_HTTPChartKeepsItsFileName makes sure a chart an HTTP
+// repository serves under a name of its own keeps that name: the provenance file of a
+// chart lists the file name it was signed under, so renaming it would break verification.
+func TestNewReadOnlyChartFromRemote_HTTPChartKeepsItsFileName(t *testing.T) {
+	r := require.New(t)
+
+	workDir, err := os.Getwd()
+	r.NoError(err)
+	testDataDir := filepath.Join(workDir, "..", "..", "testdata")
+
+	var srvURL string
+	mux := http.NewServeMux()
+	// The file name of the archive is the one the index points at, not <name>-<version>.tgz.
+	mux.HandleFunc("/mychart/chart.tgz", func(w http.ResponseWriter, req *http.Request) {
+		http.ServeFile(w, req, filepath.Join(testDataDir, "mychart-0.1.0.tgz"))
+	})
+	mux.HandleFunc("/index.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		index := "apiVersion: v1\n" +
+			"entries:\n" +
+			"  mychart:\n" +
+			"  - name: mychart\n" +
+			"    version: 0.1.0\n" +
+			"    apiVersion: v2\n" +
+			"    urls:\n" +
+			"    - " + srvURL + "/mychart/chart.tgz\n"
+		w.Header().Set("Content-Type", "application/yaml")
+		_, _ = w.Write([]byte(index))
+	})
+	mux.HandleFunc("/", http.NotFound)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	srvURL = srv.URL
+
+	chart, err := NewReadOnlyChartFromRemote(t.Context(), srv.URL+"/mychart:0.1.0", t.TempDir(), WithHTTPConfig(plainHTTPConfig()))
+	r.NoError(err)
+	r.Equal("mychart", chart.Name)
+	r.FileExists(filepath.Join(chart.ChartDir, "chart.tgz"))
 }
 
 // TestNewReadOnlyChartFromRemote_VersionOverrideTakesPrecedenceInIndexLookup verifies
@@ -526,7 +561,7 @@ func TestResolveHTTPChartURL(t *testing.T) {
 				}
 			}
 
-			result, err := resolveHTTPChartURL(t.Context(), helmRepo, tt.requestedVersion, t.TempDir(), GetterProviders(nil, HTTPConfigGetterOpts{}), &helmrepo.Entry{})
+			result, err := resolveHTTPChartURL(t.Context(), helmRepo, tt.requestedVersion, &httpGetter{client: http.DefaultClient})
 
 			if tt.wantErr != "" {
 				require.Error(t, err)

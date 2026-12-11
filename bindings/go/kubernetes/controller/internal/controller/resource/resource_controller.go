@@ -28,6 +28,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/event"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/util"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/verification"
@@ -40,6 +41,9 @@ type Reconciler struct {
 
 	// Resolver provides repository resolution and verification for resource reconciliation.
 	Resolver *resolution.Resolver
+
+	// Authorizer reviews the OCM configuration the reconciled object reads against its service account.
+	Authorizer *serviceaccount.Authorizer
 }
 
 var _ ocm.Reconciler = (*Reconciler)(nil)
@@ -47,6 +51,10 @@ var _ ocm.Reconciler = (*Reconciler)(nil)
 var deployerIndex = "Resource.spec.resourceRef"
 
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, concurrency int) error {
+	if r.Authorizer == nil {
+		return errors.New("an authorizer is required")
+	}
+
 	// Build index for resources that reference a component to make sure that we get notified when a component changes.
 	const fieldName = "spec.componentRef.name"
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &v1alpha1.Resource{}, fieldName, func(obj client.Object) []string {
@@ -264,7 +272,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	logger.Info("reconciling resource")
-	configs, err := ocm.GetEffectiveConfig(ctx, r.GetClient(), resource, component)
+	configs, err := ocm.GetAuthorizedEffectiveConfig(ctx, r.GetClient(), r.Authorizer, resource, component)
 	if err != nil {
 		status.MarkNotReady(r.GetEventRecorder(), resource, v1alpha1.GetConfigurationFailedReason, err.Error())
 
@@ -368,6 +376,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 
 	if resource.Spec.VerificationPolicy != v1alpha1.VerificationPolicyNever {
 		logger.V(1).Info("verifying resource")
+
+		if err = ocm.RequireResourceDigest(matchedResource); err != nil {
+			status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetOCMResourceFailedReason, err.Error())
+
+			return ctrl.Result{}, fmt.Errorf("failed to verify resource: %w", err)
+		}
 
 		if ocm.IsLocalResource(matchedResource) {
 			// Local resources are checked against the digest their repository stores them

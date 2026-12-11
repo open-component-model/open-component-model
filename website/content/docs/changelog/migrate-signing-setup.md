@@ -48,7 +48,7 @@ OCM v1 cannot verify signatures created by OCM v2. OCM v2 signs only with `jsonN
 | `--algorithm` | `signatureAlgorithm` of the signer in `signing.config.ocm.software/v1alpha1`, plus `algorithm` in the consumer identity |
 | `--ca-cert`, `rootCertificates` (verify) | The root certificate as `publicKeyPEMFile` of the verifier |
 | `--public-key <certificate>` (sign) | The chain file as `publicKeyPEMFile` and `signatureEncodingPolicy: PEM` in the signer |
-| `--issuer`, `issuers` | No counterpart, see step 5 |
+| `--issuer`, `issuers` (verify) | The signature name, as in v1, or `certificateSubject` of the verifier in `signing.config.ocm.software/v1alpha1`, see step 5 |
 | `--keyless`, `--algorithm sigstore` | The [Sigstore signer]({{< docref "docs/guides/sign/sign-with-sigstore.md" >}}) |
 | `-N`, `--normalization` | `--normalisation`. Keep the default `jsonNormalisation/v4alpha3`. |
 | `-s`, `--signature` repeated | `--signature` once. Repeating it keeps only the last name. |
@@ -182,9 +182,17 @@ OCM v1 also accepts `chain.pem`. Signatures that OCM v1 creates with
 verifier's identity needs `algorithm: RSASSA-PKCS1-V1_5`, the v1 default. With `RSASSA-PSS` the verification fails
 with an x509 error.
 
-v1's `--issuer` and `issuers` have no counterpart. OCM v2 trusts the root certificate you configure and checks that
-the `issuer` recorded in the signature names exactly the subject or the issuer of the leaf certificate. OCM v1 also
-accepted an `issuer` that matched only part of the subject
+Like v1, OCM v2 expects the subject of the signing certificate to match the signature name, so certificate chain
+signatures that v1 verified without `--issuer` keep their signer check. To expect a different signer, as v1's
+`--issuer` did, set `certificateSubject` on the verifier. It matches the way v1 did, so a partial name such as `O=Acme`
+accepts every certificate that carries it. Unlike v1, a bare name such as `Acme Signer` is rejected there: write
+`CN=Acme Signer`. Without `--ca-cert`, OCM v1 trusted the system roots. OCM v2 does too, but only together with
+`certificateSubject` or `certificateSubjectRegexp`, because the system roots trust every public CA. See
+[Restrict which certificate may sign]({{< docref "docs/guides/sign/verify-with-pem-certificate-chain.md#restrict-which-certificate-may-sign" >}}).
+
+When the signature records an `issuer`, OCM v2 also checks it against the leaf certificate's subject. If the subject
+has a common name, `issuer` must contain each subject attribute that has a standard name such as `CN`, `O`, `OU` or `C`,
+and may carry more; otherwise it must match the subject exactly. OCM v1 also accepted an `issuer` that matched only part of the subject
 ([ocm-project#1418](https://github.com/open-component-model/ocm-project/issues/1418)). Signatures created by the v1 CLI
 record the exact subject and are not affected.
 
@@ -192,7 +200,7 @@ record the exact subject and are not affected.
 
 | v1 signature | In OCM v2 |
 | ------------ | --------- |
-| RSA with `jsonNormalisation/v3`, the v1 default | Verifies, with a warning about the older normalisation algorithm. Exceptions: a signed label with `value: null` ([ocm-project#1402](https://github.com/open-component-model/ocm-project/issues/1402)) or reference labels with `merge` give `digest mismatch`. Re-sign. |
+| RSA with `jsonNormalisation/v3`, the v1 default | Verifies, with a warning about the older normalisation algorithm. Exception: reference labels with `merge` give `digest mismatch`. Re-sign. |
 | RSA with `jsonNormalisation/v1` | OCM v2 computes this algorithm as cc-utils did. A v1 CLI signature gives `digest mismatch` if a resource has the type `blob`, `helmChart`, `filesystem` or `ociArtifact`, or `directoryTree/v1`, `npmPackage/v1` or `ociImage/v1`, if the provider has labels, or if a signed label value contains `<`, `>`, `&`, an exponent number or an integer above 2^53 ([#1434](https://github.com/open-component-model/ocm-project/issues/1434)). Re-sign. |
 | RSA with `jsonNormalisation/v2` | `unknown normalisation algorithm` ([ocm-project#1403](https://github.com/open-component-model/ocm-project/issues/1403)). Re-sign. |
 | Several signatures with different hash or normalisation algorithms on a component version with references | Only the signature created last verifies ([#1436](https://github.com/open-component-model/ocm-project/issues/1436)). Re-sign. |

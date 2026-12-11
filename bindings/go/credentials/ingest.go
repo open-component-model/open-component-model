@@ -3,7 +3,9 @@ package credentials
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
+	"slices"
 
 	cfgRuntime "ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
 	v1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
@@ -11,22 +13,29 @@ import (
 )
 
 // ingest processes the credential configuration by:
-// 1. Extracting and processing direct credentials
-// 2. Creating edges for plugin-based credentials
-// 3. Processing repository configurations
+// 1. Canonicalizing the consumer entries and keeping each identity on its first entry
+// 2. Extracting and processing direct credentials
+// 3. Creating edges for plugin-based credentials
+// 4. Processing repository configurations
 //
 // The function builds a graph where:
 // - Nodes represent identities (both consumer and credential identities)
 // - Edges represent relationships between identities
 // - Direct credentials are stored on their respective identity nodes inside the vertex
 // - Repository configurations are stored in the Graph for later use
+//
+// Consumer identities are registered in config order, and credential lookup takes the
+// first entry that matches, so that order decides what a request resolves to.
 func ingest(ctx context.Context, g *Graph, config *cfgRuntime.Config, repoTypeScheme *runtime.Scheme) error {
-	consumers, err := processDirectCredentials(ctx, g, config)
+	consumers := canonicalConsumers(ctx, g, config)
+	warnShadowedConsumers(ctx, consumers)
+
+	remaining, err := processDirectCredentials(ctx, g, consumers)
 	if err != nil {
 		return fmt.Errorf("failed to process direct credentials: %w", err)
 	}
 
-	if err := processPluginBasedEdges(ctx, g, consumers); err != nil {
+	if err := processPluginBasedEdges(ctx, g, remaining); err != nil {
 		return fmt.Errorf("failed to process edges based on plugins: %w", err)
 	}
 
@@ -37,79 +46,112 @@ func ingest(ctx context.Context, g *Graph, config *cfgRuntime.Config, repoTypeSc
 	return nil
 }
 
-// processDirectCredentials handles the first phase of credential processing:
-// 1. Extracts credentials resolvable without plugins (DirectCredentials or typed credentials known to the scheme)
-// 2. Separates them from credentials requiring plugin-based resolution
-// 3. Stores resolved credentials as runtime.Typed on their identity nodes
-// 4. Returns remaining consumers with plugin-based credentials
-func processDirectCredentials(ctx context.Context, g *Graph, config *cfgRuntime.Config) ([]cfgRuntime.Consumer, error) {
-	typedPerIdentity := make(map[string]runtime.Typed)
-	directPerIdentity := make(map[string]*v1.DirectCredentials)
-	consumers := make([]cfgRuntime.Consumer, 0, len(config.Consumers))
-
-	for _, consumer := range config.Consumers {
-		resolved, remaining, err := extractResolvable(ctx, g, consumer.Credentials)
-		if err != nil {
-			return nil, fmt.Errorf("extracting credentials for consumer identities %v failed: %w", consumer.Identities, err)
-		}
-		consumer.Credentials = remaining
-
-		if resolved != nil {
-			for _, identity := range consumer.Identities {
-				identity = pathPrefixToPath(ctx, g.canonicalizeConsumerIdentity(identity))
-				node := identity.String()
-
-				if resolvedDC, ok := resolved.(*v1.DirectCredentials); ok {
-					// Accumulate DirectCredentials separately; they serve as fallback only.
-					if existing, ok := directPerIdentity[node]; ok {
-						maps.Copy(existing.Properties, resolvedDC.Properties)
-					} else {
-						clone := *resolvedDC
-						clone.Properties = make(map[string]string, len(resolvedDC.Properties))
-						maps.Copy(clone.Properties, resolvedDC.Properties)
-						directPerIdentity[node] = &clone
-					}
-				} else {
-					// Concrete typed credential — last typed credential wins.
-					typedPerIdentity[node] = resolved
-				}
-
-				if err := g.addIdentity(identity); err != nil {
-					return nil, err
-				}
-			}
-		}
-
-		if len(consumer.Credentials) > 0 {
-			consumers = append(consumers, consumer)
-		}
-	}
-
-	// Typed credentials take priority; use DirectCredentials only for identities
-	// that have no concrete typed credential.
-	for node, dc := range directPerIdentity {
-		if _, hasTyped := typedPerIdentity[node]; !hasTyped {
-			typedPerIdentity[node] = dc
-		}
-	}
-
-	for node, typed := range typedPerIdentity {
-		g.setCredentials(node, typed)
-	}
-
-	return consumers, nil
+// consumerEntry is a consumer entry of the merged credential config with its identities
+// canonicalized and reduced to the ones that no earlier entry configures.
+type consumerEntry struct {
+	identities []runtime.Identity
+	cfgRuntime.Consumer
 }
 
-// processPluginBasedEdges handles the second phase of credential processing:
-// For each consumer identity that has plugin-based credentials, call processConsumerCredential
-func processPluginBasedEdges(ctx context.Context, g *Graph, consumers []cfgRuntime.Consumer) error {
-	for _, consumer := range consumers {
+// canonicalConsumers canonicalizes the identities of all consumer entries, keeping the
+// config order and each identity only on the first entry that configures it. Credential
+// lookup takes the first matching entry, so a later entry for the same identity can
+// never be selected. Dropping it instead of merging its credentials is what lets a
+// configuration that loads later override an earlier one.
+//
+// An entry without credentials is left out before that: it would match requests and
+// resolve to nothing, and it would take its identities away from a later entry that
+// has credentials for them.
+func canonicalConsumers(ctx context.Context, g *Graph, config *cfgRuntime.Config) []consumerEntry {
+	seen := make(map[string]struct{}, len(config.Consumers))
+	consumers := make([]consumerEntry, 0, len(config.Consumers))
+	for _, consumer := range config.Consumers {
+		if len(consumer.Credentials) == 0 {
+			continue
+		}
+		entry := consumerEntry{Consumer: consumer}
 		for _, identity := range consumer.Identities {
 			identity = pathPrefixToPath(ctx, g.canonicalizeConsumerIdentity(identity))
 			node := identity.String()
-			if err := g.addIdentity(identity); err != nil {
-				return err
+			if _, duplicate := seen[node]; duplicate {
+				slog.DebugContext(ctx, "credential consumer identity is configured more than once; the first entry wins and the later entry is ignored for it",
+					slog.String("identity", node))
+				continue
 			}
+			seen[node] = struct{}{}
+			entry.identities = append(entry.identities, identity)
+		}
+		consumers = append(consumers, entry)
+	}
+	return consumers
+}
+
+// warnShadowedConsumers logs a warning for each consumer identity that an earlier entry
+// already matches. A lookup for that identity selects the earlier entry, because the
+// first matching entry wins, so the later entry is never used for its own identity.
+// This usually means a general entry comes before a specific one.
+//
+// The check matches the configured identities as they are written. It therefore reports
+// the common case of a catch-all before a scoped entry, but not a legacy pathprefix,
+// whose converted path is a glob alternative and not a lookup path by itself.
+func warnShadowedConsumers(ctx context.Context, consumers []consumerEntry) {
+	var earlier []runtime.Identity
+	for _, consumer := range consumers {
+		for _, identity := range consumer.identities {
+			shadow := slices.IndexFunc(earlier, func(candidate runtime.Identity) bool {
+				return identity.Match(candidate)
+			})
+			if shadow < 0 {
+				continue
+			}
+			slog.WarnContext(ctx, "credential consumer identity is shadowed by an earlier entry and is never selected for its own identity; put more specific entries first",
+				slog.String("identity", identity.String()), slog.String("shadowedBy", earlier[shadow].String()))
+		}
+		earlier = append(earlier, consumer.identities...)
+	}
+}
+
+// processDirectCredentials handles the first phase of credential processing:
+// 1. Extracts credentials resolvable without plugins (DirectCredentials or typed credentials known to the scheme)
+// 2. Separates them from credentials requiring plugin-based resolution
+// 3. Registers the identities of every entry in lookup order
+// 4. Stores the resolved credentials as runtime.Typed on their identity nodes
+// 5. Returns remaining consumers with plugin-based credentials
+func processDirectCredentials(ctx context.Context, g *Graph, consumers []consumerEntry) ([]consumerEntry, error) {
+	remaining := make([]consumerEntry, 0, len(consumers))
+
+	for _, consumer := range consumers {
+		resolved, unresolved, err := extractResolvable(ctx, g, consumer.Credentials)
+		if err != nil {
+			return nil, fmt.Errorf("extracting credentials for consumer identities %v failed: %w", consumer.Identities, err)
+		}
+		consumer.Credentials = unresolved
+
+		for _, identity := range consumer.identities {
+			node, err := g.addConsumer(identity)
+			if err != nil {
+				return nil, err
+			}
+			if resolved != nil {
+				g.setCredentials(node, resolved)
+			}
+		}
+
+		if len(unresolved) > 0 {
+			remaining = append(remaining, consumer)
+		}
+	}
+
+	return remaining, nil
+}
+
+// processPluginBasedEdges handles the second phase of credential processing:
+// For each consumer identity that has plugin-based credentials, call processConsumerCredential.
+// processDirectCredentials has already registered those identities.
+func processPluginBasedEdges(ctx context.Context, g *Graph, consumers []consumerEntry) error {
+	for _, consumer := range consumers {
+		for _, identity := range consumer.identities {
+			node := identity.String()
 			for _, credential := range consumer.Credentials {
 				if err := processConsumerCredential(ctx, g, credential, node, identity); err != nil {
 					return fmt.Errorf("failed to process consumer credential: %w", err)

@@ -131,8 +131,14 @@
         justify-content: center;
     }
 
-    .container--after-hero {
-        margin-top: 40px;
+    /* Sections below the hero: left-aligned title above full-width content */
+    .lp-section {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        width: 100%;
+        margin-top: 24px;
+        text-align: left;
     }
 
     .hero-button {
@@ -141,7 +147,7 @@
         border-radius: 24px;
         padding: 0 24px;
         line-height: 46px;
-        font-size: 14px;
+        font-size: 16px;
         font-weight: 400;
         text-decoration: none;
         transition: color 0.25s, border-color 0.25s, background-color 0.25s;
@@ -653,6 +659,7 @@ html[data-bs-theme="light"] .neonephos-logo--light {
         border-top-color: var(--lp-c-divider);
     }
 }
+
 /* ============================================
    Adopter Logo Marquee
    ============================================ */
@@ -715,6 +722,13 @@ html[data-bs-theme="light"] .neonephos-logo--light {
     gap: 48px;
     padding-right: 48px; /* trailing gap so the duplicated sequence wraps seamlessly with the same visual spacing */
     width: max-content;
+}
+
+// The animation starts only once custom.js marks the marquee ready on window load.
+// translateX(-50%) depends on the track width, and Safari keeps the pixel value it
+// computed at animation start. If logos load later the track grows, and pausing on
+// hover makes the marquee jump to the real position.
+.ocm-marquee.is-ready .ocm-marquee-track {
     animation: ocm-marquee-scroll 60s linear infinite;
 }
 
@@ -757,7 +771,7 @@ html[data-bs-theme="light"] .neonephos-logo--light {
 
 // Reduce motion preference
 @media (prefers-reduced-motion: reduce) {
-    .ocm-marquee-track { animation: none; }
+    .ocm-marquee.is-ready .ocm-marquee-track { animation: none; }
     .container--adopters .ocm-marquee {
         mask-image: none;
         -webkit-mask-image: none;
