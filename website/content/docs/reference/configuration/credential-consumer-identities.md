@@ -42,7 +42,7 @@ The following types are defined by the core OCM modules:
 | Identity Type                                 | Used For                                            |
 |-----------------------------------------------|-----------------------------------------------------|
 | [`OCIRegistry`](#ociregistry)                 | Authenticating against OCI registries               |
-| [`HelmChartRepository`](#helmchartrepository) | Authenticating against Helm chart repositories      |
+| [`HelmChartRepository`](#helmchartrepository) | Authenticating against HTTP(S) Helm repositories    |
 | [`HTTP`](#wget)                               | Authenticating against plain HTTP/HTTPS servers     |
 | [`S3`](#s3)                                   | Authenticating against S3 and S3-compatible buckets |
 | [`GitHubRepository`](#githubrepository)       | Authenticating against the GitHub REST API          |
