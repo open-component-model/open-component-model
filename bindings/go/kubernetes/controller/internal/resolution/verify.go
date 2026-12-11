@@ -20,7 +20,8 @@ import (
 	"ocm.software/open-component-model/bindings/go/signing"
 )
 
-// ErrNotSafelyDigestible is a sentinel error reported when a component version cannot be safely digested.
+// ErrNotSafelyDigestible is returned together with the descriptor when its configured signatures verified, but the
+// descriptor is not safely digestible: content behind a missing digest is not covered by the signature.
 var ErrNotSafelyDigestible = errors.New("not safely digestible")
 
 // resolveOptions contains everything required to fetch and verify a single component version.
@@ -58,22 +59,29 @@ func getComponentVersion(ctx context.Context, opts resolveOptions) (*descriptor.
 	case opts.digest != nil:
 		return compareDigest(ctx, desc, opts.digest)
 	case len(opts.verifications) > 0:
-		// If verifications are requested, we need to verify that the component version is safely digestible.
-		// TODO(Skarlso): This contradicts a bit with our config now. Wondering if we should still leave this be.
-		// Weak digest hashes fail IsSafelyDigestible only with GODEBUG=fips140=only; otherwise they are logged.
-		if err := signing.ValidateDigestHashAlgorithms(&desc.Component); err != nil && !signing.DigestHashAlgorithmsEnforced() {
+		if err := signing.ValidateDigestHashAlgorithms(&desc.Component); err != nil {
+			if signing.DigestHashAlgorithmsEnforced() {
+				return nil, fmt.Errorf("refusing to verify component version %s:%s with GODEBUG=fips140=only: %w",
+					opts.component, opts.version, err)
+			}
 			logger.Info("component version uses a weak digest hash algorithm (GODEBUG=fips140=only rejects it)",
 				"component", opts.component, "version", opts.version, "error", err.Error())
-		}
-		if err := signing.IsSafelyDigestible(&desc.Component); err != nil {
-			return desc, fmt.Errorf("%w: %w", ErrNotSafelyDigestible, err)
 		}
 
 		if opts.signingRegistry == nil {
 			return nil, fmt.Errorf("signing registry is required when verifications are configured")
 		}
 
-		return verifySignatures(ctx, desc, opts.verifications, opts.signingRegistry, opts.credentialGraph)
+		verified, err := verifySignatures(ctx, desc, opts.verifications, opts.signingRegistry, opts.credentialGraph)
+		if err != nil {
+			return nil, err
+		}
+
+		// Signatures are verified even if the descriptor is not safely digestible; that case is reported as a warning.
+		if err := signing.IsSafelyDigestible(&verified.Component); err != nil {
+			return verified, fmt.Errorf("%w: %w", ErrNotSafelyDigestible, err)
+		}
+		return verified, nil
 	default:
 		logger.V(1).Info("no digest or verifications provided, skipping integrity and signature verification",
 			"component", opts.component, "version", opts.version)

@@ -344,16 +344,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		resource.Spec.Resource.ByReference.ReferencePath,
 		resolveOpts,
 	)
-	switch {
-	case errors.Is(err, resolution.ErrNotSafelyDigestible):
-		// Ignore error, but log event
-		event.New(r.EventRecorder, resource, nil, v1alpha1.EventSeverityError, "%s", err.Error())
-	default:
-		if err != nil {
-			status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetOCMResourceFailedReason, err.Error())
+	if err != nil {
+		status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetOCMResourceFailedReason, err.Error())
 
-			return ctrl.Result{}, fmt.Errorf("failed to resolve reference path: %w", err)
-		}
+		return ctrl.Result{}, fmt.Errorf("failed to resolve reference path: %w", err)
 	}
 
 	resourceIdentity := resource.Spec.Resource.ByReference.Resource
