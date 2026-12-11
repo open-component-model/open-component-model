@@ -47,7 +47,7 @@ func targetLocation(toSpec runtime.Typed) string {
 		if repo.SubPath == "" {
 			return repo.BaseUrl
 		}
-		return strings.TrimSuffix(repo.BaseUrl, "/") + "/" + strings.TrimPrefix(repo.SubPath, "/")
+		return strings.TrimSuffix(repo.BaseUrl, "/") + "/" + strings.Trim(repo.SubPath, "/")
 	}
 	return ""
 }

@@ -349,9 +349,11 @@ func ParseRepository(repoRef string, opts ...Option) (runtime.Typed, error) {
 			t.BaseUrl = uri.Host
 		}
 
-		// Extract SubPath from the path component if present
-		if uri.Path != "" && uri.Path != "/" {
-			t.SubPath = strings.TrimPrefix(uri.Path, "/")
+		// Extract SubPath from the path component if present. Trim slashes so a
+		// trailing slash (ghcr.io/org/) does not leak into SubPath and produce
+		// "org//component-descriptors/...".
+		if sub := strings.Trim(uri.Path, "/"); sub != "" {
+			t.SubPath = sub
 		}
 	case *ctfv1.Repository:
 		t.FilePath = input
