@@ -214,9 +214,10 @@ See [OCI-based Helm repositories](#helm-oci).
 ### OCI-based Helm repositories {#helm-oci}
 
 A chart in an `oci://` repository is an OCI repository. OCM looks it up as `OCIRegistry/v1` with `path` set to the
-repository path joined with the chart name, without version, tag or digest. The Helm access and the Helm input use the
-same identity. For example, the access `helmRepository: oci://registry.example.com/charts` with
-`helmChart: mychart:0.1.0` and the input `helmRepository: oci://registry.example.com/charts/mychart:0.1.0` both look up:
+repository path joined with the chart name, without version, tag or digest. This is the identity an `OCIImage` access
+to the same chart reference looks up, and the Helm access and the Helm input share it. For example, the access
+`helmRepository: oci://registry.example.com/charts` with `helmChart: mychart:0.1.0` and the input
+`helmRepository: oci://registry.example.com/charts/mychart:0.1.0` both look up:
 
 | Attribute  | Value                  |
 |------------|------------------------|
