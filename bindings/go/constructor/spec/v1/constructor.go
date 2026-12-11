@@ -306,7 +306,8 @@ func (m *ElementMeta) ToIdentity() runtime.Identity {
 // +k8s:deepcopy-gen=true
 type ComponentMeta struct {
 	ObjectMeta `json:",inline"`
-	// CreationTime is the creation time of the component version
+	// CreationTime is the creation time of the component version in RFC 3339 format.
+	// If omitted, it defaults to the time of construction (UTC, second precision).
 	CreationTime string `json:"creationTime,omitempty"`
 }
 
