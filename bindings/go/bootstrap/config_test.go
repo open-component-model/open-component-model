@@ -1,7 +1,6 @@
 package bootstrap_test
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -113,8 +112,7 @@ configurations:
 		t.Parallel()
 
 		_, err := bootstrap.LoadConfigFiles([]string{first, filepath.Join(dir, "missing.yaml")}, true)
-		require.Error(t, err)
-		assert.True(t, errors.Is(err, os.ErrNotExist))
+		require.ErrorIs(t, err, os.ErrNotExist)
 
 		_, err = bootstrap.LoadConfigFiles([]string{first, invalid}, true)
 		require.Error(t, err)
