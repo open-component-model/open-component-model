@@ -36,7 +36,7 @@ ENTRYPOINT ["/ocm"]
 # https://github.com/open-component-model/cosign. Same release as COSIGN_VERSION in
 # bindings/go/sigstore/signing/handler/internal/.env (Renovate group "OCM cosign";
 # pin_sync_test.go there fails if they diverge).
-FROM ghcr.io/open-component-model/cosign:v3.1.6-ocm.4@sha256:02ede2a04c1ddeaafad7fa33a60e297c3a0a26a6405005b9001bb12546bef0f1 AS cosign
+FROM ghcr.io/open-component-model/cosign:v3.1.6-ocm.5@sha256:e3cc4b427aaecb539ddbbc08735aaaf63d66a94951a3545ae218ad6b0990805a AS cosign
 
 FROM scratch AS full
 # scratch defines no PATH; ocm looks up cosign on PATH.
