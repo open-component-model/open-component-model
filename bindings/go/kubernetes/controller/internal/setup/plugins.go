@@ -32,6 +32,7 @@ import (
 	signingv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 	s3repository "ocm.software/open-component-model/bindings/go/s3/repository"
+	"ocm.software/open-component-model/bindings/go/signing/tsa"
 	sigstorehandler "ocm.software/open-component-model/bindings/go/sigstore/signing/handler"
 	wgetrepository "ocm.software/open-component-model/bindings/go/wget/repository"
 )
@@ -172,6 +173,7 @@ func NewPluginManager(ctx context.Context, cfg *genericv1.Config, logger *slog.L
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(signingHandler),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(gpgSigningHandler),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(sigstoreSigningHandler),
+		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(tsa.CredentialTypes{}),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(ociResourceRepoPlugin),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(helmDigestProcessor),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(gitRepository),
