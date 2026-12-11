@@ -2,10 +2,13 @@ package download
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -599,6 +602,45 @@ func TestNewReadOnlyChartFromRemote_CredentialsStayOnRepositoryHost(t *testing.T
 			r.Equal("mychart", chart.Name)
 		})
 	}
+}
+
+// TestNewReadOnlyChartFromRemote_PlainHTTPFollowsTheChartRegistry covers an http:// index
+// with plainHTTP enabled for its host that names an oci:// chart on a registry without it.
+// The registry pull must stay on HTTPS rather than inherit the index's cleartext setting.
+func TestNewReadOnlyChartFromRemote_PlainHTTPFollowsTheChartRegistry(t *testing.T) {
+	r := require.New(t)
+	cleartext := &authLog{}
+	var connections atomic.Int32
+	registry := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		cleartext.add(req.Header.Get("Authorization"))
+		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	// A TLS handshake reaches the listener but never the handler, so connections are counted
+	// separately to show the pull did try the registry.
+	registry.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	registry.Start()
+	t.Cleanup(registry.Close)
+	var indexServed atomic.Bool
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		indexServed.Store(true)
+		_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  mychart:\n  - name: mychart\n    version: 0.1.0\n    apiVersion: v2\n    urls:\n    - oci://%s/charts/mychart:0.1.0\n",
+			strings.TrimPrefix(registry.URL, "http://"))
+	}))
+	t.Cleanup(index.Close)
+
+	cfg := &httpv1alpha1.Config{Hosts: map[string]*httpv1alpha1.HostConfig{
+		strings.TrimPrefix(index.URL, "http://"): {ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)}},
+	}}
+	_, err := NewReadOnlyChartFromRemote(t.Context(), index.URL+"/mychart:0.1.0", t.TempDir(), WithHTTPConfig(cfg))
+	r.Error(err, "the registry speaks plain HTTP only, so the HTTPS pull fails")
+	r.True(indexServed.Load(), "the index must have been fetched")
+	r.Positive(connections.Load(), "the pull must have reached the registry")
+	r.Empty(cleartext.all(), "the registry must not be contacted over plain HTTP")
 }
 
 // plainHTTPConfig marks every host as plain HTTP, which the httptest servers
