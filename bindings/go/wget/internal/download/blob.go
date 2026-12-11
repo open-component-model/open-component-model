@@ -185,6 +185,18 @@ func (b *Blob) head() (http.Header, int64) {
 	return resp.Header, resp.ContentLength
 }
 
+// Repeatable reports whether the blob can be read more than once: only GET and
+// HEAD downloads are sent again, other methods may have side effects.
+func (b *Blob) Repeatable() bool {
+	return b.fetch.repeatable()
+}
+
+// SafeURL returns the download URL without userinfo, query and fragment, for
+// logs and error messages.
+func (b *Blob) SafeURL() string {
+	return b.fetch.safeURL
+}
+
 // Size returns the content size, or [blob.SizeUnknown].
 func (b *Blob) Size() int64 {
 	return b.metadata().size
@@ -385,10 +397,23 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 		return n, io.EOF
 	}
 	if err != nil {
+		err = &BodyError{Err: err}
 		r.err = err
 	}
 	return n, err
 }
+
+// BodyError marks an error returned by the response body after the response
+// headers arrived, such as an HTTP/2 stream reset or a connection cut in the
+// middle of the body. The transport retry only covers a request up to its
+// response headers, so callers can tell from it that a failure was never
+// retried and that reading the blob again sends a fresh request.
+type BodyError struct {
+	Err error
+}
+
+func (e *BodyError) Error() string { return e.Err.Error() }
+func (e *BodyError) Unwrap() error { return e.Err }
 
 func (r *bodyReader) finish() error {
 	if r.expected >= 0 && r.read != r.expected {

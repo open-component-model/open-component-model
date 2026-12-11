@@ -2,6 +2,7 @@ package repository
 
 import (
 	"net/http"
+	"time"
 
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/wget/internal/download"
@@ -20,6 +21,10 @@ type Options struct {
 	// ChecksumConfig steers the digest processor's checksum mode. Nil means
 	// "compute SHA-256 without external verification".
 	ChecksumConfig *checksumhttpv1alpha1.Config
+
+	// digestRetryBackoff overrides the digest processor's retry backoff; set
+	// by tests only.
+	digestRetryBackoff *time.Duration
 }
 
 // Option is a function that configures Options.

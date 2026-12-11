@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
+
+	slogcontext "github.com/veqryn/slog-context"
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
@@ -31,6 +34,13 @@ const (
 	// genericBlobDigestV1 is the normalisation algorithm for a plain
 	// downloaded blob.
 	genericBlobDigestV1 = "genericBlobDigest/v1"
+
+	// digestMaxAttempts bounds the downloads per resource when the body keeps
+	// failing transiently, matching the transfer retry policy.
+	digestMaxAttempts = 3
+	// defaultDigestRetryBackoff is the wait before the second download; it
+	// doubles per attempt.
+	defaultDigestRetryBackoff = time.Second
 )
 
 var _ repository.ResourceRepository = (*ResourceRepository)(nil)
@@ -43,6 +53,9 @@ type ResourceRepository struct {
 	// checksumConfig steers the digest processor's [checksumhttpv1alpha1.ChecksumMode].
 	// Nil means "compute from stream without external verification".
 	checksumConfig *checksumhttpv1alpha1.Config
+	// digestRetryBackoff is the wait before the digest processor downloads a
+	// resource again after a transient failure.
+	digestRetryBackoff time.Duration
 }
 
 // NewResourceRepository builds a wget resource repository.
@@ -61,10 +74,15 @@ func NewResourceRepository(opts ...Option) *ResourceRepository {
 	} else {
 		maxSize = DefaultMaxDownloadSize
 	}
+	backoff := defaultDigestRetryBackoff
+	if options.digestRetryBackoff != nil {
+		backoff = *options.digestRetryBackoff
+	}
 	return &ResourceRepository{
-		client:          client,
-		maxDownloadSize: maxSize,
-		checksumConfig:  options.ChecksumConfig,
+		client:             client,
+		maxDownloadSize:    maxSize,
+		checksumConfig:     options.ChecksumConfig,
+		digestRetryBackoff: backoff,
 	}
 }
 
@@ -219,21 +237,14 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 	}
 
 	// Download-and-hash path (Skip, or Prefer that found nothing advertised).
-	data, wget, err := r.download(ctx, resource, credentials)
+	data, _, err := r.download(ctx, resource, credentials)
 	if err != nil {
 		return nil, fmt.Errorf("error downloading resource for digest processing: %w", err)
 	}
-
-	rc, err := data.ReadCloser()
+	sha, err := r.hashWithRetry(ctx, data)
 	if err != nil {
 		return nil, fmt.Errorf("error reading resource for digest processing: %w", err)
 	}
-	h := checksum.StorageAlgorithm.New()
-	_, copyErr := blob.CopyReader(h, rc)
-	if err := errors.Join(copyErr, rc.Close()); err != nil {
-		return nil, fmt.Errorf("error reading resource for digest processing: %w", err)
-	}
-	sha := hex.EncodeToString(h.Sum(nil))
 
 	resource = resource.DeepCopy()
 	if resource.Digest == nil {
@@ -242,7 +253,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 			NormalisationAlgorithm: genericBlobDigestV1,
 			Value:                  sha,
 		}
-		slog.DebugContext(ctx, "wget: digest recorded from downloaded bytes", "url", wget.URL, "value", sha)
+		slog.DebugContext(ctx, "wget: digest recorded from downloaded bytes", "url", data.SafeURL(), "value", sha)
 		return resource, nil
 	}
 
@@ -256,9 +267,93 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 	if !strings.EqualFold(want, sha) {
 		return nil, fmt.Errorf("digest mismatch: expected %s, got %s", resource.Digest.Value, sha)
 	}
-	slog.DebugContext(ctx, "wget: pinned digest matches downloaded bytes", "url", wget.URL, "value", sha)
+	slog.DebugContext(ctx, "wget: pinned digest matches downloaded bytes", "url", data.SafeURL(), "value", sha)
 
 	return resource, nil
+}
+
+// hashWithRetry downloads data and returns its hex SHA-256.
+//
+// The transport retry of the HTTP client only covers a request up to its
+// response headers, so a body that fails mid-stream (an HTTP/2 stream reset by
+// a CDN, a cut connection) surfaces here. Such a transient body failure reads
+// the blob again, which sends a fresh request, with a fresh hasher, up to
+// [digestMaxAttempts] times. Failures before the response headers are not
+// retried here, since the transport has already retried them, and neither are
+// other failures (status codes, size limits, cancellation) or downloads whose
+// request may not be sent again (a method other than GET or HEAD).
+func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.Blob) (string, error) {
+	backoff := r.digestRetryBackoff
+	for attempt := 1; ; attempt++ {
+		sha, err := hashBlob(data)
+		if err == nil {
+			return sha, nil
+		}
+		if !retryableBodyError(err) || !data.Repeatable() || ctx.Err() != nil {
+			return "", err
+		}
+		if attempt >= digestMaxAttempts {
+			return "", fmt.Errorf("after %d attempts: %w", attempt, err)
+		}
+		slogcontext.FromCtx(ctx).WarnContext(ctx, "wget: retrying download for digest processing after transient error",
+			"url", data.SafeURL(), "attempt", attempt, "maxAttempts", digestMaxAttempts, "backoff", backoff, "error", err)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", fmt.Errorf("%w after attempt %d failed with: %w", ctx.Err(), attempt, err)
+		case <-timer.C:
+		}
+		backoff *= 2
+	}
+}
+
+// retryableBodyError reports whether err is a transient network failure of a
+// response body that was already streaming.
+func retryableBodyError(err error) bool {
+	var bodyErr *download.BodyError
+	return errors.As(err, &bodyErr) && ocmhttp.IsTransientError(err)
+}
+
+// hashBlob reads data once and returns its hex SHA-256.
+func hashBlob(data *download.Blob) (string, error) {
+	rc, err := data.ReadCloser()
+	if err != nil {
+		return "", err
+	}
+	h := checksum.StorageAlgorithm.New()
+	_, copyErr := blob.CopyReader(h, rc)
+	closeErr := rc.Close()
+	if copyErr != nil {
+		return "", errors.Join(copyErr, without(closeErr, copyErr))
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// without returns err with every occurrence of the error value target removed,
+// looking into errors joined by [errors.Join]. Close of a download reader
+// returns its terminal error again, joined with the error of closing the
+// response body; dropping the repeated value reports the failure once while
+// keeping any other close error.
+func without(err, target error) error {
+	// Identity, not errors.Is: a wrapper around target carries context to keep.
+	if err == nil || err == target { //nolint:errorlint // see above
+		return nil
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return err
+	}
+	var rest []error
+	for _, e := range joined.Unwrap() {
+		if e = without(e, target); e != nil {
+			rest = append(rest, e)
+		}
+	}
+	return errors.Join(rest...)
 }
 
 func (r *ResourceRepository) GetCredentialTypeScheme() *runtime.Scheme {
