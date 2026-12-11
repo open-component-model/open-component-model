@@ -2,6 +2,7 @@
 package compref
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -18,6 +19,10 @@ import (
 )
 
 var Base = slog.With(slog.String("realm", "compref"))
+
+// ErrMissingComponent is returned by Parse when the input has a component
+// separator ("//" or "/component-descriptors/") but no component name after it.
+var ErrMissingComponent = errors.New("missing component after prefix")
 
 const (
 	// ComponentRegex is the regular expression used to validate component names.
@@ -234,7 +239,7 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 			rest := input[idx+len(token):]
 
 			if rest == "" {
-				return nil, fmt.Errorf("missing component after prefix in %q", originalInput)
+				return nil, fmt.Errorf("%w in %q", ErrMissingComponent, originalInput)
 			}
 
 			ref.Prefix = prefix
