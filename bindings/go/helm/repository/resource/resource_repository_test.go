@@ -291,7 +291,7 @@ func TestDownloadResource_RealOCIRepo(t *testing.T) {
 	}
 	res := helmResource(t, "oci://ghcr.io/stefanprodan/charts", "podinfo:6.9.1")
 	res.Name = "podinfo"
-	processed, err := helmdigest.NewDigestProcessor("").ProcessResourceDigest(t.Context(), res, nil)
+	processed, err := helmdigest.NewDigestProcessor().ProcessResourceDigest(t.Context(), res, nil)
 	r.NoError(err)
 	r.Equal(descriptor.OCIArtifactDigestV1, processed.Digest.NormalisationAlgorithm)
 

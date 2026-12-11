@@ -4,13 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/url"
-	"os"
 	"strings"
 
 	godigest "github.com/opencontainers/go-digest"
-	"helm.sh/helm/v4/pkg/getter"
-	"helm.sh/helm/v4/pkg/repo/v1"
 
 	"ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helminternal "ocm.software/open-component-model/bindings/go/helm/internal"
@@ -37,7 +33,6 @@ var _ digestprocessor.BuiltinDigestProcessorPlugin = (*DigestProcessor)(nil)
 // For HTTP/S repositories it fetches the repository index.yaml and extracts the chart digest.
 // For OCI repositories it resolves the OCI manifest digest.
 type DigestProcessor struct {
-	tempFolder string
 	httpConfig *httpv1alpha1.Config
 }
 
@@ -51,9 +46,8 @@ func WithHTTPConfig(cfg *httpv1alpha1.Config) Option {
 }
 
 // NewDigestProcessor creates a new Helm digest processor.
-// tempFolder specifies a base directory for temporary files; if empty, os.TempDir() is used.
-func NewDigestProcessor(tempFolder string, opts ...Option) *DigestProcessor {
-	p := &DigestProcessor{tempFolder: tempFolder}
+func NewDigestProcessor(opts ...Option) *DigestProcessor {
+	p := &DigestProcessor{}
 	for _, opt := range opts {
 		opt(p)
 	}
@@ -161,89 +155,30 @@ func (p *DigestProcessor) ProcessResourceDigest(
 // resolveHTTPDigest resolves the digest of the chart the repository index selects, together with
 // the chart version it selected. A requested version must be present in the index verbatim.
 func (p *DigestProcessor) resolveHTTPDigest(ctx context.Context, helm helmv1.Helm, credentials *helmcredsv1.HelmHTTPCredentials) (godigest.Digest, string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", "", fmt.Errorf("context cancelled before resolving HTTP digest: %w", err)
-	}
-
-	tempDir := p.tempFolder
-	if tempDir == "" {
-		tempDir = os.TempDir()
-	}
-
-	cacheDir, err := os.MkdirTemp(tempDir, "helm-digest-cache-*")
-	if err != nil {
-		return "", "", fmt.Errorf("error creating temporary directory: %w", err)
-	}
-	defer func(path string) {
-		if err := os.RemoveAll(path); err != nil {
-			slog.WarnContext(ctx, "failed to remove temporary helm digest cache directory", "path", path, "err", err)
-		}
-	}(cacheDir)
-
-	entry := &repo.Entry{
-		Name: "digest-resolver",
-		URL:  helm.HelmRepository,
-	}
-
-	if credentials != nil {
-		entry.Username = credentials.Username
-		entry.Password = credentials.Password
-		entry.CertFile = credentials.CertFile
-		entry.KeyFile = credentials.KeyFile
-	}
-
-	providers, err := download.IndexGetterProviders(ctx, helm.HelmRepository, credentials, p.httpConfig)
+	repo, err := download.NewRepository(ctx, helm.HelmRepository, credentials, p.httpConfig)
 	if err != nil {
 		return "", "", fmt.Errorf("error creating helm repository client: %w", err)
 	}
-	chartRepo, err := repo.NewChartRepository(entry, providers)
+	index, err := repo.Index(ctx)
 	if err != nil {
-		return "", "", fmt.Errorf("error creating chart repository: %w", err)
-	}
-	chartRepo.CachePath = cacheDir
-
-	// Helm's DownloadIndexFile does not accept a context, so we run it in a
-	// goroutine and select on the context to allow cancellation.
-	type indexResult struct {
-		path string
-		err  error
-	}
-	ch := make(chan indexResult, 1)
-	go func() {
-		idxPath, dlErr := chartRepo.DownloadIndexFile()
-		ch <- indexResult{path: idxPath, err: dlErr}
-	}()
-
-	var idxPath string
-	select {
-	case <-ctx.Done():
-		return "", "", fmt.Errorf("context cancelled while downloading repository index: %w", ctx.Err())
-	case res := <-ch:
-		if res.err != nil {
-			return "", "", fmt.Errorf("error downloading repository index: %w", res.err)
-		}
-		idxPath = res.path
-	}
-
-	indexFile, err := repo.LoadIndexFile(idxPath)
-	if err != nil {
-		return "", "", fmt.Errorf("error loading repository index: %w", err)
+		return "", "", fmt.Errorf("error downloading repository index: %w", err)
 	}
 
 	chartName := helm.GetChartName()
 	version := helm.GetVersion()
 
-	cv, err := download.ChartVersionFromIndex(indexFile, chartName, version)
+	cv, err := download.ChartVersionFromIndex(index, chartName, version)
 	if err != nil {
 		return "", "", err
 	}
 
 	if cv.Digest == "" {
 		// The index does not vouch for the chart, so the chart it selected is downloaded
-		// and hashed, from the URL the index lists for it.
+		// and hashed, from the URL the index lists for it. Credentials are sent only to the
+		// host of the repository, also if the index points the chart elsewhere.
 		slog.InfoContext(ctx, "helm repository index lists no digest for the chart; downloading it to compute one",
 			"chart", chartName, "version", cv.Version)
-		d, err := downloadChartDigest(ctx, providers, helm.HelmRepository, cv, credentials)
+		d, err := repo.ChartDigest(ctx, cv)
 		if err != nil {
 			return "", "", err
 		}
@@ -256,63 +191,6 @@ func (p *DigestProcessor) resolveHTTPDigest(ctx context.Context, helm helmv1.Hel
 	}
 
 	return d, cv.Version, nil
-}
-
-// downloadChartDigest downloads the chart cv names with the getters the index was fetched
-// with and returns its digest. Credentials are sent only to the host of repoURL, also if
-// the index points the chart elsewhere.
-func downloadChartDigest(ctx context.Context, providers getter.Providers, repoURL string, cv *repo.ChartVersion, credentials *helmcredsv1.HelmHTTPCredentials) (godigest.Digest, error) {
-	if len(cv.URLs) == 0 {
-		return "", fmt.Errorf("chart %q version %q in repository index has no download URL", cv.Name, cv.Version)
-	}
-	chartURL, err := repo.ResolveReferenceURL(repoURL, cv.URLs[0])
-	if err != nil {
-		return "", fmt.Errorf("error resolving download URL of chart %q version %q: %w", cv.Name, cv.Version, err)
-	}
-	u, err := url.Parse(chartURL)
-	if err != nil {
-		return "", fmt.Errorf("error parsing download URL %q: %w", chartURL, err)
-	}
-	g, err := providers.ByScheme(u.Scheme)
-	if err != nil {
-		return "", fmt.Errorf("error downloading helm chart %q: %w", chartURL, err)
-	}
-	// Helm's getter sends basic auth only to the host of the URL it is given.
-	opts := []getter.Option{getter.WithURL(repoURL)}
-	if credentials != nil {
-		if base, err := url.Parse(repoURL); err == nil && base.Scheme == u.Scheme && base.Host == u.Host {
-			opts = append(opts, getter.WithBasicAuth(credentials.Username, credentials.Password))
-		}
-		if credentials.CertFile != "" || credentials.KeyFile != "" {
-			opts = append(opts, getter.WithTLSClientConfig(credentials.CertFile, credentials.KeyFile, ""))
-		}
-	}
-
-	// Helm's getters do not accept a context: the configured getter ends its request with
-	// ctx (see download.IndexGetterProviders); the context is also selected on so the
-	// default getter, bounded by its own timeout, does not hold up cancellation.
-	type chartResult struct {
-		digest godigest.Digest
-		err    error
-	}
-	ch := make(chan chartResult, 1)
-	go func() {
-		buf, err := g.Get(chartURL, opts...)
-		if err != nil {
-			ch <- chartResult{err: err}
-			return
-		}
-		ch <- chartResult{digest: godigest.SHA256.FromBytes(buf.Bytes())}
-	}()
-	select {
-	case <-ctx.Done():
-		return "", fmt.Errorf("context cancelled while downloading helm chart %q: %w", chartURL, ctx.Err())
-	case res := <-ch:
-		if res.err != nil {
-			return "", fmt.Errorf("error downloading helm chart %q: %w", chartURL, res.err)
-		}
-		return res.digest, nil
-	}
 }
 
 // parseDigest parses a digest string that may be either in the standard

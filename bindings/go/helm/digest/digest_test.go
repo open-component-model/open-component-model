@@ -79,7 +79,7 @@ func helmAccessResource(t *testing.T, helmRepository, helmChart string) *descrun
 
 func TestGetResourceRepositoryScheme(t *testing.T) {
 	t.Parallel()
-	p := digest.NewDigestProcessor("")
+	p := digest.NewDigestProcessor()
 	scheme := p.GetResourceRepositoryScheme()
 	require.NotNil(t, scheme)
 
@@ -95,7 +95,7 @@ func TestGetResourceRepositoryScheme(t *testing.T) {
 
 func TestGetResourceDigestProcessorCredentialConsumerIdentity(t *testing.T) {
 	t.Parallel()
-	p := digest.NewDigestProcessor("")
+	p := digest.NewDigestProcessor()
 
 	t.Run("returns identity for HTTPS helm repository", func(t *testing.T) {
 		t.Parallel()
@@ -182,7 +182,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 
 	t.Run("applies digest from index with sha256 prefix", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "mychart:1.0.0")
 
 		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
@@ -197,7 +197,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 
 	t.Run("applies digest from index with bare hex", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "barehex:1.0.0")
 
 		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
@@ -211,7 +211,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 
 	t.Run("does not mutate original resource", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "mychart:1.0.0")
 
 		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
@@ -224,7 +224,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 
 	t.Run("verifies matching existing digest", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "mychart:1.0.0")
 		resource.Digest = &descruntime.Digest{
 			HashAlgorithm:          "SHA-256",
@@ -240,7 +240,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 
 	t.Run("returns error on digest mismatch", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "mychart:1.0.0")
 		resource.Digest = &descruntime.Digest{
 			HashAlgorithm:          "SHA-256",
@@ -255,7 +255,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 
 	t.Run("returns error when chart not found in index", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "nonexistent:1.0.0")
 
 		_, err := p.ProcessResourceDigest(t.Context(), resource, nil)
@@ -267,7 +267,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 	// constraint and falls back to the closest version, which would digest a chart nobody asked for.
 	t.Run("returns error for a version that is only a constraint match", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 
 		for _, version := range []string{"1.0-287.87c9d32.master.309", "1.x", "^1.0.0"} {
 			_, err := p.ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, "mychart:"+version), nil)
@@ -280,7 +280,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 	// a "v"-spelled access keeps working instead of failing on an exact string comparison.
 	t.Run("resolves a v-prefixed version against an unprefixed index entry", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 
 		result, err := p.ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, "mychart:v1.0.0"), nil)
 		require.NoError(t, err)
@@ -291,7 +291,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 	// the access records which version that was.
 	t.Run("pins the version the index selects when the access has none", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, srv.URL, "mychart")
 
 		result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
@@ -309,7 +309,7 @@ func TestProcessResourceDigest_HTTP(t *testing.T) {
 
 	t.Run("returns error for empty helm repository", func(t *testing.T) {
 		t.Parallel()
-		p := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig()))
+		p := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig()))
 		resource := helmAccessResource(t, "", "mychart:1.0.0")
 
 		_, err := p.ProcessResourceDigest(t.Context(), resource, nil)
@@ -332,7 +332,7 @@ func TestProcessResourceDigest_HTTPIndexNeedsPlainHTTP(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := require.New(t)
-			_, err := digest.NewDigestProcessor(t.TempDir(), opts...).ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, "mychart:1.0.0"), nil)
+			_, err := digest.NewDigestProcessor(opts...).ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, "mychart:1.0.0"), nil)
 			r.ErrorContains(err, "plain HTTP is not enabled")
 		})
 	}
@@ -369,7 +369,7 @@ func TestProcessResourceDigest_HTTPIndexWithoutDigest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			result, err := digest.NewDigestProcessor(t.TempDir(), tc.opts...).ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, tc.chart), nil)
+			result, err := digest.NewDigestProcessor(tc.opts...).ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, tc.chart), nil)
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				return
@@ -431,7 +431,7 @@ func TestProcessResourceDigest_HTTPIndexWithoutDigestDownloadsListedURL(t *testi
 			}))
 			t.Cleanup(srv.Close)
 
-			result, err := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig())).ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, "mychart:0.1.0"), creds)
+			result, err := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig())).ProcessResourceDigest(t.Context(), helmAccessResource(t, srv.URL, "mychart:0.1.0"), creds)
 			r.NoError(err)
 			r.Equal(godigest.FromBytes(tgz).Encoded(), result.Digest.Value)
 			r.Equal(int32(1), indexFetches.Load(), "the index is fetched once")
@@ -466,7 +466,7 @@ func TestProcessResourceDigest_CancelEndsStalledChartDownload(t *testing.T) {
 		<-requested
 		cancel()
 	}()
-	_, err := digest.NewDigestProcessor(t.TempDir(), digest.WithHTTPConfig(plainHTTPConfig())).
+	_, err := digest.NewDigestProcessor(digest.WithHTTPConfig(plainHTTPConfig())).
 		ProcessResourceDigest(ctx, helmAccessResource(t, srv.URL, "mychart:0.1.0"), nil)
 	r.ErrorIs(err, context.Canceled)
 	select {
@@ -482,7 +482,7 @@ func TestProcessResourceDigest_RealRepo(t *testing.T) {
 	}
 	t.Parallel()
 
-	p := digest.NewDigestProcessor(t.TempDir())
+	p := digest.NewDigestProcessor()
 	resource := helmAccessResource(t, "https://grafana.github.io/helm-charts", "grafana:8.8.2")
 
 	result, err := p.ProcessResourceDigest(t.Context(), resource, nil)
