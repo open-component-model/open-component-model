@@ -353,6 +353,10 @@ func TestGetResourceCredentialConsumerIdentity_Path(t *testing.T) {
 			identity, err := repo.GetResourceCredentialConsumerIdentity(t.Context(), &descriptor.Resource{Access: tt.access})
 			require.NoError(t, err)
 			require.Equal(t, tt.want, identity)
+
+			digestIdentity, err := repo.GetResourceDigestProcessorCredentialConsumerIdentity(t.Context(), &descriptor.Resource{Access: tt.access})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, digestIdentity)
 		})
 	}
 }

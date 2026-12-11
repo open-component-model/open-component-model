@@ -206,7 +206,8 @@ func (p *ResourceRepository) getRepository(spec *ociv1.Repository, credentials *
 	return repo, nil
 }
 
-// accessToReference parses the OCI reference of an access and validates that it names a registry.
+// accessToReference parses the OCI reference of an access. For OCIImageLayer it also
+// validates that a registry is present.
 func accessToReference(access runtime.Typed) (looseref.LooseReference, error) {
 	switch access := access.(type) {
 	case *v1.OCIImage:

@@ -1,6 +1,7 @@
 package examples
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"net"
@@ -8,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"encoding/json/v2"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
@@ -36,7 +35,10 @@ import (
 	transferv1alpha1 "ocm.software/open-component-model/bindings/go/transfer/v1alpha1/spec"
 )
 
-const zotImage = "ghcr.io/project-zot/zot:%s"
+const (
+	defaultZotVersion = "v2.1.23"
+	zotImage          = "ghcr.io/project-zot/zot:%s"
+)
 
 // startZot starts a zot registry and returns its host:port. users maps a repository
 // prefix (e.g. "project1") to the only basic-auth user allowed to access repositories
@@ -70,14 +72,17 @@ func startZot(t *testing.T, users map[string]orascreds.Credential) string {
 		"distSpecVersion": "1.1.1",
 		"storage":         map[string]any{"rootDirectory": "/var/lib/registry"},
 		"http":            httpConfig,
-	})
+	}, runtime.JSONOptions)
 	r.NoError(err)
 	files = append(files, testcontainers.ContainerFile{
 		Reader: strings.NewReader(string(config)), ContainerFilePath: "/etc/zot/config.json", FileMode: 0o644,
 	})
 
-	r.NotEmpty(os.Getenv("ZOT_VERSION"), "the ZOT_VERSION environment variable must be set")
-	container, err := testcontainers.Run(t.Context(), fmt.Sprintf(zotImage, os.Getenv("ZOT_VERSION")),
+	zotVersion := os.Getenv("ZOT_VERSION")
+	if zotVersion == "" {
+		zotVersion = defaultZotVersion
+	}
+	container, err := testcontainers.Run(t.Context(), fmt.Sprintf(zotImage, zotVersion),
 		testcontainers.WithExposedPorts("5000/tcp"),
 		testcontainers.WithFiles(files...),
 		testcontainers.WithWaitStrategy(wait.ForHTTP("/v2/").WithPort("5000/tcp").
