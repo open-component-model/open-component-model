@@ -6,8 +6,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/helm/internal"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
+	ociresource "ocm.software/open-component-model/bindings/go/oci/repository/resource"
+	ociaccessv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	ocicredentialsspecv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -195,6 +198,50 @@ func TestCredentialConsumerIdentityOCIChartMatching(t *testing.T) {
 				entry[runtime.IdentityAttributePath] = tt.path
 			}
 			assert.Equal(t, tt.matches, identity.Match(entry))
+		})
+	}
+}
+
+// The OCI identity of an oci:// chart must equal the one the OCI resource
+// repository resolves for the same reference.
+func TestCredentialConsumerIdentityEqualsOCIImageIdentity(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		repository string
+		chart      string
+		imageRef   string
+	}{
+		{
+			name:       "helm access",
+			repository: "oci://registry.example.com/charts",
+			chart:      "mychart",
+			imageRef:   "oci://registry.example.com/charts/mychart:1.0.0",
+		},
+		{
+			name:       "helm input with port and digest",
+			repository: "oci://registry.example.com:5000/charts/mychart:1.0.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			imageRef:   "oci://registry.example.com:5000/charts/mychart:1.0.0",
+		},
+	}
+
+	ociRepo := ociresource.NewResourceRepository(nil)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			helmIdentity, err := internal.CredentialConsumerIdentity(tt.repository, tt.chart)
+			require.NoError(t, err)
+
+			ociIdentity, err := ociRepo.GetResourceCredentialConsumerIdentity(t.Context(), &descriptor.Resource{
+				Access: &ociaccessv1.OCIImage{
+					Type:           runtime.NewVersionedType(ociaccessv1.LegacyType, ociaccessv1.LegacyTypeVersion),
+					ImageReference: tt.imageRef,
+				},
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, ociIdentity, helmIdentity)
 		})
 	}
 }

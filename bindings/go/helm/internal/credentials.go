@@ -2,12 +2,14 @@ package internal
 
 import (
 	"fmt"
+	"net/url"
 	"path"
 	"strings"
 
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
 	"ocm.software/open-component-model/bindings/go/oci/looseref"
 	ocicredentialsspecv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
+	ocirepositoryv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -28,45 +30,36 @@ func CredentialConsumerIdentity(helmRepository, chartName string) (runtime.Ident
 		return nil, fmt.Errorf("no helm repository specified")
 	}
 
-	identity, err := runtime.ParseURLToIdentity(helmRepository)
+	u, err := runtime.ParseURLAndAllowNoScheme(helmRepository)
 	if err != nil {
 		return nil, fmt.Errorf("error parsing helm repository URL to identity: %w", err)
 	}
 
-	if identity[runtime.IdentityAttributeScheme] != "oci" {
-		identity.SetType(runtime.NewUnversionedType(helmaccess.LegacyHelmChartConsumerType))
-		return identity, nil
+	if u.Scheme == "oci" {
+		return ociCredentialConsumerIdentity(u, chartName)
 	}
 
-	identity.SetType(ocicredentialsspecv1.Type)
-	repo, err := ociRepository(helmRepository, chartName)
+	identity, err := runtime.ParseURLToIdentity(helmRepository)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("error parsing helm repository URL to identity: %w", err)
 	}
-	if repo == "" {
-		delete(identity, runtime.IdentityAttributePath)
-	} else {
-		identity[runtime.IdentityAttributePath] = repo
-	}
-
+	identity.SetType(runtime.NewUnversionedType(helmaccess.LegacyHelmChartConsumerType))
 	return identity, nil
 }
 
-// ociRepository returns the OCI repository of the chart, parsed with looseref
-// like the chart reference that is pulled.
-func ociRepository(helmRepository, chartName string) (string, error) {
-	u, err := runtime.ParseURLAndAllowNoScheme(helmRepository)
-	if err != nil {
-		return "", fmt.Errorf("error parsing helm repository URL: %w", err)
+// ociCredentialConsumerIdentity builds the identity of the chart's OCI
+// repository the way the OCI resource repository does for an OCI image
+// reference: parsed with looseref, registry as base URL, repository as sub path.
+func ociCredentialConsumerIdentity(u *url.URL, chartName string) (runtime.Identity, error) {
+	repository := &ocirepositoryv1.Repository{BaseUrl: u.Scheme + "://" + u.Host}
+	// looseref reads a bare host as a repository name, so only a path is parsed.
+	if repoPath := strings.Trim(path.Join(u.Path, chartName), "/"); repoPath != "" {
+		ref, err := looseref.ParseReference(repository.BaseUrl + "/" + repoPath)
+		if err != nil {
+			return nil, fmt.Errorf("error parsing OCI chart reference: %w", err)
+		}
+		repository.BaseUrl = ref.RegistryWithScheme()
+		repository.SubPath = ref.Repository
 	}
-	repoPath := strings.Trim(path.Join(u.Path, chartName), "/")
-	if repoPath == "" {
-		// looseref reads a bare host as a repository name.
-		return "", nil
-	}
-	ref, err := looseref.ParseReference(u.Host + "/" + repoPath)
-	if err != nil {
-		return "", fmt.Errorf("error parsing OCI chart reference: %w", err)
-	}
-	return ref.Repository, nil
+	return ocicredentialsspecv1.IdentityFromOCIRepository(repository)
 }
