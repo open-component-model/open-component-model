@@ -5,34 +5,27 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"slices"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"ocm.software/open-component-model/bindings/go/bootstrap"
 	ocmctx "ocm.software/open-component-model/bindings/go/cli/internal/context"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 )
 
-// OCM Configuration file and directory constants
+// OCM Configuration file and directory constants.
 const (
-	OCMConfigDirectoryName   = ".ocm"
-	OCMConfigFileName        = OCMConfigDirectoryName + "/config"
-	XDGOCMConfigFileName     = "ocm/config"
-	NestedOCMConfigFileName  = ".ocmconfig"
-	OCMConfigEnvironmentKey  = "OCM_CONFIG"
+	OCMConfigDirectoryName   = bootstrap.ConfigDirectoryName
+	OCMConfigFileName        = bootstrap.ConfigFileName
+	XDGOCMConfigFileName     = bootstrap.XDGConfigFileName
+	NestedOCMConfigFileName  = bootstrap.NestedConfigFileName
+	OCMConfigEnvironmentKey  = bootstrap.ConfigEnvironmentKey
 	OCMConfigCommandArgument = "config"
 )
 
-type OCMConfigOptions struct {
-	Stat        func(string) (os.FileInfo, error)
-	Getenv      func(string) string
-	UserHomeDir func() (string, error)
-	Getwd       func() (string, error)
-	Executable  func() (string, error)
-}
+// OCMConfigOptions aliases [bootstrap.DiscoveryOptions] for CLI callers.
+type OCMConfigOptions = bootstrap.DiscoveryOptions
 
 func RegisterConfigFlag(cmd *cobra.Command) {
 	cmd.PersistentFlags().StringArray(OCMConfigCommandArgument, nil, `supply configuration by a given configuration file.
@@ -77,15 +70,6 @@ func GetOCMConfigForCommand(cmd *cobra.Command) (*genericv1.Config, error) {
 }
 
 // GetOCMConfig loads the OCM configuration file from multiple locations and returns the parsed configuration.
-//
-// It first determines the correct configuration file path using `GetOCMConfigPaths`.
-// If a valid configuration file is found, it attempts to decode it into a `v1.Config` struct.
-// If the file cannot be opened or decoded, an error is returned.
-// One can specify additional paths to search for the configuration file in addition to the default locations.
-//
-// Returns:
-//   - *v1.Config: The parsed configuration file.
-//   - error: An error if no valid configuration file is found or if decoding fails.
 func GetOCMConfig(options OCMConfigOptions, additional ...string) (*genericv1.Config, error) {
 	paths, err := GetOCMConfigPaths(options)
 	paths = append(paths, additional...)
@@ -136,167 +120,19 @@ func loadAndMergeConfigs(cmd *cobra.Command, paths []string, strict bool) (*gene
 }
 
 // GetConfigFromPath reads and decodes the YAML configuration file from the specified path.
-//
-// Parameters:
-//   - path (string): The file path of the configuration file.
-//
-// Returns:
-//   - *v1.Config: The decoded configuration struct.
-//   - error: An error if the file cannot be opened or decoded.
-func GetConfigFromPath(path string) (_ *genericv1.Config, err error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		err = errors.Join(err, file.Close())
-	}()
-	return decodeConfig(file)
+func GetConfigFromPath(path string) (*genericv1.Config, error) {
+	return bootstrap.LoadConfigFromPath(path)
 }
 
 func decodeConfig(r io.Reader) (*genericv1.Config, error) {
-	var instance genericv1.Config
-	if err := genericv1.Scheme.Decode(r, &instance); err != nil {
-		return nil, err
-	}
-	return &instance, nil
+	return bootstrap.DecodeConfig(r)
 }
 
-// appendIfNew appends entries in `toAdd` to `given` if not already present
-func appendIfNew(given []string, toAdd ...string) []string {
-	for _, entry := range toAdd {
-		entry = filepath.Clean(entry)
-		if !slices.Contains(given, entry) {
-			given = append(given, entry)
-		}
-	}
-	return given
-}
-
-// GetOCMConfigPaths searches for the OCM configuration file in the following locations (in order):
-// 1. The path specified in the OCM_CONFIG environment variable
-// 2. The XDG_CONFIG_HOME directory (if set), or the default XDG home ($HOME/.config), or the user's home directory
-//   - $XDG_CONFIG_HOME/ocm/config
-//   - $XDG_CONFIG_HOME/.ocmconfig
-//   - $HOME/.config/ocm/config
-//   - $HOME/.config/.ocmconfig
-//   - $HOME/.ocm/config
-//   - $HOME/.ocmconfig
-//
-// 3. The current working directory:
-//   - $PWD/.ocm/config
-//   - $PWD/.ocmconfig
-//
-// 4. The directory of the current executable:
-//   - $EXE_DIR/.ocm/config
-//   - $EXE_DIR/.ocmconfig
-//
-// Returns:
-//   - []string: A slice of valid config file paths found; otherwise, an empty slice.
-//   - error: An error if no configuration file is found.
+// GetOCMConfigPaths searches for the OCM configuration file in the well-known locations.
 func GetOCMConfigPaths(options OCMConfigOptions) ([]string, error) {
-	var paths []string
-	if path := getFromEnvironment(options); path != "" {
-		paths = appendIfNew(paths, path)
+	paths, err := bootstrap.DiscoverConfigPaths(options)
+	if errors.Is(err, bootstrap.ErrConfigNotFound) {
+		return nil, fmt.Errorf("%w, see --help for details on how to supply configuration files", err)
 	}
-	if subPaths := getFromXDGOrHomeDir(options); len(subPaths) > 0 {
-		paths = appendIfNew(paths, subPaths...)
-	}
-	if subPaths := getFromWorkingDir(options); len(subPaths) > 0 {
-		paths = appendIfNew(paths, subPaths...)
-	}
-	if subPaths := getFromExecutableDir(options); len(subPaths) > 0 {
-		paths = appendIfNew(paths, subPaths...)
-	}
-
-	if len(paths) > 0 {
-		return paths, nil
-	}
-
-	return nil, fmt.Errorf("ocm config not found in any known locations, see --help for details on how to supply configuration files")
-}
-
-func getFromEnvironment(options OCMConfigOptions) string {
-	if env := options.Getenv(OCMConfigEnvironmentKey); env != "" {
-		if _, err := options.Stat(filepath.Clean(env)); err == nil {
-			return env
-		}
-	}
-	return ""
-}
-
-// getFromXDGOrHomeDir checks for the configuration file in the XDG_CONFIG_HOME or the user's home directory.
-//
-// XDG_CONFIG_HOME is checked first if set, followed by the default XDG home (~/.config).
-// If both are unavailable, it falls back to the user's home directory.
-//
-// Returns:
-//   - []string: A slice of valid config file paths found; otherwise, an empty slice.
-func getFromXDGOrHomeDir(o OCMConfigOptions) []string {
-	paths := []string{}
-	if xdg := o.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		if subPaths := checkXDGConfigPaths(o, xdg); len(subPaths) > 0 {
-			paths = append(paths, subPaths...)
-		}
-	}
-
-	if home, err := o.UserHomeDir(); err == nil {
-		if subPaths := checkXDGConfigPaths(o, filepath.Join(home, ".config")); len(subPaths) > 0 {
-			paths = append(paths, subPaths...)
-		}
-		if subPaths := checkConfigPaths(o, home); len(subPaths) > 0 {
-			paths = append(paths, subPaths...)
-		}
-	}
-
-	return paths
-}
-
-// getFromWorkingDir checks the current working directory for the configuration file.
-//
-// Returns:
-//   - []string: A slice of valid config file paths found; otherwise, an empty slice.
-func getFromWorkingDir(o OCMConfigOptions) []string {
-	if wd, err := o.Getwd(); err == nil {
-		return checkConfigPaths(o, wd)
-	}
-	return []string{}
-}
-
-// getFromExecutableDir checks the directory of the running executable for the configuration file.
-//
-// Returns:
-//   - []string: A slice of valid config file paths found; otherwise, an empty slice.
-func getFromExecutableDir(o OCMConfigOptions) []string {
-	if ex, err := o.Executable(); err == nil {
-		base := filepath.Dir(ex)
-		return checkConfigPaths(o, base)
-	}
-	return []string{}
-}
-
-// checkConfigPaths searches for config file variations in a given base directory
-// using dotfile names (.ocm/config, .ocmconfig). This is used for directories where
-// hidden files are the convention (e.g. $HOME, $PWD, $EXE_DIR).
-func checkConfigPaths(o OCMConfigOptions, base string) []string {
-	return checkPaths(o, base, []string{OCMConfigFileName, NestedOCMConfigFileName})
-}
-
-// checkXDGConfigPaths searches for config file variations in a given XDG config
-// directory using non-dot names (ocm/config, .ocmconfig). This is used for directories
-// that are already config directories (e.g. $XDG_CONFIG_HOME, $HOME/.config) following the
-// convention of not prefixing with another '.'
-func checkXDGConfigPaths(o OCMConfigOptions, base string) []string {
-	return checkPaths(o, base, []string{XDGOCMConfigFileName, NestedOCMConfigFileName})
-}
-
-func checkPaths(o OCMConfigOptions, base string, names []string) []string {
-	paths := []string{}
-	for _, name := range names {
-		path := filepath.Clean(filepath.Join(base, name))
-		if _, err := o.Stat(path); err == nil {
-			paths = append(paths, path)
-		}
-	}
-	return paths
+	return paths, err
 }

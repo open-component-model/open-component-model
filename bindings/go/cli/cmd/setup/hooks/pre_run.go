@@ -47,19 +47,8 @@ func PreRunEWithConfig(cmd *cobra.Command, cfg Config) error {
 	if err := setup.AutoConfigure(cmd); err != nil {
 		slog.WarnContext(cmd.Context(), "auto configuration failed", slog.String("error", err.Error()))
 	}
-	if err := setup.OCMConfig(cmd); err != nil {
-		return fmt.Errorf("setup ocm config: %w", err)
-	}
-
-	// Apply filesystem config
-	setup.FilesystemConfig(cmd, cfg.FilesystemConfigOptions)
-
-	// Remaining setup
-	if err := setup.PluginManager(cmd); err != nil {
-		return fmt.Errorf("setup plugin manager: %w", err)
-	}
-	if err := setup.CredentialGraph(cmd); err != nil {
-		return fmt.Errorf("setup credential graph: %w", err)
+	if err := setup.Bootstrap(cmd, cfg.FilesystemConfigOptions); err != nil {
+		return fmt.Errorf("bootstrap ocm: %w", err)
 	}
 	ocmctx.Register(cmd)
 
