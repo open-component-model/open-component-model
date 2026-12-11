@@ -41,8 +41,8 @@ preference:
    natively addressable, and it is pullable with `helm pull oci://`. Use this
    whenever the chart lives in an OCI registry.
 2. **`access: Helm/v1`** references a chart in a classic HTTP/HTTPS Helm chart
-   repository. Use it only when the chart is not available over OCI. This access
-   does not support `oci://` repositories.
+   repository. Use it only when the chart is not available over OCI. It reads
+   `oci://` repositories as well, but `OCIImage/v1` is the better fit for them.
 3. **`input: Helm/v1`** reads the chart at build time (from a local `path` or a
    remote `helmRepository`) and stores it **by value** as a local blob. Use it when
    the chart must travel self-contained inside the component.

@@ -145,6 +145,110 @@ func TestTracker_LogBufferInjection(t *testing.T) {
 	assert.NotNil(t, vis.buf)
 }
 
+// drainingVisualizer mirrors the bar visualizer: End writes the buffered log
+// lines to the output and drains the buffer.
+type drainingVisualizer struct {
+	noopVisualizer
+	out io.Writer
+	buf *SyncBuffer
+}
+
+func (v *drainingVisualizer) SetLogBuffer(buf *SyncBuffer) { v.buf = buf }
+
+func (v *drainingVisualizer) End(error) {
+	if v.buf != nil {
+		_, _ = io.WriteString(v.out, v.buf.DrainString())
+	}
+}
+
+func TestTracker_Stop_FlushesLogsAfterLastFinish(t *testing.T) {
+	originalLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+	var out bytes.Buffer
+	tracker := &Tracker[any]{
+		out:        &out,
+		isTerminal: true,
+		factory: func(w io.Writer, _ int) Visualizer[any] {
+			return &drainingVisualizer{out: w}
+		},
+	}
+
+	op := tracker.StartOperation("test")
+	slog.InfoContext(t.Context(), "during operation")
+	op.Finish(nil)
+	slog.InfoContext(t.Context(), "after finish")
+
+	tracker.Stop()
+	tracker.Stop()
+
+	assert.Equal(t, 1, strings.Count(out.String(), "during operation"))
+	assert.Equal(t, 1, strings.Count(out.String(), "after finish"))
+	assert.True(t, strings.HasSuffix(out.String(), "\n"))
+	assert.Equal(t, originalLogger, slog.Default())
+}
+
+func TestTracker_LogsBetweenOperationsAreKept(t *testing.T) {
+	originalLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+	var out bytes.Buffer
+	var visualizers []*drainingVisualizer
+	tracker := &Tracker[any]{
+		out:        &out,
+		isTerminal: true,
+		factory: func(w io.Writer, _ int) Visualizer[any] {
+			vis := &drainingVisualizer{out: w}
+			visualizers = append(visualizers, vis)
+			return vis
+		},
+	}
+
+	op1 := tracker.StartOperation("first")
+	slog.InfoContext(t.Context(), "during first")
+	op1.Finish(nil)
+	slog.InfoContext(t.Context(), "between operations")
+	op2 := tracker.StartOperation("second")
+	op2.Finish(nil)
+	slog.InfoContext(t.Context(), "after last finish")
+	tracker.Stop()
+
+	require.Len(t, visualizers, 2)
+	assert.Same(t, visualizers[0].buf, visualizers[1].buf, "operations must share one log buffer")
+	for _, line := range []string{"during first", "between operations", "after last finish"} {
+		assert.Equal(t, 1, strings.Count(out.String(), line), line)
+	}
+	assert.Less(t, strings.Index(out.String(), "between operations"), strings.Index(out.String(), "after last finish"))
+	assert.Equal(t, originalLogger, slog.Default())
+}
+
+func TestTracker_StartOperationAfterStop_InterceptsAgain(t *testing.T) {
+	originalLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+	var out bytes.Buffer
+	tracker := &Tracker[any]{
+		out:        &out,
+		isTerminal: true,
+		factory: func(w io.Writer, _ int) Visualizer[any] {
+			return &drainingVisualizer{out: w}
+		},
+	}
+
+	tracker.StartOperation("first").Finish(nil)
+	tracker.Stop()
+	require.Equal(t, originalLogger, slog.Default())
+
+	op := tracker.StartOperation("second")
+	require.NotEqual(t, originalLogger, slog.Default(), "slog must be intercepted again after Stop")
+	slog.InfoContext(t.Context(), "after restart")
+	op.Finish(nil)
+	tracker.Stop()
+
+	assert.Equal(t, 1, strings.Count(out.String(), "after restart"))
+	assert.Equal(t, originalLogger, slog.Default())
+}
+
 // --- Operation tests ---
 
 func TestOperation_Finish_Success(t *testing.T) {

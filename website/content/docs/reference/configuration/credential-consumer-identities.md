@@ -42,7 +42,7 @@ The following types are defined by the core OCM modules:
 | Identity Type                                 | Used For                                            |
 |-----------------------------------------------|-----------------------------------------------------|
 | [`OCIRegistry`](#ociregistry)                 | Authenticating against OCI registries               |
-| [`HelmChartRepository`](#helmchartrepository) | Authenticating against Helm chart repositories      |
+| [`HelmChartRepository`](#helmchartrepository) | Authenticating against HTTP(S) Helm repositories    |
 | [`HTTP`](#wget)                               | Authenticating against plain HTTP/HTTPS servers     |
 | [`S3`](#s3)                                   | Authenticating against S3 and S3-compatible buckets |
 | [`GitHubRepository`](#githubrepository)       | Authenticating against the GitHub REST API          |
@@ -88,7 +88,8 @@ Most identities are derived from a URL that already carries a scheme, so the wel
 
 ## OCIRegistry
 
-Used when OCM accesses an OCI registry — pushing, pulling, or resolving component versions and resources.
+Used when OCM accesses an OCI registry — pushing, pulling, or resolving component versions and resources. Helm charts
+in an `oci://` repository use this identity too, see [OCI-based Helm repositories](#helm-oci).
 
 ### Identity Attributes
 
@@ -169,8 +170,14 @@ For detailed matching examples and edge cases, see [Tutorial: Understand Credent
 
 ## HelmChartRepository
 
-Used when OCM accesses a remote Helm chart repository — pulling or resolving Helm charts referenced as resources. The
-identity is derived from the Helm repository URL using the same URL-based attributes as `OCIRegistry`.
+Used when OCM accesses a remote HTTP(S) Helm chart repository — pulling or resolving Helm charts referenced as
+resources. The identity is derived from the Helm repository URL using the same URL-based attributes as `OCIRegistry`.
+
+{{< callout context="note" >}}
+For a Helm repository with the `oci` scheme (`oci://...`), configure an `OCIRegistry/v1` entry with
+`OCICredentials/v1`, not `HelmChartRepository/v1`. A `HelmChartRepository/v1` entry never matches an `oci://` chart.
+See [OCI-based Helm repositories](#helm-oci).
+{{< /callout >}}
 
 ### Identity Attributes
 
@@ -179,7 +186,7 @@ identity is derived from the Helm repository URL using the same URL-based attrib
 | `type`     | Yes      | Must be `HelmChartRepository/v1`                                               |
 | `hostname` | Yes      | Repository hostname (e.g. `charts.example.com`, `registry.example.com`)        |
 | `path`     | No       | Repository path (e.g. `stable`). If omitted, matches any path on the hostname. |
-| `scheme`   | No       | URL scheme (`https`, `http`, `oci`). If omitted, matches any scheme.           |
+| `scheme`   | No       | URL scheme (`https`, `http`). If omitted, matches any scheme.                  |
 | `port`     | No       | Port number as string. See [Scheme and Port Matching](#scheme-and-port).       |
 
 ### Credential Properties
@@ -204,13 +211,28 @@ identity is derived from the Helm repository URL using the same URL-based attrib
       password: helm-token
 ```
 
-**OCI-based Helm repository:**
+### OCI-based Helm repositories {#helm-oci}
+
+A chart in an `oci://` repository is an OCI repository. OCM looks it up as `OCIRegistry/v1` with `path` set to the
+repository path joined with the chart name, without version, tag or digest. This is the identity an `OCIImage` access
+to the same chart reference looks up, and the Helm access and the Helm input share it. For example, the access
+`helmRepository: oci://registry.example.com/charts` with `helmChart: mychart:0.1.0` and the input
+`helmRepository: oci://registry.example.com/charts/mychart:0.1.0` both look up:
+
+| Attribute  | Value                  |
+|------------|------------------------|
+| `type`     | `OCIRegistry`          |
+| `scheme`   | `oci`                  |
+| `hostname` | `registry.example.com` |
+| `path`     | `charts/mychart`       |
+
+An entry with `path: charts/mychart`, `path: charts/*` or `path: charts/**` matches. `path: charts` alone does not:
 
 ```yaml
 - identity:
-    type: HelmChartRepository/v1
+    type: OCIRegistry/v1
     hostname: registry.example.com
-    scheme: oci
+    path: charts/*
   credentials:
     - type: OCICredentials/v1
       username: registry-user

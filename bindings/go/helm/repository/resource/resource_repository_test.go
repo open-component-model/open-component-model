@@ -80,13 +80,15 @@ func TestGetResourceCredentialConsumerIdentity(t *testing.T) {
 		assert.Equal(t, runtime.NewUnversionedType(helmaccess.LegacyHelmChartConsumerType), identity.GetType())
 	})
 
-	t.Run("returns OCI identity for OCI helm repository", func(t *testing.T) {
+	t.Run("returns OCI identity of the chart repository for OCI helm repository", func(t *testing.T) {
 		t.Parallel()
-		res := helmResource(t, "oci://registry.example.com/charts/mychart:1.0.0", "")
+		res := helmResource(t, "oci://registry.example.com/charts", "mychart:1.0.0")
 		identity, err := repo.GetResourceCredentialConsumerIdentity(ctx, res)
 		require.NoError(t, err)
 		require.NotNil(t, identity)
 		assert.Equal(t, ocicredentialsspecv1.Type, identity.GetType())
+		assert.Equal(t, "registry.example.com", identity[runtime.IdentityAttributeHostname])
+		assert.Equal(t, "charts/mychart", identity[runtime.IdentityAttributePath])
 	})
 
 	t.Run("returns nil identity for empty helm repository", func(t *testing.T) {
@@ -291,7 +293,7 @@ func TestDownloadResource_RealOCIRepo(t *testing.T) {
 	}
 	res := helmResource(t, "oci://ghcr.io/stefanprodan/charts", "podinfo:6.9.1")
 	res.Name = "podinfo"
-	processed, err := helmdigest.NewDigestProcessor("").ProcessResourceDigest(t.Context(), res, nil)
+	processed, err := helmdigest.NewDigestProcessor().ProcessResourceDigest(t.Context(), res, nil)
 	r.NoError(err)
 	r.Equal(descriptor.OCIArtifactDigestV1, processed.Digest.NormalisationAlgorithm)
 
