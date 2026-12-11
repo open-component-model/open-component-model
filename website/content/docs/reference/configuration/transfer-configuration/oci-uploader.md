@@ -54,9 +54,9 @@ chart, so a chart whose content changed fails the transfer. It keeps a manifest
 digest with its label, so signatures stay valid. The label is
 `ociArtifactDigest/v1`, or `genericBlobDigest/v1` when OCM v2 before v0.22.0
 recorded the digest. OCM v1 records the chart layer digest under
-`genericBlobDigest/v1`. The transfer replaces it with `ociArtifactDigest/v1`
-of the manifest, so a signature over such a component version no longer
-verifies on the target.
+`genericBlobDigest/v1`, which does not name the copied artifact, so such a
+chart fails the transfer. Copy it by reference, or create the component
+version again with OCM v2 and sign it.
 
 The default `match` skips an HTTP(S) Helm chart, see
 [Local Blob Uploader]({{< relref "docs/reference/configuration/transfer-configuration/localblob-uploader.md" >}}).

@@ -329,12 +329,12 @@ func TestBuildGraphDefinition_HelmResource(t *testing.T) {
 // streamed as the original OCI artifact, by the OCI image steps, and not rebuilt from the
 // chart tgz. A recorded manifest digest pins the source, so a moved tag cannot change what
 // is copied, and the target keeps the digest entry. A genericBlobDigest/v1 digest is
-// kept on the target as well: the build cannot tell a manifest digest from a chart layer
-// digest, so the transfer step replaces a chart layer digest.
+// kept on the target as well; the transfer step checks it against the manifest, so the
+// chart layer digest OCM v1 records fails the copy.
 func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 	const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	manifestDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.OCIArtifactDigestV1, Value: sha}
-	chartLayerDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}
+	genericDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}
 	for _, tc := range []struct {
 		name      string
 		target    runtime.Typed
@@ -372,8 +372,8 @@ func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantReferenceName: "charts/my-chart:1.0.0",
 		},
 		{
-			name: "chart layer digest, local blob in OCI target", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
-			digest: chartLayerDigest, wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			name: "genericBlobDigest/v1 digest, local blob in OCI target", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
+			digest: genericDigest, wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
 			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantReferenceName: "charts/my-chart:1.0.0",
 		},
 		{
@@ -389,8 +389,8 @@ func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 			wantSource: "ghcr.io/charts/my-chart:1.0.0@sha256:" + sha, wantTarget: "ghcr.io/target/charts/my-chart:1.0.0",
 		},
 		{
-			name: "chart layer digest, OCI uploader", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(ociUploaders()...),
-			digest: chartLayerDigest, wantType: ociv1alpha1.TransferOCIArtifactV1alpha1,
+			name: "genericBlobDigest/v1 digest, OCI uploader", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(ociUploaders()...),
+			digest: genericDigest, wantType: ociv1alpha1.TransferOCIArtifactV1alpha1,
 			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantTarget: "ghcr.io/target/charts/my-chart:1.0.0",
 		},
 		{
