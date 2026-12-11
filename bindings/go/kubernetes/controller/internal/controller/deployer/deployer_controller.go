@@ -1165,6 +1165,7 @@ func (r *Reconciler) getEffectiveComponentDescriptor(
 		componentDescriptorComponent,
 		resource.Spec.Resource.ByReference.ReferencePath,
 		resolveOpts,
+		len(verifications) > 0,
 	)
 	if errReferencePath != nil {
 		return nil, fmt.Errorf("failed to resolve resource reference path: %w", errReferencePath)

@@ -343,6 +343,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		referencedDescriptor,
 		resource.Spec.Resource.ByReference.ReferencePath,
 		resolveOpts,
+		len(verifications) > 0,
 	)
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetOCMResourceFailedReason, err.Error())

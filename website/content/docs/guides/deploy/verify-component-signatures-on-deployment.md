@@ -237,8 +237,11 @@ Component references can carry digests. When the controller resolves a reference
 digest, it computes a fresh digest of the referenced component and compares it against the
 recorded value. If they do not match, reconciliation fails.
 
-A reference without a digest is resolved without verification. A reference with only some digest
-fields set is rejected: a digest must be complete or absent.
+When signature verification is configured, every reference on a reference path must carry a
+digest; otherwise the parent's signature does not cover the referenced component version, and the
+`Resource` fails. Without signature verification, a reference without a digest is resolved
+without verification. A reference with only some digest fields set is always rejected: a digest
+must be complete or absent.
 
 Reference digests are computed and added automatically by `ocm add cv`. The `ocm sign cv`
 command checks that the component version is safely digestible and warns if any reference or
@@ -293,6 +296,15 @@ ocm get cv ghcr.io/<your-namespace>//github.com/acme.org/parent-component:1.0.0 
 
 Look at the `componentReferences:` section and their `digest` fields. To resolve, rebuild the
 parent component version with correct reference digests, re-sign it, and then publish it.
+
+### Symptom: "a reference digest is required when signature verification is configured"
+
+**Cause:** The `Resource` selects its artifact through a reference path, and one reference on that
+path records no digest. The parent's signature therefore does not cover the referenced component
+version.
+
+**Fix:** Rebuild the parent component version so that its references carry digests (`ocm add cv`
+computes them), re-sign it, and then publish it.
 
 ### Symptom: "not safely digestible" event
 
