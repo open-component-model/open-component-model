@@ -109,16 +109,14 @@ func RequireResourceDigest(res *descriptor.Resource) error {
 
 // ResolveReferencePath walks a reference path from a parent component version to a final component version.
 // It returns the final descriptor and repository spec.
-// Each referenced component version is integrity-checked against the digest of its reference. A partial digest is
-// rejected. A reference without a digest is rejected if requireDigests is set, because the parent's signature then
-// does not cover the child, and resolved unverified otherwise.
+// Each referenced component version is integrity-checked against the digest of its reference. A reference without a
+// digest is resolved unverified; a partial digest is rejected.
 func ResolveReferencePath(
 	ctx context.Context,
 	resolver *resolution.Resolver,
 	parentDesc *descriptor.Descriptor,
 	referencePath []runtime.Identity,
 	opts *resolution.Options,
-	requireDigests bool,
 ) (*descriptor.Descriptor, runtime.Typed, error) {
 	logger := log.FromContext(ctx)
 
@@ -141,12 +139,6 @@ func ResolveReferencePath(
 			return nil, nil, fmt.Errorf("reference path step %d: %w", i+1, err)
 		}
 		if dig == nil {
-			if requireDigests {
-				return nil, nil, fmt.Errorf("reference path step %d: component reference %s:%s has no digest, "+
-					"so the signature of its parent does not cover it: "+
-					"a reference digest is required when signature verification is configured",
-					i+1, matchedRef.Name, matchedRef.Version)
-			}
 			logger.Info("component reference has no digest, the referenced component version is used without verification",
 				"step", i+1, "component", matchedRef.Component, "version", matchedRef.Version)
 		}
