@@ -895,10 +895,12 @@ configurations:
 
 // Test_Integration_Transfer_HelmChart_OCISignedCopy signs a component version with an oci://
 // chart, copies it with --copy-resources over two hops, and verifies the signature after each
-// hop. Every oci:// chart is copied as its original OCI artifact and ends with the manifest
-// digest. It covers the two digests a signed oci:// chart carries: the manifest digest that
-// OCM v2 records stays valid, so the signature verifies. The chart layer digest that OCM v1
-// records is replaced by the manifest digest, so the signature over it no longer verifies.
+// hop. Every oci:// chart is copied as its original OCI artifact. It covers the digests a
+// signed oci:// chart carries: the manifest digest that OCM v2 records stays valid, so the
+// signature verifies; OCM v2 before v0.21.0 labels it genericBlobDigest/v1, and that label is
+// kept. The chart layer digest that OCM v1 records is checked on the source read and replaced
+// by the manifest digest, so the signature over it no longer verifies. A chart layer digest
+// the chart does not match fails the copy.
 func Test_Integration_Transfer_HelmChart_OCISignedCopy(t *testing.T) {
 	r := require.New(t)
 	t.Parallel()
@@ -923,10 +925,22 @@ func Test_Integration_Transfer_HelmChart_OCISignedCopy(t *testing.T) {
 		NormalisationAlgorithm: descriptor.OCIArtifactDigestV1,
 		Value:                  manifest.Encoded(),
 	}
+	// genericManifestDigest is the manifest digest as OCM v2 before v0.21.0 labels it.
+	genericManifestDigest := &descriptor.Digest{
+		HashAlgorithm:          "SHA-256",
+		NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
+		Value:                  manifest.Encoded(),
+	}
 	chartLayerDigest := &descriptor.Digest{
 		HashAlgorithm:          "SHA-256",
 		NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
 		Value:                  godigest.FromBytes(chartData).Encoded(),
+	}
+	// movedTagDigest is the chart layer digest of a chart the tag no longer points to.
+	movedTagDigest := &descriptor.Digest{
+		HashAlgorithm:          "SHA-256",
+		NormalisationAlgorithm: descriptor.GenericBlobDigestV1,
+		Value:                  godigest.FromString("another chart").Encoded(),
 	}
 
 	componentName := "ocm.software/test-helm-oci-signed-component"
@@ -939,9 +953,15 @@ func Test_Integration_Transfer_HelmChart_OCISignedCopy(t *testing.T) {
 		// verifies is true when the signature still holds on the copy. The copy replaces a
 		// chart layer digest with the manifest digest, which breaks the signature over it.
 		verifies bool
+		// transferFails is true when the source read rejects the recorded digest.
+		transferFails bool
+		// wantDigest is the digest the copy records, the manifest digest when nil.
+		wantDigest *descriptor.Digest
 	}{
 		{name: "v2 manifest digest verifies", digest: manifestDigest, verifies: true},
+		{name: "v2 manifest digest labelled genericBlobDigest/v1 verifies", digest: genericManifestDigest, verifies: true, wantDigest: genericManifestDigest},
 		{name: "v1 chart layer digest is replaced", digest: chartLayerDigest},
+		{name: "v1 chart layer digest of a moved tag fails the copy", digest: movedTagDigest, transferFails: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1021,8 +1041,12 @@ configurations:
 			for _, hop := range []string{"first-hop-ctf", "second-hop-ctf"} {
 				target := filepath.Join(tempdir, hop)
 
-				r.NoError(run("transfer", "component-version", cvRef(previous), "ctf::"+target, "--copy-resources"),
-					"transfer to %s should succeed", hop)
+				err := run("transfer", "component-version", cvRef(previous), "ctf::"+target, "--copy-resources")
+				if tc.transferFails {
+					r.ErrorContains(err, "digest value mismatch", "the source read should reject the recorded digest")
+					return
+				}
+				r.NoError(err, "transfer to %s should succeed", hop)
 				if err := run("verify", "cv", cvRef(target)); tc.verifies {
 					r.NoError(err, "the signature should still verify after the copy to %s", hop)
 				} else {
@@ -1030,8 +1054,12 @@ configurations:
 					r.ErrorContains(err, "SIGNATURE VERIFICATION FAILED")
 				}
 
+				wantDigest := tc.wantDigest
+				if wantDigest == nil {
+					wantDigest = manifestDigest
+				}
 				res := ctfChartResource(t, ctx, target, componentName, componentVersion)
-				r.Equal(manifestDigest, res.Digest, "the copy to %s should record the manifest digest of the source chart", hop)
+				r.Equal(wantDigest, res.Digest, "the copy to %s should record the manifest digest of the source chart", hop)
 				var localBlob v2.LocalBlob
 				r.NoError(v2.Scheme.Convert(res.Access, &localBlob), "the chart should be copied as a local blob")
 				r.NotEqual(registry.ChartLayerMediaType, localBlob.MediaType, "the copy should be the OCI artifact, not the chart tgz")

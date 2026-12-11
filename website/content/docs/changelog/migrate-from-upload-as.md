@@ -277,8 +277,9 @@ configs (`LookupUploaderConfigs`).
   `--upload-as` flag), which is why the local-blob-only row above exists.
 - The default `match` selects only `oci://` Helm charts and copies each as its
   original OCI artifact, unchanged and with its `.prov` layer. A chart recorded
-  with `ociArtifactDigest/v1` keeps its digest. A chart recorded with
-  `genericBlobDigest/v1` (by OCM v1, or by OCM v2 before v0.21.0) gets
+  with `ociArtifactDigest/v1` keeps its digest, and so does a manifest digest
+  that OCM v2 before v0.21.0 recorded under `genericBlobDigest/v1`. A chart
+  layer digest that OCM v1 recorded under `genericBlobDigest/v1` is replaced by
   `ociArtifactDigest/v1` of the manifest, so a signature over the component
   version no longer verifies on the target. An HTTP(S) Helm chart falls
   through to the next uploader. With `--copy-resources` that is the local blob

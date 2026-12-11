@@ -11,6 +11,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/oci"
 	ocirepospecv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 	"ocm.software/open-component-model/bindings/go/oci/spec/transformation/v1alpha1"
+	ocistream "ocm.software/open-component-model/bindings/go/oci/stream"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -168,6 +169,9 @@ func (t *TransferOCIArtifactToLocalBlob) Transform(ctx context.Context, step run
 	content, err := t.Repository.DownloadResource(ctx, sourceResource, creds)
 	if err != nil {
 		return nil, fmt.Errorf("failed downloading OCI artifact %v: %w", sourceResource.ToIdentity(), err)
+	}
+	if stream, ok := content.(ocistream.ResourceStream); ok {
+		dropChartLayerDigest(sourceResource, targetResource, stream.Root().Digest)
 	}
 
 	updated, err := target.AddLocalResource(ctx, component, version, targetResource, content)

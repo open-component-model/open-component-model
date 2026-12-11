@@ -211,9 +211,8 @@ func (r *ResourceRepository) manifestPin(ctx context.Context, resource *descript
 	switch resource.Digest.NormalisationAlgorithm {
 	case descriptor.OCIArtifactDigestV1:
 		return want, nil
-	case "":
-		// Without a label the digest may name the manifest or the chart .tgz, so ask the registry.
-		// genericBlobDigest/v1 always names the .tgz and is left to the content check.
+	case descriptor.GenericBlobDigestV1, "":
+		// OCM v1 records the chart .tgz digest here, OCM v2 historically the manifest digest.
 		// Resolve reports the registry's SHA-256 manifest digest, which another algorithm never equals.
 		if want.Algorithm() != digest.SHA256 {
 			return "", nil

@@ -509,6 +509,15 @@ func TestProcessResourceDigest_OCI(t *testing.T) {
 			existing: &descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: layer.Encoded()},
 		},
 		{
+			name:     "manifest digest as OCM v2 before v0.21.0 records it",
+			existing: &descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: manifest.Encoded()},
+		},
+		{
+			name:     "partial manifest digest labelled as generic blob",
+			existing: &descruntime.Digest{NormalisationAlgorithm: "genericBlobDigest/v1", Value: manifest.Encoded()},
+			want:     descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: manifest.Encoded()},
+		},
+		{
 			name:     "generic blob digest of other content",
 			existing: &descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: godigest.FromString("other").Encoded()},
 			wantError: "digest value mismatch: expected " + godigest.FromString("other").Encoded() +

@@ -25,11 +25,12 @@ const (
 
 	// DefaultOCIImageReferenceHelm names a Helm chart by the path of its repository URL and
 	// the chart name, tagged with the chart version: oci://charts.example/stable with chart
-	// app and version 1.0.0 becomes <target>/stable/app:1.0.0.
+	// app and version 1.0.0 becomes <target>/stable/app:1.0.0. An OCI tag cannot hold "+", so
+	// a version with build metadata (1.0.0+build) is tagged 1.0.0_build, as helm does.
 	DefaultOCIImageReferenceHelm = "${" + ociTargetPrefix + ` + (url(resource.access.helmRepository).path.split("/") + [resource.access.helmChart.split(":")[0]]).filter(s, s != "").join("/")
   + (has(resource.access.version) && resource.access.version != ""
-    ? ":" + resource.access.version
-    : (resource.access.helmChart.contains(":") ? ":" + resource.access.helmChart.split(":")[1] : ""))}`
+    ? ":" + resource.access.version.replace("+", "_")
+    : (resource.access.helmChart.contains(":") ? ":" + resource.access.helmChart.split(":")[1].replace("+", "_") : ""))}`
 
 	// DefaultOCIImageReferenceLocalBlob names a local blob holding an OCI manifest or
 	// artifact set by its referenceName, verbatim: org/image:v1 becomes

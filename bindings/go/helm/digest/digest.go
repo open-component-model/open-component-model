@@ -18,6 +18,7 @@ import (
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/digestprocessor"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -120,7 +121,7 @@ func (p *DigestProcessor) ProcessResourceDigest(
 			return nil, fmt.Errorf("failed to resolve digest of resource: %w", err)
 		}
 		if resource.Digest != nil {
-			if resolvedDigest, normalisation, err = download.MatchOCIChartDigest(resource.Digest, resolvedDigest, layer); err != nil {
+			if resolvedDigest, normalisation, err = integrity.MatchOCIChartDigest(resource.Digest, resolvedDigest, layer); err != nil {
 				return nil, fmt.Errorf("failed to verify digest of resource: %w", err)
 			}
 		}
@@ -231,7 +232,8 @@ func verifyDigest(target *runtime.Digest, d godigest.Digest, normalisation strin
 		return fmt.Errorf("target digest is nil")
 	}
 	complete := target.HashAlgorithm != "" && target.NormalisationAlgorithm != "" && target.Value != ""
-	if target.NormalisationAlgorithm != "" && target.NormalisationAlgorithm != normalisation {
+	if target.NormalisationAlgorithm != "" && target.NormalisationAlgorithm != normalisation &&
+		(normalisation != ociArtifactDigestV1 || target.NormalisationAlgorithm != genericBlobDigestV1) {
 		return fmt.Errorf("normalisation algorithm mismatch: expected %s, got %s", normalisation, target.NormalisationAlgorithm)
 	}
 	if target.Value != "" && target.Value != d.Encoded() {

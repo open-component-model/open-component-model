@@ -1073,11 +1073,75 @@ func (repo *Repository) download(ctx context.Context, access runtime.Typed, res 
 		return nil, err
 	}
 	if res != nil {
-		if err := integrity.VerifyOCIArtifact(ctx, res.Digest, stream.Root().Digest, resourceLogAttrs(res)); err != nil {
+		if err := verifyArtifactDigest(ctx, stream, res); err != nil {
 			return nil, fmt.Errorf("resource %q: %w", res.Name, err)
 		}
 	}
 	return stream.Materialize(ctx)
+}
+
+// verifyArtifactDigest checks the digest of res against the root of stream. OCM v1 records
+// an oci:// helm chart by the genericBlobDigest/v1 of its chart layer, not of its manifest,
+// so such a digest is also accepted when it matches the chart layer of the root manifest.
+func verifyArtifactDigest(ctx context.Context, stream ocistream.ResourceStream, res *descriptor.Resource) error {
+	root := stream.Root()
+	err := integrity.VerifyOCIArtifact(ctx, res.Digest, root.Digest, resourceLogAttrs(res))
+	if err == nil || res.Digest.NormalisationAlgorithm != descriptor.GenericBlobDigestV1 || root.MediaType != ociImageSpecV1.MediaTypeImageManifest {
+		return err
+	}
+	want, parseErr := integrity.ParseDigest(res.Digest)
+	if parseErr != nil {
+		return err
+	}
+	layer, layerErr := helmChartLayerDigest(ctx, stream, root, want.Algorithm())
+	if layerErr != nil {
+		return errors.Join(err, layerErr)
+	}
+	// Compare the value in the spelling of want: the recorded one may be uppercase or prefixed.
+	recorded := *res.Digest
+	recorded.Value = want.Encoded()
+	_, _, err = integrity.MatchOCIChartDigest(&recorded, root.Digest, layer)
+	return err
+}
+
+// helmChartLayerDigest returns the digest of the helm chart layer of manifest with algorithm,
+// or an empty digest if manifest has no chart layer. The manifest lists one digest of the
+// layer; for another algorithm the layer is read and hashed.
+func helmChartLayerDigest(ctx context.Context, store content.Fetcher, manifest ociImageSpecV1.Descriptor, algorithm digest.Algorithm) (digest.Digest, error) {
+	raw, err := content.FetchAll(ctx, store, manifest)
+	if err != nil {
+		return "", fmt.Errorf("fetch manifest %s: %w", manifest.Digest, err)
+	}
+	layer, found, err := integrity.OCIChartLayer(raw)
+	if err != nil {
+		return "", fmt.Errorf("manifest %s: %w", manifest.Digest, err)
+	}
+	if !found {
+		return "", nil
+	}
+	if layer.Digest.Algorithm() == algorithm {
+		return layer.Digest, nil
+	}
+	return hashLayer(ctx, store, layer, algorithm)
+}
+
+// hashLayer reads layer and returns its digest with algorithm. The read is checked against
+// the digest of layer, so the returned digest is of the content the manifest names.
+func hashLayer(ctx context.Context, store content.Fetcher, layer ociImageSpecV1.Descriptor, algorithm digest.Algorithm) (_ digest.Digest, err error) {
+	rc, err := store.Fetch(ctx, layer)
+	if err != nil {
+		return "", fmt.Errorf("fetch chart layer %s: %w", layer.Digest, err)
+	}
+	defer func() { err = errors.Join(err, rc.Close()) }()
+	verified := content.NewVerifyReader(rc, layer)
+	hashed, err := algorithm.FromReader(verified)
+	if err != nil {
+		return "", fmt.Errorf("read chart layer %s: %w", layer.Digest, err)
+	}
+	if err := verified.Verify(); err != nil {
+		return "", fmt.Errorf("verify chart layer %s: %w", layer.Digest, err)
+	}
+	return hashed, nil
 }
 
 func resourceLogAttrs(res *descriptor.Resource) integrity.Option {
@@ -1286,7 +1350,18 @@ func (repo *Repository) DownloadResourceStream(ctx context.Context, res *descrip
 	if res.Access.GetType().IsEmpty() {
 		return nil, fmt.Errorf("resource access type is empty")
 	}
-	return repo.downloadStream(ctx, res.Access)
+	stream, err := repo.downloadStream(ctx, res.Access)
+	if err != nil {
+		return nil, err
+	}
+	// The transfer target may record another digest, as for an OCM v1 oci:// helm chart,
+	// so a complete source digest is checked here; the upload completes the others.
+	if internaldigest.IsComplete(res.Digest) {
+		if err := verifyArtifactDigest(ctx, stream, res); err != nil {
+			return nil, fmt.Errorf("resource %q: %w", res.Name, err)
+		}
+	}
+	return stream, nil
 }
 
 func (repo *Repository) downloadStream(ctx context.Context, access runtime.Typed) (ocistream.ResourceStream, error) {

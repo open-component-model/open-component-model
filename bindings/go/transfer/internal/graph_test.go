@@ -329,8 +329,8 @@ func TestBuildGraphDefinition_HelmResource(t *testing.T) {
 // streamed as the original OCI artifact, by the OCI image steps, and not rebuilt from the
 // chart tgz. A recorded manifest digest pins the source, so a moved tag cannot change what
 // is copied, and the target keeps the digest entry. A genericBlobDigest/v1 digest is
-// dropped with a warning: the chart is copied as one without a digest, so the steps record
-// the manifest digest. It swaps the default logger, so it must not run in parallel.
+// kept on the target as well: the build cannot tell a manifest digest from a chart layer
+// digest, so the transfer step replaces a chart layer digest.
 func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 	const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	manifestDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.OCIArtifactDigestV1, Value: sha}
@@ -340,9 +340,9 @@ func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 		target    runtime.Typed
 		uploaders []transferv1alpha1.UploaderConfig
 		digest    *descriptor.Digest
-		// dropsDigest is set when the recorded digest must not reach the OCI image steps.
-		dropsDigest bool
-		wantType    runtime.Type
+		// version is the chart version, 1.0.0 when empty.
+		version  string
+		wantType runtime.Type
 		// wantSource is the image reference of the source OCI artifact.
 		wantSource string
 		// wantReferenceName is the referenceName of the target local blob, empty for the OCI uploader.
@@ -373,7 +373,7 @@ func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 		},
 		{
 			name: "chart layer digest, local blob in OCI target", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
-			digest: chartLayerDigest, dropsDigest: true, wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			digest: chartLayerDigest, wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
 			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantReferenceName: "charts/my-chart:1.0.0",
 		},
 		{
@@ -390,18 +390,28 @@ func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 		},
 		{
 			name: "chart layer digest, OCI uploader", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(ociUploaders()...),
-			digest: chartLayerDigest, dropsDigest: true, wantType: ociv1alpha1.TransferOCIArtifactV1alpha1,
+			digest: chartLayerDigest, wantType: ociv1alpha1.TransferOCIArtifactV1alpha1,
 			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantTarget: "ghcr.io/target/charts/my-chart:1.0.0",
+		},
+		{
+			// helm pushes a chart with build metadata under a tag with "_" in place of "+".
+			name: "build metadata in version, local blob", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
+			version: "1.0.0+build", wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0_build", wantReferenceName: "charts/my-chart:1.0.0_build",
+		},
+		{
+			name: "build metadata in version, OCI uploader", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(ociUploaders()...),
+			version: "1.0.0+build", wantType: ociv1alpha1.TransferOCIArtifactV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0_build", wantTarget: "ghcr.io/target/charts/my-chart:1.0.0_build",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			var logs bytes.Buffer
-			prev := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-			t.Cleanup(func() { slog.SetDefault(prev) })
-
-			chart := helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", "my-chart")
+			version := tc.version
+			if version == "" {
+				version = "1.0.0"
+			}
+			chart := helmResource("my-chart", version, "oci://ghcr.io/charts", "my-chart")
 			chart.Digest = tc.digest
 			desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{chart}, nil)
 			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
@@ -409,13 +419,6 @@ func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 
 			tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, tc.uploaders)
 			r.NoError(err)
-
-			const dropWarning = "recorded genericBlobDigest/v1 digest of oci:// helm chart is replaced"
-			if tc.dropsDigest {
-				r.Equal(1, strings.Count(logs.String(), dropWarning), "one warning per resource")
-			} else {
-				r.NotContains(logs.String(), dropWarning)
-			}
 
 			addCV, err := chooseAddType(tc.target)
 			r.NoError(err)
@@ -437,9 +440,6 @@ func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
 			r.Equal(tc.wantSource, source.ImageReference)
 
 			wantDigest := descriptor.ConvertToV2Digest(tc.digest)
-			if tc.dropsDigest {
-				wantDigest = nil
-			}
 			r.Equal(wantDigest, spec.Resource.Digest, "the source digest is checked against the manifest")
 			r.Equal(wantDigest, spec.TargetResource.Digest, "the target keeps the recorded digest")
 

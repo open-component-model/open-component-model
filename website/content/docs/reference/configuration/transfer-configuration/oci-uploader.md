@@ -50,10 +50,13 @@ The OCI uploader selects, on OCI registry targets only:
 
 An `oci://` chart is copied as its original OCI artifact, unchanged and with its
 `.prov` layer. A chart recorded with `ociArtifactDigest/v1` keeps its digest, so
-signatures stay valid. A chart recorded with `genericBlobDigest/v1` gets a new
-digest, `ociArtifactDigest/v1` of the manifest. OCM v1 records the chart layer
-digest under that label, and OCM v2 before v0.21.0 records the manifest digest.
-A signature over such a component version no longer verifies on the target.
+signatures stay valid. OCM v2 before v0.21.0 records the manifest digest under
+`genericBlobDigest/v1`; the transfer keeps that digest and its label, so
+signatures stay valid too. OCM v1 records the chart layer digest under
+`genericBlobDigest/v1`. The transfer checks it when it reads the chart, so a
+chart whose tag moved fails the transfer, and then replaces it with
+`ociArtifactDigest/v1` of the manifest. A signature over such a component
+version no longer verifies on the target.
 
 The default `match` skips an HTTP(S) Helm chart, see
 [Local Blob Uploader]({{< relref "docs/reference/configuration/transfer-configuration/localblob-uploader.md" >}}).
@@ -99,14 +102,15 @@ starts with the same target prefix,
 - **Helm chart**: the path of `helmRepository` (empty segments dropped) plus the
   chart name, tagged with `version` or the part after `:` in `helmChart`. E.g.
   `oci://ghcr.io/stefanprodan/charts` + `podinfo:6.5.0` → `<target>/stefanprodan/charts/podinfo:6.5.0`.
+  A `+` in the version becomes `_` in the tag, as in Helm, because an OCI tag cannot hold `+`.
 
   ```yaml
   imageReference: |-
     ${target.baseUrl + (target.subPath == "" ? "" : "/" + target.subPath) + "/"
       + (url(resource.access.helmRepository).path.split("/") + [resource.access.helmChart.split(":")[0]]).filter(s, s != "").join("/")
       + (has(resource.access.version) && resource.access.version != ""
-        ? ":" + resource.access.version
-        : (resource.access.helmChart.contains(":") ? ":" + resource.access.helmChart.split(":")[1] : ""))}
+        ? ":" + resource.access.version.replace("+", "_")
+        : (resource.access.helmChart.contains(":") ? ":" + resource.access.helmChart.split(":")[1].replace("+", "_") : ""))}
   ```
 
 - **Local blob** holding an OCI manifest/index or a legacy OCM artifact set:

@@ -112,6 +112,44 @@ func TestHelm_ChartReference(t *testing.T) {
 	}
 }
 
+func TestHelm_OCIReference(t *testing.T) {
+	tests := []struct {
+		name     string
+		helm     Helm
+		expected string
+	}{
+		{
+			name:     "plain version",
+			helm:     Helm{HelmRepository: "oci://ghcr.io/charts", HelmChart: "mychart", Version: "1.0.0"},
+			expected: "ghcr.io/charts/mychart:1.0.0",
+		},
+		{
+			name:     "build metadata in version field",
+			helm:     Helm{HelmRepository: "oci://ghcr.io/charts", HelmChart: "mychart", Version: "1.0.0+build.1+x"},
+			expected: "ghcr.io/charts/mychart:1.0.0_build.1_x",
+		},
+		{
+			name:     "build metadata in chart name",
+			helm:     Helm{HelmRepository: "oci://ghcr.io/charts", HelmChart: "mychart:2.0.0+build"},
+			expected: "ghcr.io/charts/mychart:2.0.0_build",
+		},
+		{
+			name:     "no version",
+			helm:     Helm{HelmRepository: "oci://ghcr.io/charts", HelmChart: "mychart"},
+			expected: "ghcr.io/charts/mychart",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			result, err := tt.helm.OCIReference()
+			r.NoError(err)
+			r.Equal(tt.expected, result)
+		})
+	}
+}
+
 func TestHelm_GetChartName(t *testing.T) {
 	tests := []struct {
 		name     string

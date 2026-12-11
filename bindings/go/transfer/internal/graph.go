@@ -417,6 +417,13 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 	resourceID := identityToTransformationID(resourceIdentity)
 	addResourceID := fmt.Sprintf("%sAdd%s", id, resourceID)
 
+	if acc, ok := access.(*helmv1.Helm); ok && isOCIHelmRepository(acc.HelmRepository) {
+		var err error
+		if resource, access, err = helmOCIArtifactResource(resource, acc); err != nil {
+			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
+		}
+	}
+
 	switch acc := access.(type) {
 	case *descriptorv2.LocalBlob:
 		// Streamed (TransferLocalBlob): no file buffer to clean up.
@@ -446,13 +453,6 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 		}
 		return nil, nil
 	case *helmv1.Helm:
-		if isOCIHelmRepository(acc.HelmRepository) {
-			// Streamed (TransferOCIArtifactToLocalBlob): no file buffer to clean up.
-			if err := processOCIHelm(ctx, resource, acc, id, val, tgd, toSpec, resourceTransformIDs, i); err != nil {
-				return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
-			}
-			return nil, nil
-		}
 		if err := processHelmTgz(resource, id, val, tgd, toSpec, resourceTransformIDs, i); err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
 		}
