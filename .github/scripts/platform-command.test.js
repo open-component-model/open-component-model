@@ -74,8 +74,16 @@ test("the report names the platform, the result, the tested commit and the run",
   assert.match(reportBody("macOS", "skipped", "0123456789abcdef", "https://run"), /^🛑 macOS unit tests skipped/);
 });
 
-test("the report is commented on the pull request", async () => {
-  Object.assign(process.env, { NAME: "macOS", RESULT: "success", PR_SHA: "0123456789abcdef", RUN_URL: "https://run" });
+test("the report is commented on the pull request", async (t) => {
+  const vars = { NAME: "macOS", RESULT: "success", PR_SHA: "0123456789abcdef", RUN_URL: "https://run" };
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  Object.assign(process.env, vars);
   /** @type {object[]} */
   const comments = [];
   const github = { rest: { issues: { createComment: async (/** @type {object} */ params) => comments.push(params) } } };
