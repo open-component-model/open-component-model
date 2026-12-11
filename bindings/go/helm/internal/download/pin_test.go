@@ -18,52 +18,44 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
-	"helm.sh/helm/v4/pkg/registry"
 
+	"ocm.software/open-component-model/bindings/go/helm/internal"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
-func TestPinOCIReference(t *testing.T) {
-	pin := godigest.FromString("manifest")
-	tests := []struct {
-		name    string
-		ref     string
-		want    string
-		wantErr string
-	}{
-		{name: "tag is replaced by the digest", ref: "oci://localhost:5000/a/b/chart:1.0", want: "oci://localhost:5000/a/b/chart@" + pin.String()},
-		{name: "tag and digest are replaced by the pin", ref: "oci://localhost:5000/a/b/chart:1.0@" + godigest.FromString("other").String(), want: "oci://localhost:5000/a/b/chart@" + pin.String()},
-		{name: "reference without tag", ref: "oci://registry.example.com/charts/chart", want: "oci://registry.example.com/charts/chart@" + pin.String()},
-		{name: "non-oci reference", ref: "https://registry.example.com/charts/chart:1.0", wantErr: "a manifest digest pins only oci:// chart references"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			r := require.New(t)
-			got, err := pinOCIReference(tc.ref, pin)
-			if tc.wantErr != "" {
-				r.ErrorContains(err, tc.wantErr)
-				return
-			}
-			r.NoError(err)
-			r.Equal(tc.want, got)
-		})
-	}
-}
-
 func TestPinnedChartName(t *testing.T) {
 	tests := []struct {
 		name, ref, version, want string
+		wantErr                  string
 	}{
 		{name: "tag", ref: "oci://registry.example/charts/mychart:1.0.0", want: "mychart-1.0.0.tgz"},
 		{name: "version overrides missing tag", ref: "oci://registry.example/charts/mychart", version: "1.0.0", want: "mychart-1.0.0.tgz"},
 		{name: "repository base, not chart name", ref: "oci://registry.example/charts/renamed:1.0.0", want: "renamed-1.0.0.tgz"},
-		{name: "no tag falls back to chart metadata", ref: "oci://registry.example/charts/mychart"},
+		{name: "no tag falls back to chart metadata", ref: "oci://registry.example/charts/mychart", want: unnamedChart},
+		{
+			name:    "version leaving the download directory",
+			ref:     "oci://registry.example/charts/mychart",
+			version: "../../../escape",
+			wantErr: "cannot be stored as a file",
+		},
+		{
+			name:    "version with a path separator",
+			ref:     "oci://registry.example/charts/mychart",
+			version: "1.0.0/evil",
+			wantErr: "cannot be stored as a file",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			got, err := pinnedChartName(tc.ref, tc.version)
+			ref, err := parseOCIReference(tc.ref)
+			r.NoError(err)
+			got, err := pinnedChartName(ref, tc.version)
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
 			r.NoError(err)
 			r.Equal(tc.want, got)
 		})
@@ -204,7 +196,7 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 	t.Helper()
 	config := []byte(`{"apiVersion":"v2","name":"mychart","version":"0.1.0"}`)
 	layers := []ociImageSpecV1.Descriptor{{
-		MediaType: registry.ChartLayerMediaType,
+		MediaType: internal.ChartLayerMediaType,
 		Digest:    godigest.FromBytes(tgz),
 		Size:      int64(len(tgz)),
 	}}
@@ -214,7 +206,7 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 	}
 	if prov != nil {
 		layers = append(layers, ociImageSpecV1.Descriptor{
-			MediaType: registry.ProvLayerMediaType,
+			MediaType: internal.ProvLayerMediaType,
 			Digest:    godigest.FromBytes(prov),
 			Size:      int64(len(prov)),
 		})
@@ -224,7 +216,7 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 		Versioned: specs.Versioned{SchemaVersion: 2},
 		MediaType: ociImageSpecV1.MediaTypeImageManifest,
 		Config: ociImageSpecV1.Descriptor{
-			MediaType: registry.ConfigMediaType,
+			MediaType: internal.ConfigMediaType,
 			Digest:    godigest.FromBytes(config),
 			Size:      int64(len(config)),
 		},
@@ -270,7 +262,7 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 // The registry serves no blobs, so every case also shows that only the manifest is read.
 func TestResolveOCIManifestDigest(t *testing.T) {
 	chart := godigest.FromString("chart archive")
-	prov := ociImageSpecV1.Descriptor{MediaType: registry.ProvLayerMediaType, Digest: godigest.FromString("provenance")}
+	prov := ociImageSpecV1.Descriptor{MediaType: internal.ProvLayerMediaType, Digest: godigest.FromString("provenance")}
 	tests := []struct {
 		name    string
 		layers  []ociImageSpecV1.Descriptor
@@ -279,18 +271,18 @@ func TestResolveOCIManifestDigest(t *testing.T) {
 	}{
 		{
 			name:   "chart layer",
-			layers: []ociImageSpecV1.Descriptor{{MediaType: registry.ChartLayerMediaType, Digest: chart}},
+			layers: []ociImageSpecV1.Descriptor{{MediaType: internal.ChartLayerMediaType, Digest: chart}},
 			want:   chart,
 		},
 		{
 			name:    "invalid layer digest",
-			layers:  []ociImageSpecV1.Descriptor{{MediaType: registry.ChartLayerMediaType, Digest: "abc"}},
+			layers:  []ociImageSpecV1.Descriptor{{MediaType: internal.ChartLayerMediaType, Digest: "abc"}},
 			wantErr: "invalid digest",
 		},
 		{
 			// Old charts that OCM v1 signed use the legacy media type.
 			name:   "legacy chart layer",
-			layers: []ociImageSpecV1.Descriptor{{MediaType: registry.LegacyChartLayerMediaType, Digest: chart}},
+			layers: []ociImageSpecV1.Descriptor{{MediaType: internal.LegacyChartLayerMediaType, Digest: chart}},
 			want:   chart,
 		},
 		{

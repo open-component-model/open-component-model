@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"helm.sh/helm/v4/pkg/registry"
-
 	"ocm.software/open-component-model/bindings/go/dag"
 	dagsync "ocm.software/open-component-model/bindings/go/dag/sync"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -448,7 +446,7 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 		}
 		return nil, nil
 	case *helmv1.Helm:
-		if registry.IsOCI(acc.HelmRepository) {
+		if isOCIHelmRepository(acc.HelmRepository) {
 			// Streamed (TransferOCIArtifactToLocalBlob): no file buffer to clean up.
 			if err := processOCIHelm(ctx, resource, acc, id, val, tgd, toSpec, resourceTransformIDs, i); err != nil {
 				return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)

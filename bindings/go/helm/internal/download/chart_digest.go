@@ -1,14 +1,17 @@
 package download
 
 import (
+	"context"
 	"encoding/json/v2"
 	"fmt"
 
 	godigest "github.com/opencontainers/go-digest"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
-	"helm.sh/helm/v4/pkg/registry"
+	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/registry/remote"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/helm/internal"
 )
 
 // MatchOCIChartDigest checks which digest of an oci:// chart resourceDigest holds: the manifest
@@ -39,32 +42,27 @@ func MatchOCIChartDigest(resourceDigest *descriptor.Digest, manifest, layer godi
 		resourceDigest.Value, manifest.Encoded(), layer.Encoded())
 }
 
-// readOCIChartDigests pulls only the manifest of ref and reads both digests from it.
-func readOCIChartDigests(client *registry.Client, ref string) (manifest, layer godigest.Digest, err error) {
-	generic := client.Generic()
-	// Allowing only the manifest media type skips the config and the chart layers.
-	pulled, err := generic.PullGeneric(ref, registry.GenericPullOptions{AllowedMediaTypes: []string{ociImageSpecV1.MediaTypeImageManifest}})
+// readOCIChartDigests fetches only the manifest reference names in repo and reads both
+// digests from it.
+func readOCIChartDigests(ctx context.Context, repo *remote.Repository, reference string) (manifest, layer godigest.Digest, err error) {
+	desc, raw, err := oras.FetchBytes(ctx, repo, reference, oras.DefaultFetchBytesOptions)
 	if err != nil {
 		return "", "", err
 	}
-	manifest = pulled.Manifest.Digest
+	manifest = desc.Digest
 	if err := manifest.Validate(); err != nil {
 		return "", "", fmt.Errorf("invalid digest %q: %w", manifest, err)
 	}
-	if pulled.Manifest.MediaType != ociImageSpecV1.MediaTypeImageManifest {
+	if desc.MediaType != ociImageSpecV1.MediaTypeImageManifest {
 		// Not a chart manifest, so there is no chart layer to read, only its digest to compare.
 		return manifest, "", nil
-	}
-	raw, err := generic.GetDescriptorData(pulled.MemoryStore, pulled.Manifest)
-	if err != nil {
-		return "", "", err
 	}
 	var content ociImageSpecV1.Manifest
 	if err := json.Unmarshal(raw, &content); err != nil {
 		return "", "", fmt.Errorf("error decoding manifest: %w", err)
 	}
 	for _, l := range content.Layers {
-		if l.MediaType == registry.ChartLayerMediaType || l.MediaType == registry.LegacyChartLayerMediaType {
+		if l.MediaType == internal.ChartLayerMediaType || l.MediaType == internal.LegacyChartLayerMediaType {
 			if err := l.Digest.Validate(); err != nil {
 				return "", "", fmt.Errorf("invalid digest %q: %w", l.Digest, err)
 			}

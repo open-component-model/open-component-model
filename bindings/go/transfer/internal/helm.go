@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	godigest "github.com/opencontainers/go-digest"
-	"helm.sh/helm/v4/pkg/registry"
 
 	filev1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -60,7 +59,7 @@ func processHelmTgz(resource v2.Resource, id string, val *discoveryValue, tgd *t
 	addResourceTransform.Spec.Data["file"] = map[string]any{
 		"type":      runtime.NewVersionedType(filev1alpha1.FileType, filev1alpha1.Version).String(),
 		"uri":       fmt.Sprintf("${%s.output.chartFile.uri}", getResourceID),
-		"mediaType": registry.ChartLayerMediaType,
+		"mediaType": helmChartLayerMediaType,
 	}
 	tgd.Transformations = append(tgd.Transformations, addResourceTransform)
 
@@ -145,4 +144,14 @@ func processOCIHelm(ctx context.Context, resource v2.Resource, access *helmv1.He
 		return err
 	}
 	return processOCIArtifact(ociResource, id, val, tgd, toSpec, resourceTransformIDs, i)
+}
+
+// helmChartLayerMediaType is the media type of a Helm chart archive, as Helm declares it for
+// the chart layer of an OCI artifact. It is not imported from Helm, whose registry package links
+// the Kubernetes client stack into the ocm CLI.
+const helmChartLayerMediaType = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+
+// isOCIHelmRepository reports whether helmRepository is an OCI registry (oci://).
+func isOCIHelmRepository(helmRepository string) bool {
+	return strings.HasPrefix(helmRepository, "oci://")
 }

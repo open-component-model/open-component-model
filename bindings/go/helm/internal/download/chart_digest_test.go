@@ -11,9 +11,10 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
-	"helm.sh/helm/v4/pkg/registry"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/helm/internal"
+	"ocm.software/open-component-model/bindings/go/oci/looseref"
 )
 
 func TestMatchOCIChartDigest(t *testing.T) {
@@ -101,7 +102,7 @@ func TestReadOCIChartDigests_ImageIndex(t *testing.T) {
 		Versioned: specs.Versioned{SchemaVersion: 2},
 		MediaType: ociImageSpecV1.MediaTypeImageManifest,
 		Layers: []ociImageSpecV1.Descriptor{{
-			MediaType: registry.ChartLayerMediaType,
+			MediaType: internal.ChartLayerMediaType,
 			Digest:    godigest.FromString("chart archive"),
 			Size:      int64(len("chart archive")),
 		}},
@@ -119,17 +120,14 @@ func TestReadOCIChartDigests_ImageIndex(t *testing.T) {
 	r.NoError(err)
 	indexDigest := godigest.FromBytes(index)
 
-	// oras walks the index entries before the media type filter skips them, so the registry
-	// serves the chart manifest too. Blobs are never fetched.
+	// Only the index is served: the chart manifest it lists and the blobs are never fetched.
 	const manifests = "/v2/charts/mychart/manifests/"
 	type content struct {
 		mediaType string
 		body      []byte
 	}
 	served := map[string]content{
-		manifests + "0.1.0":                                    {ociImageSpecV1.MediaTypeImageIndex, index},
-		manifests + indexDigest.String():                       {ociImageSpecV1.MediaTypeImageIndex, index},
-		manifests + godigest.FromBytes(chartManifest).String(): {ociImageSpecV1.MediaTypeImageManifest, chartManifest},
+		manifests + "0.1.0": {ociImageSpecV1.MediaTypeImageIndex, index},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		c, ok := served[req.URL.Path]
@@ -143,10 +141,12 @@ func TestReadOCIChartDigests_ImageIndex(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client, err := registry.NewClient(registry.ClientOptPlainHTTP())
+	ref, err := looseref.ParseReference(strings.TrimPrefix(srv.URL, "http://") + "/charts/mychart:0.1.0")
+	r.NoError(err)
+	repo, err := newRegistryRepository(ref, srv.Client(), "", "", true)
 	r.NoError(err)
 
-	manifest, layer, err := readOCIChartDigests(client, strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0")
+	manifest, layer, err := readOCIChartDigests(t.Context(), repo, ref.Tag)
 	r.NoError(err)
 	r.Equal(indexDigest, manifest)
 	r.Empty(layer)

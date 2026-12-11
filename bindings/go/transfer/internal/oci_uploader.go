@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"helm.sh/helm/v4/pkg/registry"
-
 	celparser "ocm.software/open-component-model/bindings/go/cel/expression/parser"
 	"ocm.software/open-component-model/bindings/go/ctf"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
@@ -79,7 +77,7 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 	case *ociv1.RelativeOCIReference:
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceRelative
 	case *helmv1.Helm:
-		if !registry.IsOCI(acc.HelmRepository) {
+		if !isOCIHelmRepository(acc.HelmRepository) {
 			return nil, fmt.Errorf("oci uploader cannot upload helm chart from HTTP repository %q: only oci:// charts are uploaded (adjust match)", acc.HelmRepository)
 		}
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceHelm
