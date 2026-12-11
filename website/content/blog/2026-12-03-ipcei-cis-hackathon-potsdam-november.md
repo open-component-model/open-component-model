@@ -18,8 +18,8 @@ The [IPCEI-CIS Initiative](https://www.8ra.com/) brings sovereignty to Cloud Inf
 A sovereign cloud is only useful if you can get software into it, keep it verifiable on the way, and run it once it is
 there. So that is what the OCM team focused on this time.
 
-This is what twice as many attendeed looked like:
-![The hackathon participants at SAP Innovation Center Potsdam in November](/images/ipcei-cis-potsdam-november.png)
+This is what twice as many attendees looked like:
+![The hackathon participants at SAP Innovation Center Potsdam in November](/images/ipcei-cis-potsdam-november.jpg)
 
 We worked on several projects, most notably these four:
 
@@ -58,7 +58,7 @@ the catalog API of the registry, `ocm get cv` and `ocm transfer cv` now list the
 new `ocm get components` makes the available component names discoverable through OCM.
 
 You can read more about this in
-[What's in This Registry? Listing Components with OCM]({{< relref "2026-12-01-listing-components-in-oci-registries.md" >}}).
+[What's in This Registry? Listing Components with OCM]({{< relref "2026-12-09-listing-components-in-oci-registries.md" >}}).
 
 ## Conclusion
 
