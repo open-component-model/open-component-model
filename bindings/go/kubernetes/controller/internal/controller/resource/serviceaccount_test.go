@@ -51,6 +51,11 @@ var _ = Describe("Resource service account", func() {
 						Type:           runtime.Type{Name: "ociArtifact", Version: "v1"},
 						ImageReference: "ghcr.io/open-component-model/ocm/ocm.software/ocmcli/ocmcli-image:0.24.0",
 					},
+					Digest: &descruntime.Digest{
+						HashAlgorithm:          "SHA-256",
+						NormalisationAlgorithm: descruntime.OCIArtifactDigestV1,
+						Value:                  "7a91508d9177f43552b60cfc0182d7c30a84e95bed03854855b3ab29b6a85db2",
+					},
 				}},
 				Provider: descruntime.Provider{Name: "ocm.software"},
 			},
