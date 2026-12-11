@@ -17,6 +17,7 @@ import (
 
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -255,7 +256,11 @@ func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref pro
 	if err != nil {
 		return ociImageSpecV1.Descriptor{}, err
 	}
-	c.Add(ref, desc)
+	// Add rewrites and fsyncs the namespace snapshot, so skip it when another
+	// caller that missed at the same time already recorded this descriptor.
+	if v, ok := c.lru.Peek(c.buildKey(ref)); !ok || !content.Equal(v.Descriptor, desc) {
+		c.Add(ref, desc)
+	}
 	return desc, nil
 }
 

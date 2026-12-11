@@ -113,6 +113,49 @@ func TestReferenceCache_Resolve_TagResolvesUpstreamEveryTime(t *testing.T) {
 	assert.EqualValues(t, 2, calls.Load())
 }
 
+func TestReferenceCache_Resolve_UnchangedDescriptorDoesNotRewriteSnapshot(t *testing.T) {
+	r := require.New(t)
+	c := newTestRefCache(t, Options{})
+
+	desc := ociImageSpecV1.Descriptor{
+		MediaType: ociImageSpecV1.MediaTypeImageManifest,
+		Digest:    digest.FromBytes([]byte("m")),
+		Size:      1,
+	}
+	moved := ociImageSpecV1.Descriptor{
+		MediaType: ociImageSpecV1.MediaTypeImageManifest,
+		Digest:    digest.FromBytes([]byte("moved")),
+		Size:      5,
+	}
+	current := desc
+	upstream := resolverFn(func(context.Context, string) (ociImageSpecV1.Descriptor, error) {
+		return current, nil
+	})
+
+	// A tag, so that every Resolve reaches upstream and gets to the write.
+	ref, err := properties.NewReference("ghcr.io/owner/repo:v1")
+	r.NoError(err)
+	snapshot := c.pathForNamespace("ghcr.io/owner/repo")
+
+	_, err = c.Resolve(t.Context(), upstream, ref)
+	r.NoError(err)
+	before, err := os.ReadFile(snapshot)
+	r.NoError(err)
+
+	_, err = c.Resolve(t.Context(), upstream, ref)
+	r.NoError(err)
+	after, err := os.ReadFile(snapshot)
+	r.NoError(err)
+	r.Equal(string(before), string(after), "the descriptor is already recorded, so nothing needs writing")
+
+	current = moved
+	_, err = c.Resolve(t.Context(), upstream, ref)
+	r.NoError(err)
+	got, ok := c.Lookup(ref)
+	r.True(ok)
+	r.Equal(moved, got, "a moved tag must replace the recorded descriptor")
+}
+
 func TestReferenceCache_Invalidate_RemovesEntryAndSurvivesRestart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "refcache")
 	desc := ociImageSpecV1.Descriptor{
