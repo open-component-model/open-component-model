@@ -305,8 +305,10 @@ func TestExample_RSASignAndVerifyPEM(t *testing.T) {
 	r.Equal(v1alpha1.MediaTypePEM, sigInfo.MediaType)
 
 	// Verify: the trust anchor (self-signed cert) is provided via credentials.
+	// The signature name names the expected signer, so it matches the
+	// certificate's common name.
 	fullSig := descriptor.Signature{
-		Name:      "pem-sig",
+		Name:      "pem-signer",
 		Digest:    *dig,
 		Signature: sigInfo,
 	}

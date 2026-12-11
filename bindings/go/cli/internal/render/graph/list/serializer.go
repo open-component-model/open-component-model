@@ -55,7 +55,8 @@ func NewSerializer[T cmp.Ordered](opts ...SerializerOption[T]) Serializer[T] {
 }
 
 func (s Serializer[T]) Serialize(writer io.Writer, vertices []*dag.Vertex[T]) error {
-	var list []any
+	// An empty list encodes as [], not null, so consumers can always iterate it.
+	list := make([]any, 0, len(vertices))
 	for _, v := range vertices {
 		obj, err := s.VertexSerializer.Serialize(v)
 		if err != nil {
