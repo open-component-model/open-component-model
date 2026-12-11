@@ -19,9 +19,9 @@ import (
 //
 // For OCI-based repositories (oci:// scheme) the identity type is OCIRegistry
 // and its path is the OCI repository of the chart: the repository path joined
-// with chartName, without tag or digest. This matches the identity of the
-// same artifact accessed as an OCI image. If chartName is empty, helmRepository
-// is taken as the full chart reference (as in the helm input).
+// with chartName, without tag or digest, i.e. the repository the chart is
+// pulled from (as in OCM v1). If chartName is empty, helmRepository is taken as
+// the full chart reference (as in the helm input).
 func CredentialConsumerIdentity(helmRepository, chartName string) (runtime.Identity, error) {
 	if helmRepository == "" {
 		return nil, fmt.Errorf("no helm repository specified")

@@ -103,6 +103,16 @@ func TestCredentialConsumerIdentity(t *testing.T) {
 			},
 		},
 		{
+			name:       "OCI repository without chart name falls back to the repository path",
+			repository: "oci://registry.example.com/charts",
+			expectedIdentity: runtime.Identity{
+				"type":     ociType,
+				"scheme":   "oci",
+				"hostname": "registry.example.com",
+				"path":     "charts",
+			},
+		},
+		{
 			name:       "OCI repository without path and chart name has no path",
 			repository: "oci://registry.example.com",
 			expectedIdentity: runtime.Identity{
@@ -136,6 +146,37 @@ func TestCredentialConsumerIdentity(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedIdentity, identity)
+		})
+	}
+}
+
+func TestCredentialConsumerIdentityOCIChartMatching(t *testing.T) {
+	t.Parallel()
+
+	identity, err := internal.CredentialConsumerIdentity("oci://registry.example.com/charts", "mychart")
+	require.NoError(t, err)
+
+	tests := []struct {
+		path    string
+		matches bool
+	}{
+		{path: "charts/mychart", matches: true},
+		{path: "charts/*", matches: true},
+		{path: "charts/**", matches: true},
+		{path: "{charts,charts/**}", matches: true}, // pathprefix: charts
+		{path: "", matches: true},
+		{path: "charts", matches: false},
+		{path: "charts/other", matches: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			t.Parallel()
+			entry := runtime.Identity{"hostname": "registry.example.com"}
+			entry.SetType(ocicredentialsspecv1.Type)
+			if tt.path != "" {
+				entry[runtime.IdentityAttributePath] = tt.path
+			}
+			assert.Equal(t, tt.matches, identity.Match(entry))
 		})
 	}
 }
