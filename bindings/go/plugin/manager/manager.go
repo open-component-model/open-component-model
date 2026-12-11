@@ -230,8 +230,12 @@ func (pm *PluginManager) fetchPlugins(ctx context.Context, conf *mtypes.Config, 
 		}
 
 		p := &mtypes.Plugin{
-			ID:     id,
-			Path:   path,
+			ID:   id,
+			Path: path,
+			// Plugins discovered on disk are native (external OS binaries) today.
+			// Portable (WebAssembly) discovery is added by a later layer; see
+			// docs/adr/0036_plugin_sandboxing_and_portability.md.
+			Kind:   mtypes.KindNative,
 			Config: *conf,
 		}
 

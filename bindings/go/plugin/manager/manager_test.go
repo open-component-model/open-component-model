@@ -470,3 +470,22 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// TestFetchPluginsTagsNativeKind verifies that plugins discovered on disk are
+// classified with the native kind (the external-binary model). Portable
+// discovery is added by a later layer; see
+// docs/adr/0036_plugin_sandboxing_and_portability.md.
+func TestFetchPluginsTagsNativeKind(t *testing.T) {
+	dir := t.TempDir()
+	name := types.ExecutableName("test-fake-plugin")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("not a real plugin"), 0o755))
+
+	pm := NewPluginManager(context.Background())
+	plugins, err := pm.fetchPlugins(t.Context(), &types.Config{}, dir)
+	require.NoError(t, err)
+	require.Len(t, plugins, 1)
+	require.Equal(t, "test-fake-plugin", plugins[0].ID)
+	require.Equal(t, types.KindNative, plugins[0].Kind)
+	require.True(t, plugins[0].Kind.Valid())
+	require.False(t, plugins[0].Kind.Sandboxed())
+}
