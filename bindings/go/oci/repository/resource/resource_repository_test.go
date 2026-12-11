@@ -1,7 +1,9 @@
 package resource
 
 import (
+	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +12,6 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob"
@@ -463,16 +464,17 @@ func TestNewResourceRepositoryHTTPConfig_PlainHTTP(t *testing.T) {
 	}
 }
 
-// oras lower-cases the registry it matches static credentials against, while the
-// base URL host keeps the case the user wrote; host names must match regardless.
-func TestCredentialFunc_HostCaseInsensitive(t *testing.T) {
+// oras lower-cases the registry name it passes to the credential function, while the
+// identity createRepository derives from the base URL keeps the case the user wrote;
+// host names must match regardless.
+func TestCreateRepository_CredentialHostCaseInsensitive(t *testing.T) {
 	for _, host := range []string{"registry.example.com", "REGISTRY.EXAMPLE.COM", "Registry.Example.Com"} {
 		t.Run(host, func(t *testing.T) {
 			r := require.New(t)
-			var saw bool
+			var sawAuth atomic.Bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if _, _, ok := req.BasicAuth(); ok {
-					saw = true
+				if user, pass, ok := req.BasicAuth(); ok && user == "user" && pass == "pass" {
+					sawAuth.Store(true)
 					return
 				}
 				w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
@@ -480,19 +482,24 @@ func TestCredentialFunc_HostCaseInsensitive(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			client := &auth.Client{
-				Client:         srv.Client(),
-				Cache:          auth.NewCache(),
-				CredentialFunc: credentialFunc(host, &ocicredsv1.OCICredentials{Username: "user", Password: "pass"}),
+			// Requests address host, so oras looks credentials up for it, but every
+			// connection is dialled to the test server.
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 			}
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v2/some/repo/manifests/latest", nil)
+			client := &http.Client{Transport: transport}
+			t.Cleanup(transport.CloseIdleConnections)
+
+			plain := &httpv1alpha1.Config{ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)}}
+			repo, err := createRepository(
+				&ociv1.Repository{BaseUrl: host},
+				&ocicredsv1.OCICredentials{Username: "user", Password: "pass"},
+				nil, "test", client, plain,
+			)
 			r.NoError(err)
-			// oras derives the credential lookup from the request host, not the dialled address.
-			req.Host = host
-			resp, err := client.Do(req)
-			r.NoError(err)
-			r.NoError(resp.Body.Close())
-			r.True(saw, "request went out unauthenticated")
+			r.NoError(repo.CheckHealth(t.Context()))
+			r.True(sawAuth.Load(), "request went out unauthenticated")
 		})
 	}
 }

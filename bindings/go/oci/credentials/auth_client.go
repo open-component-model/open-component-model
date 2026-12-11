@@ -15,6 +15,9 @@ import (
 // which not all registries implement. userAgent is added to every request
 // made through the client, including token requests.
 //
+// Credentials bound to a port are only sent to that port; a portless identity
+// matches the hostname on any port.
+//
 // OCI clients that resolve against an OCIRegistryIdentity should use it so
 // they share the same token flow.
 func AuthClient(httpClient *http.Client, identity *identityv1.OCIRegistryIdentity, credentials *v1.OCICredentials, userAgent string) *auth.Client {

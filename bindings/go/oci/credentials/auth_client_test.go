@@ -8,26 +8,16 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	credentialsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	identityv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
+	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 )
 
 const testUserAgent = "ocm-test-agent"
-
-func TestAuthClient(t *testing.T) {
-	httpClient := &http.Client{}
-	client := AuthClient(httpClient, &identityv1.OCIRegistryIdentity{Hostname: "example.com"}, &credentialsv1.OCICredentials{}, testUserAgent)
-
-	require.NotNil(t, client)
-	assert.NotNil(t, client.Cache)
-	assert.NotNil(t, client.CredentialFunc)
-	assert.NotNil(t, client.TokenFetcher)
-	assert.Same(t, httpClient, client.Client)
-	assert.Equal(t, []string{testUserAgent}, client.Header["User-Agent"])
-}
 
 func TestAuthClientTokenFlow(t *testing.T) {
 	const (
@@ -77,17 +67,83 @@ func TestAuthClientTokenFlow(t *testing.T) {
 		testUserAgent,
 	)
 
-	for _, name := range []string{"first request fetches token", "second request reuses cached token"} {
-		t.Run(name, func(t *testing.T) {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v2/", nil)
+	get := func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v2/", nil)
+		require.NoError(t, err)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+
+	// The first request is challenged, fetches a token and retries with it.
+	get()
+	require.Equal(t, int32(1), tokenRequests.Load())
+	require.Equal(t, int32(2), registryRequests.Load())
+
+	// The second request reuses the cached token.
+	get()
+	require.Equal(t, int32(1), tokenRequests.Load())
+	require.Equal(t, int32(3), registryRequests.Load())
+}
+
+func TestAuthClientPortMatching(t *testing.T) {
+	creds := &credentialsv1.OCICredentials{Username: "user", Password: "pass"}
+
+	tests := []struct {
+		name     string
+		baseURL  string
+		matching []string
+		other    []string
+	}{
+		{
+			name:     "portless identity matches the hostname on any port",
+			baseURL:  "ghcr.io",
+			matching: []string{"ghcr.io", "ghcr.io:443", "ghcr.io:5000"},
+			other:    []string{"other.io"},
+		},
+		{
+			name:     "scheme without port yields a portless identity",
+			baseURL:  "https://ghcr.io",
+			matching: []string{"ghcr.io", "ghcr.io:443", "ghcr.io:5000"},
+			other:    []string{"other.io"},
+		},
+		{
+			name:     "identity with port matches only that port",
+			baseURL:  "ghcr.io:5000",
+			matching: []string{"ghcr.io:5000"},
+			other:    []string{"ghcr.io", "ghcr.io:443"},
+		},
+		{
+			name:     "portless IPv6 identity matches the address on any port",
+			baseURL:  "[::1]",
+			matching: []string{"[::1]", "[::1]:5000"},
+			other:    []string{"[::2]"},
+		},
+		{
+			name:     "IPv6 identity with port matches only that port",
+			baseURL:  "[::1]:5000",
+			matching: []string{"[::1]:5000"},
+			other:    []string{"[::1]"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			identity, err := identityv1.OCIRegistryIdentityFromOCIRepository(&ociv1.Repository{BaseUrl: tt.baseURL})
 			require.NoError(t, err)
-			resp, err := client.Do(req)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = resp.Body.Close() })
-			assert.Equal(t, http.StatusOK, resp.StatusCode)
-			assert.Equal(t, int32(1), tokenRequests.Load())
+			client := AuthClient(http.DefaultClient, identity, creds, testUserAgent)
+
+			for _, registry := range tt.matching {
+				cred, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: registry})
+				require.NoError(t, err)
+				require.Equal(t, MapCredentials(creds), cred, "expected credential for %q", registry)
+			}
+			for _, registry := range tt.other {
+				cred, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: registry})
+				require.NoError(t, err)
+				require.Empty(t, cred, "expected no credential for %q", registry)
+			}
 		})
 	}
-	// 401 challenge + authorized retry for the first request, cached token for the second.
-	assert.Equal(t, int32(3), registryRequests.Load())
 }

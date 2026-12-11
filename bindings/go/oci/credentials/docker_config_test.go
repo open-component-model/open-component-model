@@ -81,6 +81,18 @@ func TestCredentialFunc(t *testing.T) {
 			wantEmpty: false,
 		},
 		{
+			name: "portless IPv6 hostport",
+			identity: &identityv1.OCIRegistryIdentity{
+				Hostname: "::1",
+			},
+			credentials: &credentialsv1.OCICredentials{
+				Username: "testuser",
+			},
+			hostport:  "[::1]",
+			wantErr:   false,
+			wantEmpty: false,
+		},
+		{
 			name: "all credential types",
 			identity: &identityv1.OCIRegistryIdentity{
 				Hostname: "example.com",

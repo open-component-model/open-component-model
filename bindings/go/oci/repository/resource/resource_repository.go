@@ -4,10 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
-
-	"github.com/oras-project/oras-go/v3/registry/remote/auth"
-	remotecredentials "github.com/oras-project/oras-go/v3/registry/remote/credentials"
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
@@ -265,18 +261,15 @@ func createRepository(
 	}
 	urlString := url.Host + url.Path
 
-	header := http.Header{"User-Agent": {userAgent}}
+	identity, err := credidentityv1.OCIRegistryIdentityFromOCIRepository(spec)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build registry identity for %q: %w", spec.BaseUrl, err)
+	}
+
 	resolverOpts := []urlresolver.Option{
 		urlresolver.WithBaseURL(urlString),
 		urlresolver.WithBaseURLScheme(url.Scheme),
-		urlresolver.WithBaseClient(&auth.Client{
-			Client:         httpClient,
-			Header:         header,
-			CredentialFunc: credentialFunc(url.Host, credentials),
-			// Keep the distribution spec token flow for basic credentials instead of
-			// attempting OAuth2 first, which not all registries implement.
-			TokenFetcher: auth.NewCompositeTokenFetcher(httpClient, header, "", true),
-		}),
+		urlresolver.WithBaseClient(ocicredentials.AuthClient(httpClient, identity, credentials, userAgent)),
 	}
 	if httpConfig != nil {
 		resolverOpts = append(resolverOpts, urlresolver.WithHTTPConfig(httpConfig))
@@ -370,11 +363,4 @@ func (p *ResourceRepository) GetCredentialTypeScheme() *runtime.Scheme {
 // resolves credentials for (OCIRegistry/v1 and its unversioned alias).
 func (p *ResourceRepository) GetConsumerIdentityTypeScheme() *runtime.Scheme {
 	return ociidentity.Scheme
-}
-
-// credentialFunc returns credentials for requests to host. oras matches on the
-// canonical, lower-cased registry name while host keeps the case written in the
-// base URL, so it is lower-cased here as host names are case-insensitive.
-func credentialFunc(host string, credentials *ocicredsv1.OCICredentials) remotecredentials.CredentialFunc {
-	return remotecredentials.StaticCredentialFunc(strings.ToLower(host), ocicredentials.MapCredentials(credentials))
 }
