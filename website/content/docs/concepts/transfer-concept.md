@@ -12,7 +12,7 @@ Transfer is the mechanism that moves component versions from one OCM repository 
 
 Software moves through environments: from development registries to staging, from staging to production, and sometimes across network boundaries where no direct connection exists. At every boundary, artifacts must remain verifiable. Transfer solves this by providing a consistent, auditable way to move component versions while keeping all metadata intact.
 
-For a high-level view of how this enables air-gapped and multi-environment delivery, see [Deploy Anywhere, Even Air-Gapped]({{< relref "docs/overview/benefits.md" >}}#deploy-anywhere-even-air-gapped).
+For a high-level view of how this enables air-gapped and multi-environment delivery, see [Air-gapped delivery with a portable format]({{< relref "docs/overview/benefits.md" >}}#air-gapped-delivery-with-a-portable-format).
 
 ## The Transfer Model
 
