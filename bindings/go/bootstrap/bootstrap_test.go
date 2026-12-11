@@ -55,6 +55,7 @@ configurations:
     tempFolder: /tmp/unversioned
 `,
 			wantConfigurations: 1,
+			wantTempFolder:     "/tmp/unversioned",
 		},
 		{
 			name: "other types only",
