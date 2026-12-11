@@ -11,9 +11,111 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/bootstrap"
+	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	"ocm.software/open-component-model/bindings/go/oci/compref"
+	"ocm.software/open-component-model/bindings/go/runtime"
 )
+
+func TestNewFilesystemConfigInCentralConfig(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name               string
+		config             string
+		wantConfigurations int
+		wantTempFolder     string
+	}{
+		{
+			name:               "nil config",
+			wantConfigurations: 1,
+		},
+		{
+			name:               "empty config",
+			config:             `type: generic.config.ocm.software/v1`,
+			wantConfigurations: 1,
+		},
+		{
+			name: "versioned filesystem config",
+			config: `
+type: generic.config.ocm.software/v1
+configurations:
+  - type: filesystem.config.ocm.software/v1alpha1
+    tempFolder: /tmp/versioned
+`,
+			wantConfigurations: 1,
+			wantTempFolder:     "/tmp/versioned",
+		},
+		{
+			name: "unversioned filesystem config",
+			config: `
+type: generic.config.ocm.software/v1
+configurations:
+  - type: filesystem.config.ocm.software
+    tempFolder: /tmp/unversioned
+`,
+			wantConfigurations: 1,
+		},
+		{
+			name: "other types only",
+			config: `
+type: generic.config.ocm.software/v1
+configurations:
+  - type: other.type/v1
+`,
+			wantConfigurations: 2,
+		},
+		{
+			name: "other types and filesystem config",
+			config: `
+type: generic.config.ocm.software/v1
+configurations:
+  - type: other.type/v1
+  - type: filesystem.config.ocm.software/v1alpha1
+    tempFolder: /tmp/mixed
+`,
+			wantConfigurations: 2,
+			wantTempFolder:     "/tmp/mixed",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := require.New(t)
+			ctx := t.Context()
+
+			var cfg *genericv1.Config
+			if tt.config != "" {
+				cfg = &genericv1.Config{}
+				r.NoError(genericv1.Scheme.Decode(strings.NewReader(tt.config), cfg))
+			}
+
+			inst, err := bootstrap.New(ctx,
+				bootstrap.WithConfig(cfg),
+				bootstrap.WithBuiltinsOnly(true),
+				bootstrap.WithLogger(slog.New(slog.DiscardHandler)),
+			)
+			r.NoError(err)
+			defer func() { r.NoError(inst.Close(ctx)) }()
+
+			r.Len(inst.Config().Configurations, tt.wantConfigurations)
+			filesystemConfigs, err := genericv1.Filter(inst.Config(), &genericv1.FilterOptions{
+				ConfigTypes: []runtime.Type{
+					runtime.NewVersionedType(filesystemv1alpha1.ConfigType, filesystemv1alpha1.Version),
+					runtime.NewUnversionedType(filesystemv1alpha1.ConfigType),
+				},
+			})
+			r.NoError(err)
+			r.Len(filesystemConfigs.Configurations, 1)
+
+			if tt.wantTempFolder != "" {
+				r.NotNil(inst.FilesystemConfig().TempFolder)
+				r.Equal(tt.wantTempFolder, *inst.FilesystemConfig().TempFolder)
+			}
+		})
+	}
+}
 
 func TestNew(t *testing.T) {
 	t.Parallel()
