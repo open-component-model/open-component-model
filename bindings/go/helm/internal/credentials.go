@@ -56,7 +56,7 @@ func ociCredentialConsumerIdentity(u *url.URL, chartName string) (runtime.Identi
 	if repoPath := strings.Trim(path.Join(u.Path, chartName), "/"); repoPath != "" {
 		ref, err := looseref.ParseReference(repository.BaseUrl + "/" + repoPath)
 		if err != nil {
-			return nil, fmt.Errorf("error parsing OCI chart reference: %w", err)
+			return nil, fmt.Errorf("error parsing OCI chart reference %q: %w", repository.BaseUrl+"/"+repoPath, err)
 		}
 		repository.BaseUrl = ref.RegistryWithScheme()
 		repository.SubPath = ref.Repository
