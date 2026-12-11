@@ -239,9 +239,11 @@ An entry with `path: charts/mychart`, `path: charts/*` or `path: charts/**` matc
 ```
 
 {{< callout context="caution" >}}
-Earlier OCM v2 releases looked up `oci://` charts with the path of the Helm repository (`charts` in the example above).
-OCM v1 used the path of the chart, as OCM does now. An `OCIRegistry` entry with `path: charts` no longer matches the
-chart. Use `path: charts/*`, `path: charts/**` or `path: charts/mychart`, or omit `path`.
+Earlier OCM v2 releases looked up `oci://` charts with a different path. The Helm access used the path of the Helm
+repository (`charts` in the example above), and the Helm input used its full reference including the tag
+(`charts/mychart:0.1.0`). OCM v1 used the path of the chart, as OCM does now. An `OCIRegistry` entry with
+`path: charts`, `path: charts/mychart:0.1.0` or `path: charts/mychart:*` no longer matches the chart. Use
+`path: charts/*`, `path: charts/**` or `path: charts/mychart`, or omit `path`.
 {{< /callout >}}
 
 ---
