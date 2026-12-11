@@ -302,8 +302,9 @@ The `Component` becomes Ready, but a Kubernetes event with severity error is emi
 - Resources with access must have complete digests
 - Resources without access must not carry a digest
 
-Without consistent digests, signature verification is skipped because the normalised form cannot
-be reliably computed.
+The configured signatures are still verified, and the `Component` only becomes Ready if they are
+valid. The signature does not cover content behind a missing digest, so that content is not
+authenticated.
 
 **Fix:** Rebuild the component version with consistent digests, re-sign it, and then publish it.
 The `ocm sign cv` command warns when a component version is not safely digestible.

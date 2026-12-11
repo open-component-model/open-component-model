@@ -52,6 +52,20 @@ func TestGetComponentVersion(t *testing.T) {
 	}
 	repoErr := errors.New("registry unavailable")
 
+	withReference := func(d descriptor.Digest) *descriptor.Descriptor {
+		c := *desc
+		c.Component.References = []descriptor.Reference{{
+			ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: "child", Version: "1.0.0"}},
+			Component:   "ocm.software/child",
+			Digest:      d,
+		}}
+		return &c
+	}
+	weakHashErr := "signing registry is required"
+	if signing.DigestHashAlgorithmsEnforced() {
+		weakHashErr = "refusing to verify"
+	}
+
 	tests := []struct {
 		name    string
 		repo    *fakeRepository
@@ -92,6 +106,22 @@ func TestGetComponentVersion(t *testing.T) {
 			repo:    &fakeRepository{desc: desc},
 			opts:    resolveOptions{verifications: []verification.Verification{{Signature: "sig"}}},
 			wantErr: "signing registry is required",
+		},
+		{
+			// Without a signing registry the verification fails, so reaching it proves that a descriptor
+			// that is not safely digestible does not skip it.
+			name:    "verifications run for a descriptor that is not safely digestible",
+			repo:    &fakeRepository{desc: withReference(descriptor.Digest{})},
+			opts:    resolveOptions{verifications: []verification.Verification{{Signature: "sig"}}},
+			wantErr: "signing registry is required",
+		},
+		{
+			name: "weak reference digest is refused with fips140=only, otherwise verification runs",
+			repo: &fakeRepository{desc: withReference(descriptor.Digest{
+				HashAlgorithm: "MD5", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
+			})},
+			opts:    resolveOptions{verifications: []verification.Verification{{Signature: "sig"}}},
+			wantErr: weakHashErr,
 		},
 	}
 

@@ -46,8 +46,8 @@
 //
 // Controllers must handle one sentinel error from GetComponentVersion:
 //
-//   - [ErrNotSafelyDigestible]: the component was resolved but cannot be digested.
-//     The descriptor is still returned alongside the error.
+//   - [ErrNotSafelyDigestible]: the configured signatures verified, but the descriptor is not safely
+//     digestible. The descriptor is still returned alongside the error; treat it as a warning.
 //
 // All other errors indicate resolution failure (network, verification mismatch, etc.).
 package resolution
