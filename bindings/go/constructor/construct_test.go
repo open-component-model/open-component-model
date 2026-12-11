@@ -1173,6 +1173,11 @@ func TestConstruct_CreationTime(t *testing.T) {
 		{name: "offset", creationTime: "2020-01-02T03:04:05+02:00"},
 		{name: "microseconds", creationTime: "2020-01-02T03:04:05.678901Z"},
 		{name: "invalid", creationTime: "some-time", wantErr: true},
+		// time.Parse(time.RFC3339) rejects malformed syntax and out-of-range fields
+		{name: "month out of range", creationTime: "2020-13-02T03:04:05Z", wantErr: true},
+		{name: "missing zone", creationTime: "2020-01-02T03:04:05", wantErr: true},
+		{name: "space separator", creationTime: "2020-01-02 03:04:05Z", wantErr: true},
+		{name: "date only", creationTime: "2020-01-02", wantErr: true},
 	}
 
 	construct := func(t *testing.T, creationTime string) (*mockTargetRepository, error) {
