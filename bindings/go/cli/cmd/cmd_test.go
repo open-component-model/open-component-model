@@ -1484,6 +1484,7 @@ func Test_Add_Component_Version_Formats(t *testing.T) {
 			expectedOutput: `
 - component:
     componentReferences: null
+    creationTime: "2020-01-02T03:04:05Z"
     name: ocm.software/examples-01
     provider: ocm.software
     repositoryContexts: null
@@ -1546,6 +1547,7 @@ func Test_Add_Component_Version_Formats(t *testing.T) {
 			constructorYAML := fmt.Sprintf(`
 name: ocm.software/examples-01
 version: 1.0.0
+creationTime: "2020-01-02T03:04:05Z"
 provider:
   name: ocm.software
 resources:
@@ -1589,6 +1591,7 @@ resources:
 				component := map[string]any{
 					"component": map[string]any{
 						"componentReferences": nil,
+						"creationTime":        "2020-01-02T03:04:05Z",
 						"name":                "ocm.software/examples-01",
 						"provider":            "ocm.software",
 						"repositoryContexts":  nil,
@@ -3152,5 +3155,57 @@ func TestGetOCMConfigForCommand(t *testing.T) {
 		// .ocmconfig-nested has 1 direct and 3 nested entries; the nested entries are ignored
 		r.Len(cfg.Configurations, 1)
 		r.Equal("credentials.config.ocm.software", cfg.Configurations[0].GetType().String())
+	})
+}
+
+// Test_Add_Component_Version_CreationTime verifies that `add cv` stamps the
+// component version with the time of construction when the constructor file
+// does not set a creationTime, and rejects an invalid one.
+func Test_Add_Component_Version_CreationTime(t *testing.T) {
+	const constructorTmpl = `
+name: ocm.software/examples-01
+version: 1.0.0
+%sprovider:
+  name: ocm.software
+`
+
+	run := func(t *testing.T, creationTimeLine string) (string, error) {
+		t.Helper()
+		tmp := t.TempDir()
+		constructorPath := filepath.Join(tmp, "component-constructor.yaml")
+		require.NoError(t, os.WriteFile(constructorPath, []byte(fmt.Sprintf(constructorTmpl, creationTimeLine)), 0o600))
+
+		result := new(bytes.Buffer)
+		_, err := test.OCM(t, test.WithArgs(
+			"add", "cv",
+			"--constructor", constructorPath,
+			"--repository", filepath.Join(tmp, "transport-archive"),
+			"--output", "json",
+		), test.WithOutput(result))
+		return result.String(), err
+	}
+
+	t.Run("defaults to the time of construction", func(t *testing.T) {
+		before := time.Now().UTC().Truncate(time.Second)
+		out, err := run(t, "")
+		require.NoError(t, err)
+		after := time.Now().UTC()
+
+		var descs []struct {
+			Component struct {
+				CreationTime string `json:"creationTime"`
+			} `json:"component"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &descs))
+		require.Len(t, descs, 1)
+		ts, err := time.Parse(time.RFC3339, descs[0].Component.CreationTime)
+		require.NoError(t, err, "creationTime must be set and RFC 3339")
+		require.Falsef(t, ts.Before(before) || ts.After(after), "creationTime %s not within [%s, %s]", ts, before, after)
+	})
+
+	t.Run("invalid creationTime is rejected", func(t *testing.T) {
+		_, err := run(t, "creationTime: not-a-time\n")
+		require.Error(t, err)
+		require.ErrorContains(t, err, "creationTime")
 	})
 }

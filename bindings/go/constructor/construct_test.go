@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1152,4 +1153,76 @@ func TestDiscoverDoesNotWarnAboutExternalReferenceDigests(t *testing.T) {
 	r.Contains(logs.String(), "component reference digest was computed with an older normalisation algorithm")
 	r.NotContains(logs.String(), "level=WARN")
 	r.Contains(logs.String(), "level=DEBUG")
+}
+
+// TestConstruct_CreationTime mirrors the cc-utils behaviour: an absent
+// creationTime is stamped with the construction time as %Y-%m-%dT%H:%M:%SZ
+// (UTC, second precision), a valid RFC 3339 one is kept as is, and an
+// unparseable one is rejected.
+func TestConstruct_CreationTime(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		creationTime string
+		wantErr      bool
+	}{
+		{name: "UTC", creationTime: "2020-01-02T03:04:05Z"},
+		// Kept as written, the offset is not converted to UTC.
+		{name: "offset", creationTime: "2020-01-02T03:04:05+02:00"},
+		{name: "microseconds", creationTime: "2020-01-02T03:04:05.678901Z"},
+		{name: "invalid", creationTime: "some-time", wantErr: true},
+		// time.Parse(time.RFC3339) rejects malformed syntax and out-of-range fields
+		{name: "month out of range", creationTime: "2020-13-02T03:04:05Z", wantErr: true},
+		{name: "missing zone", creationTime: "2020-01-02T03:04:05", wantErr: true},
+		{name: "space separator", creationTime: "2020-01-02 03:04:05Z", wantErr: true},
+		{name: "date only", creationTime: "2020-01-02", wantErr: true},
+	}
+
+	construct := func(t *testing.T, creationTime string) (*mockTargetRepository, error) {
+		t.Helper()
+		converted := constructorruntime.ConvertToRuntimeConstructor(&constructorv1.ComponentConstructor{
+			Components: []constructorv1.Component{{
+				ComponentMeta: constructorv1.ComponentMeta{
+					ObjectMeta:   constructorv1.ObjectMeta{Name: "ocm.software/creation-time", Version: "v1.0.0"},
+					CreationTime: creationTime,
+				},
+				Provider: constructorv1.Provider{Name: "test-provider"},
+			}},
+		})
+		repo := newMockTargetRepository()
+		opts := Options{TargetRepositoryProvider: &mockTargetRepositoryProvider{repo: repo}}
+		return repo, NewDefaultConstructor(converted, opts).Construct(t.Context())
+	}
+
+	t.Run("defaults to construction time", func(t *testing.T) {
+		t.Parallel()
+
+		before := time.Now().UTC().Truncate(time.Second)
+		repo, err := construct(t, "")
+		require.NoError(t, err)
+		after := time.Now().UTC()
+
+		require.Len(t, repo.addedVersions, 1)
+		got := repo.addedVersions[0].Component.CreationTime
+		ts, err := time.Parse("2006-01-02T15:04:05Z", got)
+		require.NoError(t, err, "creationTime must match %Y-%m-%dT%H:%M:%SZ")
+		assert.False(t, ts.Before(before) || ts.After(after), "creationTime %s not within [%s, %s]", got, before, after)
+	})
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			repo, err := construct(t, tt.creationTime)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "creationTime")
+				assert.Empty(t, repo.addedVersions)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, repo.addedVersions, 1)
+			assert.Equal(t, tt.creationTime, repo.addedVersions[0].Component.CreationTime)
+		})
+	}
 }

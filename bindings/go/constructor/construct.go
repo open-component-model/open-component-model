@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -209,6 +210,13 @@ func buildDiscoverer(componentConstructor *constructor.ComponentConstructor, opt
 func (c *DefaultConstructor) constructComponent(ctx context.Context, component *constructor.Component, referencedComponents map[string]*descriptor.Descriptor) (*descriptor.Descriptor, error) {
 	logger := log.Base().With("component", component.Name, "version", component.Version)
 	desc := createBaseDescriptor(component)
+	// An explicitly provided creationTime wins; otherwise stamp the time of construction.
+	if desc.Component.CreationTime == "" {
+		desc.Component.CreationTime = time.Now().UTC().Format(time.RFC3339)
+	}
+	if err := validateCreationTime(desc.Component.CreationTime); err != nil {
+		return nil, fmt.Errorf("component %q failed validation: %w", component.Name, err)
+	}
 	logger.Debug("created base descriptor")
 
 	repo, err := c.opts.GetTargetRepository(ctx, component)
@@ -270,6 +278,14 @@ func (c *DefaultConstructor) versioningRegistry() *versioning.Registry {
 func (c *DefaultConstructor) validateComponentVersion(name, version string) error {
 	if !c.versioningRegistry().Valid(version) {
 		return fmt.Errorf("component %q has an invalid version %q for the configured versioning schemes", name, version)
+	}
+	return nil
+}
+
+// validateCreationTime requires RFC 3339.
+func validateCreationTime(creationTime string) error {
+	if _, err := time.Parse(time.RFC3339, creationTime); err != nil {
+		return fmt.Errorf("invalid creationTime %q, expected RFC 3339 (e.g. 2006-01-02T15:04:05Z): %w", creationTime, err)
 	}
 	return nil
 }
