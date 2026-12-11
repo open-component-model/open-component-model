@@ -44,7 +44,7 @@ OCM stores component versions as OCI artifacts. If your registry already handles
 
 Signing uses algorithms your team may already rely on: RSA key pairs, GPG, PEM certificate chains, or keyless Sigstore. No new signing service required.
 
-For deployment, OCM fits into GitOps workflows you already operate. Flux and Argo CD can consume OCM-sourced artifacts directly. kro uses OCM Resource status fields to wire resolved artifact locations into its ResourceGraphDefinitions. If your stack needs something OCM does not cover out of the box, the plugin system lets you add custom access types, upload handlers, and downloaders without touching the core. See [Plugin System]({{< relref "docs/concepts/plugin-system.md" >}}).
+For deployment, OCM fits into GitOps workflows you already operate. Flux and Argo CD deploy OCM-sourced artifacts once an orchestrator such as kro passes them the artifact locations. kro uses OCM Resource status fields to wire resolved artifact locations into its ResourceGraphDefinitions. If your stack needs something OCM does not cover out of the box, the plugin system lets you add custom access types, upload handlers, and downloaders without touching the core. See [Plugin System]({{< relref "docs/concepts/plugin-system.md" >}}).
 
 ## Traceable across the full lifecycle
 
