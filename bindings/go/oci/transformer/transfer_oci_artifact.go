@@ -102,7 +102,7 @@ func (t *TransferOCIArtifact) Transform(ctx context.Context, step runtime.Typed)
 // ociArtifactDigest/v1 of root. Such a digest is the source digest and does not match root:
 // the source read accepts a genericBlobDigest/v1 that does not match root only as the chart
 // layer digest of root. A genericBlobDigest/v1 that matches root is the manifest digest, as OCM
-// v2 before v0.21.0 records it; it is kept with its label, so a signature over it stays valid.
+// v2 before v0.22.0 records it; it is kept with its label, so a signature over it stays valid.
 func dropChartLayerDigest(source, target *descriptor.Resource, root digest.Digest) {
 	d := target.Digest
 	if !internaldigest.IsComplete(d) || d.NormalisationAlgorithm != descriptor.GenericBlobDigestV1 {

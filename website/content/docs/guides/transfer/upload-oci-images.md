@@ -105,9 +105,7 @@ Without the uploader the chart stays embedded as a local blob, coupled to the
 component version and not pullable with the Helm CLI.
 
 The OCI uploader does not upload an HTTP(S) Helm chart. With
-`--copy-resources`, the chart is copied as its `.tgz` into a local blob and
-keeps its digest, so signatures stay valid. It is not pullable with the Helm
-CLI either.
+`--copy-resources`, the chart is copied as its `.tgz` into a local blob.
 
 Inspect the component descriptor to find the resulting reference:
 

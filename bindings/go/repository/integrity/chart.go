@@ -40,7 +40,7 @@ func OCIChartLayer(manifest []byte) (ociImageSpecV1.Descriptor, bool, error) {
 // MatchOCIChartDigest checks which digest of an oci:// chart resourceDigest holds: the manifest
 // digest (OCM v2) or the chart layer digest (OCM v1). It returns that digest with the normalisation
 // resourceDigest uses, to verify the resource digest and, in the helm digest processor, complete it.
-// OCM v2 before v0.21.0 labels the manifest digest genericBlobDigest/v1; that label is kept, because
+// OCM v2 before v0.22.0 labels the manifest digest genericBlobDigest/v1; that label is kept, because
 // the digest may be signed.
 func MatchOCIChartDigest(resourceDigest *descriptor.Digest, manifest, layer digest.Digest) (digest.Digest, string, error) {
 	var layerValue string

@@ -70,7 +70,7 @@ a Before / After pair showing the exact change.
 | Before | After | Behaviour difference |
 | -------- | ------- | ---------------------- |
 | `--upload-as localBlob`, `uploadType: localBlob`, or nothing | Drop the flag/field. | None. Local blob is the default. |
-| `--copy-resources --upload-as ociArtifact`, or `copyMode: allResources` + `uploadType: ociArtifact` | Add an `oci.uploader.transfer.config.ocm.software/v1alpha1` entry and a `localblob.uploader.transfer.config.ocm.software/v1alpha1` catch-all entry in a config file. | None. Same target references: `<baseUrl>[/<subPath>]/<repository>[:<tag>]`. |
+| `--copy-resources --upload-as ociArtifact`, or `copyMode: allResources` + `uploadType: ociArtifact` | Add an `oci.uploader.transfer.config.ocm.software/v1alpha1` entry and a `localblob.uploader.transfer.config.ocm.software/v1alpha1` catch-all entry in a config file. | HTTP(S) Helm charts become `.tgz` local blobs instead of OCI artifacts. Otherwise none: same target references `<baseUrl>[/<subPath>]/<repository>[:<tag>]`. |
 | `--upload-as ociArtifact` without `--copy-resources` (only OCI-manifest local blobs became OCI artifacts; OCI image / Helm references stayed by reference) | One OCI uploader entry whose `match` selects only OCI-manifest local blobs with a `referenceName` (see step 3). | None. |
 | Controller: `uploadType: ociArtifact` in the transfer config referenced by a `Replication` | Remove `uploadType` from that config entry; add the OCI uploader entry to the same config (ConfigMap/Secret). | None. The controller reads uploader entries from the same configs (`LookupUploaderConfigs`). |
 
@@ -89,6 +89,8 @@ The name component depends on the access type:
 - **OCI image**: `resource.access.toOCI().repository` + tag. E.g. `ghcr.io/org/image:v1` → `org/image:v1`.
 
 The references match the old `--upload-as ociArtifact` flag for all three access types.
+An HTTP(S) Helm chart is no longer uploaded as an OCI artifact, see
+[Behaviour to know after migrating](#behaviour-to-know-after-migrating).
 
 - `target` is the OCI registry target: `target.baseUrl` is the registry host,
   `target.subPath` is the repository prefix (e.g. for target `ghcr.io/target-org/ocm`,
@@ -276,15 +278,10 @@ configs (`LookupUploaderConfigs`).
   resources (they previously stayed by reference when using the old
   `--upload-as` flag), which is why the local-blob-only row above exists.
 - The default `match` selects only `oci://` Helm charts and copies each as its
-  original OCI artifact, unchanged and with its `.prov` layer. A chart recorded
-  with `ociArtifactDigest/v1` keeps its digest, and so does a manifest digest
-  that OCM v2 before v0.21.0 recorded under `genericBlobDigest/v1`. A chart
-  layer digest that OCM v1 recorded under `genericBlobDigest/v1` is replaced by
-  `ociArtifactDigest/v1` of the manifest, so a signature over the component
-  version no longer verifies on the target. An HTTP(S) Helm chart falls
-  through to the next uploader. With `--copy-resources` that is the local blob
-  uploader: it copies the chart as its `.tgz` and keeps its digest, so
-  signatures stay valid.
+  original OCI artifact. An HTTP(S) Helm chart falls through to the next
+  uploader. With `--copy-resources` that is the local blob uploader, which
+  copies the chart as its `.tgz` and keeps its digest. For the digest rules see
+  [OCI Uploader]({{< docref "docs/reference/configuration/transfer-configuration/oci-uploader.md" >}}).
 - There is no fall-through: if a selected resource cannot be uploaded (an
   explicit `match` selects a `Wget` resource, or `imageReference` does not
   evaluate for it), the transfer fails instead of silently copying the resource
@@ -305,7 +302,7 @@ The following table shows what the default `match` selects:
 | Source access type | Selected when | Name used in the default `imageReference` |
 | --- | --- | --- |
 | `OCIImage` (all aliases) | OCI registry target | `resource.access.toOCI().repository` + tag. E.g. `ghcr.io/org/image:v1` → `org/image:v1` (registry and digest dropped). |
-| `Helm` | OCI registry target and an `oci://` repository | `oci://` charts: Helm repository URL path + chart name, tagged with version. E.g. chart `podinfo:6.5.0` from `oci://ghcr.io/stefanprodan/charts` → `stefanprodan/charts/podinfo:6.5.0`. The chart is copied as its original OCI artifact. An HTTP(S) chart is not selected. A local blob uploader can copy it as a `.tgz` local blob. |
+| `Helm` | OCI registry target and an `oci://` repository | Helm repository URL path + chart name, tagged with version. E.g. chart `podinfo:6.5.0` from `oci://ghcr.io/stefanprodan/charts` → `stefanprodan/charts/podinfo:6.5.0`. |
 | `LocalBlob` | OCI registry target, OCI manifest media type, and a `referenceName` | `resource.access.referenceName` verbatim. E.g. `stefanprodan/podinfo:6.5.0` → `stefanprodan/podinfo:6.5.0`; `ghcr.io/org/image:v1` → `ghcr.io/org/image:v1`. |
 | anything else (Wget, S3, GitHub, …) | never | — |
 
@@ -501,7 +498,7 @@ OCI uploader uploads OCI images, `oci://` Helm charts, and local blobs holding a
 manifest. A local blob that is not an OCI manifest fails with
 `not an OCI manifest` instead, and an HTTP(S) Helm chart fails with `only oci:// charts are uploaded`.
 
-**Fix:** Narrow `match`, e.g. add `&& (resource.access.isType("OCIImage") || (resource.access.isType("Helm") && has(resource.access.helmRepository) && resource.access.helmRepository.startsWith("oci://")))`.
+**Fix:** Narrow `match`, e.g. add `&& resource.access.isType("OCIImage")`.
 
 ### Symptom: `imageReference does not evaluate`
 

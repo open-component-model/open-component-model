@@ -174,7 +174,7 @@ configurations:
     match: resource.access.isType("Wget/v1")
     targetURL: '${"https://artifacts.example.com/ocm" + url(resource.access.url).path}'
     method: PUT
-  # 3. OCI images, oci:// Helm charts and OCI-manifest/artifact-set local blobs become
+  # 3. OCI images, Helm charts and OCI-manifest/artifact-set local blobs become
   #    separate OCI artifacts next to the component version (former --upload-as
   #    ociArtifact).
   #    Default match and imageReference.

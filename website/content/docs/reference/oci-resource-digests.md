@@ -56,12 +56,10 @@ Helm chart digests follow the same distinction: HTTP chart repositories hash
 chart archive bytes with `genericBlobDigest/v1`, while `oci://` chart references
 and charts converted to OCI layouts identify a manifest with
 `ociArtifactDigest/v1`. Complete historical generic labels on OCI chart
-references are verified against the manifest and preserved. A
-resource-copying transfer keeps such a label on the target, so a signature over
-it stays valid. OCM v1 records the chart layer digest of an `oci://` chart
-under `genericBlobDigest/v1`. The transfer verifies that digest against the
-chart layer and replaces it with `ociArtifactDigest/v1` of the manifest, so a
-signature over it no longer verifies on the target. See the
+references are verified against the manifest and preserved. The exception is
+the chart layer digest that OCM v1 records for an `oci://` chart: a
+resource-copying transfer verifies it and replaces it with
+`ociArtifactDigest/v1` of the manifest, see the
 [OCI Uploader]({{< relref "docs/reference/configuration/transfer-configuration/oci-uploader.md" >}}).
 
 ## Archive Checksums and Digest Pins
@@ -83,8 +81,6 @@ can be transported as source artifacts, but not recorded as resource digests.
   during resource-copying transfers.
 - Existing historical OCI descriptors retain their generic label through OCI
   processing, upload, and layout packing. They are not migrated automatically.
-  The exception is the chart layer digest of an `oci://` Helm chart from OCM
-  v1, which a resource-copying transfer replaces with the manifest digest.
 - Newly created OCI descriptors use `ociArtifactDigest/v1`. Their component
   digests therefore differ from descriptors made from the same constructor
   input by earlier writers.

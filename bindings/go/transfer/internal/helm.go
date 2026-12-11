@@ -97,7 +97,7 @@ func checkHelmTgzDigest(d *v2.Digest) error {
 // and returns it with its OCI access.
 // An ociArtifactDigest/v1 digest pins the copy to that manifest, even if the tag moved.
 // A genericBlobDigest/v1 digest is checked on the source and kept on the target: OCM v2 before
-// v0.21.0 stores the manifest digest there, which keeps a signature valid. OCM v1 stores the
+// v0.22.0 stores the manifest digest there, which keeps a signature valid. OCM v1 stores the
 // chart layer digest; only the transfer step knows the manifest and replaces that digest with
 // the ociArtifactDigest/v1 of the manifest, which breaks a signature over it.
 func helmOCIArtifactResource(resource v2.Resource, access *helmv1.Helm) (v2.Resource, *ociv1.OCIImage, error) {

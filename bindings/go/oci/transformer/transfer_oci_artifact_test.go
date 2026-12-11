@@ -49,7 +49,7 @@ func helmChartStream(t *testing.T) (stream *ocistream.OCIResourceStream, manifes
 }
 
 // chartDigestCases are the digests an oci:// chart carries, with the digest the target must
-// record. A genericBlobDigest/v1 manifest digest (OCM v2 before v0.21.0) is kept with its
+// record. A genericBlobDigest/v1 manifest digest (OCM v2 before v0.22.0) is kept with its
 // label, so a signature over it stays valid. A chart layer digest (OCM v1) is replaced by the
 // ociArtifactDigest/v1 of the manifest.
 func chartDigestCases(manifest, layer digest.Digest) []struct {

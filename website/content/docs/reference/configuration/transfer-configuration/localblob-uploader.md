@@ -17,29 +17,16 @@ GitHub resources are downloaded through their access-specific downloaders. Not
 every access type is streamed; see [Temporary Disk Usage](#temporary-disk-usage).
 
 A chart from an `oci://` repository is streamed like an OCI image: the local
-blob holds Helm's original OCI artifact, unchanged and with its `.prov` layer.
-A recorded `ociArtifactDigest/v1` digest pins the copy, so a moved tag does not
-change it, and the digest and signatures stay valid. A chart recorded with
-`genericBlobDigest/v1` gets a new digest and its signature no longer verifies, see
+blob holds Helm's original OCI artifact. For its recorded digest, see
 [OCI Uploader]({{< relref "docs/reference/configuration/transfer-configuration/oci-uploader.md" >}}).
 
-An HTTP(S) Helm chart is copied as its `.tgz` into a local blob and keeps its
-digest, so signatures stay valid. Its Helm provenance (`.prov`) file is not
-copied, because the local blob holds only the chart `.tgz`.
-
-To download an HTTP(S) chart copied as `.tgz`, use `ocm download resource` with
-`--extraction-policy disable`: the local blob is already the chart archive.
+An HTTP(S) Helm chart is copied as its `.tgz` into a local blob, without its
+`.prov` file, and keeps its digest, so signatures stay valid. The recorded
+digest must use `genericBlobDigest/v1` (or no normalisation) and SHA-256, with
+a bare lowercase hex value, or be the full exclude-from-signature marker. Any
+other digest fails the transfer before the chart is downloaded. Download such
+a chart with `ocm download resource --extraction-policy disable`;
 `--transformer helm` works only for charts stored as OCI artifacts.
-
-The recorded digest of an HTTP(S) chart must use the `genericBlobDigest/v1`
-normalisation (or none) and the SHA-256 hash algorithm. Any other digest, for
-example a SHA-512 one, fails the transfer before the chart is downloaded,
-because the `.tgz` copy would carry a digest that does not match its content.
-The digest value must be bare lowercase hex, without a `sha256:` prefix.
-A chart excluded from the signature skips this check and is copied with its
-digest unchanged. This needs the full marker: hash algorithm `NO-DIGEST`,
-normalisation `EXCLUDE-FROM-SIGNATURE`, and value `NO-DIGEST`. A digest that
-sets only some of these fields fails the transfer.
 
 Selecting an access type the local blob uploader cannot handle fails the transfer
 with `local blob uploader cannot copy access type …`.

@@ -36,7 +36,7 @@ func TestMatchOCIChartDigest(t *testing.T) {
 			wantError:      "normalisation algorithm mismatch: expected ociArtifactDigest/v1, got genericBlobDigest/v1",
 		},
 		{
-			name:              "manifest digest labelled as generic blob, as OCM v2 before v0.21.0 records it",
+			name:              "manifest digest labelled as generic blob, as OCM v2 before v0.22.0 records it",
 			resourceDigest:    &descriptor.Digest{NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: manifest.Encoded()},
 			layer:             layer,
 			wantDigest:        manifest,

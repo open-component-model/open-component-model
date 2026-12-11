@@ -509,7 +509,7 @@ func TestProcessResourceDigest_OCI(t *testing.T) {
 			existing: &descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: layer.Encoded()},
 		},
 		{
-			name:     "manifest digest as OCM v2 before v0.21.0 records it",
+			name:     "manifest digest as OCM v2 before v0.22.0 records it",
 			existing: &descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: manifest.Encoded()},
 		},
 		{

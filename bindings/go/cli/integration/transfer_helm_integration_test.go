@@ -897,7 +897,7 @@ configurations:
 // chart, copies it with --copy-resources over two hops, and verifies the signature after each
 // hop. Every oci:// chart is copied as its original OCI artifact. It covers the digests a
 // signed oci:// chart carries: the manifest digest that OCM v2 records stays valid, so the
-// signature verifies; OCM v2 before v0.21.0 labels it genericBlobDigest/v1, and that label is
+// signature verifies; OCM v2 before v0.22.0 labels it genericBlobDigest/v1, and that label is
 // kept. The chart layer digest that OCM v1 records is checked on the source read and replaced
 // by the manifest digest, so the signature over it no longer verifies. A chart layer digest
 // the chart does not match fails the copy.
@@ -925,7 +925,7 @@ func Test_Integration_Transfer_HelmChart_OCISignedCopy(t *testing.T) {
 		NormalisationAlgorithm: descriptor.OCIArtifactDigestV1,
 		Value:                  manifest.Encoded(),
 	}
-	// genericManifestDigest is the manifest digest as OCM v2 before v0.21.0 labels it.
+	// genericManifestDigest is the manifest digest as OCM v2 before v0.22.0 labels it.
 	genericManifestDigest := &descriptor.Digest{
 		HashAlgorithm:          "SHA-256",
 		NormalisationAlgorithm: descriptor.GenericBlobDigestV1,

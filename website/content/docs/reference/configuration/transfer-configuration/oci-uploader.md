@@ -49,14 +49,14 @@ The OCI uploader selects, on OCI registry targets only:
 | anything else (Wget, S3, GitHub, …)     | never                                                                  | —                                                                                                                                                           |
 
 An `oci://` chart is copied as its original OCI artifact, unchanged and with its
-`.prov` layer. A chart recorded with `ociArtifactDigest/v1` keeps its digest, so
-signatures stay valid. OCM v2 before v0.21.0 records the manifest digest under
-`genericBlobDigest/v1`; the transfer keeps that digest and its label, so
-signatures stay valid too. OCM v1 records the chart layer digest under
-`genericBlobDigest/v1`. The transfer checks it when it reads the chart, so a
-chart whose tag moved fails the transfer, and then replaces it with
-`ociArtifactDigest/v1` of the manifest. A signature over such a component
-version no longer verifies on the target.
+`.prov` layer. The transfer checks the recorded digest when it reads the
+chart, so a chart whose content changed fails the transfer. It keeps a manifest
+digest with its label, so signatures stay valid. The label is
+`ociArtifactDigest/v1`, or `genericBlobDigest/v1` when OCM v2 before v0.22.0
+recorded the digest. OCM v1 records the chart layer digest under
+`genericBlobDigest/v1`. The transfer replaces it with `ociArtifactDigest/v1`
+of the manifest, so a signature over such a component version no longer
+verifies on the target.
 
 The default `match` skips an HTTP(S) Helm chart, see
 [Local Blob Uploader]({{< relref "docs/reference/configuration/transfer-configuration/localblob-uploader.md" >}}).
