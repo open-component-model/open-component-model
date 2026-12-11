@@ -232,8 +232,7 @@ func verifyDigest(target *runtime.Digest, d godigest.Digest, normalisation strin
 		return fmt.Errorf("target digest is nil")
 	}
 	complete := target.HashAlgorithm != "" && target.NormalisationAlgorithm != "" && target.Value != ""
-	if target.NormalisationAlgorithm != "" && target.NormalisationAlgorithm != normalisation &&
-		(normalisation != ociArtifactDigestV1 || target.NormalisationAlgorithm != genericBlobDigestV1) {
+	if target.NormalisationAlgorithm != "" && target.NormalisationAlgorithm != normalisation {
 		return fmt.Errorf("normalisation algorithm mismatch: expected %s, got %s", normalisation, target.NormalisationAlgorithm)
 	}
 	if target.Value != "" && target.Value != d.Encoded() {
