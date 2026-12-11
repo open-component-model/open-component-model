@@ -12,6 +12,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/cmd/configuration"
 	ocmcmd "ocm.software/open-component-model/bindings/go/cli/cmd/internal/cmd"
 	ocmctx "ocm.software/open-component-model/bindings/go/cli/internal/context"
+	"ocm.software/open-component-model/bindings/go/plugin/manager/types"
 )
 
 func TestBootstrap(t *testing.T) {
@@ -109,4 +110,65 @@ configurations:
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid http configuration")
 	})
+}
+
+func TestBootstrapPluginDirectory(t *testing.T) {
+	tests := []struct {
+		name            string
+		inFlagDirectory bool
+		wantErr         string
+	}{
+		{
+			name: "plugin locations from the config are not searched",
+		},
+		{
+			name:            "flag directory is searched at its default",
+			inFlagDirectory: true,
+			wantErr:         "failed to start plugin",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+
+			flagDir, configDir := t.TempDir(), t.TempDir()
+			pluginDir := configDir
+			if tt.inFlagDirectory {
+				pluginDir = flagDir
+			}
+			// Discovery starts every plugin it finds, so a file that cannot run fails bootstrap once it is found.
+			r.NoError(os.WriteFile(filepath.Join(pluginDir, types.ExecutableName("broken")), []byte("not an executable"), 0o755))
+
+			cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+			r.NoError(os.WriteFile(cfgPath, []byte(`
+type: generic.config.ocm.software/v1
+configurations:
+  - type: plugin.config.ocm.software/v2alpha1
+    locations:
+      - '`+configDir+`'
+`), 0o600))
+
+			cmd := &cobra.Command{
+				Use:           "test",
+				SilenceUsage:  true,
+				SilenceErrors: true,
+				PreRunE: func(cmd *cobra.Command, _ []string) error {
+					Syscalls(cmd)
+					return Bootstrap(cmd, FilesystemConfigOptions{})
+				},
+				RunE: func(*cobra.Command, []string) error { return nil },
+			}
+			configuration.RegisterConfigFlag(cmd)
+			cmd.PersistentFlags().String(ocmcmd.PluginDirectoryFlag, flagDir, "plugin directory flag")
+			cmd.SetArgs([]string{"--config", cfgPath})
+
+			err := cmd.ExecuteContext(t.Context())
+			if tt.wantErr != "" {
+				r.ErrorContains(err, tt.wantErr)
+				return
+			}
+			r.NoError(err)
+		})
+	}
 }

@@ -49,7 +49,9 @@ func Bootstrap(cmd *cobra.Command, fsOpts FilesystemConfigOptions) error {
 		opts = append(opts, bootstrap.WithWorkingDirectory(fsOpts.WorkingDirectory))
 	}
 
-	if flag := cmd.Flags().Lookup(ocmcmd.PluginDirectoryFlag); flag != nil && flag.Changed {
+	// The flag applies at its default too: discovery executes every plugin it finds,
+	// so a discovered .ocmconfig must not be able to choose the directory.
+	if flag := cmd.Flags().Lookup(ocmcmd.PluginDirectoryFlag); flag != nil {
 		opts = append(opts, bootstrap.WithPluginLocations(flag.Value.String()))
 	}
 
