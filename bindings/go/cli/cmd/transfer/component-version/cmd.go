@@ -494,16 +494,12 @@ func resolveSource(
 	cfg *genericv1.Config,
 	resolutionEvents chan<- resolutionEvent,
 ) (fromSpec *compref.Ref, repoProvider resolvers.ComponentVersionRepositoryResolver, sourceComponents []string, err error) {
-	fromSpec, compErr := compref.Parse(source, compref.IgnoreSemverCompatibility())
-
-	var sourceRepository runtime.Typed
-	if compErr != nil {
-		repo, repoErr := compref.ParseRepository(source)
-		if repoErr != nil {
-			return nil, nil, nil, fmt.Errorf("invalid source reference: must be either a component reference or a repository reference: %w", errors.Join(compErr, repoErr))
-		}
-		sourceRepository = repo
+	parsed, err := ocm.ParseComponentOrRepository(source)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid source reference: %w", err)
 	}
+	sourceRepository := parsed.Repository()
+	fromSpec = parsed.Component()
 
 	resolverOpts := []ocm.RepositoryResolverOption{ocm.WithConfig(cfg)}
 	if sourceRepository != nil {
