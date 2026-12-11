@@ -22,7 +22,7 @@ OCI image signatures are tied to the registry they were created in. Copy an imag
 
 OCM signs the **component descriptor**, not individual files. Because the descriptor contains the content digest of every artifact, one signature covers the entire delivery. And because registry addresses are excluded from what gets signed, the signature remains valid after any number of transfers. The signed content is *what the artifacts contain*, not *where they are stored*.
 
-The result: sign once in your build pipeline. Verify anywhere, including in a cluster that cannot reach the registry the component was originally signed in. This is a property that plain OCI image signing does not provide.
+The result: sign once in your build pipeline. Verify anywhere, including in a cluster that cannot reach the registry the component was originally signed in.
 
 ## Air-gapped delivery with a portable format
 
