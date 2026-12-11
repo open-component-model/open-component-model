@@ -120,6 +120,7 @@ func TestInputMethodGetResourceCredentialConsumerIdentityOCI(t *testing.T) {
 		assert.Equal(t, "OCIRegistry", identity["type"])
 		assert.Equal(t, "oci", identity["scheme"])
 		assert.Equal(t, "ghcr.io", identity["hostname"])
+		assert.Equal(t, "stefanprodan/charts/podinfo", identity["path"], "path is the chart repository without tag")
 	})
 
 	t.Run("returns HelmChartRepository type for https:// scheme", func(t *testing.T) {

@@ -153,9 +153,9 @@ func TestGetResourceDigestProcessorCredentialConsumerIdentity(t *testing.T) {
 		assert.Contains(t, err.Error(), "error parsing helm repository URL to identity")
 	})
 
-	t.Run("returns identity for OCI helm repository", func(t *testing.T) {
+	t.Run("returns identity of the chart repository for OCI helm repository", func(t *testing.T) {
 		t.Parallel()
-		resource := helmAccessResource(t, "oci://registry.example.com/charts/mychart:1.0.0", "")
+		resource := helmAccessResource(t, "oci://registry.example.com/charts", "mychart:1.0.0")
 
 		identity, err := p.GetResourceDigestProcessorCredentialConsumerIdentity(t.Context(), resource)
 		require.NoError(t, err)
@@ -164,6 +164,7 @@ func TestGetResourceDigestProcessorCredentialConsumerIdentity(t *testing.T) {
 		assert.Equal(t, "OCIRegistry", identity["type"])
 		assert.Equal(t, "oci", identity["scheme"])
 		assert.Equal(t, "registry.example.com", identity["hostname"])
+		assert.Equal(t, "charts/mychart", identity["path"])
 	})
 }
 
