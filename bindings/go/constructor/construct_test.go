@@ -1158,7 +1158,7 @@ func TestDiscoverDoesNotWarnAboutExternalReferenceDigests(t *testing.T) {
 // TestConstruct_CreationTime mirrors the cc-utils behaviour: an absent
 // creationTime is stamped with the construction time as %Y-%m-%dT%H:%M:%SZ
 // (UTC, second precision), a valid RFC 3339 one is kept as is, and an
-// unparseable one is rejected since signing could not normalise it later.
+// unparseable one is rejected.
 func TestConstruct_CreationTime(t *testing.T) {
 	t.Parallel()
 
@@ -1168,8 +1168,7 @@ func TestConstruct_CreationTime(t *testing.T) {
 		wantErr      bool
 	}{
 		{name: "UTC", creationTime: "2020-01-02T03:04:05Z"},
-		// Kept as-is on construction; signing normalisation later relabels the
-		// wall-clock time as Z (03:04:05Z)
+		// Kept as written, the offset is not converted to UTC.
 		{name: "offset", creationTime: "2020-01-02T03:04:05+02:00"},
 		{name: "microseconds", creationTime: "2020-01-02T03:04:05.678901Z"},
 		{name: "invalid", creationTime: "some-time", wantErr: true},

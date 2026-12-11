@@ -282,9 +282,7 @@ func (c *DefaultConstructor) validateComponentVersion(name, version string) erro
 	return nil
 }
 
-// validateCreationTime requires RFC 3339, the format the descriptor normalisation
-// parses. Checking it before processDescriptor avoids uploading content for a
-// component version that could never be signed or digested.
+// validateCreationTime requires RFC 3339.
 func validateCreationTime(creationTime string) error {
 	if _, err := time.Parse(time.RFC3339, creationTime); err != nil {
 		return fmt.Errorf("invalid creationTime %q, expected RFC 3339 (e.g. 2006-01-02T15:04:05Z): %w", creationTime, err)
