@@ -238,7 +238,9 @@ digest, it computes a fresh digest of the referenced component and compares it a
 recorded value. If they do not match, reconciliation fails.
 
 A reference without a digest is resolved without verification. A reference with only some digest
-fields set is rejected: a digest must be complete or absent.
+fields set fails the `Resource`, `Deployer` or `NamespacedDeployer` whose reference path goes
+through it: a digest must be complete or absent. When signature verification is configured, the
+`Component` itself reports both cases only as the "not safely digestible" warning described below.
 
 Reference digests are computed and added automatically by `ocm add cv`. The `ocm sign cv`
 command checks that the component version is safely digestible and warns if any reference or
@@ -246,11 +248,15 @@ resource digests are missing.
 
 ## Troubleshooting
 
-When verification fails, the `Component` resource's Ready condition is set to `False` with the
-error message. Check it with:
+When verification fails, the Ready condition of the object that ran it is set to `False` with the
+error message. Signature errors appear on the `Component` and on every `Resource`, `Deployer` or
+`NamespacedDeployer` that inherits its configuration. Reference digest errors appear on the
+`Resource` with reason `GetOCMResourceFailed`, and on a `Deployer` or `NamespacedDeployer` with
+reason `GetComponentVersionFailed`. Check the condition with:
 
 ```bash
 kubectl get component <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
+kubectl get resource <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
 ```
 
 ### Symptom: "signature verification failed for signature ..."
@@ -294,6 +300,19 @@ ocm get cv ghcr.io/<your-namespace>//github.com/acme.org/parent-component:1.0.0 
 Look at the `componentReferences:` section and their `digest` fields. To resolve, rebuild the
 parent component version with correct reference digests, re-sign it, and then publish it.
 
+### Symptom: "a digest must be complete or absent"
+
+A `Resource` is not Ready with reason `GetOCMResourceFailed`, or a `Deployer` or
+`NamespacedDeployer` with reason `GetComponentVersionFailed`, and the message contains "digest of
+component reference ... is incomplete".
+
+**Cause:** A component reference on the reference path records only some of its digest fields
+(hash algorithm, normalisation algorithm, value). A partial digest cannot be checked, so the
+controller does not resolve the referenced component version.
+
+**Fix:** Rebuild the parent component version so that its references carry complete digests
+(`ocm add cv` computes them), re-sign it, and then publish it.
+
 ### Symptom: "has no digest to verify" or "has an invalid digest"
 
 A `Resource`, `Deployer` or `NamespacedDeployer` is not Ready with reason `GetOCMResourceFailed`
@@ -326,8 +345,9 @@ reference digests described on this page.
 
 ### Symptom: "not safely digestible" event
 
-The `Component` becomes Ready, but a Kubernetes event with severity error is emitted containing
-"not safely digestible".
+The `Component` becomes Ready, but a Kubernetes event of type `Warning` is emitted containing
+"not safely digestible". A `Resource`, `Deployer` or `NamespacedDeployer` that verifies the same
+component version emits the same event.
 
 **Cause:** The component version does not satisfy OCM's digest consistency rules:
 

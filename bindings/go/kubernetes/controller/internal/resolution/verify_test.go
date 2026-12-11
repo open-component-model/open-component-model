@@ -118,8 +118,9 @@ func TestGetComponentVersion(t *testing.T) {
 			wantErr: "signing registry is required",
 		},
 		{
-			// Without a signing registry the verification fails, so reaching it proves that a descriptor
-			// that is not safely digestible does not skip it.
+			// Without a signing registry the verification fails, so reaching that error proves that the
+			// digestibility check no longer returns first. The component envtest specs pin that the
+			// signatures themselves are verified.
 			name:    "verifications run for a descriptor that is not safely digestible",
 			repo:    &fakeRepository{desc: withReference(descriptor.Digest{})},
 			opts:    resolveOptions{verifications: []verification.Verification{{Signature: "sig"}}},

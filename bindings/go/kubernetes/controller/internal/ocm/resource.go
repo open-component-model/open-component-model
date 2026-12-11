@@ -165,9 +165,9 @@ func findMatchingReference(desc *descriptor.Descriptor, identity runtime.Identit
 	return nil
 }
 
-// extractDigest returns the digest of ref, or nil if ref records none. Following ADR 0033, a digest must be complete
-// or absent, so a partially set digest is an error. Unlike for resources, a missing normalisation algorithm makes a
-// reference digest partial: a descriptor digest cannot be checked without it.
+// extractDigest returns the digest of ref, or nil if ref records none. By analogy to ADR 0033 (proposed, written for
+// resources), a digest must be complete or absent, so a partially set digest is an error. Unlike for resources, a
+// missing normalisation algorithm makes a reference digest partial: a descriptor digest cannot be checked without it.
 func extractDigest(ref *descriptor.Reference) (*v2.Digest, error) {
 	d := ref.Digest
 	switch {

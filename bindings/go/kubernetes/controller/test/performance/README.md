@@ -112,8 +112,9 @@ generated for the run. The Components reference a Secret that holds only the pub
 verify the root as well. The controller verifies the root by signature and every component version below it
 against the digest its parent records for it.
 
-The controller only warns about a descriptor that misses a resource or reference digest; the signature does
-not cover the content behind it.
+The controller only warns about a descriptor that misses a reference digest; the signature does not cover
+the content behind it. A Resource that selects a resource without a digest fails under the default
+`verificationPolicy: Always`.
 The benchmark therefore writes every image and reference digest, and refuses to sign a component version
 that is not safely digestible, the same check `ocm sign cv` makes. Component versions are published level
 by level, leaves first, because a reference digest needs the referenced component version.
