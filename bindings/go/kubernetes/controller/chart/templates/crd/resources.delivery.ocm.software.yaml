@@ -204,8 +204,9 @@ spec:
                 default: Always
                 description: |-
                   VerificationPolicy controls when resource digest verification is performed.
-                  Always (default): verify the resource digest, downloading the content only if it cannot be
-                  checked against what it is addressed by; a resource that cannot be verified fails.
+                  Always (default): verify the resource against the digest the component version records for
+                  it, downloading the content only if it cannot be checked against what it is addressed by; a
+                  resource that records no digest or an invalid one, or that cannot be verified, fails.
                   Never: skip verification unconditionally.
                 enum:
                 - Always
