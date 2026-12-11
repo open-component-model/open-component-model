@@ -10,6 +10,7 @@ import (
 	gitv1alpha1 "ocm.software/open-component-model/bindings/go/git/transformation/spec/v1alpha1"
 	githubtransformer "ocm.software/open-component-model/bindings/go/github/transformation"
 	githubv1alpha1 "ocm.software/open-component-model/bindings/go/github/transformation/spec/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/helm/ocichart"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
 	helmtransformer "ocm.software/open-component-model/bindings/go/helm/transformation"
 	helmv1alpha1 "ocm.software/open-component-model/bindings/go/helm/transformation/spec/v1alpha1"
@@ -69,6 +70,22 @@ func NewDefaultBuilder(
 		CredentialProvider: credentialProvider,
 	}
 
+	// TODO(jakobmoellerdev): This is an ultra-super-duper hack.
+	// Because the PluginRegistry does not implement our streaming interface, the streaming
+	// transformers would break. But I can also not ask the PluginRegistry for a Plugin that would
+	// implement the interface, because ResourceRepository does not follow our Provider Pattern and
+	// the registry is implementing it directly.
+	//
+	// This means that I now have to initialize a raw repository here, until either the builder and/or the
+	// ResourceRepository plugin is refactored (see https://github.com/open-component-model/ocm-project/issues/774).
+	//
+	// Note that I dont care about configuring a user agent here, but this is not nice and we should take it over
+	// from the CLI or upstream.
+	streamingResourceRepo := resource.NewResourceRepository(
+		&filesystemv1alpha1.Config{TempFolder: &tempDir},
+		resource.WithHTTPConfig(httpConfig),
+	)
+
 	// Resource transformers
 	ociGetResource := &ocitransformer.GetLocalResource{
 		Scheme:             transformerScheme,
@@ -92,11 +109,15 @@ func NewDefaultBuilder(
 		Repository:         resourceRepo,
 		CredentialProvider: credentialProvider,
 	}
+	// OCM v1 records an oci:// helm chart by the digest of its chart layer, which only the
+	// helm binding can find in the manifest.
 	transferOCIArtifactToLocalBlob := &ocitransformer.TransferOCIArtifactToLocalBlob{
-		Scheme:             transformerScheme,
-		RepoProvider:       repoProvider,
-		Repository:         resourceRepo,
-		CredentialProvider: credentialProvider,
+		Scheme:              transformerScheme,
+		RepoProvider:        repoProvider,
+		Repository:          resourceRepo,
+		CredentialProvider:  credentialProvider,
+		StreamingRepository: streamingResourceRepo,
+		InnerDigestVerifier: ocichart.VerifyLayerDigest,
 	}
 
 	// OCI Artifact transformers
@@ -115,24 +136,10 @@ func NewDefaultBuilder(
 
 	// Streaming OCI-to-OCI transfer transformer
 	ociTransferOCIArtifact := &ocitransformer.TransferOCIArtifact{
-		Scheme: transformerScheme,
-		// TODO(jakobmoellerdev): This is an ultra-super-duper hack.
-		// Because the PluginRegistry does not implement our streaming interface, the transformer would break.
-		// But I can also not ask the PluginRegistry for a Plugin that would implement the interface, because
-		// ResourceRepository does not follow our Provider Pattern and the registry is implementing it directly.
-		//
-		// This means that I now have to initialize a raw repository here, until either the builder and/or the
-		// ResourceRepository plugin is refactored (see https://github.com/open-component-model/ocm-project/issues/774).
-		//
-		// Note that I dont care about configuring a user agent here, but this is not nice and we should take it over
-		// from the CLI or upstream.
-		//
-		// Filesystem config can be empty here because a streaming transfer does not need working dir or temp dir.
-		Repository: resource.NewResourceRepository(
-			&filesystemv1alpha1.Config{},
-			resource.WithHTTPConfig(httpConfig),
-		),
-		CredentialProvider: credentialProvider,
+		Scheme:              transformerScheme,
+		Repository:          streamingResourceRepo,
+		CredentialProvider:  credentialProvider,
+		InnerDigestVerifier: ocichart.VerifyLayerDigest,
 	}
 
 	// Helm transformers

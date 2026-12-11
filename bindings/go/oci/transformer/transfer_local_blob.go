@@ -105,6 +105,13 @@ type TransferOCIArtifactToLocalBlob struct {
 	RepoProvider       repository.ComponentVersionRepositoryProvider
 	Repository         repository.ResourceRepository
 	CredentialProvider credentials.Resolver
+	// StreamingRepository reads an OCI image whose digest InnerDigestVerifier may check: that
+	// needs the manifest before the digest check, which Repository does while downloading.
+	StreamingRepository ocistream.ResourceRepository
+	// InnerDigestVerifier, if set together with StreamingRepository, accepts a genericBlobDigest/v1
+	// of the source that names a blob inside the artifact; the target then records the
+	// ociArtifactDigest/v1 of the artifact.
+	InnerDigestVerifier InnerDigestVerifier
 }
 
 func (t *TransferOCIArtifactToLocalBlob) Transform(ctx context.Context, step runtime.Typed) (runtime.Typed, error) {
@@ -166,12 +173,12 @@ func (t *TransferOCIArtifactToLocalBlob) Transform(ctx context.Context, step run
 			}
 		}
 	}
-	content, err := t.Repository.DownloadResource(ctx, sourceResource, creds)
+	content, inner, err := downloadOCIArtifact(ctx, t.Repository, t.StreamingRepository, t.InnerDigestVerifier, sourceResource, creds)
 	if err != nil {
 		return nil, fmt.Errorf("failed downloading OCI artifact %v: %w", sourceResource.ToIdentity(), err)
 	}
-	if stream, ok := content.(ocistream.ResourceStream); ok {
-		dropChartLayerDigest(sourceResource, targetResource, stream.Root().Digest)
+	if inner {
+		targetResource.Digest = nil
 	}
 
 	updated, err := target.AddLocalResource(ctx, component, version, targetResource, content)
