@@ -1020,6 +1020,64 @@ var _ = Describe("Component Controller", func() {
 			test.DeleteObject(ctx, k8sClient, component)
 		})
 
+		It("fails a component version that is not safely digestible and is signed with another key", func(ctx SpecContext) {
+			By("creating a component version with a reference without digest")
+			repo, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath,
+				[]*descruntime.Descriptor{undigestedDescriptor(componentName)})
+
+			By("signing the component version")
+			signatureName := "test-signature"
+
+			desc, err := repo.GetComponentVersion(ctx, componentName, Version1)
+			Expect(err).ToNot(HaveOccurred())
+
+			normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
+			Expect(err).ToNot(HaveOccurred())
+			signature, _ := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+
+			desc.Signatures = append(desc.Signatures, signature)
+			Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
+
+			By("signing a second time to obtain an unrelated public key")
+			_, foreignPubKey := test.SignComponent(ctx, signatureName, signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+
+			By("mocking an ocm repository")
+			repositoryObj = test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
+
+			By("creating an ocm config holding the wrong public key")
+			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification",
+				test.SignatureVerification{
+					Signature: signatureName,
+					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					PublicKey: foreignPubKey,
+				})
+
+			By("creating a component")
+			component := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj,
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{
+						Name: repositoryObj.GetName(),
+					},
+					Component: componentName,
+					Semver:    Version1,
+					Interval:  metav1.Duration{Duration: time.Minute * 10},
+					OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
+				},
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+
+			By("checking that the invalid signature fails the component")
+			test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, component, v1alpha1.GetComponentVersionFailedReason,
+				"signature verification failed for signature test-signature")
+
+			By("delete resources manually")
+			test.DeleteObject(ctx, k8sClient, component)
+		})
+
 		It("verifies the signing of a component version using more than one signature", func(ctx SpecContext) {
 			By("creating a component version")
 			repo, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
