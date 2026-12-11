@@ -88,6 +88,21 @@ func (h *Helm) ChartReference() (string, error) {
 	return ref, nil
 }
 
+// OCIReference returns the OCI image reference of a chart in an oci:// repository: the
+// ChartReference without the scheme. An OCI tag cannot hold "+", so helm pushes a version
+// with build metadata (1.0.0+build) under a tag with "_" in its place (1.0.0_build), and
+// this does the same.
+func (h *Helm) OCIReference() (string, error) {
+	ref, err := h.ChartReference()
+	if err != nil {
+		return "", err
+	}
+	if version := h.GetVersion(); version != "" {
+		ref = strings.TrimSuffix(ref, version) + strings.ReplaceAll(version, "+", "_")
+	}
+	return strings.TrimPrefix(ref, "oci://"), nil
+}
+
 func (h *Helm) GetChartName() string {
 	chartParts := strings.Split(h.HelmChart, ":")
 	return chartParts[0]

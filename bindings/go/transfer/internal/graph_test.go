@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v4/pkg/registry"
 
 	v4alpha1 "ocm.software/open-component-model/bindings/go/descriptor/normalisation/json/v4alpha1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -319,9 +320,295 @@ func TestBuildGraphDefinition_HelmResource(t *testing.T) {
 	tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, withLocalBlobUploader())
 	require.NoError(t, err)
 
-	assert.Len(t, tgd.Transformations, 5)
+	assert.Len(t, tgd.Transformations, 4)
 	assert.Equal(t, helmv1alpha1.GetHelmChartV1alpha1, tgd.Transformations[0].Type)
-	assert.Equal(t, helmv1alpha1.ConvertHelmToOCIV1alpha1, tgd.Transformations[1].Type)
+	assert.Equal(t, ociv1alpha1.OCIAddLocalResourceV1alpha1, tgd.Transformations[1].Type)
+}
+
+// TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged checks that every oci:// chart is
+// streamed as the original OCI artifact, by the OCI image steps, and not rebuilt from the
+// chart tgz. A recorded manifest digest pins the source, so a moved tag cannot change what
+// is copied, and the target keeps the digest entry. A genericBlobDigest/v1 digest is
+// kept on the target as well: the build cannot tell a manifest digest from a chart layer
+// digest, so the transfer step replaces a chart layer digest.
+func TestBuildGraphDefinition_OCIHelmResourceCopiedUnchanged(t *testing.T) {
+	const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	manifestDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.OCIArtifactDigestV1, Value: sha}
+	chartLayerDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}
+	for _, tc := range []struct {
+		name      string
+		target    runtime.Typed
+		uploaders []transferv1alpha1.UploaderConfig
+		digest    *descriptor.Digest
+		// version is the chart version, 1.0.0 when empty.
+		version  string
+		wantType runtime.Type
+		// wantSource is the image reference of the source OCI artifact.
+		wantSource string
+		// wantReferenceName is the referenceName of the target local blob, empty for the OCI uploader.
+		wantReferenceName string
+		// wantTarget is the evaluated image reference of the target OCI artifact, empty for a local blob.
+		wantTarget string
+	}{
+		{
+			name: "manifest digest, local blob in OCI target", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
+			digest: manifestDigest, wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0@sha256:" + sha, wantReferenceName: "charts/my-chart:1.0.0",
+		},
+		{
+			name: "manifest digest, local blob in CTF target", target: testCTFRepo("/tmp/target"), uploaders: withLocalBlobUploader(),
+			digest: manifestDigest, wantType: ociv1alpha1.TransferOCIArtifactToCTFLocalBlobV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0@sha256:" + sha, wantReferenceName: "charts/my-chart:1.0.0",
+		},
+		{
+			name: "prefixed uppercase manifest digest, local blob", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
+			digest:     &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.OCIArtifactDigestV1, Value: "sha256:" + strings.ToUpper(sha)},
+			wantType:   ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0@sha256:" + sha, wantReferenceName: "charts/my-chart:1.0.0",
+		},
+		{
+			name: "no digest, local blob", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
+			wantType:   ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantReferenceName: "charts/my-chart:1.0.0",
+		},
+		{
+			name: "chart layer digest, local blob in OCI target", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
+			digest: chartLayerDigest, wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantReferenceName: "charts/my-chart:1.0.0",
+		},
+		{
+			// The marker keeps the content out of the signature, so the original artifact is
+			// copied unchecked, as an OCI image with the marker is.
+			name: "exclude-from-signature marker, local blob", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
+			digest: descriptor.NewExcludeFromSignatureDigest(), wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantReferenceName: "charts/my-chart:1.0.0",
+		},
+		{
+			name: "manifest digest, OCI uploader", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(ociUploaders()...),
+			digest: manifestDigest, wantType: ociv1alpha1.TransferOCIArtifactV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0@sha256:" + sha, wantTarget: "ghcr.io/target/charts/my-chart:1.0.0",
+		},
+		{
+			name: "chart layer digest, OCI uploader", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(ociUploaders()...),
+			digest: chartLayerDigest, wantType: ociv1alpha1.TransferOCIArtifactV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0", wantTarget: "ghcr.io/target/charts/my-chart:1.0.0",
+		},
+		{
+			// helm pushes a chart with build metadata under a tag with "_" in place of "+".
+			name: "build metadata in version, local blob", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(),
+			version: "1.0.0+build", wantType: ociv1alpha1.TransferOCIArtifactToOCILocalBlobV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0_build", wantReferenceName: "charts/my-chart:1.0.0_build",
+		},
+		{
+			name: "build metadata in version, OCI uploader", target: testOCIRepo("ghcr.io/target"), uploaders: withLocalBlobUploader(ociUploaders()...),
+			version: "1.0.0+build", wantType: ociv1alpha1.TransferOCIArtifactV1alpha1,
+			wantSource: "ghcr.io/charts/my-chart:1.0.0_build", wantTarget: "ghcr.io/target/charts/my-chart:1.0.0_build",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			version := tc.version
+			if version == "" {
+				version = "1.0.0"
+			}
+			chart := helmResource("my-chart", version, "oci://ghcr.io/charts", "my-chart")
+			chart.Digest = tc.digest
+			desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{chart}, nil)
+			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
+			roots := testTransferRoots("ocm.software/test", "1.0.0", tc.target, resolver)
+
+			tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, tc.uploaders)
+			r.NoError(err)
+
+			addCV, err := chooseAddType(tc.target)
+			r.NoError(err)
+			r.Equal([]runtime.Type{tc.wantType, addCV}, transformationTypes(tgd),
+				"no GetHelmChart and no file cleanup")
+
+			transfer := tgd.Transformations[0]
+			data, err := json.Marshal(transfer.Spec.Data, runtime.JSONOptions)
+			r.NoError(err)
+			var spec struct {
+				Resource       descriptorv2.Resource `json:"resource"`
+				TargetResource descriptorv2.Resource `json:"targetResource"`
+			}
+			r.NoError(json.Unmarshal(data, &spec))
+
+			var source ociv1.OCIImage
+			r.NoError(scheme.Convert(spec.Resource.Access, &source))
+			r.Equal(runtime.NewVersionedType(ociv1.LegacyType, ociv1.LegacyTypeVersion), source.Type)
+			r.Equal(tc.wantSource, source.ImageReference)
+
+			wantDigest := descriptor.ConvertToV2Digest(tc.digest)
+			r.Equal(wantDigest, spec.Resource.Digest, "the source digest is checked against the manifest")
+			r.Equal(wantDigest, spec.TargetResource.Digest, "the target keeps the recorded digest")
+
+			if tc.wantTarget != "" {
+				r.Equal(tc.wantTarget, evaluateTemplate(t, tgd, specImageReference(t, transfer)))
+				return
+			}
+			var target descriptorv2.LocalBlob
+			r.NoError(scheme.Convert(spec.TargetResource.Access, &target))
+			r.Equal(tc.wantReferenceName, target.ReferenceName)
+		})
+	}
+}
+
+// TestBuildGraphDefinition_OCIHelmResourceInvalidReference checks that an oci:// chart
+// copied as a local blob fails the build when its reference cannot be built, or cannot be
+// pinned to a malformed manifest digest.
+func TestBuildGraphDefinition_OCIHelmResourceInvalidReference(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		resource descriptor.Resource
+		digest   *descriptor.Digest
+		wantErr  string
+	}{
+		{
+			name:     "no chart name",
+			resource: helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", ""),
+			wantErr:  "cannot build chart reference: chart name is required",
+		},
+		{
+			name:     "unparsable repository URL",
+			resource: helmResource("my-chart", "1.0.0", "oci://ghcr.io:port/charts", "my-chart"),
+			wantErr:  "cannot build chart reference: error parsing helm repository URL",
+		},
+		{
+			name:     "manifest digest value not hex",
+			resource: helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", "my-chart"),
+			digest:   &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.OCIArtifactDigestV1, Value: "not-hex"},
+			wantErr:  "cannot pin chart ghcr.io/charts/my-chart:1.0.0 to its manifest digest",
+		},
+		{
+			name:     "manifest digest with unsupported hash algorithm",
+			resource: helmResource("my-chart", "1.0.0", "oci://ghcr.io/charts", "my-chart"),
+			digest:   &descriptor.Digest{HashAlgorithm: "SHA-1", NormalisationAlgorithm: descriptor.OCIArtifactDigestV1, Value: "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"},
+			wantErr:  "cannot pin chart ghcr.io/charts/my-chart:1.0.0 to its manifest digest",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			tc.resource.Digest = tc.digest
+			desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{tc.resource}, nil)
+			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
+			roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
+
+			_, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, withLocalBlobUploader())
+			r.ErrorContains(err, tc.wantErr)
+		})
+	}
+}
+
+// TestBuildGraphDefinition_HelmTgzAddSpec checks that the Add step of an HTTP chart reads
+// the tgz the Get step buffered and keeps the recorded digest, so the chart is not
+// converted to an OCI artifact. It covers the local blob path alone and behind an OCI
+// uploader, whose default match skips the chart.
+func TestBuildGraphDefinition_HelmTgzAddSpec(t *testing.T) {
+	tgzDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
+	for _, tc := range []struct {
+		name      string
+		digest    *descriptor.Digest
+		uploaders []transferv1alpha1.UploaderConfig
+	}{
+		{name: "local blob uploader", uploaders: withLocalBlobUploader()},
+		{name: "OCI uploader, then local blob uploader", uploaders: withLocalBlobUploader(ociUploaders()...)},
+		{name: "tgz digest, local blob uploader", digest: tgzDigest, uploaders: withLocalBlobUploader()},
+		{name: "tgz digest, OCI uploader, then local blob uploader", digest: tgzDigest, uploaders: withLocalBlobUploader(ociUploaders()...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			chart := helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")
+			chart.Digest = tc.digest
+			desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{chart}, nil)
+			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
+			roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
+
+			tgd, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, tc.uploaders)
+			r.NoError(err)
+			r.Equal([]runtime.Type{helmv1alpha1.GetHelmChartV1alpha1, ociv1alpha1.OCIAddLocalResourceV1alpha1, ociv1alpha1.OCIAddComponentVersionV1alpha1, FileCleanupVersionedType},
+				transformationTypes(tgd))
+
+			getID := tgd.Transformations[0].ID
+			add := tgd.Transformations[1]
+			file, ok := add.Spec.Data["file"].(map[string]any)
+			r.True(ok, "add spec must carry a file spec")
+			r.Equal(fmt.Sprintf("${%s.output.chartFile.uri}", getID), file["uri"])
+			r.Equal(registry.ChartLayerMediaType, file["mediaType"], "the copied tgz must carry the helm chart media type")
+			resource, ok := add.Spec.Data["resource"].(map[string]any)
+			r.True(ok, "add spec must carry a resource")
+			access, ok := resource["access"].(map[string]any)
+			r.True(ok, "add resource must carry an access")
+			r.NotContains(access, "referenceName", "a tgz is not an OCI artifact and has no reference name")
+			r.Equal(fmt.Sprintf("${has(%s.output.resource.digest) ? %s.output.resource.digest : null}", getID, getID), resource["digest"])
+			data, err := json.Marshal(tgd.Transformations[0].Spec.Data, runtime.JSONOptions)
+			r.NoError(err)
+			var getSpec struct {
+				Resource descriptorv2.Resource `json:"resource"`
+			}
+			r.NoError(json.Unmarshal(data, &getSpec))
+			r.Equal(descriptor.ConvertToV2Digest(tc.digest), getSpec.Resource.Digest, "the Get step checks the tgz against the recorded digest")
+		})
+	}
+}
+
+// TestBuildGraphDefinition_HTTPHelmResourceDigestGuard checks the digest guard for an HTTP
+// chart, which is copied as a tgz. A digest with a normalisation other than genericBlobDigest/v1 fails the build,
+// complete or not. A complete one would be kept without a check, so the copy would carry a
+// digest that does not match its blob. An incomplete one would fail only after the
+// download. A SHA-512 digest fails too, because the store checks a local blob with SHA-256
+// only. So does the spelling "sha256" or "SHA256", because the store maps only "SHA-256". A value with a "sha256:" prefix or uppercase hex fails, because the store compares
+// the value as a raw string with bare lowercase hex. Three digests must build: a genericBlobDigest/v1 digest (the signed case), a
+// digest without a normalisation, which the local blob store completes, and the
+// full exclude-from-signature marker in any case, which is copied as is. A digest with only
+// some marker fields fails, because the store would reject it after the download. That
+// includes the marker hash and normalisation with a real value.
+func TestBuildGraphDefinition_HTTPHelmResourceDigestGuard(t *testing.T) {
+	const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	ociDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: sha}
+	genericDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}
+	noNormalisationDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", Value: sha}
+	incompleteOCIDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1"}
+	for _, tc := range []struct {
+		name      string
+		uploaders []transferv1alpha1.UploaderConfig
+		digest    *descriptor.Digest
+		// wantErr is empty when the build must succeed.
+		wantErr string
+	}{
+		{name: "rejects oci digest", uploaders: withLocalBlobUploader(), digest: ociDigest, wantErr: "ociArtifactDigest/v1"},
+		{name: "rejects incomplete oci digest", uploaders: withLocalBlobUploader(), digest: incompleteOCIDigest, wantErr: "ociArtifactDigest/v1"},
+		{name: "rejects sha-512 digest", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-512", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha + sha}, wantErr: `hash algorithm "SHA-512"`},
+		{name: "rejects lower-case hash algorithm", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "sha256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}, wantErr: `hash algorithm "sha256"`},
+		{name: "rejects hash algorithm without a hyphen", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}, wantErr: `hash algorithm "SHA256"`},
+		{name: "rejects prefixed digest value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: "sha256:" + sha}, wantErr: "digest value"},
+		{name: "rejects uppercase digest value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: strings.ToUpper(sha)}, wantErr: "digest value"},
+		{name: "accepts generic digest", uploaders: withLocalBlobUploader(), digest: genericDigest},
+		{name: "accepts digest without normalisation", uploaders: withLocalBlobUploader(), digest: noNormalisationDigest},
+		{name: "accepts exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: descriptor.NewExcludeFromSignatureDigest()},
+		{name: "accepts lower-case exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: strings.ToLower(descriptor.NoDigest), NormalisationAlgorithm: strings.ToLower(descriptor.ExcludeFromSignature), Value: strings.ToLower(descriptor.NoDigest)}},
+		{name: "rejects exclude-from-signature marker with a real value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: descriptor.NoDigest, NormalisationAlgorithm: descriptor.ExcludeFromSignature, Value: sha}, wantErr: descriptor.ExcludeFromSignature},
+		{name: "rejects exclude-from-signature marker with a real hash algorithm", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.ExcludeFromSignature, Value: descriptor.NoDigest}, wantErr: descriptor.ExcludeFromSignature},
+		{name: "rejects partial exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{NormalisationAlgorithm: descriptor.ExcludeFromSignature}, wantErr: descriptor.ExcludeFromSignature},
+		{name: "rejects no-digest hash with generic normalisation", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: descriptor.NoDigest, NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: descriptor.NoDigest}, wantErr: `hash algorithm "NO-DIGEST"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			chart := helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")
+			chart.Digest = tc.digest
+			desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{chart}, nil)
+			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
+			roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
+
+			_, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, tc.uploaders)
+			if tc.wantErr == "" {
+				r.NoError(err)
+				return
+			}
+			r.ErrorContains(err, "my-chart")
+			r.ErrorContains(err, tc.wantErr)
+		})
+	}
 }
 
 func TestBuildGraphDefinition_GitHubResource(t *testing.T) {
@@ -848,7 +1135,7 @@ func TestBuildGraphDefinition_NoCleanupForStreamingOCIArtifact_OCIUploader(t *te
 	assert.Nil(t, cleanup, "streaming OCI path should not produce a FileCleanup node")
 }
 
-func TestBuildGraphDefinition_CleanupReferencesConvertAndAddSpec_Helm(t *testing.T) {
+func TestBuildGraphDefinition_CleanupReferencesGetAndAddSpec_Helm(t *testing.T) {
 	sourceRepo := testOCIRepo("ghcr.io/source")
 	targetRepo := testOCIRepo("ghcr.io/target")
 	desc := testDescriptor("ocm.software/test", "1.0.0",
@@ -863,23 +1150,15 @@ func TestBuildGraphDefinition_CleanupReferencesConvertAndAddSpec_Helm(t *testing
 	require.NotNil(t, cleanup)
 
 	exprs := cleanupFileExpressions(t, cleanup)
-	require.Len(t, exprs, 3)
+	require.Len(t, exprs, 2)
 
-	// Chart file and prov file reference Convert's spec
-	assert.Contains(t, exprs[0], "Convert")
-	assert.Contains(t, exprs[0], ".spec.chartFile")
-	assert.Contains(t, exprs[1], "Convert")
-	assert.Contains(t, exprs[1], ".spec.?provFile")
+	// Prov file references Get's output: no step consumes it
+	assert.Contains(t, exprs[0], "Get")
+	assert.Contains(t, exprs[0], ".output.?provFile")
 
-	// OCI layout file references Add's spec
-	assert.Contains(t, exprs[2], "Add")
-	assert.Contains(t, exprs[2], ".spec.file")
-
-	// None should reference .output (producer)
-	for _, expr := range exprs {
-		assert.NotContains(t, expr, ".output.",
-			"expression %q must reference consumer spec, not producer output", expr)
-	}
+	// Chart file references Add's spec
+	assert.Contains(t, exprs[1], "Add")
+	assert.Contains(t, exprs[1], ".spec.file")
 }
 
 func TestBuildGraphDefinition_NoCleanupWhenNoResources(t *testing.T) {

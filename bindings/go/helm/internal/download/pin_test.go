@@ -2,6 +2,7 @@ package download
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"encoding/pem"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	godigest "github.com/opencontainers/go-digest"
@@ -255,4 +257,97 @@ func newChartRegistry(t *testing.T, repo, tag string, tgz, prov []byte) (*httpte
 	}))
 	t.Cleanup(srv.Close)
 	return srv, manifestDigest
+}
+
+// The registry serves no blobs, so every case also shows that only the manifest is read.
+func TestResolveOCIManifestDigest(t *testing.T) {
+	chart := godigest.FromString("chart archive")
+	prov := ociImageSpecV1.Descriptor{MediaType: internal.ProvLayerMediaType, Digest: godigest.FromString("provenance")}
+	tests := []struct {
+		name    string
+		layers  []ociImageSpecV1.Descriptor
+		want    godigest.Digest
+		wantErr string
+	}{
+		{
+			name:   "chart layer",
+			layers: []ociImageSpecV1.Descriptor{{MediaType: internal.ChartLayerMediaType, Digest: chart}},
+			want:   chart,
+		},
+		{
+			name:    "invalid layer digest",
+			layers:  []ociImageSpecV1.Descriptor{{MediaType: internal.ChartLayerMediaType, Digest: "abc"}},
+			wantErr: "invalid digest",
+		},
+		{
+			// Old charts that OCM v1 signed use the legacy media type.
+			name:   "legacy chart layer",
+			layers: []ociImageSpecV1.Descriptor{{MediaType: internal.LegacyChartLayerMediaType, Digest: chart}},
+			want:   chart,
+		},
+		{
+			// The manifest digest is still known, so it can still be compared.
+			name:   "no chart layer",
+			layers: []ociImageSpecV1.Descriptor{prov},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			manifest, err := json.Marshal(ociImageSpecV1.Manifest{
+				Versioned: specs.Versioned{SchemaVersion: 2},
+				MediaType: ociImageSpecV1.MediaTypeImageManifest,
+				Layers:    tc.layers,
+			}, runtime.JSONOptions)
+			r.NoError(err)
+			var mu sync.Mutex
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				ref, ok := strings.CutPrefix(req.URL.Path, "/v2/charts/mychart/manifests/")
+				if !ok {
+					http.NotFound(w, req)
+					return
+				}
+				mu.Lock()
+				requests = append(requests, req.Method+" "+ref)
+				mu.Unlock()
+				w.Header().Set("Content-Type", ociImageSpecV1.MediaTypeImageManifest)
+				w.Header().Set("Docker-Content-Digest", godigest.FromBytes(manifest).String())
+				w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
+				if req.Method != http.MethodHead {
+					_, _ = w.Write(manifest)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			gotManifest, gotLayer, err := ResolveOCIManifestDigest(t.Context(), "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
+			if tc.wantErr != "" {
+				r.ErrorContains(err, tc.wantErr)
+				return
+			}
+			r.NoError(err)
+			r.Equal(godigest.FromBytes(manifest), gotManifest)
+			r.Equal(tc.want, gotLayer)
+			// One request: both digests come from the same manifest even if the tag moves.
+			mu.Lock()
+			defer mu.Unlock()
+			r.Equal([]string{"GET 0.1.0"}, requests)
+		})
+	}
+}
+
+// The registry never answers, so only cancelling lets the call return.
+func TestResolveOCIManifestDigest_ReturnsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		cancel()
+		<-release
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	_, _, err := ResolveOCIManifestDigest(ctx, "oci://"+strings.TrimPrefix(srv.URL, "http://")+"/charts/mychart:0.1.0", nil, plainHTTPConfig())
+	require.ErrorIs(t, err, context.Canceled)
 }

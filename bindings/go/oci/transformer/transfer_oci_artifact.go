@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/opencontainers/go-digest"
+
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	internaldigest "ocm.software/open-component-model/bindings/go/oci/internal/digest"
 	"ocm.software/open-component-model/bindings/go/oci/spec/transformation/v1alpha1"
 	ocistream "ocm.software/open-component-model/bindings/go/oci/stream"
 	"ocm.software/open-component-model/bindings/go/repository"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -76,6 +80,7 @@ func (t *TransferOCIArtifact) Transform(ctx context.Context, step runtime.Typed)
 	if err != nil {
 		return nil, fmt.Errorf("failed creating resource stream for %v: %w", srcResource.ToIdentity(), err)
 	}
+	dropChartLayerDigest(srcResource, targetResource, stream.Root().Digest)
 
 	updatedResource, err := streamingRepo.UploadResourceStream(ctx, targetResource, stream, dstCreds)
 	if err != nil {
@@ -90,4 +95,25 @@ func (t *TransferOCIArtifact) Transform(ctx context.Context, step runtime.Typed)
 
 	transformation.Output.Resource = v2UpdatedResource
 	return &transformation, nil
+}
+
+// dropChartLayerDigest removes the digest of target when it is the genericBlobDigest/v1 of the
+// chart layer of an oci:// helm chart, as OCM v1 records it. The target store then records the
+// ociArtifactDigest/v1 of root. Such a digest is the source digest and does not match root:
+// the source read accepts a genericBlobDigest/v1 that does not match root only as the chart
+// layer digest of root. A genericBlobDigest/v1 that matches root is the manifest digest, as OCM
+// v2 before v0.22.0 records it; it is kept with its label, so a signature over it stays valid.
+func dropChartLayerDigest(source, target *descriptor.Resource, root digest.Digest) {
+	d := target.Digest
+	if !internaldigest.IsComplete(d) || d.NormalisationAlgorithm != descriptor.GenericBlobDigestV1 {
+		return
+	}
+	if source.Digest == nil || *source.Digest != *d {
+		return
+	}
+	// Parsed as the source read parses it, which also accepts uppercase and prefixed values.
+	if want, err := integrity.ParseDigest(d); err != nil || want == root {
+		return
+	}
+	target.Digest = nil
 }

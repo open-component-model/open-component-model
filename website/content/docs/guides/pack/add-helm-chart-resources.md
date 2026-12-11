@@ -41,15 +41,15 @@ preference:
    natively addressable, and it is pullable with `helm pull oci://`. Use this
    whenever the chart lives in an OCI registry.
 2. **`access: Helm/v1`** references a chart in a classic HTTP/HTTPS Helm chart
-   repository. Use it only when the chart is not available over OCI. This access
-   does not support `oci://` repositories.
+   repository. Use it only when the chart is not available over OCI. For a chart in an
+   `oci://` repository, prefer `OCIImage/v1`.
 3. **`input: Helm/v1`** reads the chart at build time (from a local `path` or a
    remote `helmRepository`) and stores it **by value** as a local blob. Use it when
    the chart must travel self-contained inside the component.
 
 Referenced charts are marked `relation: external`. On transfer, OCM resolves the
 chart and, with the OCI uploader applied, uploads it as a standalone OCI artifact
-in the target registry (see
+in the target registry. The OCI uploader does not upload an HTTP(S) chart (see
 [Upload OCI Images]({{< relref "docs/guides/transfer/upload-oci-images.md" >}})).
 
 ## Prerequisites
@@ -267,7 +267,7 @@ ocm download resource \
 
 ## Next Steps
 
-- [Guides: Upload OCI Images]({{< relref "docs/guides/transfer/upload-oci-images.md" >}}) - transfer the component version so the chart lands as a standalone, `helm pull`-able OCI artifact
+- [Guides: Upload OCI Images]({{< relref "docs/guides/transfer/upload-oci-images.md" >}}) - transfer the component version so an OCI-hosted chart lands as a standalone, `helm pull`-able OCI artifact
 - [Guides: Add OCI Artifacts]({{< relref "docs/guides/pack/add-oci-artifacts.md" >}}) - embed container images and OCI-hosted charts as native OCI artifacts
 
 ## Related Documentation

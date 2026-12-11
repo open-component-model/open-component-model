@@ -37,12 +37,7 @@ func TestResourceDigestNormalization(t *testing.T) {
 			name:          "historical OCI chart",
 			normalization: "ociArtifactDigest/v1",
 			existing:      &runtime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: resolved.Encoded()},
-		},
-		{
-			name:          "partial historical OCI chart",
-			normalization: "ociArtifactDigest/v1",
-			existing:      &runtime.Digest{NormalisationAlgorithm: "genericBlobDigest/v1", Value: resolved.Encoded()},
-			want:          runtime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: resolved.Encoded()},
+			wantError:     "normalisation algorithm mismatch",
 		},
 		{
 			name:          "partial OCI hash spelling",

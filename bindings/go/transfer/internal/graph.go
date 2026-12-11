@@ -417,6 +417,13 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 	resourceID := identityToTransformationID(resourceIdentity)
 	addResourceID := fmt.Sprintf("%sAdd%s", id, resourceID)
 
+	if acc, ok := access.(*helmv1.Helm); ok && isOCIHelmRepository(acc.HelmRepository) {
+		var err error
+		if resource, access, err = helmOCIArtifactResource(resource, acc); err != nil {
+			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
+		}
+	}
+
 	switch acc := access.(type) {
 	case *descriptorv2.LocalBlob:
 		// Streamed (TransferLocalBlob): no file buffer to clean up.
@@ -446,7 +453,7 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 		}
 		return nil, nil
 	case *helmv1.Helm:
-		if err := processHelm(resource, id, val, tgd, toSpec, resourceTransformIDs, i, ""); err != nil {
+		if err := processHelmTgz(resource, id, val, tgd, toSpec, resourceTransformIDs, i); err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
 		}
 		return helmFileExpressions(id, resourceID), nil
@@ -558,13 +565,12 @@ func (u *unmatchedResources) report(ctx context.Context) error {
 }
 
 // helmFileExpressions returns the CEL spec-field expressions of the file buffers a Helm
-// chart transfer produces (see processHelm), for cleanup.
+// chart transfer produces (see processHelmTgz), for cleanup.
 func helmFileExpressions(id, resourceID string) []string {
-	convertResourceID := fmt.Sprintf("%sConvert%s", id, resourceID)
 	return []string{
-		fmt.Sprintf("${%s.spec.chartFile}", convertResourceID),
+		// No step consumes provFile, so it is read from the Get output.
 		// provFile is optional; cleanup transformer skips empty URIs.
-		fmt.Sprintf("${%s.spec.?provFile}", convertResourceID),
+		fmt.Sprintf("${%sGet%s.output.?provFile}", id, resourceID),
 		fmt.Sprintf("${%sAdd%s.spec.file}", id, resourceID),
 	}
 }

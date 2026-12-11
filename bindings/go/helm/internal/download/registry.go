@@ -147,17 +147,19 @@ func fetchLayer(ctx context.Context, repo *remote.Repository, desc ociImageSpecV
 }
 
 // ResolveOCIManifestDigest resolves the manifest digest an oci:// chart reference points to.
-func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
+// It also returns the digest of the chart layer ("" if the manifest has none). Both come from one
+// response, so they belong to the same manifest even if the tag moves. The chart is not downloaded.
+func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (manifest, layer godigest.Digest, err error) {
 	ref, err := parseOCIReference(chartReference)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	reference := ref.Digest
 	if reference == "" {
 		reference = ref.Tag
 	}
 	if reference == "" {
-		return "", fmt.Errorf("OCI chart reference %q has neither a tag nor a digest", chartReference)
+		return "", "", fmt.Errorf("OCI chart reference %q has neither a tag nor a digest", chartReference)
 	}
 
 	var username, password string
@@ -170,16 +172,15 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds 
 	}
 	plainHTTP, err := chartPlainHTTP(ctx, chartReference, httpConfig)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	repo, err := newRegistryRepository(ref, newClient(httpConfig), username, password, plainHTTP)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	desc, err := repo.Resolve(ctx, reference)
-	if err != nil {
-		return "", fmt.Errorf("error resolving OCI chart reference %q: %w", ref, err)
+	if manifest, layer, err = readOCIChartDigests(ctx, repo, reference); err != nil {
+		return "", "", fmt.Errorf("error resolving OCI chart reference %q: %w", ref, err)
 	}
-	return desc.Digest, nil
+	return manifest, layer, nil
 }

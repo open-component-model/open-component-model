@@ -18,6 +18,7 @@ import (
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/digestprocessor"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -31,7 +32,8 @@ var _ digestprocessor.BuiltinDigestProcessorPlugin = (*DigestProcessor)(nil)
 
 // DigestProcessor resolves digests for Helm chart access types.
 // For HTTP/S repositories it fetches the repository index.yaml and extracts the chart digest.
-// For OCI repositories it resolves the OCI manifest digest.
+// For OCI repositories it resolves the OCI manifest digest. An existing genericBlobDigest/v1 that
+// is not the manifest digest is checked against the digest of the chart .tgz, as OCM v1 records it.
 type DigestProcessor struct {
 	httpConfig *httpv1alpha1.Config
 }
@@ -114,7 +116,15 @@ func (p *DigestProcessor) ProcessResourceDigest(
 		if ref, err = helm.ChartReference(); err != nil {
 			return nil, fmt.Errorf("error constructing chart reference: %w", err)
 		}
-		resolvedDigest, err = download.ResolveOCIManifestDigest(ctx, ref, ociCreds, p.httpConfig)
+		var layer godigest.Digest
+		if resolvedDigest, layer, err = download.ResolveOCIManifestDigest(ctx, ref, ociCreds, p.httpConfig); err != nil {
+			return nil, fmt.Errorf("failed to resolve digest of resource: %w", err)
+		}
+		if resource.Digest != nil {
+			if resolvedDigest, normalisation, err = integrity.MatchOCIChartDigest(resource.Digest, resolvedDigest, layer); err != nil {
+				return nil, fmt.Errorf("failed to verify digest of resource: %w", err)
+			}
+		}
 	} else {
 		var helmCreds *helmcredsv1.HelmHTTPCredentials
 		if credentials != nil {
@@ -222,8 +232,7 @@ func verifyDigest(target *runtime.Digest, d godigest.Digest, normalisation strin
 		return fmt.Errorf("target digest is nil")
 	}
 	complete := target.HashAlgorithm != "" && target.NormalisationAlgorithm != "" && target.Value != ""
-	if target.NormalisationAlgorithm != "" && target.NormalisationAlgorithm != normalisation &&
-		(normalisation != ociArtifactDigestV1 || target.NormalisationAlgorithm != genericBlobDigestV1) {
+	if target.NormalisationAlgorithm != "" && target.NormalisationAlgorithm != normalisation {
 		return fmt.Errorf("normalisation algorithm mismatch: expected %s, got %s", normalisation, target.NormalisationAlgorithm)
 	}
 	if target.Value != "" && target.Value != d.Encoded() {

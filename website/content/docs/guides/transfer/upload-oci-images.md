@@ -30,7 +30,7 @@ artifact in the target registry. The resource is stored independently of the
 component version, so it is directly pullable.
 
 With no `match` field, the uploader uses its default selection: on OCI registry
-targets it uploads `OCIImage` resources (all aliases), `Helm` chart resources, and
+targets it uploads `OCIImage` resources (all aliases), `Helm` chart resources from `oci://` repositories, and
 `LocalBlob` resources that hold an OCI manifest and carry a `referenceName`. That
 is exactly the scope of the deprecated `--upload-as ociArtifact` flag. With no
 `imageReference` field, the uploader derives the target reference automatically
@@ -99,10 +99,13 @@ docker pull ghcr.io/<target-namespace>/org/image:v1
 The OCI uploader's default selection also covers `Helm` chart resources
 (a `helmChart` resource with `Helm/v1` access, see
 [Add Helm Chart Resources]({{< relref "docs/guides/pack/add-helm-chart-resources.md" >}})
-for authoring one). During transfer the chart is converted to an OCI artifact and,
+for authoring one). A chart from an `oci://` repository is copied as its original OCI artifact and,
 with the uploader applied, uploaded as a separate image in the target registry.
 Without the uploader the chart stays embedded as a local blob, coupled to the
 component version and not pullable with the Helm CLI.
+
+The OCI uploader does not upload an HTTP(S) Helm chart. With
+`--copy-resources`, the chart is copied as its `.tgz` into a local blob.
 
 Inspect the component descriptor to find the resulting reference:
 
@@ -140,7 +143,7 @@ For example, to build the reference from resource metadata:
 ```
 
 An explicit `match` may select only resources the OCI uploader can upload: OCI
-images, Helm charts, and local blobs holding an OCI manifest. Selecting anything
+images, `oci://` Helm charts, and local blobs holding an OCI manifest. Selecting anything
 else fails the transfer.
 
 For the full `match` / `imageReference` schema, the default expressions, and more
