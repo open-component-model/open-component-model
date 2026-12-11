@@ -9,7 +9,7 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 
-	"ocm.software/open-component-model/bindings/go/helm/ocichart"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 )
 
 // readOCIChartDigests fetches only the manifest reference names in repo and reads both
@@ -27,7 +27,7 @@ func readOCIChartDigests(ctx context.Context, repo *remote.Repository, reference
 		// Not a chart manifest, so there is no chart layer to read, only its digest to compare.
 		return manifest, "", nil
 	}
-	chart, _, err := ocichart.ChartLayer(raw)
+	chart, _, err := integrity.OCIChartLayer(raw)
 	if err != nil {
 		return "", "", err
 	}

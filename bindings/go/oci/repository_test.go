@@ -4782,3 +4782,109 @@ func TestRepository_NestedManifestLocalResource_CopiedFromSourceStore(t *testing
 		r.Equal(main.Digest, tagged.Digest)
 	})
 }
+
+// TestRepository_DownloadResource_HelmChartLayerDigest covers an oci:// helm chart read as
+// an OCI artifact. OCM v1 records such a chart by the genericBlobDigest/v1 of its chart
+// layer, so the read accepts that digest, and fails when the tag moved to another chart.
+func TestRepository_DownloadResource_HelmChartLayerDigest(t *testing.T) {
+	ctx := t.Context()
+	r := require.New(t)
+
+	fs, err := filesystem.NewFS(t.TempDir(), os.O_RDWR)
+	r.NoError(err)
+	store := ocictf.NewFromCTF(ctf.NewFileSystemCTF(fs))
+	repo := Repository(t, ocictf.WithCTF(store))
+
+	const imageRef = "ghcr.io/charts/my-chart:1.0.0"
+	imgStore, err := store.StoreForReference(ctx, imageRef)
+	r.NoError(err)
+	chartData := []byte("chart archive")
+	chartLayer := content.NewDescriptorFromBytes("application/vnd.cncf.helm.chart.content.v1.tar+gzip", chartData)
+	r.NoError(imgStore.Push(ctx, chartLayer, bytes.NewReader(chartData)))
+	manifest, err := oras.PackManifest(ctx, imgStore, oras.PackManifestVersion1_1, "application/vnd.cncf.helm.config.v1+json", oras.PackManifestOptions{
+		Layers: []ociImageSpecV1.Descriptor{chartLayer},
+	})
+	r.NoError(err)
+	r.NoError(imgStore.Tag(ctx, manifest, "1.0.0"))
+
+	for _, tc := range []struct {
+		name      string
+		algorithm string
+		value     string
+		wantError string
+	}{
+		{name: "chart layer digest", value: chartLayer.Digest.Encoded()},
+		{name: "uppercase chart layer digest", value: strings.ToUpper(chartLayer.Digest.Encoded())},
+		{name: "SHA-512 chart layer digest", algorithm: "SHA-512", value: digest.SHA512.FromBytes(chartData).Encoded()},
+		{name: "manifest digest", value: manifest.Digest.Encoded()},
+		{name: "tag moved", value: digest.FromString("another chart").Encoded(), wantError: "digest value mismatch"},
+		{name: "tag moved, SHA-512", algorithm: "SHA-512", value: digest.SHA512.FromString("another chart").Encoded(), wantError: "digest value mismatch"},
+	} {
+		if tc.algorithm == "" {
+			tc.algorithm = "SHA-256"
+		}
+		resource := &descriptor.Resource{
+			ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: "my-chart", Version: "1.0.0"}},
+			Type:        "helmChart",
+			Access: &v1.OCIImage{
+				Type:           runtime.NewVersionedType(v1.OCIImageType, v1.Version),
+				ImageReference: imageRef,
+			},
+			Digest: &descriptor.Digest{HashAlgorithm: tc.algorithm, NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: tc.value},
+		}
+		t.Run(tc.name+", download", func(t *testing.T) {
+			r := require.New(t)
+			_, err := repo.DownloadResource(t.Context(), resource)
+			if tc.wantError != "" {
+				r.ErrorContains(err, tc.wantError)
+				return
+			}
+			r.NoError(err)
+		})
+		t.Run(tc.name+", stream", func(t *testing.T) {
+			r := require.New(t)
+			stream, err := repo.DownloadResourceStream(t.Context(), resource)
+			if tc.wantError != "" {
+				r.ErrorContains(err, tc.wantError)
+				return
+			}
+			r.NoError(err)
+			r.Equal(manifest.Digest, stream.Root().Digest)
+		})
+	}
+}
+
+// TestRepository_DownloadResource_InvalidHelmChartLayerDigest checks that a chart layer
+// digest a registry serves in a broken form is an error, not a panic.
+func TestRepository_DownloadResource_InvalidHelmChartLayerDigest(t *testing.T) {
+	ctx := t.Context()
+	r := require.New(t)
+
+	fs, err := filesystem.NewFS(t.TempDir(), os.O_RDWR)
+	r.NoError(err)
+	store := ocictf.NewFromCTF(ctf.NewFileSystemCTF(fs))
+	repo := Repository(t, ocictf.WithCTF(store))
+
+	const imageRef = "ghcr.io/charts/my-chart:1.0.0"
+	imgStore, err := store.StoreForReference(ctx, imageRef)
+	r.NoError(err)
+	raw, err := json.Marshal(ociImageSpecV1.Manifest{
+		MediaType: ociImageSpecV1.MediaTypeImageManifest,
+		Layers:    []ociImageSpecV1.Descriptor{{MediaType: "application/vnd.cncf.helm.chart.content.v1.tar+gzip", Digest: "bogus"}},
+	})
+	r.NoError(err)
+	manifest := content.NewDescriptorFromBytes(ociImageSpecV1.MediaTypeImageManifest, raw)
+	r.NoError(imgStore.Push(ctx, manifest, bytes.NewReader(raw)))
+	r.NoError(imgStore.Tag(ctx, manifest, "1.0.0"))
+
+	_, err = repo.DownloadResource(ctx, &descriptor.Resource{
+		ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: "my-chart", Version: "1.0.0"}},
+		Type:        "helmChart",
+		Access: &v1.OCIImage{
+			Type:           runtime.NewVersionedType(v1.OCIImageType, v1.Version),
+			ImageReference: imageRef,
+		},
+		Digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: digest.FromString("chart archive").Encoded()},
+	})
+	r.ErrorContains(err, "invalid digest \"bogus\"")
+}

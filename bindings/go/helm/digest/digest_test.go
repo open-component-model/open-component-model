@@ -574,7 +574,6 @@ func newPlainChartRegistry(t *testing.T, tgz []byte) (*httptest.Server, godigest
 	manifest, err := json.Marshal(ociImageSpecV1.Manifest{
 		Versioned: specs.Versioned{SchemaVersion: 2},
 		MediaType: ociImageSpecV1.MediaTypeImageManifest,
-		Config:    ociImageSpecV1.Descriptor{MediaType: registry.ConfigMediaType, Digest: godigest.FromString("config")},
 		Layers: []ociImageSpecV1.Descriptor{{
 			MediaType: registry.ChartLayerMediaType,
 			Digest:    godigest.FromBytes(tgz),

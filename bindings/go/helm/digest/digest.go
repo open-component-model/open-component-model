@@ -11,7 +11,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helminternal "ocm.software/open-component-model/bindings/go/helm/internal"
 	"ocm.software/open-component-model/bindings/go/helm/internal/download"
-	"ocm.software/open-component-model/bindings/go/helm/ocichart"
 	"ocm.software/open-component-model/bindings/go/helm/spec/access"
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	helmcreds "ocm.software/open-component-model/bindings/go/helm/spec/credentials"
@@ -19,6 +18,7 @@ import (
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/digestprocessor"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	ocmruntime "ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -121,7 +121,7 @@ func (p *DigestProcessor) ProcessResourceDigest(
 			return nil, fmt.Errorf("failed to resolve digest of resource: %w", err)
 		}
 		if resource.Digest != nil {
-			if resolvedDigest, normalisation, err = ocichart.MatchDigest(resource.Digest, resolvedDigest, layer); err != nil {
+			if resolvedDigest, normalisation, err = integrity.MatchOCIChartDigest(resource.Digest, resolvedDigest, layer); err != nil {
 				return nil, fmt.Errorf("failed to verify digest of resource: %w", err)
 			}
 		}

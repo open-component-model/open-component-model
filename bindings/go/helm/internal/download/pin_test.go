@@ -297,7 +297,6 @@ func TestResolveOCIManifestDigest(t *testing.T) {
 			manifest, err := json.Marshal(ociImageSpecV1.Manifest{
 				Versioned: specs.Versioned{SchemaVersion: 2},
 				MediaType: ociImageSpecV1.MediaTypeImageManifest,
-				Config:    ociImageSpecV1.Descriptor{MediaType: internal.ConfigMediaType, Digest: godigest.FromString("config")},
 				Layers:    tc.layers,
 			}, runtime.JSONOptions)
 			r.NoError(err)
