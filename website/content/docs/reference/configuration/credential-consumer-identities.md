@@ -172,7 +172,12 @@ For detailed matching examples and edge cases, see [Tutorial: Understand Credent
 
 Used when OCM accesses a remote HTTP(S) Helm chart repository — pulling or resolving Helm charts referenced as
 resources. The identity is derived from the Helm repository URL using the same URL-based attributes as `OCIRegistry`.
-Charts in an `oci://` repository use `OCIRegistry` instead, see [OCI-based Helm repositories](#helm-oci).
+
+{{< callout context="note" >}}
+For a Helm repository with the `oci` scheme (`oci://...`), configure an `OCIRegistry/v1` entry with
+`OCICredentials/v1`, not `HelmChartRepository/v1`. A `HelmChartRepository/v1` entry never matches an `oci://` chart.
+See [OCI-based Helm repositories](#helm-oci).
+{{< /callout >}}
 
 ### Identity Attributes
 
