@@ -20,7 +20,7 @@ Unlike a Software Bill of Materials (SBOM), which describes dependencies inside 
 
 OCI image signatures are tied to the registry they were created in. Copy an image to a new registry and the original signature may no longer be verifiable there. This breaks the trust chain exactly where it matters most: at the boundary between environments.
 
-OCM signs the **component descriptor**, not individual files. Because the descriptor contains the content digest of every artifact, one signature covers the entire delivery. And because registry addresses are excluded from what gets signed, the signature remains valid after any number of transfers. The signed content is *what the artifacts contain*, not *where they are stored*.
+OCM signs the **component descriptor**, not individual files. The descriptor records the content digest of each artifact it covers, so one signature protects all of them. Registry addresses are not part of what gets signed, so the signature stays valid after any number of transfers. The signature covers *what the artifacts contain*, not *where they are stored*.
 
 The result: sign once in your build pipeline. Verify anywhere, including in a cluster that cannot reach the registry the component was originally signed in.
 
