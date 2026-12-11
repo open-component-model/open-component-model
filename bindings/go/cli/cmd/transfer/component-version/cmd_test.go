@@ -953,11 +953,14 @@ func TestTransferComponentVersion_BuffersInConfiguredTempFolder(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
+	// A GET download is streamed into the local blob; a request with another verb keeps the
+	// buffered file path, which is what this test is about.
 	wgetAccess := &runtime.Raw{}
 	r.NoError(wgetaccess.Scheme.Convert(&wgetv1.Wget{
 		Type:      runtime.NewVersionedType(wgetaccess.WgetConsumerType, wgetv1.Version),
 		URL:       srv.URL + "/file.txt",
 		MediaType: "text/plain",
+		Verb:      http.MethodPost,
 	}, wgetAccess))
 
 	fromDesc := createTestDescriptor("ocm.software/temp-folder-test", "1.0.0")
@@ -979,8 +982,8 @@ func TestTransferComponentVersion_BuffersInConfiguredTempFolder(t *testing.T) {
 
 	// The folder does not exist yet: the transformation creates it.
 	tempFolder := filepath.Join(t.TempDir(), "buffer")
-	// The local blob uploader makes the wget resource a by-value transfer, which buffers its
-	// content to a file before it is embedded in the target.
+	// The local blob uploader makes the wget resource a by-value transfer, which buffers the
+	// content of a non-GET request to a file before it is embedded in the target.
 	configFile := filepath.Join(t.TempDir(), "config.yaml")
 	r.NoError(os.WriteFile(configFile, []byte(
 		"type: generic.config.ocm.software/v1\nconfigurations:\n"+
