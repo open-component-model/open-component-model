@@ -296,6 +296,39 @@ Two further channels are unchanged by the transport choice:
 > under the contributor guidelines; this ADR records the format decision, and the dependency is
 > introduced when the portable-plugin transport is implemented.
 
+#### Contract dispatch: one WebAssembly export per contract method
+
+A `native` plugin expresses the contract it implements as a multi-method Go interface, and the
+reference SDK dispatches each method by a named HTTP route (for example
+`/resource/digest/process`). A `portable` plugin expresses the same thing structurally: **each
+contract method is a distinct WebAssembly export**, and the method set a plugin implements *is*
+its export set. The plugin author implements a method by exporting a function for it and omits a
+method by not exporting it; there is no request-level method selector and no author-written
+dispatch or "unknown method" handling.
+
+Consequently a `portable` plugin is a **reactor** module (an empty `main`/entry function plus one
+exported function per implemented method), not a command module that runs once and exits. The
+host instantiates it once, runs only its initializer, and then calls individual exports by name
+per request — the direct analog of the `native` SDK's route mux.
+
+Verification of contract conformance is **the host's responsibility, performed at load time**.
+When the host loads a `portable` plugin for a contract, it enumerates the module's exports and
+**rejects the plugin if any export required by that contract is missing**, with an actionable
+error naming the plugin, the contract, and the missing export(s). This moves "is this method
+supported?" from a runtime check the plugin author must write (and could get wrong) to a
+structural guarantee the core enforces before the plugin is ever invoked. The three failure
+modes are therefore cleanly separated:
+
+- **Method not implemented** — detected by the host at load time (missing export); the plugin is
+  rejected and never invoked for that contract.
+- **Method implemented but fails at runtime** — reported by the guest as structured error
+  information on the `error` descriptor, distinct from a crash.
+- **Host/transport failure** (a trap, or a CBOR encode/decode failure) — surfaced by the host as
+  an invocation error.
+
+This design depends only on standard WebAssembly module exports and is therefore not tied to any
+particular guest language or toolchain.
+
 #### Privilege model and the minimal privilege set
 
 Privileges are **deny-by-default**. A plugin **declares** the privileges it needs (in its
@@ -463,6 +496,61 @@ So the startup gate is a usability/fail-fast convenience, and the per-call casbi
 authoritative least-privilege boundary. A privilege-denied call returns a permission error to
 the plugin (written to its `error` descriptor), failing the operation rather than performing it.
 
+#### Privilege evaluation model
+
+The privilege checks above are evaluated by an [Apache casbin](https://github.com/apache/casbin)
+policy, but **casbin never appears in OCM configuration**. Users express grants only as typed
+OCM privilege objects (the `plugin.privileges.config.ocm.software` config); the core owns a
+compiler that turns those grants into a casbin policy at load time. This keeps the solution
+decoupled from casbin: the privilege *model* (the casbin request/matcher definitions) is a fixed
+internal artifact authored and versioned with the code, and only the *policy* lines are
+synthesized from the user's grants. Casbin can later be replaced without touching any user's
+configuration.
+
+**Contextless vs contextful privileges.** Each privilege type declares whether it is
+*contextless* or *contextful*:
+
+- **Contextless** privileges have no resource (for example `fs:temp`, `fs:read-input`,
+  `fs:write-output`). They are fully decidable at startup: either the plugin was granted the
+  privilege or it was not.
+- **Contextful** privileges are scoped to a resource that is only known at call time (for example
+  `net:fetch` to a host, `ocm:repository-read`/`-write` to a repository, `ocm:resolve-credential`
+  to an identity). Their *kind* is decidable at startup; their *target* only at call time.
+
+**Two request families, one model.** casbin allows a single model to define multiple request
+shapes of differing arity, each selected at the call site via an `EnforceContext`. This design
+uses two:
+
+- a **no-resource** request (plugin + privilege kind) used by the **startup** check — "does the
+  plugin hold a grant of this kind at all?";
+- a **with-resource** request (plugin + privilege kind + target) used by the **call-time** check —
+  the authoritative decision.
+
+**Policy synthesis.** The compiler emits, per grant:
+
+- a contextless grant → one no-resource policy line (checked only at startup, and trivially at
+  call time since it carries no target);
+- a contextful grant → **both** a no-resource policy line (so the startup kind-existence check
+  passes without a target) **and** a with-resource policy line carrying the target. For a broad
+  grant the target is the wildcard `*`; for a narrowed grant it is a specific resource
+  specification. A broad `*` with-resource line matches any target at call time; a specific line
+  matches only its target.
+
+**Allow-only, additive.** The policy contains only allow rules; there are no deny rules. A grant
+adds an ability and nothing subtracts one, so the startup over-approximation is sound (a
+call-time check can only be more restrictive by a target *not matching a grant*, never by a deny
+rule the startup check could not see). A user **narrows** a contextful privilege by granting a
+specific resource instead of the `*` default — not by adding a deny. Consequently `*` and a
+specific grant are simply two independent allows (a union), which keeps the allow-only model
+pure.
+
+**Grant production and review.** `ocm download plugin --grant` writes, for every contextful
+privilege the plugin declares, a broad (`*`) grant into the named config file; the user reviews
+that file and may replace any `*` with a specific resource before the grant is used. Disclosure
+of *what a plugin requires* is handled by `ocm describe` reading the plugin's declared required
+privileges directly — it is not a casbin query — and the reviewable `--grant` file is the
+preview of *what will be allowed*. No third "dry-run" evaluation path is needed.
+
 #### Contract
 
 - A `portable` plugin reads a CBOR-encoded request from its `input` descriptor and writes a
@@ -565,6 +653,79 @@ Cons:
 advertised capabilities so the core and the user can see, before running it, whether a plugin is
 sandboxed (`portable`) or runs with full privileges (`native`). A `portable` plugin's required
 privileges are part of that advertised metadata, enabling an informed grant decision.
+
+## Prior art and addressing known WebAssembly concerns
+
+A WebAssembly-based plugin approach was previously explored by an OCM maintainer (about a year
+before this ADR) in the `try-helm-plugin-architecture` spike
+([Skarlso/open-component-model@try-helm-plugin-architecture](https://github.com/Skarlso/open-component-model/tree/try-helm-plugin-architecture)).
+That effort reported friction with managing WebAssembly and with networking, filesystem access,
+memory sharing, credentials, location rules, concurrency, "what to run / when to build", CPU
+limits, general missing functionality, and — most emphatically — the overhead of hosting a
+WebAssembly runtime environment. This section records that prior art in good faith and states,
+per concern, either how this design concretely handles it today or that it is an open item still
+requiring investigation or proof-of-concept before a firm claim can be made.
+
+The single most important architectural difference is the runtime layer. The prior spike used
+**extism**, a framework layered on top of a WebAssembly runtime with its own plugin model,
+host-function ABI, and memory-passing conventions. This design instead embeds **wazero**
+directly. Several of the reported problems (the management overhead, the memory-sharing ABI, and
+"hosting our own running environment") are properties of that extra framework layer, not of
+WebAssembly itself, so they do not transfer unchanged to a wazero-based design.
+
+**Concerns this design concretely handles today:**
+
+- **Hosting a runtime / overhead.** wazero is a **pure-Go, CGO-free library linked into the
+  CLI**. There is no separate runtime to install, no daemon, no external process, and no
+  per-plugin OS environment to provision — instantiating a guest is an in-process library call.
+  There is therefore no "hosted running environment" to manage.
+- **Memory sharing.** This design has **no shared-linear-memory contract** between host and
+  guest. The transport is streaming CBOR over the four descriptors, and exported functions use
+  numeric-only `//go:wasmexport` signatures — no pointers or memory offsets cross the boundary.
+  The class of problems rooted in a host/guest pointer-passing ABI does not arise.
+- **Credentials.** The guest never resolves, holds, or applies credentials. As in the existing
+  native-plugin model (where the core resolves credentials and passes only what a single call
+  needs), credentials remain **host-applied**: any authenticated operation is performed by a host
+  function in the trusted OCM process, gated by a granted privilege. A guest is never given
+  standing or ambient credentials.
+- **"What to run."** Which artifact is a portable plugin, and which contract methods it
+  implements, is unambiguous and host-verified: discovery is by the portable plugin directory and
+  the `.wasm` extension, and at load time the host enumerates the module's exports and rejects a
+  module that does not export every method its claimed contract requires (see *Contract
+  dispatch*).
+- **Filesystem access and location rules (mechanism).** A guest has no filesystem by default;
+  the host grants access to exactly one host-created directory via a WASI preopen, and bulk data
+  crosses by `types.Location` (the host materializes an input blob to a granted path and reads
+  outputs from a granted path). The mechanism is in place in the prototype runner; the remaining
+  work is to prove scoping and denial (see open items).
+
+**Concerns that require investigation or proof-of-concept before a firm claim (open items):**
+
+- **Filesystem scoping and denial.** The grant *mechanism* exists, but we have not yet
+  demonstrated that access is correctly confined to the granted path and denied outside it, nor
+  exercised the `fs:temp` / `fs:read-input` / `fs:write-output` privileges end to end. *POC
+  needed.*
+- **Networking.** The intended model is host-brokered network access through host functions (the
+  guest never opens sockets), which also answers open-ended, runtime-determined endpoints. This
+  has not yet been demonstrated. *POC needed.*
+- **Concurrency.** The intended model is one short-lived module instance per invocation (no
+  shared mutable guest state), with the host deciding serial vs. parallel execution. Isolation of
+  concurrent invocations has not yet been demonstrated. *POC needed.*
+- **CPU / resource limits.** wazero supports bounding guest execution (context cancellation, and
+  runtime-level mechanisms to stop a module), but this design has not yet selected or
+  demonstrated a concrete limit-and-terminate approach for a runaway guest. *Investigation + POC
+  needed.*
+- **"When to build" / build model.** The author compiles the plugin to `wasm32`/`wasip1` ahead
+  of time and ships the `.wasm`; the host does not build plugins. The end-to-end authoring and
+  build/release workflow (including the guest SDK) is not yet specified. *Design work needed.*
+- **"General missing functionality."** The intended answer is that any capability the guest
+  lacks is supplied on demand by a host function, so missing WASI/guest functionality is not a
+  hard ceiling. Confirming this across the full contract surface (especially the repository
+  contracts) is outstanding. *Investigation needed per contract.*
+
+None of these open items currently appears to invalidate the approach; they are the specific
+things a proof-of-concept must demonstrate (or, where it cannot, feed back into the design)
+before this ADR's claims are treated as proven rather than intended.
 
 ## Conclusion
 
