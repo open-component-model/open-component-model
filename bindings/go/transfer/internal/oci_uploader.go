@@ -77,7 +77,7 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 	case *ociv1.RelativeOCIReference:
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceRelative
 	case *helmv1.Helm:
-		if !isOCIHelmRepository(acc.HelmRepository) {
+		if !strings.HasPrefix(acc.HelmRepository, "oci://") {
 			return nil, fmt.Errorf("oci uploader cannot upload helm chart from HTTP repository %q: only oci:// charts are uploaded (adjust match)", acc.HelmRepository)
 		}
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceHelm

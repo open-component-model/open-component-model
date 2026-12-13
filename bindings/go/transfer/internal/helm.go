@@ -130,8 +130,3 @@ func helmOCIArtifactResource(resource v2.Resource, access *helmv1.Helm) (v2.Reso
 // the chart layer of an OCI artifact. It is not imported from Helm, whose registry package links
 // the Kubernetes client stack into the ocm CLI.
 const helmChartLayerMediaType = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
-
-// isOCIHelmRepository reports whether helmRepository is an OCI registry (oci://).
-func isOCIHelmRepository(helmRepository string) bool {
-	return strings.HasPrefix(helmRepository, "oci://")
-}

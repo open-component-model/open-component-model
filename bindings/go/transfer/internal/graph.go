@@ -417,7 +417,7 @@ func processResource(ctx context.Context, resource descriptorv2.Resource, access
 	resourceID := identityToTransformationID(resourceIdentity)
 	addResourceID := fmt.Sprintf("%sAdd%s", id, resourceID)
 
-	if acc, ok := access.(*helmv1.Helm); ok && isOCIHelmRepository(acc.HelmRepository) {
+	if acc, ok := access.(*helmv1.Helm); ok && strings.HasPrefix(acc.HelmRepository, "oci://") {
 		var err error
 		if resource, access, err = helmOCIArtifactResource(resource, acc); err != nil {
 			return nil, fmt.Errorf("cannot process Helm Chart resource: %w", err)
