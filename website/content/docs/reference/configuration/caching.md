@@ -76,7 +76,9 @@ configurations:
 ```
 
 The same temporary folder is also used for other short-lived files, for example extracted CTF archives,
-downloaded resource content, and the files `ocm transfer cv` buffers a resource in before it is uploaded.
+downloaded resource content, the files `ocm transfer cv` buffers a resource in before it is uploaded, and blobs that are
+[spooled to disk]({{< relref "docs/reference/configuration/transfer-configuration/localblob-uploader.md#spooled-blobs" >}})
+during a transfer.
 
 #### `filesystem.config.ocm.software/v1alpha1` Fields
 

@@ -71,7 +71,7 @@ How the graph is built:
     3. Transfer{OCI,CTF}LocalBlobTo{OCI,CTF}LocalBlob (local blobs, streamed)
     4. TransferOCIArtifactTo{OCI,CTF}LocalBlob (local blob uploader), or TransferOCIArtifact (OCI uploader)
     5. GetHelmChart -> ConvertHelmToOCI -> OCIAddLocalResource / AddOCIArtifact (OCI uploader)
-    6. DownloadWgetResource / DownloadS3Resource -> OCIAddLocalResource
+    6. Transfer{Wget,S3}To{OCI,CTF}LocalBlob (streamed), or DownloadWgetResource (non-GET verb) -> OCIAddLocalResource
     7. GetGitResource -> OCIAddLocalResource, or GetGitResource / OCIGetLocalResource -> AddGitResource (Git uploader)
 
 ```

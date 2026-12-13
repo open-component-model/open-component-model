@@ -202,6 +202,14 @@ func NewDefaultBuilder(
 		HTTPConfig:         httpConfig,
 	}
 
+	// Fused plain blob (wget, s3) to local blob transformer
+	transferToLocalBlob := &TransferToLocalBlob{
+		Scheme:             transformerScheme,
+		RepoProvider:       repoProvider,
+		ResourceRepository: resourceRepo,
+		CredentialProvider: credentialProvider,
+	}
+
 	// File cleanup transformer
 	transformerScheme.MustRegisterWithAlias(&FileCleanupTransformation{}, FileCleanupVersionedType)
 	fileCleanup := &FileCleanup{
@@ -240,6 +248,10 @@ func NewDefaultBuilder(
 		WithTransformer(&wgetv1alpha1.HTTPStreaming{}, httpStreaming).
 		WithTransformer(&uploadv1alpha1.ArtifactoryUpload{}, &artifactory.Transformer{Uploader: repositoryUpload}).
 		WithTransformer(&uploadv1alpha1.NexusUpload{}, &nexus.Transformer{Uploader: repositoryUpload}).
+		WithTransformer(&uploadv1alpha1.TransferWgetToOCILocalBlob{}, transferToLocalBlob).
+		WithTransformer(&uploadv1alpha1.TransferWgetToCTFLocalBlob{}, transferToLocalBlob).
+		WithTransformer(&uploadv1alpha1.TransferS3ToOCILocalBlob{}, transferToLocalBlob).
+		WithTransformer(&uploadv1alpha1.TransferS3ToCTFLocalBlob{}, transferToLocalBlob).
 		WithTransformer(&FileCleanupTransformation{}, fileCleanup)
 }
 
