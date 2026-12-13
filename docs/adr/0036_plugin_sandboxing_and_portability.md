@@ -507,13 +507,13 @@ internal artifact authored and versioned with the code, and only the *policy* li
 synthesized from the user's grants. Casbin can later be replaced without touching any user's
 configuration.
 
-**Contextless vs contextful privileges.** Each privilege type declares whether it is
-*contextless* or *contextful*:
+**Privileges with and without a resource.** Each privilege type declares whether it has a
+resource:
 
-- **Contextless** privileges have no resource (for example `fs:temp`, `fs:read-input`,
+- **Without-resource** privileges have no resource (for example `fs:temp`, `fs:read-input`,
   `fs:write-output`). They are fully decidable at startup: either the plugin was granted the
   privilege or it was not.
-- **Contextful** privileges are scoped to a resource that is only known at call time (for example
+- **With-resource** privileges are scoped to a resource that is only known at call time (for example
   `net:fetch` to a host, `ocm:repository-read`/`-write` to a repository, `ocm:resolve-credential`
   to an identity). Their *kind* is decidable at startup; their *target* only at call time.
 
@@ -528,9 +528,10 @@ uses two:
 
 **Policy synthesis.** The compiler emits, per grant:
 
-- a contextless grant → one no-resource policy line (checked only at startup, and trivially at
-  call time since it carries no target);
-- a contextful grant → **both** a no-resource policy line (so the startup kind-existence check
+- a without-resource grant → one no-resource policy line (used by the startup gate and, at
+  call time, to authorize the resourceless privilege itself — for example `fs:temp` when a guest
+  creates a temp file);
+- a with-resource grant → **both** a no-resource policy line (so the startup kind-existence check
   passes without a target) **and** a with-resource policy line carrying the target. For a broad
   grant the target is the wildcard `*`; for a narrowed grant it is a specific resource
   specification. A broad `*` with-resource line matches any target at call time; a specific line
@@ -539,12 +540,12 @@ uses two:
 **Allow-only, additive.** The policy contains only allow rules; there are no deny rules. A grant
 adds an ability and nothing subtracts one, so the startup over-approximation is sound (a
 call-time check can only be more restrictive by a target *not matching a grant*, never by a deny
-rule the startup check could not see). A user **narrows** a contextful privilege by granting a
+rule the startup check could not see). A user **narrows** a with-resource privilege by granting a
 specific resource instead of the `*` default — not by adding a deny. Consequently `*` and a
 specific grant are simply two independent allows (a union), which keeps the allow-only model
 pure.
 
-**Grant production and review.** `ocm download plugin --grant` writes, for every contextful
+**Grant production and review.** `ocm download plugin --grant` writes, for every with-resource
 privilege the plugin declares, a broad (`*`) grant into the named config file; the user reviews
 that file and may replace any `*` with a specific resource before the grant is used. Disclosure
 of *what a plugin requires* is handled by `ocm describe` reading the plugin's declared required
