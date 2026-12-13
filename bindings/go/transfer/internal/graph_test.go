@@ -552,65 +552,6 @@ func TestBuildGraphDefinition_HelmTgzAddSpec(t *testing.T) {
 	}
 }
 
-// TestBuildGraphDefinition_HTTPHelmResourceDigestGuard checks the digest guard for an HTTP
-// chart, which is copied as a tgz. A digest with a normalisation other than genericBlobDigest/v1 fails the build,
-// complete or not. A complete one would be kept without a check, so the copy would carry a
-// digest that does not match its blob. An incomplete one would fail only after the
-// download. A SHA-512 digest fails too, because the store checks a local blob with SHA-256
-// only. So does the spelling "sha256" or "SHA256", because the store maps only "SHA-256". A value with a "sha256:" prefix or uppercase hex fails, because the store compares
-// the value as a raw string with bare lowercase hex. Three digests must build: a genericBlobDigest/v1 digest (the signed case), a
-// digest without a normalisation, which the local blob store completes, and the
-// full exclude-from-signature marker in any case, which is copied as is. A digest with only
-// some marker fields fails, because the store would reject it after the download. That
-// includes the marker hash and normalisation with a real value.
-func TestBuildGraphDefinition_HTTPHelmResourceDigestGuard(t *testing.T) {
-	const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-	ociDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1", Value: sha}
-	genericDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}
-	noNormalisationDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", Value: sha}
-	incompleteOCIDigest := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "ociArtifactDigest/v1"}
-	for _, tc := range []struct {
-		name      string
-		uploaders []transferv1alpha1.UploaderConfig
-		digest    *descriptor.Digest
-		// wantErr is empty when the build must succeed.
-		wantErr string
-	}{
-		{name: "rejects oci digest", uploaders: withLocalBlobUploader(), digest: ociDigest, wantErr: "ociArtifactDigest/v1"},
-		{name: "rejects incomplete oci digest", uploaders: withLocalBlobUploader(), digest: incompleteOCIDigest, wantErr: "ociArtifactDigest/v1"},
-		{name: "rejects sha-512 digest", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-512", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha + sha}, wantErr: `hash algorithm "SHA-512"`},
-		{name: "rejects lower-case hash algorithm", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "sha256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}, wantErr: `hash algorithm "sha256"`},
-		{name: "rejects hash algorithm without a hyphen", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: sha}, wantErr: `hash algorithm "SHA256"`},
-		{name: "rejects prefixed digest value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: "sha256:" + sha}, wantErr: "digest value"},
-		{name: "rejects uppercase digest value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: strings.ToUpper(sha)}, wantErr: "digest value"},
-		{name: "accepts generic digest", uploaders: withLocalBlobUploader(), digest: genericDigest},
-		{name: "accepts digest without normalisation", uploaders: withLocalBlobUploader(), digest: noNormalisationDigest},
-		{name: "accepts exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: descriptor.NewExcludeFromSignatureDigest()},
-		{name: "accepts lower-case exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: strings.ToLower(descriptor.NoDigest), NormalisationAlgorithm: strings.ToLower(descriptor.ExcludeFromSignature), Value: strings.ToLower(descriptor.NoDigest)}},
-		{name: "rejects exclude-from-signature marker with a real value", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: descriptor.NoDigest, NormalisationAlgorithm: descriptor.ExcludeFromSignature, Value: sha}, wantErr: descriptor.ExcludeFromSignature},
-		{name: "rejects exclude-from-signature marker with a real hash algorithm", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: descriptor.ExcludeFromSignature, Value: descriptor.NoDigest}, wantErr: descriptor.ExcludeFromSignature},
-		{name: "rejects partial exclude-from-signature marker", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{NormalisationAlgorithm: descriptor.ExcludeFromSignature}, wantErr: descriptor.ExcludeFromSignature},
-		{name: "rejects no-digest hash with generic normalisation", uploaders: withLocalBlobUploader(), digest: &descriptor.Digest{HashAlgorithm: descriptor.NoDigest, NormalisationAlgorithm: descriptor.GenericBlobDigestV1, Value: descriptor.NoDigest}, wantErr: `hash algorithm "NO-DIGEST"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := require.New(t)
-			chart := helmResource("my-chart", "1.0.0", "https://charts.example.com", "my-chart")
-			chart.Digest = tc.digest
-			desc := testDescriptor("ocm.software/test", "1.0.0", []descriptor.Resource{chart}, nil)
-			resolver := testResolverFor("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/source"), desc)
-			roots := testTransferRoots("ocm.software/test", "1.0.0", testOCIRepo("ghcr.io/target"), resolver)
-
-			_, err := BuildGraphDefinition(t.Context(), roots, transferv1alpha1.Config{}, tc.uploaders)
-			if tc.wantErr == "" {
-				r.NoError(err)
-				return
-			}
-			r.ErrorContains(err, "my-chart")
-			r.ErrorContains(err, tc.wantErr)
-		})
-	}
-}
-
 func TestBuildGraphDefinition_GitHubResource(t *testing.T) {
 	sourceRepo := testOCIRepo("ghcr.io/source")
 	targetRepo := testOCIRepo("ghcr.io/target")

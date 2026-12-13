@@ -2,9 +2,6 @@ package internal
 
 import (
 	"fmt"
-	"strings"
-
-	godigest "github.com/opencontainers/go-digest"
 
 	filev1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -21,11 +18,7 @@ import (
 // processHelmTgz copies an HTTP(S) chart as its tgz, byte for byte. Converting it to an OCI
 // artifact would replace its genericBlobDigest/v1 digest and break a signature.
 func processHelmTgz(resource v2.Resource, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int) error {
-	resourceIdentity := resource.ToIdentity()
-	if err := checkHelmTgzDigest(resource.Digest); err != nil {
-		return fmt.Errorf("helm chart %s is copied as a tgz local blob, but %w", resourceIdentity, err)
-	}
-	resourceID := identityToTransformationID(resourceIdentity)
+	resourceID := identityToTransformationID(resource.ToIdentity())
 	getResourceID := fmt.Sprintf("%sGet%s", id, resourceID)
 	addResourceID := fmt.Sprintf("%sAdd%s", id, resourceID)
 
@@ -62,34 +55,6 @@ func processHelmTgz(resource v2.Resource, id string, val *discoveryValue, tgd *t
 
 	resourceTransformIDs[i] = addResourceID
 
-	return nil
-}
-
-const hashAlgorithmSHA256 = "SHA-256"
-
-// checkHelmTgzDigest is stricter than download verification: the local blob store accepts
-// only "SHA-256" and compares the value as a raw string. The digest is signed, so it is not
-// rewritten to fit.
-func checkHelmTgzDigest(d *v2.Digest) error {
-	if d == nil {
-		return nil
-	}
-	// Only the full exclude-from-signature marker skips the check: the local blob store
-	// fails on most partial markers after the download.
-	if strings.EqualFold(d.HashAlgorithm, descriptor.NoDigest) &&
-		strings.EqualFold(d.NormalisationAlgorithm, descriptor.ExcludeFromSignature) &&
-		strings.EqualFold(d.Value, descriptor.NoDigest) {
-		return nil
-	}
-	if n := d.NormalisationAlgorithm; n != "" && n != descriptor.GenericBlobDigestV1 {
-		return fmt.Errorf("its digest uses normalisation %q instead of %q", n, descriptor.GenericBlobDigestV1)
-	}
-	if h := d.HashAlgorithm; h != "" && h != hashAlgorithmSHA256 {
-		return fmt.Errorf("its digest uses hash algorithm %q instead of %s", h, hashAlgorithmSHA256)
-	}
-	if v := d.Value; v != "" && godigest.SHA256.Validate(v) != nil {
-		return fmt.Errorf("its digest value %q is not bare lowercase SHA-256 hex", v)
-	}
 	return nil
 }
 

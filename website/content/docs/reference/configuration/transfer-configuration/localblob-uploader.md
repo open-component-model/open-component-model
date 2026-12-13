@@ -21,10 +21,7 @@ blob holds Helm's original OCI artifact. For its recorded digest, see
 [OCI Uploader]({{< relref "docs/reference/configuration/transfer-configuration/oci-uploader.md" >}}).
 
 An HTTP(S) Helm chart is copied as its `.tgz` into a local blob, without its
-`.prov` file, and keeps its digest, so signatures stay valid. The recorded
-digest must use `genericBlobDigest/v1` (or no normalisation) and SHA-256, with
-a bare lowercase hex value, or be the full exclude-from-signature marker. Any
-other digest fails the transfer before the chart is downloaded. Download such
+`.prov` file, and keeps its digest, so signatures stay valid. Download such
 a chart with `ocm download resource --extraction-policy disable`;
 `--transformer helm` works only for charts stored as OCI artifacts.
 
