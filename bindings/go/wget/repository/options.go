@@ -2,7 +2,6 @@ package repository
 
 import (
 	"net/http"
-	"time"
 
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -25,10 +24,6 @@ type Options struct {
 	// HTTPConfig supplies the retry settings of the digest processor. Nil keeps
 	// the default number of attempts.
 	HTTPConfig *httpv1alpha1.Config
-
-	// restartBackoff overrides the wait before a download is restarted; set by
-	// tests only.
-	restartBackoff *time.Duration
 }
 
 // Option is a function that configures Options.

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	slogcontext "github.com/veqryn/slog-context"
 
+	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -129,8 +130,9 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	want := hex.EncodeToString(sum[:])
 
-	newRepo := func(srv *httptest.Server, backoff time.Duration) *repository.ResourceRepository {
-		return repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv)), repository.WithRestartBackoff(backoff))
+	newRepo := func(srv *httptest.Server, wait time.Duration) *repository.ResourceRepository {
+		return repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv)),
+			repository.WithHTTPConfig(&httpv1alpha1.Config{Retry: fixedWait(wait)}))
 	}
 
 	t.Run("a stream reset mid-body is retried and the digest is computed", func(t *testing.T) {
@@ -176,11 +178,11 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 		srv := newStreamResetServer(t, payload, func(int32) bool { return true })
 		host := strings.TrimPrefix(srv.URL, "https://")
 		cfg := &httpv1alpha1.Config{
-			Retry: &httpv1alpha1.RetryConfig{MaxRetries: new(5)},
+			Retry: withMaxRetries(fixedWait(time.Millisecond), 5),
 			Hosts: map[string]*httpv1alpha1.HostConfig{host: {Retry: &httpv1alpha1.RetryConfig{MaxRetries: new(1)}}},
 		}
 		repo := repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv.Server)),
-			repository.WithHTTPConfig(cfg), repository.WithRestartBackoff(time.Millisecond))
+			repository.WithHTTPConfig(cfg))
 		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
 
 		_, err := repo.ProcessResourceDigest(t.Context(), resource, nil)
@@ -192,9 +194,9 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 	t.Run("retry.maxRetries -1 disables the retry", func(t *testing.T) {
 		t.Parallel()
 		srv := newStreamResetServer(t, payload, func(send int32) bool { return send == 1 })
-		cfg := &httpv1alpha1.Config{Retry: &httpv1alpha1.RetryConfig{MaxRetries: new(-1)}}
+		cfg := &httpv1alpha1.Config{Retry: withMaxRetries(fixedWait(time.Millisecond), -1)}
 		repo := repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv.Server)),
-			repository.WithHTTPConfig(cfg), repository.WithRestartBackoff(time.Millisecond))
+			repository.WithHTTPConfig(cfg))
 		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
 		ctx, logs := captureWarnings(t)
 
@@ -275,7 +277,8 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 				_, _ = w.Write(payload)
 			}))
 			t.Cleanup(srv.Close)
-			repo := repository.NewResourceRepository(repository.WithHTTPClient(tc.client(srv)), repository.WithRestartBackoff(time.Millisecond))
+			repo := repository.NewResourceRepository(repository.WithHTTPClient(tc.client(srv)),
+				repository.WithHTTPConfig(&httpv1alpha1.Config{Retry: fixedWait(time.Millisecond)}))
 			resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
 
 			processed, err := repo.ProcessResourceDigest(t.Context(), resource, nil)
@@ -321,4 +324,15 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 		require.ErrorContains(t, err, "404")
 		assert.Equal(t, int32(1), gets.Load(), "a 404 is final and must not trigger another download")
 	})
+}
+
+// fixedWait returns a retry configuration whose waits between restarts are all d.
+func fixedWait(d time.Duration) *httpv1alpha1.RetryConfig {
+	w := typesv1.Duration(d)
+	return &httpv1alpha1.RetryConfig{MinWait: &w, MaxWait: &w}
+}
+
+func withMaxRetries(rc *httpv1alpha1.RetryConfig, n int) *httpv1alpha1.RetryConfig {
+	rc.MaxRetries = &n
+	return rc
 }

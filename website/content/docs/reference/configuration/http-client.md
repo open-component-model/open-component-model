@@ -97,7 +97,7 @@ blobs are rewound automatically. A failure after the response started streaming
 cannot be retried by the client; `ocm transfer` retries the whole affected step
 up to three times instead. The Wget digest processor downloads a resource again
 after such a failure, as often as `maxRetries` allows (up to 3 downloads in total
-when it is not set); see
+when it is not set) and with waits bounded by `minWait` and `maxWait`; see
 [Wget Resource Repository]({{< relref "docs/reference/resource-repositories.md#wget-resource-repository" >}}).
 
 ### HTTP/2

@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,8 +48,13 @@ const (
 	// retry of their caller.
 	defaultRestartAttempts = 3
 	// defaultRestartBackoff is the wait before the second download; it doubles
-	// per restart.
+	// per restart, bounded by the retry wait limits.
 	defaultRestartBackoff = time.Second
+	// defaultRestartMinWait and defaultRestartMaxWait bound the wait between
+	// restarts when the HTTP configuration sets no retry.minWait or
+	// retry.maxWait. They are the defaults of the HTTP client retry.
+	defaultRestartMinWait = 200 * time.Millisecond
+	defaultRestartMaxWait = 3 * time.Second
 )
 
 var _ repository.ResourceRepository = (*ResourceRepository)(nil)
@@ -61,10 +67,7 @@ type ResourceRepository struct {
 	// checksumConfig steers the digest processor's [checksumhttpv1alpha1.ChecksumMode].
 	// Nil means "compute from stream without external verification".
 	checksumConfig *checksumhttpv1alpha1.Config
-	// restartBackoff is the wait before a download is restarted after its body
-	// failed transiently.
-	restartBackoff time.Duration
-	// httpConfig supplies the restart count per host.
+	// httpConfig supplies the restart count and wait limits per host.
 	httpConfig *httpv1alpha1.Config
 }
 
@@ -84,15 +87,10 @@ func NewResourceRepository(opts ...Option) *ResourceRepository {
 	} else {
 		maxSize = DefaultMaxDownloadSize
 	}
-	backoff := defaultRestartBackoff
-	if options.restartBackoff != nil {
-		backoff = *options.restartBackoff
-	}
 	return &ResourceRepository{
 		client:          client,
 		maxDownloadSize: maxSize,
 		checksumConfig:  options.ChecksumConfig,
-		restartBackoff:  backoff,
 		httpConfig:      options.HTTPConfig,
 	}
 }
@@ -252,7 +250,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 	if err != nil {
 		return nil, fmt.Errorf("error downloading resource for digest processing: %w", err)
 	}
-	sha, err := r.hashWithRetry(ctx, data, r.restartAttempts(policyURL(resource)))
+	sha, err := r.hashWithRetry(ctx, data, r.restartPolicy(policyURL(resource)))
 	if err != nil {
 		return nil, fmt.Errorf("error reading resource for digest processing: %w", err)
 	}
@@ -288,13 +286,12 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 // The transport retry of the HTTP client only covers a request up to its
 // response headers, so a body that fails mid-stream (an HTTP/2 stream reset by
 // a CDN, a cut connection) surfaces here. Such a transient body failure reads
-// the blob again, which sends a fresh request, with a fresh hasher, up to
-// maxAttempts times. Failures before the response headers are not
-// retried here, since the transport has already retried them, and neither are
-// other failures (status codes, size limits, cancellation) or downloads whose
-// request may not be sent again (a method other than GET or HEAD).
-func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.Blob, maxAttempts int) (string, error) {
-	backoff := r.restartBackoff
+// the blob again, which sends a fresh request, with a fresh hasher, as often as
+// policy allows. Failures before the response headers are not retried here,
+// since the transport has already retried them, and neither are other failures
+// (status codes, size limits, cancellation) or downloads whose request may not
+// be sent again (a method other than GET or HEAD).
+func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.Blob, policy restartPolicy) (string, error) {
 	for attempt := 1; ; attempt++ {
 		sha, err := hashBlob(data)
 		if err == nil {
@@ -303,48 +300,86 @@ func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.B
 		if !retryableBodyError(err) || !data.Repeatable() || ctx.Err() != nil {
 			return "", err
 		}
-		if attempt >= maxAttempts {
+		if attempt >= policy.attempts {
 			if attempt == 1 {
 				return "", err
 			}
 			return "", fmt.Errorf("after %d attempts: %w", attempt, err)
 		}
+		wait := policy.wait(attempt)
 		slogcontext.FromCtx(ctx).WarnContext(ctx, "wget: retrying download for digest processing after transient error",
-			"url", data.SafeURL(), "attempt", attempt, "maxAttempts", maxAttempts, "backoff", backoff, "error", err)
-		timer := time.NewTimer(backoff)
+			"url", data.SafeURL(), "attempt", attempt, "maxAttempts", policy.attemptsString(), "backoff", wait, "error", err)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return "", fmt.Errorf("%w after attempt %d failed with: %w", ctx.Err(), attempt, err)
 		case <-timer.C:
 		}
-		backoff *= 2
 	}
 }
 
-// restartAttempts returns how often a download of rawURL is started when its
-// body keeps failing transiently. It follows retry.maxRetries
-// of the HTTP configuration in effect for the host of rawURL, the same setting
-// that bounds the transport retry: -1 disables the retry, 0 retries until the
-// context ends, and n allows n downloads after the first. Without a configured
-// value it is [defaultRestartAttempts].
-func (r *ResourceRepository) restartAttempts(rawURL string) int {
+// restartPolicy bounds how often a download is started when its body keeps
+// failing transiently, and how long to wait between the starts.
+type restartPolicy struct {
+	// attempts is the number of downloads in total; math.MaxInt is unlimited.
+	attempts int
+	// minWait and maxWait bound every wait.
+	minWait, maxWait time.Duration
+}
+
+// wait returns the wait after the given failed attempt (1-based): it starts at
+// [defaultRestartBackoff] and doubles per attempt, bounded by minWait and
+// maxWait, with maxWait taking precedence like in the HTTP client retry.
+func (p restartPolicy) wait(attempt int) time.Duration {
+	d := defaultRestartBackoff
+	for i := 1; i < attempt && d < p.maxWait; i++ {
+		d *= 2
+	}
+	return min(max(d, p.minWait), p.maxWait)
+}
+
+func (p restartPolicy) attemptsString() string {
+	if p.attempts == math.MaxInt {
+		return "unlimited"
+	}
+	return strconv.Itoa(p.attempts)
+}
+
+// restartPolicy returns the restart policy for a download of rawURL. It follows
+// the retry section of the HTTP configuration in effect for the host of
+// rawURL, the same settings that bound the transport retry. retry.maxRetries
+// sets the downloads after the first: -1 disables the restart, 0 restarts until
+// the context ends, n allows n restarts; without it there are
+// [defaultRestartAttempts] downloads. retry.minWait and retry.maxWait bound the
+// waits, [defaultRestartMinWait] and [defaultRestartMaxWait] without them.
+func (r *ResourceRepository) restartPolicy(rawURL string) restartPolicy {
 	var host string
 	if u, err := url.Parse(rawURL); err == nil {
 		host = u.Host
 	}
+	policy := restartPolicy{attempts: defaultRestartAttempts, minWait: defaultRestartMinWait, maxWait: defaultRestartMaxWait}
 	retry := r.httpConfig.ResolveHost(host).Retry
-	if retry == nil || retry.MaxRetries == nil {
-		return defaultRestartAttempts
+	if retry == nil {
+		return policy
 	}
-	switch n := *retry.MaxRetries; {
-	case n < 0:
-		return 1
-	case n == 0:
-		return math.MaxInt
-	default:
-		return n + 1
+	if retry.MaxRetries != nil {
+		switch n := *retry.MaxRetries; {
+		case n < 0:
+			policy.attempts = 1
+		case n == 0:
+			policy.attempts = math.MaxInt
+		default:
+			policy.attempts = n + 1
+		}
 	}
+	if retry.MinWait != nil {
+		policy.minWait = time.Duration(*retry.MinWait)
+	}
+	if retry.MaxWait != nil {
+		policy.maxWait = time.Duration(*retry.MaxWait)
+	}
+	return policy
 }
 
 // retryableBodyError reports whether err is a transient network failure of a
