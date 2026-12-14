@@ -249,8 +249,10 @@ resource digests are missing.
 ## Troubleshooting
 
 When verification fails, the Ready condition of the object that ran it is set to `False` with the
-error message. Signature errors appear on the `Component` and on every `Resource`, `Deployer` or
-`NamespacedDeployer` that inherits its configuration. Reference digest errors appear on the
+error message. A signature error from inherited configuration appears on the `Component`; a
+`Resource`, `Deployer` or `NamespacedDeployer` that depends on it only reports reason
+`ResourceIsNotAvailable` with "object is not ready". A dependent reports a signature error itself
+only for verifications that its own `ocmConfig` adds. Reference digest errors appear on the
 `Resource` with reason `GetOCMResourceFailed`, and on a `Deployer` or `NamespacedDeployer` with
 reason `GetComponentVersionFailed`. Check the condition with:
 
