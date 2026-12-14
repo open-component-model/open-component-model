@@ -139,7 +139,11 @@ func NewPluginManager(ctx context.Context, cfg *genericv1.Config, logger *slog.L
 	gitRepository := gitrepository.NewResourceRepository(fsCfg, gitrepository.WithHTTPClient(httpClient))
 	gitHubRepository := githubrepository.NewResourceRepository(githubrepository.WithHTTPClient(httpClient))
 	gitHubDigestProcessor := githubdigest.NewDigestProcessor(githubrepository.WithHTTPClient(httpClient))
-	wgetRepository := wgetrepository.NewResourceRepository(wgetrepository.WithHTTPClient(httpClient), wgetrepository.WithChecksumConfig(checksumCfg))
+	wgetRepository := wgetrepository.NewResourceRepository(
+		wgetrepository.WithHTTPClient(httpClient),
+		wgetrepository.WithChecksumConfig(checksumCfg),
+		wgetrepository.WithHTTPConfig(httpCfg),
+	)
 	s3Repository := s3repository.NewResourceRepository(s3repository.WithHTTPConfig(httpCfg))
 
 	if err := errors.Join(
