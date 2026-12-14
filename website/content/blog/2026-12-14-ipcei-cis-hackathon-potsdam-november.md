@@ -3,7 +3,7 @@ title: "We did another Hackathon!"
 description: "Recap of the second IPCEI-CIS hackathon at SAP Innovation Center in Potsdam: what the OCM team built during three days of hacking in November."
 date: 2026-12-14T10:00:00+01:00
 contributors: []
-tags: ["ocm", "kro", "flux", "cosign", "oci", "neonephos"]
+tags: ["ocm", "kro", "flux", "cosign", "attestation", "oci", "neonephos"]
 draft: false
 ---
 
@@ -21,7 +21,7 @@ there. So that is what the OCM team focused on this time.
 This is what twice as many attendees looked like:
 ![The hackathon participants at SAP Innovation Center Potsdam in November](/images/ipcei-cis-potsdam-november.jpg)
 
-We worked on several projects, most notably these four:
+We worked on several projects, most notably these five:
 
 ### Controlled rollouts with OCM and kro
 
@@ -50,6 +50,17 @@ signature no longer applies. We tried an experiment that kept the signature vali
 
 You can read more about this in
 [Signing OCM Components with Cosign: An Experiment]({{< relref "2026-12-01-cosign-signable-components.md" >}}).
+
+### From scanner output to signed verdict
+
+_Was this component scanned, and did it pass?_ Scanner output usually stays in DevOps tooling, so each consumer
+downstream must decide again if they trust it. We scanned the SBOMs and Helm charts of a component with Trivy and
+Kubescape, checked the findings with Rego policies, and signed the verdict as an in-toto attestation. The attestation
+travels with the component as an OCI referrer. When you map it to OSCAL controls, the same verdict also gives
+compliance teams machine-readable audit evidence.
+
+You can read more about this in
+[From Scanner Output to Signed Verdict]({{< relref "2026-12-02-scan-verdict-attestation.md" >}}).
 
 ### What's in this registry?
 
