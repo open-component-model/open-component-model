@@ -17,8 +17,8 @@ import (
 
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"golang.org/x/sync/singleflight"
 
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -99,10 +99,6 @@ type ReferenceCache struct {
 	// snapshot may still contain references evicted from the in-memory
 	// LRU.
 	namespacesWithEvictedRefs map[string]struct{}
-
-	// sf collapses concurrent upstream resolves for the same
-	// (namespace, reference) into a single round-trip.
-	sf singleflight.Group
 }
 
 // referenceKey is the in-memory LRU key. Splitting namespace and
@@ -235,9 +231,9 @@ func (c *ReferenceCache) Lookup(ref properties.Reference) (ociImageSpecV1.Descri
 // Resolve consults the reference cache before delegating to upstream.
 // On miss it calls upstream.Resolve and, on success, records the
 // (namespace, reference) → descriptor mapping (in-memory + on disk).
-// Errors are returned unchanged and not cached. Under
-// [RemotePolicyAlways] concurrent calls are not collapsed: every caller
-// resolves against its own upstream.
+// Errors are returned unchanged and not cached. Concurrent calls are
+// not collapsed: every caller that misses resolves against its own
+// upstream under its own context.
 //
 // See [ReferenceCache.Add] for the namespace contract. A nil receiver
 // is supported: the call falls straight through to upstream so
@@ -246,9 +242,8 @@ func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref pro
 	if c == nil {
 		return upstream.Resolve(ctx, ref.GetReference())
 	}
-	k := c.buildKey(ref)
-	servableFromCache := c.opts.RemotePolicy == RemotePolicyIfNotPresent && ref.ValidateDigest() == nil
-	if servableFromCache {
+	if c.opts.RemotePolicy == RemotePolicyIfNotPresent && ref.ValidateDigest() == nil {
+		k := c.buildKey(ref)
 		if v, ok := c.lru.Get(k); ok {
 			c.logger.DebugContext(ctx, "refcache: hit",
 				slog.String("namespace", k.namespace),
@@ -257,34 +252,16 @@ func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref pro
 			return v.Descriptor, nil
 		}
 	}
-	if c.opts.RemotePolicy == RemotePolicyAlways {
-		// make sure we aren't sharing credentials here
-		desc, err := upstream.Resolve(ctx, ref.GetReference())
-		if err != nil {
-			return ociImageSpecV1.Descriptor{}, err
-		}
-		c.Add(ref, desc)
-		return desc, nil
-	}
-	// Collapse concurrent misses (or calls that must reach upstream) for
-	// the same key into one upstream round-trip.
-	v, err, _ := c.sf.Do(k.namespace+"\x00"+ref.GetReference(), func() (any, error) {
-		if servableFromCache {
-			if v, ok := c.lru.Get(k); ok {
-				return v.Descriptor, nil
-			}
-		}
-		desc, err := upstream.Resolve(ctx, ref.GetReference())
-		if err != nil {
-			return ociImageSpecV1.Descriptor{}, err
-		}
-		c.Add(ref, desc)
-		return desc, nil
-	})
+	desc, err := upstream.Resolve(ctx, ref.GetReference())
 	if err != nil {
 		return ociImageSpecV1.Descriptor{}, err
 	}
-	return v.(ociImageSpecV1.Descriptor), nil
+	// Add rewrites and fsyncs the namespace snapshot, so skip it when another
+	// caller that missed at the same time already recorded this descriptor.
+	if v, ok := c.lru.Peek(c.buildKey(ref)); !ok || !content.Equal(v.Descriptor, desc) {
+		c.Add(ref, desc)
+	}
+	return desc, nil
 }
 
 // markNamespaceWithEvictedRef records namespace as having at least one
