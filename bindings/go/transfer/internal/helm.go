@@ -3,21 +3,23 @@ package internal
 import (
 	"fmt"
 
+	filev1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
+	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	helmv1alpha1 "ocm.software/open-component-model/bindings/go/helm/transformation/spec/v1alpha1"
+	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
+	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	transformv1alpha1 "ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1/meta"
 )
 
-// processHelm fetches a Helm chart and converts it to an OCI artifact. With an empty
-// ociImageReference the artifact is embedded as a local blob in the target; otherwise it
-// is pushed as a separate OCI artifact to ociImageReference.
-func processHelm(resource v2.Resource, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int, ociImageReference string) error {
-	resourceIdentity := resource.ToIdentity()
-	resourceID := identityToTransformationID(resourceIdentity)
+// processHelmTgz copies an HTTP(S) chart as its tgz, byte for byte. Converting it to an OCI
+// artifact would replace its genericBlobDigest/v1 digest and break a signature.
+func processHelmTgz(resource v2.Resource, id string, val *discoveryValue, tgd *transformv1alpha1.TransformationGraphDefinition, toSpec runtime.Typed, resourceTransformIDs map[int]string, i int) error {
+	resourceID := identityToTransformationID(resource.ToIdentity())
 	getResourceID := fmt.Sprintf("%sGet%s", id, resourceID)
-	convertResourceID := fmt.Sprintf("%sConvert%s", id, resourceID)
 	addResourceID := fmt.Sprintf("%sAdd%s", id, resourceID)
 
 	unstructured, err := runtime.UnstructuredFromMixedData(map[string]any{
@@ -27,7 +29,6 @@ func processHelm(resource v2.Resource, id string, val *discoveryValue, tgd *tran
 		return fmt.Errorf("cannot create unstructured spec for GetHelmChartV1alpha1 transformation: %w", err)
 	}
 
-	// Create GetHelmChart transformation
 	getChartTransform := transformv1alpha1.GenericTransformation{
 		TransformationMeta: meta.TransformationMeta{
 			Type:  helmv1alpha1.GetHelmChartV1alpha1,
@@ -38,34 +39,59 @@ func processHelm(resource v2.Resource, id string, val *discoveryValue, tgd *tran
 	}
 	tgd.Transformations = append(tgd.Transformations, getChartTransform)
 
-	// convert chart to oci artifact transformation
-	convertToOCITransform := transformv1alpha1.GenericTransformation{
-		TransformationMeta: meta.TransformationMeta{
-			Type:  helmv1alpha1.ConvertHelmToOCIV1alpha1,
-			ID:    convertResourceID,
-			Label: convertLabel(&val.Descriptor.Component, resource.Name),
-		},
-		Spec: &runtime.Unstructured{Data: map[string]any{
-			"resource":  fmt.Sprintf("${%s.output.resource}", getResourceID),
-			"chartFile": fmt.Sprintf("${%s.output.chartFile}", getResourceID),
-			"provFile":  fmt.Sprintf("${%s.output.?provFile}", getResourceID),
-		}},
+	addResourceTransform, err := uploadAsLocalResource(toSpec, val.Descriptor.Component.Name, val.Descriptor.Component.Version, addResourceID, getResourceID,
+		"", addLabel(&val.Descriptor.Component, resource.Name, "LocalBlob", toSpec))
+	if err != nil {
+		return fmt.Errorf("failed to create local resource upload transformation: %w", err)
 	}
-	tgd.Transformations = append(tgd.Transformations, convertToOCITransform)
-
-	var addResourceTransform transformv1alpha1.GenericTransformation
-	if ociImageReference != "" {
-		addResourceTransform = ociAddArtifact(addResourceID, convertResourceID, ociImageReference, addLabel(&val.Descriptor.Component, resource.Name, "OCIArtifact", toSpec))
-	} else {
-		if addResourceTransform, err = uploadAsLocalResource(toSpec, val.Descriptor.Component.Name, val.Descriptor.Component.Version, addResourceID, convertResourceID, fmt.Sprintf("${%s.output.resource.access.imageReference}", convertResourceID), addLabel(&val.Descriptor.Component, resource.Name, "LocalBlob", toSpec)); err != nil {
-			return fmt.Errorf("failed to create oci upload as local resource transformation: %w", err)
-		}
+	// GetHelmChart types the chart application/gzip, but the OCM spec and the Helm download
+	// handlers need the Helm chart media type. The media type is not part of the digest.
+	addResourceTransform.Spec.Data["file"] = map[string]any{
+		"type":      runtime.NewVersionedType(filev1alpha1.FileType, filev1alpha1.Version).String(),
+		"uri":       fmt.Sprintf("${%s.output.chartFile.uri}", getResourceID),
+		"mediaType": helmChartLayerMediaType,
 	}
-
 	tgd.Transformations = append(tgd.Transformations, addResourceTransform)
 
-	// Track this resource's transformation
 	resourceTransformIDs[i] = addResourceID
 
 	return nil
 }
+
+// helmOCIArtifactResource points resource at the original OCI artifact of an oci:// chart
+// and returns it with its OCI access.
+// An ociArtifactDigest/v1 digest pins the copy to that manifest, even if the tag moved.
+// Any other digest is copied as it is and checked against the manifest, as for an OCI image:
+// OCM v2 before v0.22.0 records the manifest digest under genericBlobDigest/v1, which passes.
+// OCM v1 records the chart layer digest there, which does not, so such a chart fails the copy.
+func helmOCIArtifactResource(resource v2.Resource, access *helmv1.Helm) (v2.Resource, *ociv1.OCIImage, error) {
+	ref, err := access.OCIReference()
+	if err != nil {
+		return v2.Resource{}, nil, fmt.Errorf("cannot build chart reference: %w", err)
+	}
+	if d := resource.Digest; d != nil && d.NormalisationAlgorithm == descriptor.OCIArtifactDigestV1 {
+		pin, err := integrity.ParseDigest(descriptor.ConvertFromV2Digest(d))
+		if err != nil {
+			return v2.Resource{}, nil, fmt.Errorf("cannot pin chart %s to its manifest digest: %w", ref, err)
+		}
+		if pin != "" {
+			ref += "@" + pin.String()
+		}
+	}
+	ociAccess := &ociv1.OCIImage{
+		Type:           runtime.NewVersionedType(ociv1.LegacyType, ociv1.LegacyTypeVersion),
+		ImageReference: ref,
+	}
+	raw := &runtime.Raw{}
+	if err := scheme.Convert(ociAccess, raw); err != nil {
+		return v2.Resource{}, nil, fmt.Errorf("cannot convert OCI access of chart %s: %w", ref, err)
+	}
+	resource = *resource.DeepCopy()
+	resource.Access = raw
+	return resource, ociAccess, nil
+}
+
+// helmChartLayerMediaType is the media type of a Helm chart archive, as Helm declares it for
+// the chart layer of an OCI artifact. It is not imported from Helm, whose registry package links
+// the Kubernetes client stack into the ocm CLI.
+const helmChartLayerMediaType = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"

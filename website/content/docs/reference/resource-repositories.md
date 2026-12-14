@@ -93,8 +93,10 @@ For Helm charts stored in OCI registries, use the [OCI resource repository](#oci
 
 ### Credential Resolution
 
-The credential consumer identity is derived from the `helmRepository` field in the access specification. The identity
-type is `HelmChartRepository`.
+The credential consumer identity is derived from the `helmRepository` field in the access specification. For an
+HTTP(S) repository the identity type is `HelmChartRepository`. For an `oci://` repository it is `OCIRegistry`, with the
+repository of the chart as `path`, see
+[Credential Consumer Identities: OCI-based Helm repositories]({{< relref "credential-consumer-identities.md" >}}#helm-oci).
 
 **Example:** For a resource with `helmRepository: https://stefanprodan.github.io/podinfo`:
 

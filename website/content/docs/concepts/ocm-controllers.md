@@ -72,7 +72,8 @@ A `Resource` selects a specific artifact from within a resolved component versio
 You can attach CEL expressions via `additionalStatusFields` to extract values from the descriptor and surface them in `status.additional`. This is useful when downstream tools like [Kro](https://kro.run/) need to wire specific values — such as an image reference or chart version — into their own resources without parsing the full descriptor themselves.
 
 With `verificationPolicy: Always` (the default), the controller checks the resource content against the digest in the
-descriptor. Where it can, it checks against what the content is addressed by, without downloading it:
+descriptor. A resource that records no digest there, or an invalid one, fails. Where it can, the controller checks
+against what the content is addressed by, without downloading it:
 
 | Access | Verified against | Downloads the content |
 | --- | --- | --- |

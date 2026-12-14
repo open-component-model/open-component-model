@@ -15,7 +15,6 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	orascontent "github.com/oras-project/oras-go/v3/content"
-	"helm.sh/helm/v4/pkg/registry"
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -24,6 +23,14 @@ import (
 	"ocm.software/open-component-model/bindings/go/oci/spec/layout"
 	ocitar "ocm.software/open-component-model/bindings/go/oci/tar"
 	"ocm.software/open-component-model/bindings/go/runtime"
+)
+
+// Media types of a Helm chart stored as an OCI artifact.
+// See https://helm.sh/docs/topics/registries/#helm-chart-manifest
+const (
+	configMediaType           = "application/vnd.cncf.helm.config.v1+json"
+	chartLayerMediaType       = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+	legacyChartLayerMediaType = "application/tar+gzip"
 )
 
 // Locate returns the packaged Helm chart (.tgz) in content: content itself when it is gzip, the
@@ -36,7 +43,7 @@ func Locate(ctx context.Context, content blob.ReadOnlyBlob, mediaType string, id
 	case layout.IsOCILayoutMediaType(mediaType):
 		chart, err := fromLayout(ctx, content, id)
 		return chart, true, err
-	case mediaType == registry.ChartLayerMediaType:
+	case mediaType == chartLayerMediaType:
 		return content, false, nil
 	}
 	chart, err = fromArchive(content, id)
@@ -63,15 +70,15 @@ func fromManifest(ctx context.Context, store orascontent.Fetcher, root ocispec.D
 	if err := fetchJSON(ctx, store, root, &manifest); err != nil {
 		return ocispec.Descriptor{}, fmt.Errorf("failed reading OCI manifest of resource %s: %w", id, err)
 	}
-	if manifest.Config.MediaType != registry.ConfigMediaType {
+	if manifest.Config.MediaType != configMediaType {
 		return ocispec.Descriptor{}, fmt.Errorf("OCI artifact of resource %s is not a helm chart: config media type %q", id, manifest.Config.MediaType)
 	}
 	for _, layer := range manifest.Layers {
-		if layer.MediaType == registry.ChartLayerMediaType || layer.MediaType == registry.LegacyChartLayerMediaType {
+		if layer.MediaType == chartLayerMediaType || layer.MediaType == legacyChartLayerMediaType {
 			return layer, nil
 		}
 	}
-	return ocispec.Descriptor{}, fmt.Errorf("OCI artifact of resource %s has no helm chart layer (%s)", id, registry.ChartLayerMediaType)
+	return ocispec.Descriptor{}, fmt.Errorf("OCI artifact of resource %s has no helm chart layer (%s)", id, chartLayerMediaType)
 }
 
 // fromLayout extracts the chart layer of an OCM OCI layout, reading the layer into memory.

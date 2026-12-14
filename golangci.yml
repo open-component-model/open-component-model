@@ -446,6 +446,18 @@ linters:
           deny:
             - pkg: "ocm.software/open-component-model/bindings/go/"
               desc: "input/utf8 must not import bindings outside its allowed set"
+        notation:
+          list-mode: lax
+          files: ["**/bindings/go/notation/**"]
+          allow:
+            - "ocm.software/open-component-model/bindings/go/credentials"
+            - "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+            - "ocm.software/open-component-model/bindings/go/notation"
+            - "ocm.software/open-component-model/bindings/go/runtime"
+            - "ocm.software/open-component-model/bindings/go/signing"
+          deny:
+            - pkg: "ocm.software/open-component-model/bindings/go/"
+              desc: "notation must not import bindings outside its allowed set"
         oci:
           list-mode: lax
           files: ["**/bindings/go/oci/**"]
@@ -656,6 +668,7 @@ linters:
             - "ocm.software/open-component-model/bindings/go/input/dir"
             - "ocm.software/open-component-model/bindings/go/input/file"
             - "ocm.software/open-component-model/bindings/go/input/utf8"
+            - "ocm.software/open-component-model/bindings/go/notation"
             - "ocm.software/open-component-model/bindings/go/oci"
             - "ocm.software/open-component-model/bindings/go/plugin"
             - "ocm.software/open-component-model/bindings/go/repository"
@@ -690,6 +703,7 @@ linters:
             - "ocm.software/open-component-model/bindings/go/helm"
             - "ocm.software/open-component-model/bindings/go/http"
             - "ocm.software/open-component-model/bindings/go/kubernetes/controller"
+            - "ocm.software/open-component-model/bindings/go/notation"
             - "ocm.software/open-component-model/bindings/go/oci"
             - "ocm.software/open-component-model/bindings/go/plugin"
             - "ocm.software/open-component-model/bindings/go/repository"
@@ -757,3 +771,21 @@ linters:
           deny:
             - pkg: "ocm.software/open-component-model/bindings/go/internal/testutils"
               desc: "testutils is a test-only helper library; import it only from _test.go files"
+        # helm's chart model (helm.sh/helm/v4/pkg/chart) reads its default capabilities from
+        # the client-go scheme at package initialisation, and helm's getter imports the helm
+        # CLI environment. Importing either one, or anything built on them (loader, util,
+        # downloader, repo, registry), links all of k8s.io/api, client-go, cli-runtime and
+        # kustomize into the ocm CLI: roughly a third of the binary, for code OCM never runs.
+        # Only the helm packages without Kubernetes dependencies are allowed. Chart metadata,
+        # packaging and downloads live in bindings/go/helm/internal instead. Test files may
+        # still use helm as a reference implementation.
+        helm-kubernetes-free:
+          list-mode: lax
+          files: ["$all", "!$test", "!**/integration/**"]
+          allow:
+            - "helm.sh/helm/v4/pkg/chart/loader/archive"
+            - "helm.sh/helm/v4/pkg/ignore"
+            - "helm.sh/helm/v4/pkg/provenance"
+          deny:
+            - pkg: "helm.sh/helm/v4"
+              desc: "this helm package links the Kubernetes client stack into the ocm CLI; use bindings/go/helm/internal (chartfile, download) instead"

@@ -14,15 +14,11 @@ import (
 	"strings"
 
 	godigest "github.com/opencontainers/go-digest"
-	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
-	"helm.sh/helm/v4/pkg/chart/v2/loader"
-	"helm.sh/helm/v4/pkg/downloader"
-	"helm.sh/helm/v4/pkg/getter"
-	"helm.sh/helm/v4/pkg/registry"
-	helmrepo "helm.sh/helm/v4/pkg/repo/v1"
+	"helm.sh/helm/v4/pkg/provenance"
 
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	"ocm.software/open-component-model/bindings/go/helm/internal"
+	"ocm.software/open-component-model/bindings/go/helm/internal/chartfile"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -36,6 +32,10 @@ import (
 var ErrProvenanceVerificationInFIPSMode = errors.New("with GODEBUG=fips140=only, Helm chart provenance verification " +
 	"is not available: Helm verifies provenance with OpenPGP outside the Go Cryptographic Module; " +
 	"remove the keyring from the Helm credentials or run OCM without fips140=only")
+
+// unnamedChart is the file a chart pinned to a manifest digest is downloaded to when its
+// reference does not tell its version. It is renamed once the chart itself was read.
+const unnamedChart = "chart.tgz"
 
 // NewReadOnlyChartFromRemote downloads a Helm chart from a remote repository and returns it as [helm.ChartData].
 // The helmRepo parameter accepts both OCI references (e.g. "oci://registry.example.com/charts/mychart:1.0.0")
@@ -61,7 +61,8 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 		opt.OCICredentials = &ocicredsv1.OCICredentials{}
 	}
 
-	if opt.Credentials.Keyring != "" {
+	keyring := opt.Credentials.Keyring
+	if keyring != "" {
 		if fips140.Enforced() {
 			return nil, ErrProvenanceVerificationInFIPSMode
 		}
@@ -76,43 +77,20 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 		return nil, fmt.Errorf("error creating temporary directory: %w", err)
 	}
 
-	var helmGetterOpts []getter.Option
-
-	tlsOpts := []tlOptionsFn{
+	caFile, err := constructTLSOptions(targetDir,
 		withCACertFile(opt.CACertFile),
 		withCACert(opt.CACert),
 		withCredentials(opt.Credentials),
-	}
-	tlsOption, caFile, err := constructTLSOptions(targetDir, tlsOpts...)
+	)
 	if err != nil {
 		return nil, fmt.Errorf("error setting up TLS options: %w", err)
-	}
-	helmGetterOpts = append(helmGetterOpts, tlsOption)
-
-	var (
-		keyring string
-		verify  = downloader.VerifyNever
-	)
-
-	if opt.AlwaysDownloadProv {
-		verify = downloader.VerifyLater
-	}
-
-	if opt.Credentials.Keyring != "" {
-		keyring = opt.Credentials.Keyring
-		// We set verifyIfPossible to allow the download to run verify if keyring is defined. Without the keyring
-		// verification would not be possible at all.
-		// https://github.com/open-component-model/ocm/blob/be847549af3d2947a2c8bc2b38d51a20c2a8a9ba/api/tech/helm/downloader.go#L128
-		verify = downloader.VerifyIfPossible
 	}
 
 	plainHTTP, err := chartPlainHTTP(ctx, helmRepo, opt.HTTPConfig)
 	if err != nil {
 		return nil, err
 	}
-	helmGetterOpts = append(helmGetterOpts, getter.WithPlainHTTP(plainHTTP))
 
-	// Resolve credentials early so they can be passed to GetterProviders.
 	username := opt.Credentials.Username
 	if username == "" {
 		username = opt.OCICredentials.Username
@@ -125,73 +103,45 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 		password = opt.OCICredentials.AccessToken
 	}
 
-	httpClient, indexClient, regClient, err := newClients(opt, caFile, username, password, plainHTTP)
+	client, indexClient, err := newClients(opt.HTTPConfig, caFile, opt.Credentials.CertFile, opt.Credentials.KeyFile)
 	if err != nil {
 		return nil, err
 	}
-	if httpClient != nil {
-		// Without it, helm's OCI getter pulls the chart with a client of its own.
-		helmGetterOpts = append(helmGetterOpts, getter.WithRegistryClient(regClient))
-	}
 
-	cfgOpts := HTTPConfigGetterOpts{
-		username: username,
-		password: password,
-		baseURL:  helmRepo,
-		ctx:      ctx,
-	}
-
-	cacheDir, err := os.MkdirTemp(targetDir, "helm-cache*")
-	if err != nil {
-		return nil, fmt.Errorf("error creating temporary directory for helm operations: %w", err)
-	}
-	defer func(path string) {
-		_ = os.RemoveAll(path)
-	}(cacheDir)
-
-	providers := GetterProviders(httpClient, cfgOpts)
-
-	dl := &downloader.ChartDownloader{
-		Out:     os.Stderr,
-		Verify:  verify,
-		Getters: providers,
-		// set by ocm v1 originally.
-		RepositoryCache:  filepath.Join(cacheDir, ".helmcache"),
-		RepositoryConfig: filepath.Join(cacheDir, ".helmrepo"),
-		ContentCache:     filepath.Join(cacheDir, ".helmcontent"),
-		RegistryClient:   regClient,
-		Options:          helmGetterOpts,
-		Keyring:          keyring,
-	}
-
-	indexProviders := providers
-	if indexClient != nil {
-		indexProviders = GetterProviders(indexClient, cfgOpts)
-	}
-
-	resolvedRepo, err := resolveHTTPChartURL(ctx, helmRepo, opt.Version, targetDir, indexProviders, &helmrepo.Entry{
-		Name:     "index",
-		Username: username,
-		Password: password,
-		CertFile: opt.Credentials.CertFile,
-		KeyFile:  opt.Credentials.KeyFile,
-		CAFile:   caFile,
-	})
+	// Credentials belong to the host of helmRepo. The getters scope them to it, so a chart URL
+	// resolved to another host (e.g. the upstream URL in the index.yaml of an Artifactory
+	// remote repository) is fetched without them.
+	resolvedRepo, err := resolveHTTPChartURL(ctx, helmRepo, opt.Version,
+		&httpGetter{client: indexClient, username: username, password: password, baseURL: helmRepo})
 	if err != nil {
 		return nil, fmt.Errorf("error resolving chart URL %q via index.yaml: %w", helmRepo, err)
 	}
 
-	// Credentials belong to the host of helmRepo. The providers built above scope them to it, so
-	// a chart URL resolved to another host (e.g. the upstream URL in the index.yaml of an
-	// Artifactory remote repository) is fetched without them. For the standard getter.HTTPGetter
-	// path (no custom client), credentials are forwarded via dl.Options only for the same host.
-	if httpClient == nil && username != "" && password != "" && sameHost(helmRepo, resolvedRepo) {
-		dl.Options = append(dl.Options, getter.WithBasicAuth(username, password))
+	p := &puller{
+		charts:    &httpGetter{client: client, username: username, password: password, baseURL: helmRepo},
+		client:    client,
+		username:  username,
+		password:  password,
+		plainHTTP: plainHTTP,
+		// The keyring allows to verify the chart, which takes its provenance file. Without the
+		// keyring, verification is not possible at all.
+		// https://github.com/open-component-model/ocm/blob/be847549af3d2947a2c8bc2b38d51a20c2a8a9ba/api/tech/helm/downloader.go#L128
+		withProv: opt.AlwaysDownloadProv || keyring != "",
 	}
-
-	savedPath, chart, err := pullChart(dl, helmRepo, resolvedRepo, opt.Version, chartDir, opt.OCIManifestDigest)
+	savedPath, unnamed, err := p.pull(ctx, helmRepo, resolvedRepo, opt.Version, chartDir, opt.OCIManifestDigest)
 	if err != nil {
 		return nil, err
+	}
+
+	chart, err := chartfile.Load(savedPath)
+	if err != nil {
+		return nil, fmt.Errorf("error loading downloaded chart from %q: %w", savedPath, err)
+	}
+	if unnamed {
+		// Give the file the name a pull by tag would have; the provenance file lists that name.
+		if savedPath, err = renameChart(savedPath, filepath.Join(chartDir, chart.Name()+"-"+chart.Metadata.Version+".tgz")); err != nil {
+			return nil, err
+		}
 	}
 
 	result = &internal.ChartData{
@@ -203,99 +153,111 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	if result.ChartBlob, err = filesystem.GetBlobFromOSPath(savedPath); err != nil {
 		return nil, fmt.Errorf("error creating blob from downloaded chart %q: %w", savedPath, err)
 	}
-	provPath := savedPath + ".prov"
-	if _, err := os.Stat(provPath); err == nil {
+	provPath := savedPath + provSuffix
+	switch _, statErr := os.Stat(provPath); {
+	case statErr == nil:
+		if keyring != "" {
+			if err := verifyProvenance(savedPath, keyring); err != nil {
+				return nil, fmt.Errorf("error verifying provenance of chart %q: %w", helmRepo, err)
+			}
+		}
 		if result.ProvBlob, err = filesystem.GetBlobFromOSPath(provPath); err != nil {
 			return nil, fmt.Errorf("error creating blob from provenance file %q: %w", provPath, err)
 		}
+	case keyring != "":
+		// As helm with --verify-if-possible and OCM v1: a chart without provenance is not verified.
+		slog.WarnContext(ctx, "helm chart has no provenance file, skipping its verification against the keyring",
+			"chart", helmRepo)
 	}
 
 	return result, nil
 }
 
-// pullChart downloads the chart resolvedRepo names into chartDir and loads it. With a manifest
-// digest pin, an oci:// chart is pulled by that digest instead of by version, and its file is
-// named as a pull by version would name it.
-func pullChart(dl *downloader.ChartDownloader, helmRepo, resolvedRepo, wantVersion, chartDir string, pin godigest.Digest) (string, *chartv2.Chart, error) {
-	version := ""
-	pinnedName := ""
-	verifyAfterRename := false
-	var err error
-	if pin != "" {
-		if pinnedName, err = pinnedChartName(resolvedRepo, wantVersion); err != nil {
-			return "", nil, err
-		}
-		if resolvedRepo, err = pinOCIReference(resolvedRepo, pin); err != nil {
-			return "", nil, err
-		}
-		// Helm verifies before we rename, against a file named after the digest, which the
-		// .prov does not list; it only knows <name>-<version>.tgz.
-		if dl.Verify == downloader.VerifyIfPossible {
-			dl.Verify = downloader.VerifyLater
-			verifyAfterRename = true
-		}
-	} else if version, err = getVersion(wantVersion, resolvedRepo); err != nil {
-		return "", nil, fmt.Errorf("error determining chart version: %w", err)
-	}
-
-	savedPath, _, err := dl.DownloadTo(resolvedRepo, version, chartDir)
-	if err != nil {
-		return "", nil, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
-	}
-
-	chart, err := loader.Load(savedPath)
-	if err != nil {
-		return "", nil, fmt.Errorf("error loading downloaded chart from %q: %w", savedPath, err)
-	}
-
-	if pin == "" {
-		return savedPath, chart, nil
-	}
-	if pinnedName == "" {
-		pinnedName = fmt.Sprintf("%s-%s.tgz", chart.Name(), chart.Metadata.Version)
-	}
-	// A digest pull names the file after the digest; give it the name a tag pull would have.
-	if savedPath, err = renameChart(savedPath, filepath.Join(chartDir, pinnedName)); err != nil {
-		return "", nil, err
-	}
-	if verifyAfterRename {
-		// Helm's VerifyIfPossible skips a chart without provenance; so do we.
-		if _, statErr := os.Stat(savedPath + ".prov"); statErr == nil {
-			if _, err := downloader.VerifyChart(savedPath, savedPath+".prov", dl.Keyring); err != nil {
-				return "", nil, fmt.Errorf("error verifying provenance of chart %q: %w", helmRepo, err)
-			}
-		}
-	}
-	return savedPath, chart, nil
+// puller downloads a chart and, on request, its provenance file.
+type puller struct {
+	// charts fetches from HTTP/S repositories.
+	charts *httpGetter
+	// client, username and password access OCI registries.
+	client             *http.Client
+	username, password string
+	plainHTTP          bool
+	withProv           bool
 }
 
-// pinnedChartName returns the file name a pull of chartRef by tag produces, so that a digest
-// pull yields the same file name (and thus the same archive). It is "" when there is no tag.
-func pinnedChartName(chartRef, wantVersion string) (string, error) {
-	ref, err := looseref.ParseReference(strings.TrimPrefix(chartRef, "oci://"))
-	if err != nil {
-		return "", fmt.Errorf("error parsing OCI chart reference %q: %w", chartRef, err)
+// pull downloads the chart resolvedRepo names into chartDir and returns its path. With a
+// manifest digest pin, an oci:// chart is pulled by that digest instead of by version, and
+// its file is named as a pull by version would name it. The second result reports that the
+// chart could not be named that way and was stored as [unnamedChart], so that the caller
+// renames it once it has read the chart itself.
+func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, chartDir string, pin godigest.Digest) (string, bool, error) {
+	if !strings.HasPrefix(resolvedRepo, "oci://") {
+		if pin != "" {
+			return "", false, fmt.Errorf("a manifest digest pins only oci:// chart references, got %q", resolvedRepo)
+		}
+		savedPath, err := p.charts.download(ctx, resolvedRepo, chartDir, p.withProv)
+		if err != nil {
+			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, wantVersion, err)
+		}
+		return savedPath, false, nil
 	}
+
+	ref, err := parseOCIReference(resolvedRepo)
+	if err != nil {
+		return "", false, err
+	}
+	repo, err := newRegistryRepository(ref, p.client, p.username, p.password, p.plainHTTP)
+	if err != nil {
+		return "", false, err
+	}
+
+	var version, reference, name string
+	if pin != "" {
+		reference = pin.String()
+		if name, err = pinnedChartName(ref, wantVersion); err != nil {
+			return "", false, err
+		}
+	} else {
+		if version, err = getVersion(wantVersion, resolvedRepo); err != nil {
+			return "", false, fmt.Errorf("error determining chart version: %w", err)
+		}
+		if reference, err = chartManifestReference(ctx, repo, ref, version); err != nil {
+			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
+		}
+		if name, err = chartFileName(ref.Repository, version); err != nil {
+			return "", false, err
+		}
+	}
+
+	savedPath := filepath.Join(chartDir, name)
+	if err := pullChartManifest(ctx, repo, reference, savedPath, p.withProv); err != nil {
+		return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
+	}
+	return savedPath, name == unnamedChart, nil
+}
+
+// pinnedChartName returns the file name a pull of ref by tag produces, so that a pull by
+// digest yields the same file name (and thus the same archive). Without a tag it is
+// [unnamedChart].
+func pinnedChartName(ref looseref.LooseReference, wantVersion string) (string, error) {
 	tag := wantVersion
 	if tag == "" {
 		tag = ref.Tag
 	}
 	if tag == "" {
-		return "", nil
+		return unnamedChart, nil
 	}
-	return fmt.Sprintf("%s-%s.tgz", path.Base(ref.Repository), tag), nil
+	return chartFileName(ref.Repository, tag)
 }
 
-// pinOCIReference rewrites an oci:// chart reference to pull the manifest d, dropping any tag.
-func pinOCIReference(chartRef string, d godigest.Digest) (string, error) {
-	if !strings.HasPrefix(chartRef, "oci://") {
-		return "", fmt.Errorf("a manifest digest pins only oci:// chart references, got %q", chartRef)
+// chartFileName is the file a chart of the repository is stored as, named by its tag as
+// Helm names it. The name has to stay a single file in the download directory: the tag
+// comes from the chart reference of a component version, which nothing else constrains.
+func chartFileName(repository, tag string) (string, error) {
+	name := fmt.Sprintf("%s-%s.tgz", path.Base(repository), tag)
+	if name != filepath.Base(name) || strings.ContainsAny(tag, `/\`) || strings.Contains(name, "..") {
+		return "", fmt.Errorf("chart version %q cannot be stored as a file", tag)
 	}
-	ref, err := looseref.ParseReference(strings.TrimPrefix(chartRef, "oci://"))
-	if err != nil {
-		return "", fmt.Errorf("error parsing OCI chart reference %q: %w", chartRef, err)
-	}
-	return "oci://" + ref.Registry + "/" + ref.Repository + "@" + d.String(), nil
+	return name, nil
 }
 
 func renameChart(savedPath, target string) (string, error) {
@@ -305,12 +267,31 @@ func renameChart(savedPath, target string) (string, error) {
 	if err := os.Rename(savedPath, target); err != nil {
 		return "", fmt.Errorf("error renaming downloaded chart %q: %w", savedPath, err)
 	}
-	if _, err := os.Stat(savedPath + ".prov"); err == nil {
-		if err := os.Rename(savedPath+".prov", target+".prov"); err != nil {
+	if _, err := os.Stat(savedPath + provSuffix); err == nil {
+		if err := os.Rename(savedPath+provSuffix, target+provSuffix); err != nil {
 			return "", fmt.Errorf("error renaming provenance file of chart %q: %w", savedPath, err)
 		}
 	}
 	return target, nil
+}
+
+// verifyProvenance checks the packaged chart at chartPath against the provenance file next
+// to it with the public keys in keyring. The provenance file names the chart by its file name.
+func verifyProvenance(chartPath, keyring string) error {
+	signatory, err := provenance.NewFromKeyring(keyring, "")
+	if err != nil {
+		return fmt.Errorf("failed to load keyring: %w", err)
+	}
+	chartData, err := os.ReadFile(chartPath)
+	if err != nil {
+		return fmt.Errorf("failed to read chart archive: %w", err)
+	}
+	provData, err := os.ReadFile(chartPath + provSuffix)
+	if err != nil {
+		return fmt.Errorf("failed to read provenance file: %w", err)
+	}
+	_, err = signatory.Verify(chartData, provData, filepath.Base(chartPath))
+	return err
 }
 
 // chartPlainHTTP decides whether the chart at helmRepo is fetched over
@@ -346,159 +327,8 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 	return plain, nil
 }
 
-// newClients builds the registry client and, with an HTTP configuration, the clients for
-// downloads and for index.yaml. One configuration (per-host routing, timeouts), with the TLS
-// material of the input or credentials overriding its own, then serves the OCI registry
-// client, the OCI chart pull and the HTTP/S getter alike. The registry client carries the
-// resolved credentials, because with an HTTP configuration it also performs the OCI chart pull.
-func newClients(opt *option, caFile, username, password string, plainHTTP bool) (httpClient, indexClient *http.Client, regClient *registry.Client, err error) {
-	var regClientOpts []registry.ClientOption
-	if username != "" && password != "" {
-		regClientOpts = append(regClientOpts, registry.ClientOptBasicAuth(username, password))
-	}
-	if plainHTTP {
-		regClientOpts = append(regClientOpts, registry.ClientOptPlainHTTP())
-	}
-	if opt.HTTPConfig != nil {
-		if httpClient, err = overlayInputTLS(ocmhttp.New(ocmhttp.WithConfig(opt.HTTPConfig)),
-			caFile, opt.Credentials.CertFile, opt.Credentials.KeyFile); err != nil {
-			return nil, nil, nil, err
-		}
-		// index.yaml is parsed, never hashed, and compresses up to ~18x.
-		if indexClient, err = overlayInputTLS(ocmhttp.New(ocmhttp.WithConfig(opt.HTTPConfig), ocmhttp.WithCompression()),
-			caFile, opt.Credentials.CertFile, opt.Credentials.KeyFile); err != nil {
-			return nil, nil, nil, err
-		}
-		regClientOpts = append(regClientOpts, registry.ClientOptHTTPClient(httpClient))
-	}
-	if regClient, err = registry.NewClient(regClientOpts...); err != nil {
-		return nil, nil, nil, fmt.Errorf("error creating registry client: %w", err)
-	}
-	return httpClient, indexClient, regClient, nil
-}
-
-// ResolveOCIManifestDigest resolves the manifest digest an oci:// chart reference points to.
-func ResolveOCIManifestDigest(ctx context.Context, chartReference string, credentials *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
-	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("context cancelled before resolving OCI digest: %w", err)
-	}
-
-	ref := strings.TrimPrefix(chartReference, "oci://")
-
-	var username, password string
-	if credentials != nil {
-		username = credentials.Username
-		password = credentials.Password
-		if password == "" {
-			password = credentials.AccessToken
-		}
-	}
-	var regClientOpts []registry.ClientOption
-	if username != "" && password != "" {
-		regClientOpts = append(regClientOpts, registry.ClientOptBasicAuth(username, password))
-	}
-	if httpConfig != nil {
-		regClientOpts = append(regClientOpts, registry.ClientOptHTTPClient(ocmhttp.New(ocmhttp.WithConfig(httpConfig))))
-	}
-	plainHTTP, err := chartPlainHTTP(ctx, chartReference, httpConfig)
-	if err != nil {
-		return "", err
-	}
-	if plainHTTP {
-		regClientOpts = append(regClientOpts, registry.ClientOptPlainHTTP())
-	}
-	regClient, err := registry.NewClient(regClientOpts...)
-	if err != nil {
-		return "", fmt.Errorf("error creating registry client: %w", err)
-	}
-
-	// Helm's registry Resolve does not accept a context, so we run it in a
-	// goroutine and select on the context to allow cancellation.
-	type resolveResult struct {
-		digest godigest.Digest
-		err    error
-	}
-	ch := make(chan resolveResult, 1)
-	go func() {
-		desc, resolveErr := regClient.Resolve(ref)
-		if resolveErr != nil {
-			ch <- resolveResult{err: resolveErr}
-			return
-		}
-		ch <- resolveResult{digest: desc.Digest}
-	}()
-
-	select {
-	case <-ctx.Done():
-		return "", fmt.Errorf("context cancelled while resolving OCI chart reference %q: %w", ref, ctx.Err())
-	case res := <-ch:
-		if res.err != nil {
-			return "", fmt.Errorf("error resolving OCI chart reference %q: %w", ref, res.err)
-		}
-		return res.digest, nil
-	}
-}
-
-// GetterProviders returns the available getter providers.
-// This replaces the need for cli.New() and avoids the explosion of the dependency tree.
-// When client is non-nil, the HTTP/S provider uses a custom getter backed by
-// that client so per-host routing and full timeout config apply on the HTTP/S
-// path as well as the OCI path. The opts struct carries the credential and
-// header values that httpConfigGetter needs, bypassing the opaque
-// getter.Option type.
-func GetterProviders(client *http.Client, opts HTTPConfigGetterOpts) getter.Providers {
-	providers := getter.Providers{
-		{
-			Schemes: []string{"http", "https"},
-			New: func(options ...getter.Option) (getter.Getter, error) {
-				options = append(options, defaultOptions...)
-				return getter.NewHTTPGetter(options...)
-			},
-		},
-		{
-			Schemes: []string{registry.OCIScheme},
-			New:     getter.NewOCIGetter,
-		},
-	}
-	if client != nil {
-		providers[0].New = func(_ ...getter.Option) (getter.Getter, error) {
-			return NewHTTPConfigGetter(client, opts)
-		}
-	}
-	return providers
-}
-
-// IndexGetterProviders returns the getter providers that fetch the index of the HTTP/S
-// repository helmRepo with httpConfig and credentials, as chart downloads do. Their
-// requests end with ctx. Without httpConfig the default Helm client is used, which is
-// bounded by its own timeout instead. An http:// repository is refused unless plainHTTP
-// is enabled for its host, as for chart downloads, so credentials do not go out in
-// cleartext by accident.
-func IndexGetterProviders(ctx context.Context, helmRepo string, credentials *helmcredsv1.HelmHTTPCredentials, httpConfig *httpv1alpha1.Config) (getter.Providers, error) {
-	if _, err := chartPlainHTTP(ctx, helmRepo, httpConfig); err != nil {
-		return nil, err
-	}
-	if httpConfig == nil {
-		return GetterProviders(nil, HTTPConfigGetterOpts{}), nil
-	}
-	if credentials == nil {
-		credentials = &helmcredsv1.HelmHTTPCredentials{}
-	}
-	_, indexClient, _, err := newClients(&option{Credentials: credentials, HTTPConfig: httpConfig}, "", credentials.Username, credentials.Password, false)
-	if err != nil {
-		return nil, err
-	}
-	return GetterProviders(indexClient, HTTPConfigGetterOpts{
-		username: credentials.Username,
-		password: credentials.Password,
-		baseURL:  helmRepo,
-		ctx:      ctx,
-	}), nil
-}
-
 // getVersion determines the version of the chart to download based on the provided version override and the helm repository URL.
-// We don't let helm download decide on the version of the chart. Version, either through ref or through
-// the spec.Version field always MUST be defined. This is only true for OCI repositories.
+// The version, either through the reference or through the spec.Version field, always MUST be defined for OCI repositories.
 // In the case of HTTP/S repositories, the version is taken from the URL.
 func getVersion(versionOverride, helmRepo string) (string, error) {
 	if versionOverride == "" && strings.HasPrefix(helmRepo, "oci://") {
@@ -520,15 +350,14 @@ func getVersion(versionOverride, helmRepo string) (string, error) {
 
 // resolveHTTPChartURL resolves the real download URL for an HTTP/S Helm repo reference
 // of the form <scheme>://<host>/<repoPath>/<chartName>:<version> — the output of
-// (*v1.Helm).ChartReference(). Most of this logic is replicated from `FindChartInRepoURL`.
-// Looks up the chart entry and returns the absolute URL from urls[0]. The reason for extracting
-// that logic and not using directly, is so we can set cacheDir to our configured location.
+// (*v1.Helm).ChartReference() — from the index.yaml of the repository, which index fetches:
+// it looks up the chart entry and returns the absolute URL from urls[0].
 //
 // Returns helmRepo unchanged when no resolution was possible.
-func resolveHTTPChartURL(ctx context.Context, helmRepo, requestedVersion, tmpDir string, providers getter.Providers, entry *helmrepo.Entry) (string, error) {
+func resolveHTTPChartURL(ctx context.Context, helmRepo, requestedVersion string, index *httpGetter) (string, error) {
 	// resolveHTTPChartURL is called speculatively: helmRepo may be a direct .tgz URL,
 	// an OCI reference, or any form not produced by ChartReference(). All of those are
-	// passed through unchanged so that helm's DownloadTo can handle them directly.
+	// passed through unchanged and downloaded as they are.
 	if !strings.HasPrefix(helmRepo, "http://") && !strings.HasPrefix(helmRepo, "https://") {
 		return helmRepo, nil
 	}
@@ -553,37 +382,17 @@ func resolveHTTPChartURL(ctx context.Context, helmRepo, requestedVersion, tmpDir
 		Path:   strings.TrimSuffix(repoPath, "/"),
 	}
 	repoBase := base.String()
-	entry.URL = repoBase
 
 	if requestedVersion != "" {
 		chartVersion = requestedVersion
 	}
 
-	cacheDir, err := os.MkdirTemp(tmpDir, "helm-index*")
+	idx, err := fetchIndex(ctx, index, repoBase)
 	if err != nil {
-		return "", fmt.Errorf("error creating temp dir for index.yaml: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(cacheDir) }()
-
-	chartRepo, err := helmrepo.NewChartRepository(entry, providers)
-	if err != nil {
-		return "", fmt.Errorf("error creating chart repository for %q: %w", repoBase, err)
-	}
-	chartRepo.CachePath = cacheDir
-
-	slog.DebugContext(ctx, "fetching Helm repository index", "url", repoBase)
-
-	idxPath, err := chartRepo.DownloadIndexFile()
-	if err != nil {
-		return "", fmt.Errorf("error fetching index.yaml from %q: %w", repoBase, err)
+		return "", err
 	}
 
-	index, err := helmrepo.LoadIndexFile(idxPath)
-	if err != nil {
-		return "", fmt.Errorf("error parsing index.yaml from %q: %w", repoBase, err)
-	}
-
-	cv, err := ChartVersionFromIndex(index, chartName, chartVersion)
+	cv, err := ChartVersionFromIndex(idx, chartName, chartVersion)
 	if err != nil {
 		return "", fmt.Errorf("error resolving chart in index at %q: %w", repoBase, err)
 	}
@@ -592,23 +401,10 @@ func resolveHTTPChartURL(ctx context.Context, helmRepo, requestedVersion, tmpDir
 		return "", fmt.Errorf("chart %q version %q has no download URLs in index at %q", chartName, chartVersion, repoBase)
 	}
 
-	absURL, err := helmrepo.ResolveReferenceURL(repoBase, cv.URLs[0])
+	absURL, err := resolveReferenceURL(repoBase, cv.URLs[0])
 	if err != nil {
 		return "", fmt.Errorf("error resolving chart URL %q against base %q: %w", cv.URLs[0], repoBase, err)
 	}
 
 	return absURL, nil
-}
-
-// sameHost reports whether two URLs share the same scheme and host (including port).
-func sameHost(a, b string) bool {
-	ua, err := url.Parse(a)
-	if err != nil {
-		return false
-	}
-	ub, err := url.Parse(b)
-	if err != nil {
-		return false
-	}
-	return ua.Scheme == ub.Scheme && ua.Host == ub.Host
 }

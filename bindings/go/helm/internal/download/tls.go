@@ -8,10 +8,9 @@ import (
 	"net/http"
 	"os"
 
-	"helm.sh/helm/v4/pkg/getter"
-
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
+	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 )
 
 type tlsOptions struct {
@@ -43,12 +42,12 @@ func withCredentials(credentials *helmcredsv1.HelmHTTPCredentials) tlOptionsFn {
 	}
 }
 
-// constructTLSOptions sets up the TLS configuration files based on the helm specification.
-// It returns the getter option alongside the resolved CA certificate file path so callers
-// that bypass the getter (e.g. helm's repo machinery) can reuse the same CA material.
-func constructTLSOptions(targetDir string, opts ...tlOptionsFn) (_ getter.Option, caFilePath string, err error) {
+// constructTLSOptions resolves the TLS files of the helm specification and returns the path
+// of the CA certificate file, written to targetDir when the certificate is given inline.
+// A client certificate or key file of the credentials must exist.
+func constructTLSOptions(targetDir string, opts ...tlOptionsFn) (caFilePath string, err error) {
 	if targetDir == "" {
-		return nil, "", errors.New("target directory for TLS files must be specified")
+		return "", errors.New("target directory for TLS files must be specified")
 	}
 
 	opt := &tlsOptions{}
@@ -67,7 +66,7 @@ func constructTLSOptions(targetDir string, opts ...tlOptionsFn) (_ getter.Option
 	} else if opt.CaCert != "" {
 		caFile, err = os.CreateTemp(targetDir, "caCert-*.pem")
 		if err != nil {
-			return nil, "", fmt.Errorf("error creating temporary CA certificate file: %w", err)
+			return "", fmt.Errorf("error creating temporary CA certificate file: %w", err)
 		}
 		defer func() {
 			if cerr := caFile.Close(); cerr != nil {
@@ -75,7 +74,7 @@ func constructTLSOptions(targetDir string, opts ...tlOptionsFn) (_ getter.Option
 			}
 		}()
 		if _, err = caFile.WriteString(opt.CaCert); err != nil {
-			return nil, "", fmt.Errorf("error writing CA certificate to temp file: %w", err)
+			return "", fmt.Errorf("error writing CA certificate to temp file: %w", err)
 		}
 		caFilePath = caFile.Name()
 	}
@@ -84,23 +83,46 @@ func constructTLSOptions(targetDir string, opts ...tlOptionsFn) (_ getter.Option
 	if opt.Credentials.CertFile != "" {
 		if _, err := os.Stat(opt.Credentials.CertFile); err != nil {
 			if os.IsNotExist(err) {
-				return nil, "", fmt.Errorf("certFile %q does not exist", opt.Credentials.CertFile)
+				return "", fmt.Errorf("certFile %q does not exist", opt.Credentials.CertFile)
 			}
-			return nil, "", fmt.Errorf("certFile %q is not accessible: %w", opt.Credentials.CertFile, err)
+			return "", fmt.Errorf("certFile %q is not accessible: %w", opt.Credentials.CertFile, err)
 		}
 	}
 	if opt.Credentials.KeyFile != "" {
 		if _, err := os.Stat(opt.Credentials.KeyFile); err != nil {
 			if os.IsNotExist(err) {
-				return nil, "", fmt.Errorf("keyFile %q does not exist", opt.Credentials.KeyFile)
+				return "", fmt.Errorf("keyFile %q does not exist", opt.Credentials.KeyFile)
 			}
-			return nil, "", fmt.Errorf("keyFile %q is not accessible: %w", opt.Credentials.KeyFile, err)
+			return "", fmt.Errorf("keyFile %q is not accessible: %w", opt.Credentials.KeyFile, err)
 		}
 	}
 
-	// it's safe to always add this option even with empty values
-	// because the default is empty.
-	return getter.WithTLSClientConfig(opt.Credentials.CertFile, opt.Credentials.KeyFile, caFilePath), caFilePath, nil
+	return caFilePath, nil
+}
+
+// newClient returns the HTTP client for cfg. Without a configuration, every request is
+// bounded by [DefaultHTTPTimeout].
+func newClient(cfg *httpv1alpha1.Config, opts ...ocmhttp.Option) *http.Client {
+	if cfg == nil {
+		client := ocmhttp.New(opts...)
+		client.Timeout = DefaultHTTPTimeout
+		return client
+	}
+	return ocmhttp.New(append(opts, ocmhttp.WithConfig(cfg))...)
+}
+
+// newClients builds the client for chart downloads and OCI registry access and the client
+// for index.yaml. One configuration (per-host routing, timeouts), with the TLS material of
+// the input or credentials overriding its own, serves the OCI registry and HTTP/S alike.
+func newClients(cfg *httpv1alpha1.Config, caFile, certFile, keyFile string) (client, indexClient *http.Client, err error) {
+	if client, err = overlayInputTLS(newClient(cfg), caFile, certFile, keyFile); err != nil {
+		return nil, nil, err
+	}
+	// index.yaml is parsed, never hashed, and compresses up to ~18x.
+	if indexClient, err = overlayInputTLS(newClient(cfg, ocmhttp.WithCompression()), caFile, certFile, keyFile); err != nil {
+		return nil, nil, err
+	}
+	return client, indexClient, nil
 }
 
 // overlayInputTLS returns client with the CA and client certificate of the chart's input or

@@ -166,7 +166,7 @@ func processRelativeOCIReference(resource descriptorv2.Resource, reference, id s
 //
 // referenceName is a legacy OCI compatibility field: it names the global OCI artifact the
 // local blob can additionally be exposed as, and only makes sense for blobs that hold an OCI
-// manifest. It is set only by the OCI-family callers (OCI artifacts, Helm charts converted to
+// manifest. It is set only by the OCI-family callers (OCI artifacts, Helm charts copied as
 // OCI, relativeOciReference). Non-OCI content types (git, github, s3, wget) pass an empty
 // referenceName, in which case the field is omitted from the generated access entirely.
 func uploadAsLocalResource(toSpec runtime.Typed, component, version, addResourceID, getResourceID, referenceName, label string) (transformv1alpha1.GenericTransformation, error) {

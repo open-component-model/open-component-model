@@ -18,6 +18,7 @@ import (
 	helmdigest "ocm.software/open-component-model/bindings/go/helm/digest"
 	httpclient "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
+	notationhandler "ocm.software/open-component-model/bindings/go/notation/signing/handler"
 	ocicache "ocm.software/open-component-model/bindings/go/oci/cache"
 	ocicredentials "ocm.software/open-component-model/bindings/go/oci/credentials"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
@@ -126,13 +127,15 @@ func NewPluginManager(ctx context.Context, cfg *genericv1.Config, logger *slog.L
 
 	sigstoreSigningHandler := sigstorehandler.New(sigstorehandler.WithTempDir(options.TempDir))
 
+	notationSigningHandler := notationhandler.New()
+
 	ociResourceRepoPlugin := ocires.NewResourceRepository(
 		fsCfg,
 		ocires.WithUserAgent(creator),
 		ocires.WithHTTPConfig(httpCfg),
 	)
 
-	helmDigestProcessor := helmdigest.NewDigestProcessor(options.TempDir, helmdigest.WithHTTPConfig(httpCfg))
+	helmDigestProcessor := helmdigest.NewDigestProcessor(helmdigest.WithHTTPConfig(httpCfg))
 
 	// Resources of these access types are downloaded to be verified, and by the Deployer.
 	httpClient := httpclient.New(httpclient.WithConfig(httpCfg))
@@ -151,6 +154,7 @@ func NewPluginManager(ctx context.Context, cfg *genericv1.Config, logger *slog.L
 		pm.SigningRegistry.RegisterInternalComponentSignatureHandler(signingHandler),
 		pm.SigningRegistry.RegisterInternalComponentSignatureHandler(gpgSigningHandler),
 		pm.SigningRegistry.RegisterInternalComponentSignatureHandler(sigstoreSigningHandler),
+		pm.SigningRegistry.RegisterInternalComponentSignatureHandler(notationSigningHandler),
 		pm.CredentialRepositoryRegistry.RegisterInternalCredentialRepositoryPlugin(
 			&ocicredentials.OCICredentialRepository{},
 			[]ocmruntime.Type{ociidentityv1.Type},
@@ -176,6 +180,7 @@ func NewPluginManager(ctx context.Context, cfg *genericv1.Config, logger *slog.L
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(signingHandler),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(gpgSigningHandler),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(sigstoreSigningHandler),
+		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(notationSigningHandler),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(ociResourceRepoPlugin),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(helmDigestProcessor),
 		pm.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(gitRepository),

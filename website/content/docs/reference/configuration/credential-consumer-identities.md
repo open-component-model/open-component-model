@@ -42,12 +42,13 @@ The following types are defined by the core OCM modules:
 | Identity Type                                 | Used For                                            |
 |-----------------------------------------------|-----------------------------------------------------|
 | [`OCIRegistry`](#ociregistry)                 | Authenticating against OCI registries               |
-| [`HelmChartRepository`](#helmchartrepository) | Authenticating against Helm chart repositories      |
+| [`HelmChartRepository`](#helmchartrepository) | Authenticating against HTTP(S) Helm repositories    |
 | [`HTTP`](#wget)                               | Authenticating against plain HTTP/HTTPS servers     |
 | [`S3`](#s3)                                   | Authenticating against S3 and S3-compatible buckets |
 | [`GitHubRepository`](#githubrepository)       | Authenticating against the GitHub REST API          |
 | [`Git`](#git)                                 | Authenticating against Git servers (HTTPS and SSH)  |
 | [`RSA/v1alpha1`](#rsav1alpha1)                | Providing signing and verification keys             |
+| [`Notation/v1`](#notationv1)                  | Providing signing and verification keys             |
 | [`TSA/v1alpha1`](#tsav1alpha1)                | Providing RFC 3161 timestamp verification roots     |
 
 ### Path Patterns {#path-patterns}
@@ -88,7 +89,8 @@ Most identities are derived from a URL that already carries a scheme, so the wel
 
 ## OCIRegistry
 
-Used when OCM accesses an OCI registry — pushing, pulling, or resolving component versions and resources.
+Used when OCM accesses an OCI registry — pushing, pulling, or resolving component versions and resources. Helm charts
+in an `oci://` repository use this identity too, see [OCI-based Helm repositories](#helm-oci).
 
 ### Identity Attributes
 
@@ -169,8 +171,14 @@ For detailed matching examples and edge cases, see [Tutorial: Understand Credent
 
 ## HelmChartRepository
 
-Used when OCM accesses a remote Helm chart repository — pulling or resolving Helm charts referenced as resources. The
-identity is derived from the Helm repository URL using the same URL-based attributes as `OCIRegistry`.
+Used when OCM accesses a remote HTTP(S) Helm chart repository — pulling or resolving Helm charts referenced as
+resources. The identity is derived from the Helm repository URL using the same URL-based attributes as `OCIRegistry`.
+
+{{< callout context="note" >}}
+For a Helm repository with the `oci` scheme (`oci://...`), configure an `OCIRegistry/v1` entry with
+`OCICredentials/v1`, not `HelmChartRepository/v1`. A `HelmChartRepository/v1` entry never matches an `oci://` chart.
+See [OCI-based Helm repositories](#helm-oci).
+{{< /callout >}}
 
 ### Identity Attributes
 
@@ -179,7 +187,7 @@ identity is derived from the Helm repository URL using the same URL-based attrib
 | `type`     | Yes      | Must be `HelmChartRepository/v1`                                               |
 | `hostname` | Yes      | Repository hostname (e.g. `charts.example.com`, `registry.example.com`)        |
 | `path`     | No       | Repository path (e.g. `stable`). If omitted, matches any path on the hostname. |
-| `scheme`   | No       | URL scheme (`https`, `http`, `oci`). If omitted, matches any scheme.           |
+| `scheme`   | No       | URL scheme (`https`, `http`). If omitted, matches any scheme.                  |
 | `port`     | No       | Port number as string. See [Scheme and Port Matching](#scheme-and-port).       |
 
 ### Credential Properties
@@ -204,13 +212,28 @@ identity is derived from the Helm repository URL using the same URL-based attrib
       password: helm-token
 ```
 
-**OCI-based Helm repository:**
+### OCI-based Helm repositories {#helm-oci}
+
+A chart in an `oci://` repository is an OCI repository. OCM looks it up as `OCIRegistry/v1` with `path` set to the
+repository path joined with the chart name, without version, tag or digest. This is the identity an `OCIImage` access
+to the same chart reference looks up, and the Helm access and the Helm input share it. For example, the access
+`helmRepository: oci://registry.example.com/charts` with `helmChart: mychart:0.1.0` and the input
+`helmRepository: oci://registry.example.com/charts/mychart:0.1.0` both look up:
+
+| Attribute  | Value                  |
+|------------|------------------------|
+| `type`     | `OCIRegistry`          |
+| `scheme`   | `oci`                  |
+| `hostname` | `registry.example.com` |
+| `path`     | `charts/mychart`       |
+
+An entry with `path: charts/mychart`, `path: charts/*` or `path: charts/**` matches. `path: charts` alone does not:
 
 ```yaml
 - identity:
-    type: HelmChartRepository/v1
+    type: OCIRegistry/v1
     hostname: registry.example.com
-    scheme: oci
+    path: charts/*
   credentials:
     - type: OCICredentials/v1
       username: registry-user
@@ -770,6 +793,77 @@ ocm sign cv --signature prod <component-version>
     - type: RSACredentials/v1
       privateKeyPEMFile: /path/to/private-key.pem
 ```
+
+---
+
+## Notation/v1
+
+Used when OCM signs or verifies component versions with a Notary Project (Notation) signature envelope.
+
+The identity is **symmetric**: OCM uses the same `Notation/v1` identity type for both signing and verification.
+This differs from Sigstore, which uses separate `SigstoreSigner/v1alpha1` and `SigstoreVerifier/v1alpha1` identities.
+
+### Identity Attributes
+
+| Attribute       | Required     | Description                                                                                                                                                                                                                               |
+|-----------------|--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `type`          | Yes          | Must be `Notation/v1`                                                                                                                                                                                                                     |
+| `signature`     | No           | Logical signature name, matching the `--signature` flag of `ocm sign cv`. The handler always asks for it, so an entry that omits it never matches: set `signature: default` for the default signature.                                    |
+
+### Credential Properties
+
+| Property                       | Used For     | Description                                                                                            |
+|--------------------------------|--------------|--------------------------------------------------------------------------------------------------------|
+| `privateKeyPEM`                | Signing      | Inline PEM-encoded private key (PKCS#1 or PKCS#8)                                                      |
+| `privateKeyPEMFile`            | Signing      | Path to PEM-encoded private key file (PKCS#1 or PKCS#8)                                                |
+| `certificateChainPEM`          | Signing      | Inline PEM-encoded signer certificate chain (leaf + intermediates), embedded in the signature envelope |
+| `certificateChainPEMFile`      | Signing      | Path to PEM file containing the signer's certificate chain                                             |
+| `trustedCACertificatesPEM`     | Verification | Inline PEM bundle of the trusted CA certificate(s) the signer chain must terminate at                  |
+| `trustedCACertificatesPEMFile` | Verification | Path to PEM bundle of trusted CA certificates                                                          |
+
+Signing requires a private key and a certificate chain in the same entry. Verification requires the trusted CA
+certificates. You can specify all of them in a single entry to use it for both signing and verification. Inline PEM
+content takes precedence over the file form of the same field.
+
+Use [`NotationCredentials/v1`]({{< relref "credential-types.md#notationcredentialsv1" >}}) for the full typed field
+reference.
+
+### Matching Behavior
+
+Like other signing identities, Notation signing identities use **equality matching**: the attributes of the configured
+consumer entry must all be present in the lookup identity with the same value. The handler always sets `signature`, so
+the attribute is optional in the schema but required in practice — a consumer entry without it never matches, and an
+entry whose `signature` differs from the name being signed or verified is skipped.
+
+### Examples
+
+**Signing and verification with default settings:**
+
+```yaml
+- identity:
+    type: Notation/v1
+    signature: default
+  credentials:
+    - type: NotationCredentials/v1
+      privateKeyPEMFile: /path/to/private-key.pem
+      certificateChainPEMFile: /path/to/certificate-chain.pem
+      trustedCACertificatesPEMFile: /path/to/trusted-ca.pem
+```
+
+**Scope to a single signature name** (matches only `ocm sign cv --signature dev ...`):
+
+```yaml
+- identity:
+    type: Notation/v1
+    signature: dev
+  credentials:
+    - type: NotationCredentials/v1
+      privateKeyPEMFile: /path/to/dev/private-key.pem
+      certificateChainPEMFile: /path/to/dev/certificate-chain.pem
+```
+
+For a full walkthrough, including generating the signer key pair and certificate, see
+[Sign with Notation (Notary Project)]({{< relref "docs/guides/sign/sign-with-notation.md" >}}).
 
 ---
 

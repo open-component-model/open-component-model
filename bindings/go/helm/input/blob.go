@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"os"
 
-	"helm.sh/helm/v4/pkg/chart/v2/loader"
-	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
-
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	"ocm.software/open-component-model/bindings/go/helm/internal"
+	"ocm.software/open-component-model/bindings/go/helm/internal/chartfile"
 	dlinternal "ocm.software/open-component-model/bindings/go/helm/internal/download"
 	"ocm.software/open-component-model/bindings/go/helm/internal/oci"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
@@ -136,8 +134,8 @@ func GetV1HelmBlob(ctx context.Context, helmSpec v1.Helm, tmpDir string, opts ..
 // provenance file are read confined to workingDir, so neither can be a symlink leaving it.
 func newReadOnlyChart(path, workingDir, tmpDirBase string) (result *ReadOnlyChart, err error) {
 	// Load the chart from filesystem, the path can be either a helm chart directory or a tgz file.
-	// While loading the chart is also validated.
-	chart, err := loader.Load(path)
+	// While loading, the name and version of the chart are validated.
+	chart, err := chartfile.Load(path)
 	if err != nil {
 		return nil, fmt.Errorf("error loading helm chart from path %q: %w", path, err)
 	}
@@ -159,10 +157,9 @@ func newReadOnlyChart(path, workingDir, tmpDirBase string) (result *ReadOnlyChar
 			return nil, fmt.Errorf("error creating temporary directory")
 		}
 
-		// Save the chart as a tgz archive. If the directory is /foo, and the chart is named bar, with version 1.0.0,
-		// this will generate /foo/bar-1.0.0.tgz
-		// TODO: contribution to Helm to allow to write to tar in memory instead of a file.
-		path, err = chartutil.Save(chart, tmpDir)
+		// Package the chart as a tgz archive. If the chart is named bar, with version 1.0.0,
+		// this will generate <tmpDir>/bar-1.0.0.tgz
+		path, err = chartfile.Package(chart, tmpDir)
 		if err != nil {
 			return nil, fmt.Errorf("error saving archived chart to directory %q: %w", tmpDir, err)
 		}

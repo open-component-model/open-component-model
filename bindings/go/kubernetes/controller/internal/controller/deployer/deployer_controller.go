@@ -422,6 +422,19 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 		return ctrl.Result{}, err
 	}
 
+	// The Resource controller already requires a recorded digest, but the Deployer does not reuse
+	// its result: it resolved the descriptor again above and downloads from that copy. The download
+	// verifies content only against a recorded digest and skips verification without one. Repeat
+	// the check so that a descriptor that changed since the Resource became Ready cannot lead to
+	// unverified content being applied.
+	if resource.Spec.VerificationPolicy != deliveryv1alpha1.VerificationPolicyNever {
+		if err := ocm.RequireResourceDigest(matchedResource); err != nil {
+			status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.GetOCMResourceFailedReason, err.Error())
+
+			return ctrl.Result{}, fmt.Errorf("failed to verify resource: %w", err)
+		}
+	}
+
 	key := buildResourceCacheKey(matchedResource, componentDescriptor, cfg, resource.Spec.Resource.ByReference.Resource.String())
 
 	objs, err := r.DownloadCache.Load(key, func() ([]*unstructured.Unstructured, error) {
