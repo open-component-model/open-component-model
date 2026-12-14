@@ -55,9 +55,10 @@ You can read more about this in
 
 _Was this component scanned, and did it pass?_ Scanner output usually stays in DevOps tooling, so each consumer
 downstream must decide again if they trust it. We scanned the SBOMs and Helm charts of a component with Trivy and
-Kubescape, checked the findings with Rego policies, and signed the verdict as an in-toto attestation. The attestation
-travels with the component as an OCI referrer. When you map it to OSCAL controls, the same verdict also gives
-compliance teams machine-readable audit evidence.
+Kubescape, checked the findings with Rego policies, and signed the verdict as an in-toto attestation. We attached the
+attestation to the component descriptor as an OCI referrer, so a deployment pipeline can verify the verdict before it
+accepts the component. `ocm transfer` does not copy this referrer yet. When you map the verdict to OSCAL controls, it
+also gives compliance teams machine-readable audit evidence.
 
 You can read more about this in
 [From Scanner Output to Signed Verdict]({{< relref "2026-12-02-scan-verdict-attestation.md" >}}).
