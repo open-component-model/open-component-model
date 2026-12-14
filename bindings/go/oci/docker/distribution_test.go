@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -519,4 +520,160 @@ func TestDistributionCatalog_ListComponentsReturnsCallbackErrorAsIs(t *testing.T
 			require.Same(t, tt.sentinel, err)
 		})
 	}
+}
+
+// TestDistributionCatalog_LinkWithOtherPathKeepsCatalogErrors follows an
+// absolute same-origin Link whose path is not /v2/_catalog. ORAS accepts it,
+// so an error on that page is still an answer from the catalog.
+func TestDistributionCatalog_LinkWithOtherPathKeepsCatalogErrors(t *testing.T) {
+	const cursor = "component-descriptors/a"
+	tests := []struct {
+		name        string
+		status      int
+		body        string
+		unsupported bool
+	}{
+		{
+			name:   "400 names the cursor",
+			status: http.StatusBadRequest,
+			body:   `{"errors":[{"code":"PAGINATION_NUMBER_INVALID","message":"invalid cursor"}]}`,
+		},
+		{name: "404 is unsupported", status: http.StatusNotFound, unsupported: true},
+		{
+			name:        "405 with UNSUPPORTED is unsupported",
+			status:      http.StatusMethodNotAllowed,
+			body:        `{"errors":[{"code":"UNSUPPORTED","message":"catalog disabled"}]}`,
+			unsupported: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var srv *httptest.Server
+			mux := http.NewServeMux()
+			mux.HandleFunc("/v2/_catalog", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				next := fmt.Sprintf("%s/proxy/v2/_catalog?last=%s", srv.URL, url.QueryEscape(cursor))
+				w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", next))
+				writeCatalogPage(w, []string{cursor})
+			})
+			mux.HandleFunc("/proxy/v2/_catalog", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
+			srv = httptest.NewServer(mux)
+			defer srv.Close()
+
+			catalog, err := NewDistributionCatalog(CatalogOptions{
+				Host:      strings.TrimPrefix(srv.URL, "http://"),
+				PlainHTTP: true,
+			})
+			require.NoError(t, err)
+
+			var pages int
+			err = catalog.Repositories(t.Context(), "", func(repos []string) error {
+				pages++
+				return nil
+			})
+			require.Error(t, err)
+			assert.Equal(t, 1, pages)
+			if tt.unsupported {
+				assert.ErrorIs(t, err, ErrCatalogUnsupported)
+				return
+			}
+			require.NotErrorIs(t, err, ErrCatalogUnsupported)
+			assert.Contains(t, err.Error(), fmt.Sprintf("the registry rejected the catalog cursor %q", cursor))
+		})
+	}
+}
+
+// TestDistributionCatalog_TokenServiceAtCatalogPathIsNotCatalogError uses a
+// token service on another origin (same hostname, other port, which ORAS
+// allows as a realm) whose path is /v2/_catalog. Its errors arrive through the
+// auth client and must not be read as catalog answers.
+func TestDistributionCatalog_TokenServiceAtCatalogPathIsNotCatalogError(t *testing.T) {
+	tests := []struct {
+		name        string
+		tokenStatus int
+		tokenBody   string
+	}{
+		{name: "token service 404", tokenStatus: http.StatusNotFound},
+		{
+			name:        "token service 400",
+			tokenStatus: http.StatusBadRequest,
+			tokenBody:   `{"errors":[{"code":"DENIED","message":"bad token request"}]}`,
+		},
+		{
+			name:        "token service 403 with UNSUPPORTED",
+			tokenStatus: http.StatusForbidden,
+			tokenBody:   `{"errors":[{"code":"UNSUPPORTED","message":"token service failure"}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var tokenRequests int
+			tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v2/_catalog" {
+					http.Error(w, "unexpected path", http.StatusInternalServerError)
+					return
+				}
+				tokenRequests++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.tokenStatus)
+				_, _ = w.Write([]byte(tt.tokenBody))
+			}))
+			defer tokenSrv.Close()
+
+			registrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm=%q,service="x"`, tokenSrv.URL+"/v2/_catalog"))
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer registrySrv.Close()
+			host := strings.TrimPrefix(registrySrv.URL, "http://")
+
+			authClient := &auth.Client{
+				Client: &http.Client{},
+				CredentialFunc: credentials.StaticCredentialFunc(host, credentials.Credential{
+					Username: "user",
+					Password: "password",
+				}),
+			}
+			catalog, err := NewDistributionCatalog(CatalogOptions{
+				Host:       host,
+				PlainHTTP:  true,
+				AuthClient: authClient,
+			})
+			require.NoError(t, err)
+
+			err = catalog.Repositories(t.Context(), "", func(repos []string) error { return nil })
+			require.Error(t, err)
+			require.Positive(t, tokenRequests, "the token service must be reached")
+			require.NotErrorIs(t, err, ErrCatalogUnsupported)
+			var errResp *errcode.ErrorResponse
+			require.ErrorAs(t, err, &errResp, "callers must still reach the token ErrorResponse")
+			assert.Equal(t, "/v2/_catalog", errResp.URL.Path)
+			assert.Contains(t, err.Error(), "failed to list repositories")
+			assert.NotContains(t, err.Error(), "rejected the catalog")
+		})
+	}
+}
+
+func TestDistributionCatalog_CanceledContextIsNotCatalogError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	catalog, err := NewDistributionCatalog(CatalogOptions{
+		Host:      strings.TrimPrefix(srv.URL, "http://"),
+		PlainHTTP: true,
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = catalog.Repositories(ctx, "", func(repos []string) error { return nil })
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ErrCatalogUnsupported)
+	assert.Contains(t, err.Error(), "failed to list repositories")
 }

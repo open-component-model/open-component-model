@@ -48,13 +48,15 @@ func NewDistributionCatalog(opts CatalogOptions) (RepositoryCatalog, error) {
 	// and credentials apply), then the shared OCM HTTP client (so its TLS, proxy
 	// and timeout settings apply). A provided auth client is used as is and is
 	// not modified; the caller sets its base HTTP client (oci/credentials.AuthClient
-	// already does). Without either, ORAS uses its default client.
+	// already does). Without either, use the ORAS default client.
+	var client remote.Client = auth.DefaultClient
 	switch {
 	case opts.AuthClient != nil:
-		reg.Client = opts.AuthClient
+		client = opts.AuthClient
 	case opts.HTTPClient != nil:
-		reg.Client = &auth.Client{Client: opts.HTTPClient, Cache: auth.NewCache()}
+		client = &auth.Client{Client: opts.HTTPClient, Cache: auth.NewCache()}
 	}
+	reg.Client = &markingClient{client: client}
 
 	return &DistributionCatalog{
 		registry: reg,
@@ -87,6 +89,11 @@ func (c *DistributionCatalog) Repositories(ctx context.Context, last string, fn 
 	if err == nil {
 		return nil
 	}
+	// An error from the HTTP client is never a catalog answer, even when it
+	// carries an ErrorResponse (for example from a failed token request).
+	if clientErr, ok := errors.AsType[*clientError](err); ok {
+		return fmt.Errorf("failed to list repositories: %w", clientErr.err)
+	}
 	if isCatalogUnsupported(err) {
 		return fmt.Errorf("%w: %w", ErrCatalogUnsupported, err)
 	}
@@ -99,16 +106,32 @@ func (c *DistributionCatalog) Repositories(ctx context.Context, last string, fn 
 	return fmt.Errorf("failed to list repositories: %w", err)
 }
 
-// catalogPath is the URL path of the Distribution catalog endpoint.
-const catalogPath = "/v2/_catalog"
-
-// isCatalogEndpoint reports whether errResp was answered by the catalog
-// endpoint. The ORAS auth client returns the same ErrorResponse type for a
-// failed token request, so a 404 or 400 from the token service must not be read
-// as an answer from the catalog.
-func isCatalogEndpoint(errResp *errcode.ErrorResponse) bool {
-	return errResp.URL != nil && errResp.URL.Path == catalogPath
+// markingClient wraps the selected client and marks every error its Do
+// returns as a clientError. ORAS turns a non-200 catalog response into an
+// ErrorResponse itself, but the auth client returns the same type for a failed
+// token request, and a catalog page or a token service can use any URL path.
+// Marking the errors from Do is the only reliable way to tell them apart.
+type markingClient struct {
+	client remote.Client
 }
+
+func (c *markingClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, &clientError{err: err}
+	}
+	return resp, nil
+}
+
+// clientError marks an error returned by the HTTP client, such as a transport,
+// context or token error. It keeps the message of the wrapped error.
+type clientError struct {
+	err error
+}
+
+func (e *clientError) Error() string { return e.err.Error() }
+
+func (e *clientError) Unwrap() error { return e.err }
 
 // badRequestCursor reports whether err is an HTTP 400 rejection from the catalog
 // endpoint. When the failing request carried a "last" cursor, it returns that
@@ -120,8 +143,11 @@ func isCatalogEndpoint(errResp *errcode.ErrorResponse) bool {
 // not be reported as a cursor problem.
 func badRequestCursor(err error) (cursor string, hasLast bool, badRequest bool) {
 	var errResp *errcode.ErrorResponse
-	if !errors.As(err, &errResp) || !isCatalogEndpoint(errResp) || errResp.StatusCode != http.StatusBadRequest {
+	if !errors.As(err, &errResp) || errResp.StatusCode != http.StatusBadRequest {
 		return "", false, false
+	}
+	if errResp.URL == nil {
+		return "", false, true
 	}
 	q := errResp.URL.Query()
 	if !q.Has("last") {
@@ -137,10 +163,7 @@ func isCatalogUnsupported(err error) bool {
 	var errResp *errcode.ErrorResponse
 	if errors.As(err, &errResp) {
 		// Decide on the response alone. Its UNSUPPORTED code is also reachable as
-		// a bare errcode.Error, which must not reclassify an off-endpoint error.
-		if !isCatalogEndpoint(errResp) {
-			return false
-		}
+		// a bare errcode.Error, which must not override the response.
 		if errResp.StatusCode == http.StatusNotFound {
 			return true
 		}
