@@ -153,7 +153,7 @@ func pushMarkerRepo(t *testing.T, ctx context.Context, reg *remote.Registry, nam
 		Config:    configDesc,
 		Layers:    []ociImageSpecV1.Descriptor{},
 	}
-	manifestBytes, err := json.Marshal(manifest)
+	manifestBytes, err := json.Marshal(manifest, ocmruntime.JSONOptions)
 	r.NoError(err)
 	manifestDesc := ociImageSpecV1.Descriptor{
 		MediaType: ociImageSpecV1.MediaTypeImageManifest,

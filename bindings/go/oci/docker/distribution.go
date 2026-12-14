@@ -20,8 +20,9 @@ import (
 var ErrCatalogUnsupported = errors.New("registry does not support the distribution catalog endpoint")
 
 // DistributionCatalog lists repository names through the standard
-// Distribution catalog endpoint (GET /v2/_catalog) with n and last pagination
-// and Link header following. It is the only catalog this package provides.
+// Distribution catalog endpoint (GET /v2/_catalog). It paginates with the last
+// cursor and the Link header and lets the registry select the page size. It is
+// the only catalog this package provides.
 //
 // Catalog API: https://distribution.github.io/distribution/spec/api/#catalog
 type DistributionCatalog struct {
@@ -98,6 +99,17 @@ func (c *DistributionCatalog) Repositories(ctx context.Context, last string, fn 
 	return fmt.Errorf("failed to list repositories: %w", err)
 }
 
+// catalogPath is the URL path of the Distribution catalog endpoint.
+const catalogPath = "/v2/_catalog"
+
+// isCatalogEndpoint reports whether errResp was answered by the catalog
+// endpoint. The ORAS auth client returns the same ErrorResponse type for a
+// failed token request, so a 404 or 400 from the token service must not be read
+// as an answer from the catalog.
+func isCatalogEndpoint(errResp *errcode.ErrorResponse) bool {
+	return errResp.URL != nil && errResp.URL.Path == catalogPath
+}
+
 // badRequestCursor reports whether err is an HTTP 400 rejection from the catalog
 // endpoint. When the failing request carried a "last" cursor, it returns that
 // cursor with hasLast true, so the caller can name the cursor the registry
@@ -108,11 +120,8 @@ func (c *DistributionCatalog) Repositories(ctx context.Context, last string, fn 
 // not be reported as a cursor problem.
 func badRequestCursor(err error) (cursor string, hasLast bool, badRequest bool) {
 	var errResp *errcode.ErrorResponse
-	if !errors.As(err, &errResp) || errResp.StatusCode != http.StatusBadRequest {
+	if !errors.As(err, &errResp) || !isCatalogEndpoint(errResp) || errResp.StatusCode != http.StatusBadRequest {
 		return "", false, false
-	}
-	if errResp.URL == nil {
-		return "", false, true
 	}
 	q := errResp.URL.Query()
 	if !q.Has("last") {
@@ -123,10 +132,15 @@ func badRequestCursor(err error) (cursor string, hasLast bool, badRequest bool) 
 
 // isCatalogUnsupported reports whether err indicates that the registry does
 // not implement the catalog endpoint. It matches an HTTP 404 response and the
-// Distribution error code UNSUPPORTED.
+// Distribution error code UNSUPPORTED from the catalog endpoint.
 func isCatalogUnsupported(err error) bool {
 	var errResp *errcode.ErrorResponse
 	if errors.As(err, &errResp) {
+		// Decide on the response alone. Its UNSUPPORTED code is also reachable as
+		// a bare errcode.Error, which must not reclassify an off-endpoint error.
+		if !isCatalogEndpoint(errResp) {
+			return false
+		}
 		if errResp.StatusCode == http.StatusNotFound {
 			return true
 		}
@@ -135,6 +149,7 @@ func isCatalogUnsupported(err error) bool {
 				return true
 			}
 		}
+		return false
 	}
 
 	var errCode errcode.Error

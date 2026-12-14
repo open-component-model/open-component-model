@@ -28,10 +28,10 @@ const defaultScanPageLimit = 20
 
 // ComponentLister implements repository.ComponentLister for remote OCI
 // registries. It gets raw repository names from a RepositoryCatalog and maps
-// them to OCM component names. The mapping keeps repositories that contain the
-// component-descriptors/ segment, strips the optional subPath prefix and the
-// component-descriptors/ prefix, and returns the remainder as the component
-// name.
+// them to OCM component names. The mapping keeps repositories that start with
+// the <subPath>/component-descriptors/ prefix (component-descriptors/ when
+// subPath is empty), strips that prefix, and returns the remainder as the
+// component name.
 type ComponentLister struct {
 	catalog       RepositoryCatalog
 	subPath       string
@@ -87,7 +87,8 @@ const (
 )
 
 // ListComponents lists OCM component names found in the registry. It calls fn
-// once per catalog page with the component names of that page.
+// once per catalog page that contains matching components, with the component
+// names of that page.
 //
 // The matching repositories share one prefix and are contiguous in the
 // registry's own catalog order. This holds for byte order, segment-wise order

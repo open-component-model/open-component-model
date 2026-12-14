@@ -85,6 +85,24 @@ func TestComponentLister_ListComponents(t *testing.T) {
 			expected: []string{"componentA", "componentC"},
 		},
 		{
+			name:    "slash-trimmed subPath",
+			subPath: "/my/sub/",
+			pages: [][]string{{
+				"my/sub/component-descriptors/componentA",
+				"other/component-descriptors/componentB",
+			}},
+			expected: []string{"componentA"},
+		},
+		{
+			name: "empty intermediate page does not end the block",
+			pages: [][]string{
+				{"component-descriptors/componentA"},
+				{},
+				{"component-descriptors/componentB", "zzz-after-the-block"},
+			},
+			expected: []string{"componentA", "componentB"},
+		},
+		{
 			name: "matches accumulate across pages",
 			pages: [][]string{
 				{"component-descriptors/componentA", "component-descriptors/componentB"},
@@ -316,4 +334,24 @@ func TestComponentLister_BlockFoundWhenCatalogIgnoresLast(t *testing.T) {
 		return nil
 	}))
 	assert.Equal(t, []string{"a"}, names)
+}
+
+func TestComponentLister_MatchOnTheScanLimitPage(t *testing.T) {
+	// The first match is on the last page the cap allows, so the scan continues
+	// instead of reporting ErrCatalogScanLimit.
+	catalog := &fakeCatalog{pages: [][]string{
+		{"aaa/before"},
+		{"bbb/before"},
+		{"org/component-descriptors/a"},
+		{"zzz/after"},
+	}}
+	lister := NewComponentLister(catalog, "org", WithScanPageLimit(3))
+
+	var names []string
+	require.NoError(t, lister.ListComponents(t.Context(), "", func(found []string) error {
+		names = append(names, found...)
+		return nil
+	}))
+	assert.Equal(t, []string{"a"}, names)
+	assert.Equal(t, 4, catalog.served)
 }

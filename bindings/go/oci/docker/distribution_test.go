@@ -12,15 +12,18 @@ import (
 	"testing"
 
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
+	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 // sortedCatalogServer serves the Distribution catalog endpoint over a sorted
-// repository list. It honours the n and last query parameters the ORAS client
-// sends and sets a Link header while more entries remain, so the test drives
-// real cursor pagination.
+// repository list. It ignores n, serves pageSize entries after the last query
+// parameter, and sets a Link header while more entries remain, so the test
+// drives real cursor pagination.
 func sortedCatalogServer(t *testing.T, repos []string, pageSize int) *httptest.Server {
 	t.Helper()
 	sorted := append([]string(nil), repos...)
@@ -48,7 +51,7 @@ func sortedCatalogServer(t *testing.T, repos []string, pageSize int) *httptest.S
 func writeCatalogPage(w http.ResponseWriter, repos []string) {
 	body, err := json.Marshal(struct {
 		Repositories []string `json:"repositories"`
-	}{Repositories: repos})
+	}{Repositories: repos}, runtime.JSONOptions)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -307,4 +310,213 @@ func TestDistributionCatalog_BadRequestWithoutCursorIsNotReportedAsCursor(t *tes
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "the registry rejected the catalog request (HTTP 400)")
 	assert.NotContains(t, err.Error(), "rejected the catalog cursor")
+}
+
+// tokenFailingServer answers the catalog with a Bearer challenge whose realm is
+// its own /token endpoint, and answers /token with tokenStatus and tokenBody.
+// The catalog itself is never reached with a token.
+func tokenFailingServer(t *testing.T, tokenStatus int, tokenBody string) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v2/_catalog", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm=%q,service="test-registry"`, srv.URL+"/token"))
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(tokenStatus)
+		_, _ = w.Write([]byte(tokenBody))
+	})
+	srv = httptest.NewServer(mux)
+	return srv
+}
+
+func TestDistributionCatalog_TokenEndpointErrorsAreNotCatalogErrors(t *testing.T) {
+	tests := []struct {
+		name        string
+		tokenStatus int
+		tokenBody   string
+	}{
+		{name: "token endpoint 404", tokenStatus: http.StatusNotFound},
+		{
+			name:        "token endpoint 400",
+			tokenStatus: http.StatusBadRequest,
+			tokenBody:   `{"errors":[{"code":"DENIED","message":"bad token request"}]}`,
+		},
+		{
+			name:        "token endpoint 403 with UNSUPPORTED",
+			tokenStatus: http.StatusForbidden,
+			tokenBody:   `{"errors":[{"code":"UNSUPPORTED","message":"token service failure"}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := tokenFailingServer(t, tt.tokenStatus, tt.tokenBody)
+			defer srv.Close()
+			host := strings.TrimPrefix(srv.URL, "http://")
+
+			authClient := &auth.Client{
+				Client: &http.Client{},
+				CredentialFunc: credentials.StaticCredentialFunc(host, credentials.Credential{
+					Username: "user",
+					Password: "password",
+				}),
+			}
+			catalog, err := NewDistributionCatalog(CatalogOptions{
+				Host:       host,
+				PlainHTTP:  true,
+				AuthClient: authClient,
+			})
+			require.NoError(t, err)
+
+			err = catalog.Repositories(t.Context(), "", func(repos []string) error { return nil })
+			require.Error(t, err)
+			require.NotErrorIs(t, err, ErrCatalogUnsupported)
+			assert.Contains(t, err.Error(), "failed to list repositories")
+			assert.NotContains(t, err.Error(), "rejected the catalog")
+		})
+	}
+}
+
+func TestDistributionCatalog_UnsupportedCodeMapsToUnsupported(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{
+			name:   "405 with UNSUPPORTED",
+			status: http.StatusMethodNotAllowed,
+			body:   `{"errors":[{"code":"UNSUPPORTED","message":"catalog disabled"}]}`,
+		},
+		{
+			name:   "405 with UNSUPPORTED among several errors",
+			status: http.StatusMethodNotAllowed,
+			body:   `{"errors":[{"code":"DENIED","message":"denied"},{"code":"UNSUPPORTED","message":"catalog disabled"}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+
+			catalog, err := NewDistributionCatalog(CatalogOptions{
+				Host:      strings.TrimPrefix(srv.URL, "http://"),
+				PlainHTTP: true,
+			})
+			require.NoError(t, err)
+
+			err = catalog.Repositories(t.Context(), "", func(repos []string) error { return nil })
+			require.ErrorIs(t, err, ErrCatalogUnsupported)
+		})
+	}
+}
+
+func TestDistributionCatalog_BadRequestOnLaterPageNamesItsCursor(t *testing.T) {
+	const cursor = "component-descriptors/componentA"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Has("last") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errors":[{"code":"PAGINATION_NUMBER_INVALID","message":"invalid cursor"}]}`))
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf("</v2/_catalog?last=%s>; rel=\"next\"", url.QueryEscape(cursor)))
+		writeCatalogPage(w, []string{cursor})
+	}))
+	defer srv.Close()
+
+	catalog, err := NewDistributionCatalog(CatalogOptions{
+		Host:      strings.TrimPrefix(srv.URL, "http://"),
+		PlainHTTP: true,
+	})
+	require.NoError(t, err)
+
+	var pages int
+	err = catalog.Repositories(t.Context(), "", func(repos []string) error {
+		pages++
+		return nil
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, pages)
+	assert.Contains(t, err.Error(), fmt.Sprintf("the registry rejected the catalog cursor %q", cursor))
+}
+
+func TestDistributionCatalog_BadRequestOnStartCursorNamesIt(t *testing.T) {
+	const cursor = "my/sub/component-descriptors/"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errors":[{"code":"PAGINATION_NUMBER_INVALID","message":"invalid cursor"}]}`))
+	}))
+	defer srv.Close()
+
+	catalog, err := NewDistributionCatalog(CatalogOptions{
+		Host:      strings.TrimPrefix(srv.URL, "http://"),
+		PlainHTTP: true,
+	})
+	require.NoError(t, err)
+
+	err = catalog.Repositories(t.Context(), cursor, func(repos []string) error { return nil })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), fmt.Sprintf("the registry rejected the catalog cursor %q", cursor))
+}
+
+func TestDistributionCatalog_AuthClientTakesPrecedenceOverHTTPClient(t *testing.T) {
+	srv := sortedCatalogServer(t, []string{"component-descriptors/componentA"}, 100)
+	defer srv.Close()
+
+	var authCount, httpCount int
+	authClient := &auth.Client{Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		authCount++
+		return http.DefaultTransport.RoundTrip(req)
+	})}}
+	httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		httpCount++
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+
+	catalog, err := NewDistributionCatalog(CatalogOptions{
+		Host:       strings.TrimPrefix(srv.URL, "http://"),
+		PlainHTTP:  true,
+		AuthClient: authClient,
+		HTTPClient: httpClient,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, catalog.Repositories(t.Context(), "", func(repos []string) error { return nil }))
+	assert.Positive(t, authCount, "requests must go through the auth client")
+	assert.Zero(t, httpCount, "the HTTP client must not be used when an auth client is set")
+}
+
+func TestDistributionCatalog_ListComponentsReturnsCallbackErrorAsIs(t *testing.T) {
+	tests := []struct {
+		name     string
+		sentinel error
+	}{
+		{name: "own sentinel", sentinel: errors.New("callback failed")},
+		{name: "scan limit sentinel", sentinel: ErrCatalogScanLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := sortedCatalogServer(t, []string{"component-descriptors/componentA"}, 100)
+			defer srv.Close()
+
+			catalog, err := NewDistributionCatalog(CatalogOptions{
+				Host:      strings.TrimPrefix(srv.URL, "http://"),
+				PlainHTTP: true,
+			})
+			require.NoError(t, err)
+
+			err = NewComponentLister(catalog, "").ListComponents(t.Context(), "", func(names []string) error {
+				return tt.sentinel
+			})
+			require.Same(t, tt.sentinel, err)
+		})
+	}
 }
