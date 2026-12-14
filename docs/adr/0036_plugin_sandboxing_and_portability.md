@@ -427,7 +427,12 @@ Notes:
   a command can become unrunnable only when a user's own grants are inconsistent with what the
   command needs, and the error says how to fix it. For an open-ended traversal the failure may be
   *late* (after some work); a best-effort pre-flight provenance check is a possible future
-  enhancement.
+  enhancement. A single call may be fed content assembled from **several** source
+  repositories; the host checks every origin and permits the call only if the plugin is granted
+  `ocm:see-content` for **all** of them (all-must-be-granted). Note the contract-facing request
+  stays single-object to preserve parity with the native contracts (and the S5 conformance goal);
+  it is only the portable runner's *internal* per-call context that is modeled zero-to-many, as
+  future-proofing for batch/collection processing.
 - There is no privilege for diagnostic logging. Every plugin may always write to its `log`
   descriptor (see the transport section). Logging conveys no capability -- it reaches only the
   host's logger -- so gating it would serve no security purpose and would only produce confusing
