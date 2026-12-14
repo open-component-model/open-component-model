@@ -1,7 +1,7 @@
 ---
 title: "We did another Hackathon!"
 description: "Recap of the second IPCEI-CIS hackathon at SAP Innovation Center in Potsdam: what the OCM team built during three days of hacking in November."
-date: 2026-12-03T10:00:00+01:00
+date: 2026-12-14T10:00:00+01:00
 contributors: []
 tags: ["ocm", "kro", "flux", "cosign", "oci", "neonephos"]
 draft: false
