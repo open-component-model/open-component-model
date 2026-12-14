@@ -4,20 +4,20 @@ import (
 	"fmt"
 	"log/slog"
 
-	ocicredentialplugin "ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/credentials/oci"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/git"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/github"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/gpg"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/input/dir"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/input/file"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/input/helm"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/input/utf8"
-	ociplugin "ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/oci"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/oidc"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/rsa"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/s3"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/tsa"
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin/wget"
+	ocicredentialplugin "ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/credentials/oci"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/git"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/github"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/gpg"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/input/dir"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/input/file"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/input/helm"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/input/utf8"
+	ociplugin "ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/oci"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/oidc"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/rsa"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/s3"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/tsa"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin/wget"
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
 	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
 	helmdigest "ocm.software/open-component-model/bindings/go/helm/digest"
@@ -27,7 +27,15 @@ import (
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 )
 
-func Register(manager *manager.PluginManager, filesystemConfig *filesystemv1alpha1.Config, httpConfig *httpv1alpha1.Config, checksumHTTPConfig *checksumhttpv1alpha1.Config, ociCacheConfig *ocicachev1alpha1.Config, logger *slog.Logger) error {
+func Register(
+	manager *manager.PluginManager,
+	filesystemConfig *filesystemv1alpha1.Config,
+	httpConfig *httpv1alpha1.Config,
+	checksumHTTPConfig *checksumhttpv1alpha1.Config,
+	ociCacheConfig *ocicachev1alpha1.Config,
+	logger *slog.Logger,
+	userAgent string,
+) error {
 	if err := ocicredentialplugin.Register(manager.CredentialRepositoryRegistry); err != nil {
 		return fmt.Errorf("could not register OCI inbuilt credential plugin: %w", err)
 	}
@@ -43,6 +51,7 @@ func Register(manager *manager.PluginManager, filesystemConfig *filesystemv1alph
 		httpConfig,
 		ociCacheConfig,
 		logger,
+		userAgent,
 	); err != nil {
 		return fmt.Errorf("could not register OCI inbuilt plugin: %w", err)
 	}

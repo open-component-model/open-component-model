@@ -9,6 +9,7 @@ Go bindings for the Open Component Model.
 | Package | Purpose |
 |---------|---------|
 | **blob** | Provides various interfaces and types for working with Binary Large Objects (BLOBs) |
+| **bootstrap** | Wires the standard OCM runtime in a single call |
 | **cel** | Provides CEL (Common Expression Language) support for OCM, including discovery, validation, and evaluation of expressions used in configurations |
 | **cli** | Provides the command line interface for working with the Open Component Model |
 | **configuration** | Provides generic and versioned configuration handling for OCM, including loading, merging, and scheme-based type registration |

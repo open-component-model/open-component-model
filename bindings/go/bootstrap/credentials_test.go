@@ -1,13 +1,12 @@
-package setup_test
+package bootstrap_test
 
 import (
-	"context"
 	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin"
+	"ocm.software/open-component-model/bindings/go/bootstrap/internal/builtin"
 	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	credconfigruntime "ocm.software/open-component-model/bindings/go/credentials/spec/config/runtime"
@@ -36,8 +35,8 @@ import (
 // populates the credential type scheme inside PluginManager.CredentialTypeRegistry with
 // the typed consumer credential structs declared by each built-in binding
 func TestCredentialTypeSchemePopulatedByBuiltinRegister(t *testing.T) {
-	pm := manager.NewPluginManager(context.Background())
-	require.NoError(t, builtin.Register(pm, &filesystemv1alpha1.Config{}, &httpv1alpha1.Config{}, nil, nil, slog.Default()))
+	pm := manager.NewPluginManager(t.Context())
+	require.NoError(t, builtin.Register(pm, &filesystemv1alpha1.Config{}, &httpv1alpha1.Config{}, nil, nil, slog.Default(), ""))
 
 	scheme := pm.CredentialTypeRegistry.GetCredentialTypeScheme()
 	require.NotNil(t, scheme)
@@ -73,7 +72,7 @@ func TestCredentialGraphResolvesTypedCredentials(t *testing.T) {
 	ctx := t.Context()
 
 	pm := manager.NewPluginManager(ctx)
-	require.NoError(t, builtin.Register(pm, &filesystemv1alpha1.Config{}, &httpv1alpha1.Config{}, nil, nil, slog.Default()))
+	require.NoError(t, builtin.Register(pm, &filesystemv1alpha1.Config{}, &httpv1alpha1.Config{}, nil, nil, slog.Default(), ""))
 
 	tests := []struct {
 		name       string

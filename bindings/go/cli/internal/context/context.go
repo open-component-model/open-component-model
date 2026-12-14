@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"ocm.software/open-component-model/bindings/go/bootstrap"
 	"ocm.software/open-component-model/bindings/go/cli/internal/subsystem"
 	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
@@ -72,6 +73,33 @@ type Context struct {
 	// that commands may rely on instead of calling os.X directly. This enables
 	// stubbing and/or isolation from the real host system when running tests.
 	syscalls *Syscalls
+
+	// bootstrapInstance is the initialized OCM runtime backing this CLI invocation.
+	bootstrapInstance *bootstrap.Instance
+}
+
+// WithBootstrapInstance attaches a bootstrapped OCM runtime instance to the
+// context and populates configuration, filesystem config, plugin manager,
+// subsystem registry, and credential graph from it.
+func WithBootstrapInstance(ctx context.Context, inst *bootstrap.Instance) (context.Context, error) {
+	if inst == nil {
+		return ctx, nil
+	}
+	registry, err := subsystem.NewRegistryFromPluginManager(inst.PluginManager())
+	if err != nil {
+		return ctx, err
+	}
+
+	ctx, ocmctx := retrieveOrCreateOCMContext(ctx)
+	ocmctx.mu.Lock()
+	defer ocmctx.mu.Unlock()
+	ocmctx.bootstrapInstance = inst
+	ocmctx.configuration = inst.Config()
+	ocmctx.filesystemConfig = inst.FilesystemConfig()
+	ocmctx.pluginManager = inst.PluginManager()
+	ocmctx.subsystemRegistry = registry
+	ocmctx.credentialGraph = inst.Credentials()
+	return ctx, nil
 }
 
 // WithCredentialGraph creates a new context with the given credential graph.
@@ -201,6 +229,15 @@ func (ctx *Context) Syscalls() *Syscalls {
 	ctx.mu.RLock()
 	defer ctx.mu.RUnlock()
 	return ctx.syscalls
+}
+
+func (ctx *Context) BootstrapInstance() *bootstrap.Instance {
+	if ctx == nil {
+		return nil
+	}
+	ctx.mu.RLock()
+	defer ctx.mu.RUnlock()
+	return ctx.bootstrapInstance
 }
 
 // FromContext retrieves the OCM context from the given context.

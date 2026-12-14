@@ -32,14 +32,18 @@ func Register(
 	httpConfig *httpv1alpha1.Config,
 	cacheConfig *ocicachev1alpha1.Config,
 	logger *slog.Logger,
+	userAgent string,
 ) error {
+	if userAgent == "" {
+		userAgent = creator
+	}
 	var tempDir string
-	if filesystemConfig.TempFolder != nil {
+	if filesystemConfig != nil && filesystemConfig.TempFolder != nil {
 		tempDir = *filesystemConfig.TempFolder
 	}
 	CachingComponentVersionRepositoryProvider := provider.NewComponentVersionRepositoryProvider(
 		provider.WithTempDir(tempDir),
-		provider.WithUserAgent(creator),
+		provider.WithUserAgent(userAgent),
 		provider.WithHTTPConfig(httpConfig),
 		provider.WithBlobCacheOptions(&cache.Options{}),
 		provider.WithReferenceCacheOptions(&cache.Options{}),
@@ -48,7 +52,7 @@ func Register(
 
 	resourceRepoPlugin := ocires.NewResourceRepository(
 		filesystemConfig,
-		ocires.WithUserAgent(creator),
+		ocires.WithUserAgent(userAgent),
 		ocires.WithHTTPConfig(httpConfig),
 	)
 	ociBlobTransformerPlugin := transformer.New(logger)
