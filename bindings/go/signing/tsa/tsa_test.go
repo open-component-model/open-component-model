@@ -73,8 +73,7 @@ func newResponse(cert *x509.Certificate, key *rsa.PrivateKey, ts timestamp.Times
 }
 
 // newToken returns a DER timestamp token over digest, signed by cert/key and
-// embedding the signer certificate. mutate may adjust the token contents. The
-// token is extracted without verification, so it may carry an invalid signature.
+// embedding the signer certificate. mutate may adjust the token contents.
 func newToken(t *testing.T, cert *x509.Certificate, key *rsa.PrivateKey, digest []byte, mutate func(*timestamp.Timestamp)) []byte {
 	t.Helper()
 	r := require.New(t)
@@ -407,7 +406,10 @@ func TestVerify(t *testing.T) {
 		c.ExtraExtensions = nil
 		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping}
 	})
-	_, mismatchedCert := newCert(t, "Mismatched key", nil, nil, nil)
+	// The signature value is the last field of the token's only SignerInfo,
+	// so flipping the last byte breaks the CMS signature but keeps the DER valid.
+	badSignature := bytes.Clone(token)
+	badSignature[len(badSignature)-1] ^= 0xff
 
 	tests := []struct {
 		name        string
@@ -438,7 +440,7 @@ func TestVerify(t *testing.T) {
 		{name: "untrusted root", raw: token, hash: crypto.SHA256, digest: digest[:], roots: otherRoots, wantErr: "verifying PKCS#7 signer certificate chain"},
 		{
 			name: "invalid CMS signature",
-			raw:  newToken(t, mismatchedCert, tsaKey, digest[:], nil),
+			raw:  badSignature,
 			hash: crypto.SHA256, digest: digest[:], wantErr: "parsing timestamp token",
 		},
 		{
