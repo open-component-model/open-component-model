@@ -392,9 +392,8 @@ for the existing contracts and the TOI config-transform contract:
 | Privilege | What it allows | Needed by (examples) |
 |-----------|----------------|----------------------|
 | `fs:temp` | Create, read, and write files in a framework-provided temporary directory scoped to the plugin invocation (cleaned up afterwards). | Any plugin that must stage intermediate files (for example the TOI transform writing `/toi/inputs/parameters`, input methods buffering a download). |
-| `fs:read-input` | Read the specific input `Location`(s) the host materialized for this call. | transform, input, digest, resource. |
-| `fs:write-output` | Write to the specific output `Location` the host designated for this call. | transform, input, resource. |
 | `net:fetch` | Ask the host to fetch a runtime-supplied URL and return its bytes; the host performs the request with OCM's HTTP client, TLS, and (if granted) credentials. | input (artifact download), digest (remote bytes), component-lister and repository access. |
+| `ocm:see-content` | Permit the plugin to *see* (be fed) content that originated from a given source repository URI (globbing allowed). The plugin never fetches it — the host does all I/O — so this gates whose data may flow into the plugin's view, not where it may cause reads. Checked at call time against the resolved provenance of the content handed to the plugin. | transform, input, digest, resource, component-lister. |
 | `ocm:resolve-credential` | Ask the host to resolve a credential for a given consumer identity through the OCM credential graph; the host returns the resolved value. | any contract that authenticates to a remote source. |
 | `ocm:repository-read` | Ask the host to perform read OCM/OCI repository operations (list component versions, get a component version, get a local resource or source) against a runtime-supplied reference. | component-lister, the read component-version repository contract. |
 | `ocm:repository-write` | Ask the host to perform write OCM/OCI repository operations (add a component version, add a local resource or source) against a runtime-supplied reference. | the write component-version repository contract. |
@@ -403,23 +402,36 @@ Notes:
 
 - `fs:temp` is called out explicitly because several contracts (notably the TOI transform) need
   scratch files; it grants a **framework-controlled** temp area, not arbitrary filesystem
-  access.
+  access. It is also retained as the clearest demonstration that the sandbox confines the guest:
+  a `portable` plugin has *no* filesystem at all unless the host mounts it, and `fs:temp` is the
+  only generally-writable area it can be given.
+- **Input/output blob access is NOT a user-facing privilege.** Earlier drafts had
+  `fs:read-input` / `fs:write-output`; these were dropped. The input blob a transform/input/
+  resource plugin reads and the output blob it writes are not user-chosen resources and convey no
+  incremental authority: a plugin invoked at all must, by definition of its contract, read its
+  input and write its output. Denying it would merely make the plugin fail, and the grant conveys
+  no consequence a user could weigh. Instead the host **automatically** mounts exactly the one
+  input blob (read-only) and the one output location (writable) for the specific call, scoped to
+  that call and torn down afterwards. This is **confinement** (a security property of the
+  transport: the plugin sees only this call's blobs and nothing else), not an authorization the
+  user grants or can deny.
+- `ocm:see-content` is the one genuinely user-facing *content* privilege, and it is a
+  **confidentiality/provenance** grant, not an I/O grant: it is the inbound dual of `net:fetch`.
+  It is keyed on a **source repository URI** (globbing allowed); a user may grant several URIs,
+  either as an array in a single grant or as repeated grants -- both are an additive union under
+  the allow-only policy. There is **no contract scoping**: trust to *see* content is per-source,
+  not per-contract (seeing is seeing; the contract it acts under does not change what harm it
+  could do by merely observing). Denial is a **hard failure** of the call (the guest never runs),
+  with an actionable error naming the origin. Because the core maps each content type to exactly
+  one plugin (one plugin per type), there is no case where the core's routing forces a conflict;
+  a command can become unrunnable only when a user's own grants are inconsistent with what the
+  command needs, and the error says how to fix it. For an open-ended traversal the failure may be
+  *late* (after some work); a best-effort pre-flight provenance check is a possible future
+  enhancement.
 - There is no privilege for diagnostic logging. Every plugin may always write to its `log`
-  descriptor (see the transport section). Logging conveys no capability — it reaches only the
-  host's logger — so gating it would serve no security purpose and would only produce confusing
+  descriptor (see the transport section). Logging conveys no capability -- it reaches only the
+  host's logger -- so gating it would serve no security purpose and would only produce confusing
   silent failures.
-- Repository access is split into **read** (`ocm:repository-read`) and **write**
-  (`ocm:repository-write`) privileges, so a read-only consumer (for example a component-lister)
-  can be granted read without the much higher-trust ability to write to a repository. This
-  mirrors the existing contract split (`ReadOCMRepositoryPluginContract` vs
-  `WriteOCMRepositoryPluginContract`, composed as `ReadWriteOCMRepositoryPluginContract`): a
-  plugin implementing only the read contract declares only `ocm:repository-read`; one
-  implementing read and write declares both.
-- The set is intentionally small. It is scoped to what the existing contracts require; new
-  capabilities add new privileges rather than widening existing ones.
-- Because every outward operation is a host function, the privileges above are the complete
-  description of what any `portable` plugin can do. A `portable` plugin granted none of them is
-  a pure, offline, deterministic computation over its inputs.
 
 #### Declaring, disclosing, and granting privileges
 
@@ -563,11 +575,12 @@ configuration.
 **Privileges with and without a resource.** Each privilege type declares whether it has a
 resource:
 
-- **Without-resource** privileges have no resource (for example `fs:temp`, `fs:read-input`,
-  `fs:write-output`). They are fully decidable at startup: either the plugin was granted the
+- **Without-resource** privileges have no resource (for example `fs:temp`). They are fully
+  decidable at startup: either the plugin was granted the
   privilege or it was not.
 - **With-resource** privileges are scoped to a resource that is only known at call time (for example
-  `net:fetch` to a host, `ocm:repository-read`/`-write` to a repository, `ocm:resolve-credential`
+  `net:fetch` to a host, `ocm:see-content` of a source repository, `ocm:repository-read`/`-write`
+  to a repository, `ocm:resolve-credential`
   to an identity). Their *kind* is decidable at startup; their *target* only at call time.
 
 **Two request families, one model.** casbin allows a single model to define multiple request
@@ -708,6 +721,40 @@ advertised capabilities so the core and the user can see, before running it, whe
 sandboxed (`portable`) or runs with full privileges (`native`). A `portable` plugin's required
 privileges are part of that advertised metadata, enabling an informed grant decision.
 
+## User-facing configuration
+
+Every capability this ADR introduces must be reachable by a user through a flag or OCM config
+entry; a knob that exists only in Go with no way to set it ("dangling functionality") is not
+acceptable. The user-facing surface the `portable` kind requires is:
+
+- **A separate portable plugin directory.** Today a single plugin directory (the
+  `--plugin-directory` flag and the `locations` field of `plugin.config.ocm.software`) is used
+  for the external/native plugins. Because native and portable plugins MUST live in distinct
+  directories (see "Distinguishing native from portable"), the directory surface becomes
+  kind-aware: a portable location is configured independently of the native one (via a portable
+  directory flag and/or portable `locations` in config). Omitting the native location means no
+  native plugins can run; omitting the portable location means no portable plugins can run.
+- **A portable idle timeout**, distinct from the native idle timeout. It is a separate config
+  value (not shared with native's `idleTimeout`) so the two kinds can default differently: the
+  native idle timeout keeps its existing default, while the portable idle timeout **defaults to
+  no timeout** (see "Execution duration, parallelism, and resource limits"). One value governs
+  all portable plugins (there is no per-plugin override), mirroring how the native idle timeout
+  is a single value for all native plugins.
+- **Per-plugin privilege grants**, expressed as the `plugin.privileges.config.ocm.software`
+  config and produced/edited through the grant commands (`ocm download plugin --grant`, `ocm
+  plugin grant`) and inspected through `ocm get config` and `ocm describe` (see "Declaring,
+  disclosing, and granting privileges" and "Privilege evaluation model").
+
+**Deliberately NOT added:** a portable analogue of the native `--plugin-shutdown-timeout` flag.
+That flag bounds how long the core waits before force-killing a native plugin *subprocess* at
+shutdown. A portable plugin is not a subprocess: it is torn down in-process by closing its
+wazero module / cancelling its context, which is effectively immediate, so there is nothing to
+wait on and no force-kill to bound. Mirroring the flag would create a knob with no effect.
+
+No new config field or flag introduced here is wired into the Go code until the stage that
+actually consumes it, so that at every stage the user-facing surface and the behavior behind it
+land together rather than leaving an inert knob.
+
 ## Prior art and addressing known WebAssembly concerns
 
 A WebAssembly-based plugin approach was previously explored by an OCM maintainer (about a year
@@ -773,7 +820,8 @@ keep the owned surface small, explicit, and library-local.
 
 - **Filesystem scoping and denial.** The grant *mechanism* exists, but we have not yet
   demonstrated that access is correctly confined to the granted path and denied outside it, nor
-  exercised the `fs:temp` / `fs:read-input` / `fs:write-output` privileges end to end. *POC
+  exercised the `fs:temp` privilege, the automatic per-call input/output blob confinement, and
+  the `ocm:see-content` provenance gate end to end. *POC
   needed.*
 - **Networking.** The intended model is host-brokered network access through host functions (the
   guest never opens sockets), which also answers open-ended, runtime-determined endpoints. This
