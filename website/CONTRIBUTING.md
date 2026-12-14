@@ -110,7 +110,7 @@ Explain the "why" behind OCM design decisions.
 
 ### Tutorials (`content/docs/getting-started/`)
 
-Guide newcomers through complete learning experiences. Use the [Tutorial Template](./content_templates/template-tutorial.md) to ensure consistency.
+Guide newcomers through complete learning experiences. Use the [Guide Template](./content_templates/template-guide.md) to ensure consistency.
 
 **Characteristics:**
 
@@ -141,7 +141,7 @@ Factual, authoritative technical descriptions.
 
 ### Guides (`content/docs/guides/<phase>/`)
 
-Task-oriented directions for accomplishing specific goals.
+Task-oriented directions for accomplishing specific goals. Use the [Guide Template](./content_templates/template-guide.md).
 
 **Characteristics:**
 
@@ -151,7 +151,7 @@ Task-oriented directions for accomplishing specific goals.
 - Keep max depth `guides/<phase>/<page>.md`
 - Assume reader has completed Getting Started and understands OCM basics
 - Focus on one task per guide
-- Multi-step workflows that combine several OCM features also go here; use the Tutorial Template for them
+- Multi-step workflows that combine several OCM features also go here; use the optional Scenario, How It Works and What You've Learned sections of the template for them
 - Use conditional structure where appropriate ("If you want X, do Y")
 - Link to Reference for parameter details
 
@@ -162,7 +162,7 @@ Task-oriented directions for accomplishing specific goals.
 
 ### Migration Guides (`content/docs/changelog/`)
 
-Help users move off a removed or changed feature after a breaking change. Use the [How-to Template](./content_templates/template-how-to.md).
+Help users move off a removed or changed feature after a breaking change. Use the [Guide Template](./content_templates/template-guide.md) with its optional Why Migrate? section.
 
 **Characteristics:**
 
@@ -180,17 +180,12 @@ Help users move off a removed or changed feature after a breaking change. Use th
 
 To help you get started with writing documentation, we provide templates for each content type:
 
-- **[Tutorial Template](./content_templates/template-tutorial.md)**
-  - Complete guide for creating learning-oriented tutorials
-  - Includes examples for Mermaid diagrams, `{{< steps >}}`, `{{< tabs >}}`, and `{{< details >}}` shortcodes
-  - Shows how to structure prerequisites, scenarios, and success indicators
-  - Provides checklist for publication readiness
-
-- **[How-to Template](./content_templates/template-how-to.md)**
-  - Task-focused guide template
-  - Demonstrates goal-oriented structure
-  - Shows troubleshooting format with symptom-cause-fix
-  - Includes examples for `{{< tabs >}}` and `{{< card-grid >}}` shortcodes
+- **[Guide Template](./content_templates/template-guide.md)**
+  - One template for Getting Started pages, guides and migration guides
+  - Required sections: Goal, You'll end up with, Prerequisites, Steps, Troubleshooting, Next Steps, Related Documentation
+  - Optional sections: Why Migrate?, Scenario, How It Works, What You've Learned, Check Your Understanding, Cleanup
+  - Includes examples for Mermaid diagrams and the `{{< steps >}}`, `{{< tabs >}}`, `{{< details >}}` and `{{< callout >}}` shortcodes
+  - Provides a checklist for publication readiness
 
 - **[Concept Template](./content_templates/template-concept.md)**
   - Explanation-oriented template for design decisions and rationale
@@ -320,28 +315,16 @@ aliases:
 
 ## Writing Checklists
 
-### Tutorial Checklist
-
-Use the [Tutorial Template](./content_templates/template-tutorial.md) as a starting point.
-
-- [ ] Title describes what learner will accomplish
-- [ ] Prerequisites section lists all requirements
-- [ ] Steps are numbered and sequential
-- [ ] Every command can be copy-pasted and works
-- [ ] Expected output shown after commands
-- [ ] Final result is visible and verifiable
-- [ ] Links to Concepts for "why" questions
-
 ### Guide Checklist
 
-Use the [How-to Template](./content_templates/template-how-to.md) as a starting point.
+Applies to Getting Started pages, guides and migration guides. Use the [Guide Template](./content_templates/template-guide.md) as a starting point.
 
-- [ ] Title starts with "How to..." or action verb
+- [ ] Title starts with an action verb
 - [ ] States the goal in the first paragraph
-- [ ] Assumes reader completed Getting Started
-- [ ] Uses conditional structure where appropriate
-- [ ] Focuses on one task only
-- [ ] Links to Reference for parameter details
+- [ ] Prerequisites section lists all requirements
+- [ ] Every command can be copy-pasted and works
+- [ ] Expected output or a success indicator follows each step
+- [ ] Links to Concepts for "why" questions and to Reference for parameter details
 
 ### Explanation Checklist
 

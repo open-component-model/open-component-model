@@ -67,8 +67,7 @@ weight: 92
 
 We follow the **Diataxis** documentation framework to structure our content. The following templates are available in `content_templates/`:
 
-- [**Tutorial Template**](content_templates/template-tutorial.md) – For learning-oriented, step-by-step guides
-- [**How-To Guide Template**](content_templates/template-how-to.md) – For task-focused, goal-oriented instructions
+- [**Guide Template**](content_templates/template-guide.md) – For Getting Started pages, task guides and migration guides
 - [**Concept Template**](content_templates/template-concept.md) – For explanations of design decisions and rationale
 - [**Section Overview Template**](content_templates/_index.md) – For section `_index.md` files
 
