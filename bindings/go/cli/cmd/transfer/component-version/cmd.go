@@ -31,6 +31,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
 	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
 	"ocm.software/open-component-model/bindings/go/runtime"
+	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 	"ocm.software/open-component-model/bindings/go/transfer"
 	transferv1alpha1 "ocm.software/open-component-model/bindings/go/transfer/v1alpha1/spec"
 	graphPkg "ocm.software/open-component-model/bindings/go/transform/graph"
@@ -420,7 +421,12 @@ func buildGraphDefinitionFromArgs(
 		return nil, fmt.Errorf("source component reference and target repository spec are required as positional arguments")
 	}
 
-	fromSpec, repoProvider, sourceComponents, err := resolveSource(ctx, args[0], pm, credGraph, cfg, resolutionEvents)
+	registry, err := versioningspec.RegistryFromConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("could not build versioning registry: %w", err)
+	}
+
+	fromSpec, repoProvider, sourceComponents, err := resolveSource(ctx, args[0], pm, credGraph, cfg, registry, resolutionEvents)
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +469,7 @@ func buildGraphDefinitionFromArgs(
 		}
 	}
 
-	componentIDs, err := collectComponentIDs(ctx, cmd, cfg, repoProvider, fromSpec, sourceComponents)
+	componentIDs, err := collectComponentIDs(ctx, cmd, registry, repoProvider, fromSpec, sourceComponents)
 	if err != nil {
 		return nil, err
 	}
@@ -492,9 +498,10 @@ func resolveSource(
 	pm *manager.PluginManager,
 	credGraph credentials.Resolver,
 	cfg *genericv1.Config,
+	registry *versioning.Registry,
 	resolutionEvents chan<- resolutionEvent,
 ) (fromSpec *compref.Ref, repoProvider resolvers.ComponentVersionRepositoryResolver, sourceComponents []string, err error) {
-	parsed, err := ocm.ParseComponentOrRepository(source)
+	parsed, err := ocm.ParseComponentOrRepository(source, registry)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("invalid source reference: %w", err)
 	}
@@ -531,7 +538,7 @@ func resolveSource(
 func collectComponentIDs(
 	ctx context.Context,
 	cmd *cobra.Command,
-	cfg *genericv1.Config,
+	registry *versioning.Registry,
 	repoProvider resolvers.ComponentVersionRepositoryResolver,
 	fromSpec *compref.Ref,
 	sourceComponents []string,
@@ -573,11 +580,6 @@ func collectComponentIDs(
 			version = desc.Component.Version
 		}
 		return []transfer.ComponentID{{Component: fromSpec.Component, Version: version, Digest: pinned}}, nil
-	}
-
-	registry, err := versioningspec.RegistryFromConfig(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("could not build versioning registry: %w", err)
 	}
 
 	components := sourceComponents

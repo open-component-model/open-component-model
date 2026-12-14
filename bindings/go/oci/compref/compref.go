@@ -16,6 +16,7 @@ import (
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 	"ocm.software/open-component-model/bindings/go/runtime"
+	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 )
 
 var Base = slog.With(slog.String("realm", "compref"))
@@ -23,6 +24,10 @@ var Base = slog.With(slog.String("realm", "compref"))
 // ErrMissingComponent is returned by Parse when the input has a component
 // separator ("//" or "/component-descriptors/") but no component name after it.
 var ErrMissingComponent = errors.New("missing component after prefix")
+
+// ErrInvalidVersion is returned by Parse when the version matches none of the
+// schemes of the versioning registry and the VersionValidationPolicy is Always.
+var ErrInvalidVersion = errors.New("invalid version")
 
 const (
 	// ComponentRegex is the regular expression used to validate component names.
@@ -44,7 +49,6 @@ const (
 
 var (
 	componentRegex = regexp.MustCompile(ComponentRegex)
-	versionRegex   = regexp.MustCompile(VersionRegex)
 	digestRegex    = regexp.MustCompile(DigestRegex)
 	// reservedComponentSegmentRegex matches the "component-descriptors" path segment,
 	// which is reserved for the storage mapping and must not appear in a component name.
@@ -83,7 +87,7 @@ func init() {
 //
 // For valid prefixes, see ValidPrefixes.
 // For valid components, see ComponentRegex.
-// For valid versions, see VersionRegex.
+// Versions are validated against a versioning registry, see WithVersioningRegistry.
 // For valid digests, see DigestRegex.
 type Ref struct {
 	// Type represents the repository type (e.g., "oci", "ctf")
@@ -103,7 +107,7 @@ type Ref struct {
 	// Version is the semantic version of the component. It can be specified without Digest,
 	// in which case it is a "soft" version pinning in that the content behind the version
 	// can change without the specification becoming invalid.
-	// Validated as per VersionRegex.
+	// Validated against the versioning registry passed to Parse.
 	Version string
 
 	// Digest is an optional pin of the component version, "[<normalisation>+]<hash>:<hex>".
@@ -173,6 +177,11 @@ func (ref *Ref) Identity() runtime.Identity {
 //
 // All non-supported special cases are currently under review of being accepted forms.
 //
+// The version is validated against the versioning registry (WithVersioningRegistry,
+// default versioning.Default(), loose semver). A version that matches none of its schemes
+// is an error wrapping ErrInvalidVersion, unless the VersionValidationPolicy is Never, in
+// which case a warning is logged and the reference is returned.
+//
 // This code roughly resembles
 // https://github.com/open-component-model/ocm/blob/2ea69c7ecca1e8be7e9d9f94dfdcac6090f1c69d/api/oci/ref_test.go
 // in a much smaller scope and size and will grow over time.
@@ -216,16 +225,8 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 	if idx := strings.LastIndex(input, ":"); idx != -1 && !strings.Contains(input[idx:], "/") {
 		versionPart = input[idx+1:]
 		input = input[:idx]
-		if !versionRegex.MatchString(versionPart) {
-			// If IgnoreSemverCompatibility is not set, return an error
-			// to ensure strict compliance with semantic versioning.
-			if !parsedOptions.IgnoreSemverCompatibility {
-				return nil, fmt.Errorf("invalid semantic version %q in %q, must match %q", versionPart, originalInput, VersionRegex)
-			}
-
-			// If IgnoreSemverCompatibility is set, we just log a warning instead of erroring out
-			// This is a compatibility feature to work with non-semver compliant versions for requesting components
-			slog.Warn("ignoring invalid semantic version due to IgnoreSemverCompatibility option", "version", versionPart, "input", originalInput)
+		if err := validateVersion(versionPart, originalInput, &parsedOptions); err != nil {
+			return nil, err
 		}
 		ref.Version = versionPart
 	}
@@ -291,6 +292,34 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 	}
 
 	return ref, nil
+}
+
+// validateVersion checks version against the registry in opts and applies the
+// VersionValidationPolicy on a mismatch.
+func validateVersion(version, input string, opts *Options) error {
+	registry := opts.VersioningRegistry
+	if registry == nil {
+		registry = versioning.Default()
+	}
+	if registry.Valid(version) {
+		return nil
+	}
+	schemes := schemeNames(registry)
+	if opts.VersionValidationPolicy == VersionValidationPolicyNever {
+		slog.Warn(fmt.Sprintf("version %q in %q matches none of the configured versioning schemes %v; continuing", version, input, schemes),
+			"version", version, "input", input, "schemes", schemes)
+		return nil
+	}
+	return fmt.Errorf("%w %q in %q: matches none of the configured versioning schemes %v", ErrInvalidVersion, version, input, schemes)
+}
+
+func schemeNames(registry *versioning.Registry) []string {
+	schemes := registry.Schemes()
+	names := make([]string, 0, len(schemes))
+	for _, s := range schemes {
+		names = append(names, s.Name())
+	}
+	return names
 }
 
 // ParseRepository parses a repository reference string and returns a typed repository object.

@@ -19,6 +19,8 @@ func TestParseComponentOrRepository(t *testing.T) {
 	}{
 		{input: "ghcr.io/org//ocm.software/cli:0.1.0", wantComp: true},
 		{input: "ghcr.io/org//ocm.software/cli", wantComp: true},
+		// A version the default registry does not accept only warns.
+		{input: "ghcr.io/org//ocm.software/cli:29864-00", wantComp: true},
 		{input: "ghcr.io/org", wantRepo: true},
 		{input: "ghcr.io/org/sub/path", wantRepo: true},
 		{input: "https://ghcr.io", wantRepo: true},
@@ -51,7 +53,7 @@ func TestParseComponentOrRepository(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			ref, err := ParseComponentOrRepository(tt.input)
+			ref, err := ParseComponentOrRepository(tt.input, nil)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				if tt.wantHint {

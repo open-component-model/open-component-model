@@ -8,6 +8,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 	"ocm.software/open-component-model/bindings/go/runtime"
+	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 )
 
 // typeSeparator separates an optional repository type from the location, as in
@@ -33,14 +34,28 @@ func (r Reference) Component() *compref.Ref { return r.component }
 // Repository returns the repository, or nil for a component reference.
 func (r Reference) Repository() runtime.Typed { return r.repository }
 
+// ParseComponentReference parses a CLI component reference. Its version is
+// checked against registry (nil: loose semver) with
+// compref.VersionValidationPolicyNever: a mismatch only warns, because a
+// reference addresses an existing version and the repository decides whether it
+// exists. Versions are validated where they are created (add cv). opts are
+// applied after these defaults.
+func ParseComponentReference(input string, registry *versioning.Registry, opts ...compref.Option) (*compref.Ref, error) {
+	return compref.Parse(input, append([]compref.Option{
+		compref.WithVersioningRegistry(registry),
+		compref.WithVersionValidationPolicy(compref.VersionValidationPolicyNever),
+	}, opts...)...)
+}
+
 // ParseComponentOrRepository parses input first as a component reference and,
-// as a fallback, as a repository reference. Semver incompatibility is ignored,
-// so non-semver component versions can be addressed. An OCI reference whose
+// as a fallback, as a repository reference. The version of a component
+// reference is checked against registry and only warns on a mismatch (see
+// ParseComponentReference). An OCI reference whose
 // path holds a component separator ("//" or "/component-descriptors/") is
 // never parsed as a repository reference. When input is neither, the returned
 // error joins both parse failures.
-func ParseComponentOrRepository(input string) (Reference, error) {
-	ref, compErr := compref.Parse(input, compref.IgnoreSemverCompatibility())
+func ParseComponentOrRepository(input string, registry *versioning.Registry) (Reference, error) {
+	ref, compErr := ParseComponentReference(input, registry)
 	if compErr == nil {
 		return Reference{component: ref}, nil
 	}

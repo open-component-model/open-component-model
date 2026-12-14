@@ -15,10 +15,10 @@ import (
 
 func Test_ComponentReference(t *testing.T) {
 	cases := []struct {
-		input                  string
-		expected               *Ref
-		ignoreSemverValidation bool
-		err                    assert.ErrorAssertionFunc
+		input    string
+		expected *Ref
+		opts     []Option
+		err      assert.ErrorAssertionFunc
 	}{
 		{
 			input: "github.com/open-component-model/ocm//ocm.software/ocmcli:0.23.0",
@@ -303,9 +303,39 @@ func Test_ComponentReference(t *testing.T) {
 		{
 			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:invalid-0.23.0",
 			expected: nil,
-			err: func(t assert.TestingT, err error, i ...interface{}) bool {
-				return assert.Error(t, err, i...) && strings.Contains(err.Error(), "invalid version format")
+			err:      errorIs(ErrInvalidVersion),
+		},
+		{
+			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:invalid-0.23.0",
+			expected: nil,
+			opts:     []Option{WithVersionValidationPolicy(VersionValidationPolicyAlways)},
+			err:      errorIs(ErrInvalidVersion),
+		},
+		{
+			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:29864-00",
+			expected: nil,
+			err:      errorIs(ErrInvalidVersion),
+		},
+		{
+			input: "github.com/open-component-model/ocm//ocm.software/ocmcli:29864-00",
+			expected: &Ref{
+				Type: runtime.NewVersionedType(ociv1.Type, ociv1.Version).String(),
+				Repository: &ociv1.Repository{
+					BaseUrl: "github.com",
+					SubPath: "open-component-model/ocm",
+				},
+				Component: "ocm.software/ocmcli",
+				Version:   "29864-00",
 			},
+			opts: []Option{WithVersioningRegistry(buildRegistry())},
+			err:  assert.NoError,
+		},
+		{
+			// a custom-only registry has no implicit loose-semver fallback
+			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:1.2.3",
+			expected: nil,
+			opts:     []Option{WithVersioningRegistry(buildRegistry())},
+			err:      errorIs(ErrInvalidVersion),
 		},
 		{
 			input: "github.com/open-component-model/ocm//ocm.software/ocmcli:invalid-0.23.0",
@@ -318,8 +348,8 @@ func Test_ComponentReference(t *testing.T) {
 				Component: "ocm.software/ocmcli",
 				Version:   "invalid-0.23.0",
 			},
-			ignoreSemverValidation: true,
-			err:                    assert.NoError,
+			opts: []Option{WithVersionValidationPolicy(VersionValidationPolicyNever)},
+			err:  assert.NoError,
 		},
 	}
 
@@ -327,11 +357,7 @@ func Test_ComponentReference(t *testing.T) {
 		t.Run(tc.input, func(t *testing.T) {
 			t.Logf("%q", tc.input)
 			r := require.New(t)
-			var opts []Option
-			if tc.ignoreSemverValidation {
-				opts = append(opts, IgnoreSemverCompatibility())
-			}
-			parsed, err := Parse(tc.input, opts...)
+			parsed, err := Parse(tc.input, tc.opts...)
 			tc.err(t, err)
 			if err != nil {
 				return
