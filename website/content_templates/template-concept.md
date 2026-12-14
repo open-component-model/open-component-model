@@ -105,7 +105,7 @@ and ensure the following:
 
 - [ ] Title is a noun or noun phrase — not a verb or task (e.g., "Resolvers", not "How to use resolvers")
 - [ ] Description answers "what is it and why does it matter"
-- [ ] No step-by-step instructions — link to How-tos or Tutorials instead
+- [ ] No step-by-step instructions — link to Guides or Getting Started instead
 - [ ] Explains *why* the concept exists, not just *what* it is
 - [ ] Uses a diagram to build a mental model (Mermaid preferred)
 - [ ] Subsections address distinct orthogonal aspects

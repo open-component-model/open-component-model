@@ -65,7 +65,7 @@ weight: 92
 
 ### Documentation Templates
 
-We follow the **Diataxis** documentation framework to structure our content. The following templates are available in `content_templates/`:
+Pick the section for a new page with the decision flowchart in [CONTRIBUTING.md](CONTRIBUTING.md#content-decision-flowchart). The following templates are available in `content_templates/`:
 
 - [**Guide Template**](content_templates/template-guide.md) – For Getting Started pages, task guides and migration guides
 - [**Concept Template**](content_templates/template-concept.md) – For explanations of design decisions and rationale

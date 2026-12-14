@@ -6,8 +6,8 @@ This guide covers development on the OCM project website in `website/`. For the 
 ## Overview
 
 The website is built with [Hugo](https://gohugo.io/) using the [Thulite/Doks](https://getdoks.org/) theme and hosted
-at [ocm.software](https://ocm.software). Documentation follows the [Diataxis framework](https://diataxis.fr/), which
-organizes content into tutorials, how-to guides, explanations, and reference material.
+at [ocm.software](https://ocm.software). Documentation is organized into the sections described in
+[Content Sections](#content-sections).
 
 ## Prerequisites
 
@@ -54,41 +54,31 @@ CI (`.github/workflows/website-verify.yml`) runs `npm run lint:scripts`, `npm te
 
 ## Content Authoring Guide
 
-The rest of this document covers how to create and place documentation content. All new content should follow the
-[Diataxis framework](https://diataxis.fr/). You may notice some inconsistencies with the current structure - improvements
-are welcome.
+The rest of this document covers how to create and place documentation content. You may notice some inconsistencies
+with the current structure - improvements are welcome.
 
 ---
 
-## Diataxis Overview
+## Content Sections
 
-Diataxis organizes documentation into four types based on user needs:
+Each page belongs to exactly one section. Pick it with the [Content Decision Flowchart](#content-decision-flowchart).
 
-| Type              | User Need            | Characteristics                           |
-|-------------------|----------------------|-------------------------------------------|
-| **Tutorials**     | "Help me learn"      | Learning-oriented, guided, step-by-step   |
-| **How-to Guides** | "Help me do X"       | Task-oriented, assumes competence         |
-| **Explanation**   | "Help me understand" | Understanding-oriented, discusses "why"   |
-| **Reference**     | "Give me facts"      | Information-oriented, describes machinery |
+| Section                         | Reader need          | Purpose                                                                                                                                                      |
+|---------------------------------|----------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `content/docs/getting-started/` | "Help me learn"      | Guide newcomers through a first, simple learning experience                                                                                                  |
+| `content/docs/guides/<phase>/`  | "Help me do X"       | Task-oriented guides, grouped by lifecycle phase: `pack/`, `sign/`, `transfer/`, `deploy/`                                                                   |
+| `content/docs/changelog/`       | "Help me upgrade"    | Migration guides (`migrate-*.md`) for breaking changes; release notes are generated from GitHub releases                                                     |
+| `content/docs/overview/`        | "Help me understand" | Project-level introduction                                                                                                                                   |
+| `content/docs/concepts/`        | "Help me understand" | Explain design decisions and rationale                                                                                                                       |
+| `content/docs/reference/`       | "Give me facts"      | Technical specifications (`configuration/`, `kubernetes-api/`, `standards-and-regulations/`); CLI reference is mounted from `bindings/go/cli/docs/reference` |
 
-Each type serves a distinct purpose. Mixing types within a single document confuses readers and reduces effectiveness.
-
----
-
-## OCM Section Mapping
-
-| Diataxis Type | OCM Website Section             | Purpose                                                                                                                                                      |
-|---------------|---------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Tutorials     | `content/docs/getting-started/` | Guide newcomers through a first, simple learning experience                                                                                                  |
-| How-to Guides | `content/docs/guides/<phase>/`  | Task-oriented guides, grouped by lifecycle phase: `pack/`, `sign/`, `transfer/`, `deploy/`                                                                   |
-| How-to Guides | `content/docs/changelog/`       | Migration guides (`migrate-*.md`) for breaking changes; release notes are generated from GitHub releases                                                     |
-| Explanation   | `content/docs/overview/`        | Project-level introduction                                                                                                                                   |
-| Explanation   | `content/docs/concepts/`        | Explain design decisions and rationale                                                                                                                       |
-| Reference     | `content/docs/reference/`       | Technical specifications (`configuration/`, `kubernetes-api/`, `standards-and-regulations/`); CLI reference is mounted from `bindings/go/cli/docs/reference` |
+Getting Started, Concepts and Reference follow the matching [Diátaxis](https://diataxis.fr/) types (tutorial,
+explanation, reference). Guides combine Diátaxis tutorials and how-to guides in one section, organized by lifecycle
+phase. Keep one purpose per page: no step-by-step instructions in a concept page, no design rationale in a guide.
 
 `/docs/how-to/` and `/docs/tutorials/` are aliases of `/docs/guides/` kept for old links; do not add content there.
 
-### Explanation (`content/docs/concepts/`)
+### Concepts (`content/docs/concepts/`)
 
 Explain the "why" behind OCM design decisions.
 
@@ -104,15 +94,15 @@ Explain the "why" behind OCM design decisions.
 - "Component Identity"
 - "Credential Resolution"
 
-### Tutorials (`content/docs/getting-started/`)
+### Getting Started (`content/docs/getting-started/`)
 
 Guide newcomers through complete learning experiences. Use the [Guide Template](./content_templates/template-guide.md) to ensure consistency.
 
 **Characteristics:**
 
 - Every step produces a visible, verifiable result
-- Show destination upfront ("In this tutorial you will...")
-- Avoid explanation digressions - link to Concepts or how to instead
+- Show the destination upfront in the Goal and You'll end up with sections
+- Avoid explanation digressions - link to Concepts or Guides instead
 - Perfect reliability: every command must work exactly as written
 
 **Example titles:**
@@ -126,7 +116,7 @@ Factual, authoritative technical descriptions.
 **Characteristics:**
 
 - Structure mirrors the product (CLI commands, CRD fields, etc.)
-- Include usage examples, not tutorials
+- Include usage examples, not step-by-step walkthroughs
 - Auto-generated from source repositories where possible
 
 **Example content:**
@@ -184,10 +174,10 @@ To help you get started with writing documentation, we provide templates for eac
   - Provides a checklist for publication readiness
 
 - **[Concept Template](./content_templates/template-concept.md)**
-  - Explanation-oriented template for design decisions and rationale
+  - Template for concept pages: design decisions and rationale
   - Focuses on "why" rather than "how"
 
-These templates include inline comments and examples to guide you through creating high-quality documentation that follows Diataxis principles.
+These templates include inline comments and examples to guide you through creating consistent documentation.
 
 ---
 
@@ -205,7 +195,7 @@ Is it auto-generated from code?
          |
          v
 Are you teaching someone new to OCM how to use it?
-  YES -> TUTORIAL -> getting-started/
+  YES -> GETTING STARTED -> getting-started/
   NO  -> Continue
          |
          v
@@ -220,7 +210,7 @@ Are you helping accomplish a task or workflow?
          |
          v
 Are you explaining why/how OCM works?
-  YES -> EXPLANATION -> concepts/
+  YES -> CONCEPT -> concepts/
   NO  -> Continue
          |
          v
@@ -322,7 +312,7 @@ Applies to Getting Started pages, guides and migration guides. Use the [Guide Te
 - [ ] Expected output or a success indicator follows each step
 - [ ] Links to Concepts for "why" questions and to Reference for parameter details
 
-### Explanation Checklist
+### Concept Checklist
 
 - [ ] Title describes the concept
 - [ ] Explains "why" not just "what"
@@ -337,14 +327,14 @@ Applies to Getting Started pages, guides and migration guides. Use the [Guide Te
 - [ ] All parameters/options documented
 - [ ] Default values stated
 - [ ] Types and constraints specified
-- [ ] Examples show usage (not tutorials)
+- [ ] Examples show usage (not step-by-step walkthroughs)
 - [ ] Consistent formatting throughout
 
 ---
 
 ## Examples
 
-### Tutorial Example (getting-started/)
+### Getting Started Example (getting-started/)
 
 **Good:** "Create Component Versions"
 
@@ -360,7 +350,7 @@ Applies to Getting Started pages, guides and migration guides. Use the [Guide Te
 
 **Good:** "Migrate Legacy Credentials"
 
-### Explanation Example (concepts/)
+### Concept Example (concepts/)
 
 **Good:** "Component Identity"
 
@@ -372,6 +362,6 @@ Applies to Getting Started pages, guides and migration guides. Use the [Guide Te
 
 ## Additional Resources
 
-- [Diataxis Framework](https://diataxis.fr/) - The documentation framework these guidelines follow
+- [Diátaxis Framework](https://diataxis.fr/) - The framework that Getting Started, Concepts and Reference follow
 - [OCM Specification](https://github.com/open-component-model/ocm-spec) - Authoritative OCM definitions
 - [Hugo Documentation](https://gohugo.io/documentation/) - Site generator documentation
