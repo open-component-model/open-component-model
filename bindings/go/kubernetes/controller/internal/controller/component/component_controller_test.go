@@ -3,6 +3,8 @@ package component
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -823,6 +825,85 @@ var _ = Describe("Component Controller", func() {
 			By("delete resources manually")
 			test.DeleteObject(ctx, k8sClient, component)
 		})
+
+		DescribeTable("verifies a signature with an expired certificate through its TSA timestamp",
+			func(ctx SpecContext, tsaRoots func(test.ExpiredSignature) test.SignatureVerification, wantMessage string) {
+				By("creating a component version")
+				repo, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
+					{
+						Component: descruntime.Component{
+							ComponentMeta: descruntime.ComponentMeta{
+								ObjectMeta: descruntime.ObjectMeta{
+									Name:    componentName,
+									Version: Version1,
+								},
+							},
+							Provider: descruntime.Provider{Name: "ocm.software"},
+						},
+					},
+				})
+
+				By("signing it with an expired certificate and a timestamp from while it was valid")
+				signatureName := "test-signature"
+				desc, err := repo.GetComponentVersion(ctx, componentName, Version1)
+				Expect(err).ToNot(HaveOccurred())
+				normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
+				Expect(err).ToNot(HaveOccurred())
+				signed := test.SignWithExpiredCertificate(ctx, signatureName, normalised, pm)
+				desc.Signatures = append(desc.Signatures, signed.Signature)
+				Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
+
+				repositoryObj = test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
+
+				verification := tsaRoots(signed)
+				verification.Signature = signatureName
+				verification.Algorithm = signingv1alpha1.AlgorithmRSASSAPSS
+				verification.PublicKey = signed.SignerCertPEM
+				configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification", verification)
+
+				By("creating a component")
+				component := &v1alpha1.Component{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace: namespace.GetName(),
+						Name:      ComponentObj,
+					},
+					Spec: v1alpha1.ComponentSpec{
+						RepositoryRef: corev1.LocalObjectReference{
+							Name: repositoryObj.GetName(),
+						},
+						Component: componentName,
+						Semver:    Version1,
+						Interval:  metav1.Duration{Duration: time.Minute * 10},
+						OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
+					},
+				}
+				Expect(k8sClient.Create(ctx, component)).To(Succeed())
+
+				if wantMessage == "" {
+					test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+						"Status.Component.Version": Version1,
+					})
+				} else {
+					test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, component, v1alpha1.GetComponentVersionFailedReason, wantMessage)
+				}
+
+				test.DeleteObject(ctx, k8sClient, component)
+			},
+			Entry("with inline TSA roots",
+				func(s test.ExpiredSignature) test.SignatureVerification {
+					return test.SignatureVerification{TSARootCertsPEM: s.TSARootPEM}
+				}, ""),
+			Entry("without TSA roots",
+				func(test.ExpiredSignature) test.SignatureVerification {
+					return test.SignatureVerification{}
+				}, "certificate has expired"),
+			Entry("with TSA roots from a file",
+				func(s test.ExpiredSignature) test.SignatureVerification {
+					path := filepath.Join(GinkgoT().TempDir(), "tsa-root.pem")
+					Expect(os.WriteFile(path, []byte(s.TSARootPEM), 0o600)).To(Succeed())
+					return test.SignatureVerification{TSARootCertsPEMFile: path}
+				}, "rootCertsPEMFile is not supported by the controller"),
+		)
 
 		It("fails to verify the signing of a component version with a mismatching public key", func(ctx SpecContext) {
 			By("creating a component version")

@@ -145,6 +145,11 @@ Their time is therefore not used to validate an expired certificate unless you p
 [Concept: RFC 3161 Timestamping]({{< relref "docs/concepts/signing-and-verification-concept.md#rfc-3161-timestamping" >}})
 for the trust model and the difference between these TSA *token* roots and the HTTP client's TLS trust.
 
+The OCM controllers verify timestamps the same way when a `Component` verifies signatures: add the `TSA/v1alpha1`
+entry to the OCM configuration the `Component` uses, with the root certificates inline in `rootCertsPEM`. The
+controllers reject `rootCertsPEMFile`, because that path would be read on the controller pod. They have no equivalent
+of `--insecure-trust-legacy-timestamps`, so an OCM v1 timestamp never validates an expired certificate there.
+
 ## Verification troubleshooting
 
 If verification fails with `certificate signed by unknown authority`, the root CA in your verifier config does not match the root that signed the embedded chain. See [the Troubleshooting section]({{< relref "docs/guides/sign/sign-with-pem-certificate-chain.md#certificate-signed-by-unknown-authority" >}}).

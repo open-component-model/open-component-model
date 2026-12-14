@@ -120,7 +120,18 @@ func verifySignatures(
 			return nil, err
 		}
 
-		if err := handler.Verify(ctx, *descSig, v.Verifier, creds); err != nil {
+		signedAt, trusted, err := verifyTimestamp(ctx, desc, *descSig, graph)
+		if err != nil {
+			return nil, fmt.Errorf("timestamp verification failed for signature %s: %w", v.Signature, err)
+		}
+		// Only a timestamp that chains to the configured TSA roots may validate the
+		// signing certificate as of the signing time instead of now.
+		verifyCtx := ctx
+		if trusted {
+			verifyCtx = signing.WithTrustedSigningTime(ctx, signedAt)
+		}
+
+		if err := handler.Verify(verifyCtx, *descSig, v.Verifier, creds); err != nil {
 			return nil, fmt.Errorf("signature verification failed for signature %s: %w", v.Signature, err)
 		}
 

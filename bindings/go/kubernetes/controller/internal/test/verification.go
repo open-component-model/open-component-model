@@ -33,6 +33,9 @@ type SignatureVerification struct {
 	Algorithm signingv1alpha1.SignatureAlgorithm
 	PublicKey string
 	Handler   SignatureHandler
+	// TSARootCertsPEM and TSARootCertsPEMFile add a TSA/v1alpha1 entry with these root certificates (RSA only).
+	TSARootCertsPEM     string
+	TSARootCertsPEMFile string
 }
 
 // SetupSignatureVerificationConfig creates a Secret holding an .ocmconfig that makes the controller verify the
@@ -100,10 +103,31 @@ func SignatureVerificationOCMConfig(verifications ...SignatureVerification) stri
         public_key_pem: |
 %[3]s
 `, verification.Signature, verification.Algorithm, indentBlock(verification.PublicKey, 10))
+			writeTSAConsumer(&builder, verification)
 		}
 	}
 
 	return builder.String()
+}
+
+func writeTSAConsumer(builder *strings.Builder, verification SignatureVerification) {
+	switch {
+	case verification.TSARootCertsPEM != "":
+		fmt.Fprintf(builder, `  - identity:
+      type: TSA/v1alpha1
+    credentials:
+    - type: TSACredentials/v1alpha1
+      rootCertsPEM: |
+%s
+`, indentBlock(verification.TSARootCertsPEM, 8))
+	case verification.TSARootCertsPEMFile != "":
+		fmt.Fprintf(builder, `  - identity:
+      type: TSA/v1alpha1
+    credentials:
+    - type: TSACredentials/v1alpha1
+      rootCertsPEMFile: %s
+`, verification.TSARootCertsPEMFile)
+	}
 }
 
 // SecretOCMConfiguration builds the spec reference to an .ocmconfig Secret.
