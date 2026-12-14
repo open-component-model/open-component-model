@@ -80,14 +80,15 @@ func TestMerge(t *testing.T) {
 					{Repository: &mockTyped{name: "repo1"}},
 					{Repository: &mockTyped{name: "repo2"}},
 				},
+				// The later config is prepended, so its consumers come first.
 				Consumers: []Consumer{
-					{
-						Identities:  []runtime.Identity{{"type": "id1"}},
-						Credentials: []runtime.Typed{&mockTyped{name: "cred1"}},
-					},
 					{
 						Identities:  []runtime.Identity{{"type": "id2"}},
 						Credentials: []runtime.Typed{&mockTyped{name: "cred2"}},
+					},
+					{
+						Identities:  []runtime.Identity{{"type": "id1"}},
+						Credentials: []runtime.Typed{&mockTyped{name: "cred1"}},
 					},
 				},
 			},
@@ -114,6 +115,16 @@ func TestMerge(t *testing.T) {
 
 			if len(result.Consumers) != len(tt.expected.Consumers) {
 				t.Errorf("Merge().Consumers length = %v, want %v", len(result.Consumers), len(tt.expected.Consumers))
+			}
+			for i := range min(len(result.Consumers), len(tt.expected.Consumers)) {
+				if got, want := result.Consumers[i].Identities[0]["type"], tt.expected.Consumers[i].Identities[0]["type"]; got != want {
+					t.Errorf("Merge().Consumers[%d] identity type = %v, want %v", i, got, want)
+				}
+			}
+			for i := range min(len(result.Repositories), len(tt.expected.Repositories)) {
+				if got, want := result.Repositories[i].Repository.(*mockTyped).name, tt.expected.Repositories[i].Repository.(*mockTyped).name; got != want {
+					t.Errorf("Merge().Repositories[%d] = %v, want %v", i, got, want)
+				}
 			}
 		})
 	}

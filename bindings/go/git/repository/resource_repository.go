@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/blob/verified"
 	filesystemv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/filesystem/v1alpha1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/git/internal/download"
@@ -119,6 +121,8 @@ func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(_ context.Con
 // is pinned here to the commit the ref names (see [download.Pin]), so every read serves
 // the same snapshot; a ref that cannot be resolved fails here. Reads are verified against
 // res.Digest and bound to ctx (see package repository). Errors of the fetch surface on read.
+//
+// For a legacy access type, a digest mismatch on read names the type (see [isLegacyType]).
 func (r *ResourceRepository) DownloadResource(ctx context.Context, res *descriptor.Resource, creds runtime.Typed) (blob.ReadOnlyBlob, error) {
 	spec, err := accessFrom(res)
 	if err != nil {
@@ -138,6 +142,9 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, res *descript
 	b, err := integrity.Verify(ctx, res.Digest, archive, integrity.WithLogAttrs(slog.Any("resource", res.ToIdentity())))
 	if err != nil {
 		return nil, fmt.Errorf("resource %q: %w", res.Name, err)
+	}
+	if isLegacyType(res.Access.GetType()) {
+		return &legacyBlob{base: b, typ: res.Access.GetType()}, nil
 	}
 	return b, nil
 }
@@ -164,7 +171,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, res *des
 		return nil, err
 	}
 	if err := verifyDigest(res.Digest, downloaded.Digest); err != nil {
-		return nil, err
+		return nil, legacyHint(res.Access.GetType(), err)
 	}
 
 	// A set commit is authoritative, only a ref-only access gets pinned.
@@ -232,8 +239,84 @@ func verifyDigest(expected *descriptor.Digest, actual digest.Digest) error {
 	}
 
 	if !strings.EqualFold(expected.Value, actual.Encoded()) {
-		return fmt.Errorf("git archive digest mismatch: expected %s, got %s", expected.Value, actual.Encoded())
+		return fmt.Errorf("git archive %w: expected %s, got %s", verified.ErrDigestMismatch, expected.Value, actual.Encoded())
 	}
 
 	return nil
+}
+
+// isLegacyType reports the access type spellings OCM v1 builds a files-only archive
+// for (git, git/v1alpha1, Git/v1alpha1). v1 keeps that archive so existing digests stay
+// valid, and it carries file owners, so v2 cannot reproduce it: v2 archives the files
+// together with the Git history.
+func isLegacyType(t runtime.Type) bool {
+	return t.GetName() == "git" || t.GetVersion() == "v1alpha1"
+}
+
+// legacyHint adds the legacy access type to a digest mismatch of a legacy type. The digest
+// may have been recorded by OCM v1 or by OCM v2 (which keeps the legacy type), and the two
+// cannot be told apart, so the hint is conditional: a mismatch can also mean the content changed.
+func legacyHint(t runtime.Type, err error) error {
+	if !isLegacyType(t) || !errors.Is(err, verified.ErrDigestMismatch) {
+		return err
+	}
+	return fmt.Errorf("%w: the resource uses the legacy git access type %q; if OCM v1 recorded its digest, the digest "+
+		"covers a files-only archive that OCM v2 cannot reproduce, so re-add the resource with access type Git/v1; "+
+		"otherwise the content does not match the recorded digest", err, t.String())
+}
+
+// legacyBlob adds legacyHint to the read errors of base, where a digest mismatch surfaces.
+type legacyBlob struct {
+	base blob.ReadOnlyBlob
+	typ  runtime.Type
+}
+
+var (
+	_ blob.ReadOnlyBlob   = (*legacyBlob)(nil)
+	_ blob.SizeAware      = (*legacyBlob)(nil)
+	_ blob.DigestAware    = (*legacyBlob)(nil)
+	_ blob.MediaTypeAware = (*legacyBlob)(nil)
+)
+
+func (b *legacyBlob) ReadCloser() (io.ReadCloser, error) {
+	rc, err := b.base.ReadCloser()
+	if err != nil {
+		return nil, legacyHint(b.typ, err)
+	}
+	return &legacyReader{rc: rc, typ: b.typ}, nil
+}
+
+func (b *legacyBlob) Size() int64 {
+	if s, ok := b.base.(blob.SizeAware); ok {
+		return s.Size()
+	}
+	return blob.SizeUnknown
+}
+
+func (b *legacyBlob) Digest() (string, bool) {
+	if d, ok := b.base.(blob.DigestAware); ok {
+		return d.Digest()
+	}
+	return "", false
+}
+
+func (b *legacyBlob) MediaType() (string, bool) {
+	if m, ok := b.base.(blob.MediaTypeAware); ok {
+		return m.MediaType()
+	}
+	return "", false
+}
+
+type legacyReader struct {
+	rc  io.ReadCloser
+	typ runtime.Type
+}
+
+func (r *legacyReader) Read(p []byte) (int, error) {
+	n, err := r.rc.Read(p)
+	return n, legacyHint(r.typ, err)
+}
+
+func (r *legacyReader) Close() error {
+	return legacyHint(r.typ, r.rc.Close())
 }

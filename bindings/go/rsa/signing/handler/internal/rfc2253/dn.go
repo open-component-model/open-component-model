@@ -57,7 +57,11 @@ var wellKnownOID = map[string]asn1.ObjectIdentifier{
 
 // Options controls parsing behavior.
 type Options struct {
-	// Strict rejects malformed AVAs. Unknown attributes are always rejected.
+	// Strict rejects malformed AVAs, empty values, a repeated CN or serial
+	// number, and dotted OIDs of attributes with a pkix.Name field: Match skips
+	// an empty CN or serial number, only the last one would be kept, and Match
+	// never finds such an OID in a certificate. Unknown attributes are always
+	// rejected.
 	Strict bool
 	// FallbackToCN puts the entire input into CN if nothing parsed.
 	// This is a legacy behavior from OCMv1
@@ -93,6 +97,9 @@ func ParseWithOptions(s string, opt Options) (pkix.Name, error) {
 			if err != nil {
 				return n, fmt.Errorf("invalid value in AVA %q: %w", ava, err)
 			}
+			if opt.Strict && val == "" {
+				return n, fmt.Errorf("empty value in AVA %q", ava)
+			}
 
 			switch strings.ToUpper(k) {
 			case "C":
@@ -109,15 +116,24 @@ func ParseWithOptions(s string, opt Options) (pkix.Name, error) {
 				n.StreetAddress = append(n.StreetAddress, val)
 			case "POSTALCODE":
 				n.PostalCode = append(n.PostalCode, val)
-			case "SN", "SERIALNUMBER":
+			case "SERIALNUMBER":
+				if opt.Strict && n.SerialNumber != "" {
+					return n, fmt.Errorf("repeated serial number in AVA %q", ava)
+				}
 				n.SerialNumber = val
 			case "CN":
+				if opt.Strict && n.CommonName != "" {
+					return n, fmt.Errorf("repeated common name in AVA %q", ava)
+				}
 				n.CommonName = val
 			default:
 				// Dropping an unknown keyword would turn e.g. commonName=x,O=y into O=y.
 				oid, ok := shortOrOID(k)
 				if !ok {
 					return n, fmt.Errorf("unknown attribute %q", k)
+				}
+				if opt.Strict && isStandardNameOID(oid) {
+					return n, fmt.Errorf("attribute %q has a name, use it instead of the OID", k)
 				}
 				n.ExtraNames = append(n.ExtraNames, pkix.AttributeTypeAndValue{Type: oid, Value: val})
 			}
@@ -231,6 +247,15 @@ var standardNameOIDs = []asn1.ObjectIdentifier{
 	{2, 5, 4, 10}, // O
 	{2, 5, 4, 11}, // OU
 	{2, 5, 4, 17}, // postalCode
+}
+
+func isStandardNameOID(oid asn1.ObjectIdentifier) bool {
+	for _, std := range standardNameOIDs {
+		if oid.Equal(std) {
+			return true
+		}
+	}
+	return false
 }
 
 // extraAttributes returns the attributes of n that have no dedicated pkix.Name

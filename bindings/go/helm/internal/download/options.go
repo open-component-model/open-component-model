@@ -4,22 +4,18 @@ import (
 	"time"
 
 	godigest "github.com/opencontainers/go-digest"
-	"helm.sh/helm/v4/pkg/getter"
 
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 )
 
-const (
-	// DefaultHTTPTimeout
-	// The cost timeout references curl's default connection timeout.
-	// https://github.com/curl/curl/blob/master/lib/connect.h#L40C21-L40C21
-	// The helm commands are usually executed manually. Considering the acceptable waiting time, we reduced the entire request time to 120s.
-	DefaultHTTPTimeout = 120
-)
-
-var defaultOptions = []getter.Option{getter.WithTimeout(time.Second * DefaultHTTPTimeout)}
+// DefaultHTTPTimeout bounds every request when no HTTP configuration is given.
+// The value references curl's default connection timeout.
+// https://github.com/curl/curl/blob/master/lib/connect.h#L40C21-L40C21
+// Downloads are usually started manually. Considering the acceptable waiting time, the
+// entire request time is reduced to 120s.
+const DefaultHTTPTimeout = 120 * time.Second
 
 type option struct {
 	//nolint:gocritic // Deprecated field is okay
@@ -56,7 +52,8 @@ type option struct {
 	AlwaysDownloadProv bool `json:"alwaysDownloadProv,omitzero"`
 
 	// HTTPConfig is the HTTP client configuration (timeouts, per-host overrides) used for
-	// chart downloads and OCI registry access. When nil, the default Helm client is used.
+	// chart downloads and OCI registry access. When nil, a default client bounded by
+	// [DefaultHTTPTimeout] is used.
 	// Accepts the serialisable config type so that external plugins can round-trip it over
 	// the wire and reconstruct an equivalent client.
 	HTTPConfig *httpv1alpha1.Config
@@ -124,7 +121,7 @@ func WithAlwaysDownloadProv(dl bool) Option {
 
 // WithHTTPConfig sets the HTTP client configuration used for chart downloads and OCI registry
 // access. The download layer builds its internal client from cfg, applying timeouts and
-// per-host overrides. When nil, the default Helm client is used.
+// per-host overrides. When nil, a default client bounded by [DefaultHTTPTimeout] is used.
 func WithHTTPConfig(cfg *httpv1alpha1.Config) Option {
 	return func(t *option) {
 		t.HTTPConfig = cfg

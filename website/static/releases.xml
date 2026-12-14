@@ -7,6 +7,124 @@
     <language>en</language>
     <atom:link href="https://ocm.software/releases.xml" rel="self" type="application/rss+xml"/>
     <item>
+      <title>OCM v0.27.0-rc.2 released</title>
+      <link>https://github.com/open-component-model/open-component-model/releases/tag/v0.27.0-rc.2</link>
+      <guid isPermaLink="true">https://github.com/open-component-model/open-component-model/releases/tag/v0.27.0-rc.2</guid>
+      <pubDate>Wed, 09 Dec 2026 10:49:47 GMT</pubDate>
+      <description>OCM v0.27.0-rc.2 is available. Release notes and downloads: https://github.com/open-component-model/open-component-model/releases/tag/v0.27.0-rc.2</description>
+      <content:encoded><![CDATA[<h2>[0.27.0-rc.2] - 2026-12-09</h2>
+<h3>🐛 Bug Fixes</h3>
+<ul>
+<li><em>(http)</em> Correct dead link in plain HTTP guide constant (#4385)</li>
+<li><em>(runtime)</em> Match credential identities on well-known ports without a scheme (#4323)</li>
+<li><em>(filesystem)</em> Fix TestBufferFile on mac (#4412)</li>
+<li><em>(oci)</em> Spool blobs of unknown size or digest to disk instead of memory (#4316)</li>
+<li>Pin to digest instead of a tag that could be moved in the background (#4443)</li>
+<li>Remove go-digest replace directive so go install of the CLI works (#4452)</li>
+</ul>
+<h3>📦 Dependencies</h3>
+<ul>
+<li><em>(deps)</em> Update Helm to v4.3.2 (#4371)</li>
+<li><em>(deps)</em> Update github.com/magiconair/properties to v1.18.13 (#4360)</li>
+<li><em>(deps)</em> Update github.com/prometheus/common to v0.74.0 (#4362)</li>
+<li><em>(deps)</em> Update github.com/sergi/go-diff to v1.4.5 (#4363)</li>
+<li><em>(deps)</em> Update github.com/jedib0t/go-pretty/v6 to v6.9.2 (#4359)</li>
+<li><em>(deps)</em> Update github.com/emicklei/go-restful/v3 to v3.14.0 (#4357)</li>
+<li><em>(deps)</em> Update aws-sdk-go-v2 monorepo (2 dependencies) (#4376)</li>
+<li><em>(deps)</em> Update github.com/docker/cli to v29.10.0+incompatible (#4367)</li>
+<li><em>(deps)</em> Update go-openapi monorepo (9 dependencies) (#4378)</li>
+<li><em>(deps)</em> Update sigs.k8s.io/controller-runtime to v0.25.3 (#4374)</li>
+<li><em>(deps)</em> Update ghcr.io/open-component-model/kubernetes/controller to latest (#4372)</li>
+<li><em>(deps)</em> Update github.com/google/pprof digest to 084b33a (#4358)</li>
+<li><em>(deps)</em> Update golang.org/x/exp digest to e1094ee (#4369)</li>
+<li><em>(deps)</em> Update github.com/moby/moby/api to v1.57.0 (#4379)</li>
+<li><em>(deps)</em> Update go-openapi monorepo to v0.29.2 (#4377)</li>
+<li><em>(deps)</em> Update Google Golang Repositories to v0.0.0-20261123191846-1e707ab9fbc2 (#4370)</li>
+<li><em>(deps)</em> Update github.com/moby/moby/client to v0.6.3 (#4380)</li>
+<li><em>(deps)</em> Update OCM cosign (2 dependencies) (#4416)</li>
+<li><em>(deps)</em> Update OCM cosign (2 dependencies) (#4419)</li>
+<li><em>(deps)</em> Update sigstore/scaffolding to 0.7.42 (#4420)</li>
+<li><em>(deps)</em> Update cel.dev/cel-go to v0.33.4 (#4421)</li>
+<li><em>(deps)</em> Update github.com/jedib0t/go-pretty/v6 to v6.9.3 (#4423)</li>
+<li><em>(deps)</em> Update github.com/go-git/gcfg/v2 to v2.0.3 (#4422)</li>
+<li><em>(deps)</em> Update github.com/klauspost/compress to v1.20.5 (#4424)</li>
+<li><em>(deps)</em> Update go.opentelemetry.io/auto/sdk to v1.2.2 (#4426)</li>
+<li><em>(deps)</em> Update golang digest to 5f1b98f (#4428)</li>
+<li><em>(deps)</em> Update aws-sdk-go-v2 monorepo (2 dependencies) (#4434)</li>
+<li><em>(deps)</em> Update github.com/pb33f/go-yaml to v0.2.0 (#4425)</li>
+<li><em>(deps)</em> Update github.com/aws/aws-sdk-go-v2/service/s3 to v1.116.0 (#4433)</li>
+<li><em>(deps)</em> Do not update the tag in test files (#4464)</li>
+<li><em>(deps)</em> Update Go to 1.27.5 and OCM cosign to v3.1.6+ocm.4 (#4527)</li>
+</ul>
+<h3>⚡ Performance</h3>
+<ul>
+<li><em>(oci)</em> Fetch each tag manifest once and bound tag resolution (#4463)</li>
+</ul>
+<h3>🚜 Refactor</h3>
+<ul>
+<li><em>(testutils)</em> Move to internal and enforce no production import (#4417)</li>
+</ul>
+<h3>🧪 Testing</h3>
+<ul>
+<li><em>(transform)</em> Guard literal merge keys in CEL YAML round trips (#4388)</li>
+<li><em>(sigstore)</em> Split verification into an offline replay suite (#4236)</li>
+</ul>
+<h3>📚 Documentation</h3>
+<ul>
+<li><em>(website)</em> Use published components in the transfer guides (#4389)</li>
+<li><em>(transfer)</em> State which resources are buffered to disk during transfer (#4309)</li>
+</ul>
+<h2>Get This Release</h2>
+<h3>Install the OCM CLI</h3>
+<pre><code>curl -sfL https://ocm.software/install-cli.sh | OCM_VERSION=0.27.0-rc.2 bash
+</code></pre>
+<p>For alternative installation options, see the <a href="https://ocm.software/docs/getting-started/install-the-ocm-cli/">installation guide</a>.</p>
+<p>You can also run the OCM CLI in a container without installing it:</p>
+<pre><code>docker run --rm -t ghcr.io/open-component-model/cli:0.27.0-rc.2 --help
+</code></pre>
+<p>See the <a href="https://ocm.software/docs/how-to/how-to-use-the-ocm-cli-container-image/">container image guide</a> for more details.</p>
+<h3>Deploy the OCM Controller</h3>
+<p>Install into a Kubernetes cluster via Helm:</p>
+<pre><code>helm install ocm-k8s-toolkit oci://ghcr.io/open-component-model/kubernetes/controller/chart \
+--version 0.27.0-rc.2 \
+--namespace ocm-k8s-toolkit-system \
+--create-namespace
+</code></pre>
+<p>See the <a href="https://ocm.software/docs/getting-started/set-up-controller-environments/">controller setup guide</a> for full configuration options.</p>
+<h3>OCM Component Distribution <em>(for existing OCM users)</em></h3>
+<p>Every OCM release is published as OCM component versions to <code>ghcr.io/open-component-model</code> - the same distribution mechanism OCM enables for your own software. Components in this release:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>ocm.software/ocm:0.27.0-rc.2</code></td>
+<td>Product wrapper referencing CLI + controller</td>
+</tr>
+<tr>
+<td><code>ocm.software/cli:0.27.0-rc.2</code></td>
+<td>CLI binaries and OCI image</td>
+</tr>
+<tr>
+<td><code>ocm.software/kubernetes/controller:0.27.0-rc.2</code></td>
+<td>Controller image and Helm chart</td>
+</tr>
+</tbody></table>
+<p>Inspect the full product component:</p>
+<pre><code>ocm get component-version ghcr.io/open-component-model//ocm.software/ocm:0.27.0-rc.2 -o yaml
+</code></pre>
+<p>Download a CLI binary directly via OCM (requires OCM CLI already installed; replace <code>os</code> and <code>architecture</code> as needed — e.g. <code>linux</code>/<code>amd64</code>, <code>darwin</code>/<code>arm64</code>):</p>
+<pre><code>ocm download resource ghcr.io/open-component-model//ocm.software/cli:0.27.0-rc.2 \
+--identity os=linux,architecture=amd64
+</code></pre>
+<h3>Community &amp; Contributors</h3>
+<p>This release we had a total of <strong>7</strong> contributors!
+If you want to engage with us, check our <a href="https://ocm.software/community/">community page</a>!</p>]]></content:encoded>
+    </item>
+    <item>
       <title>OCM v0.27.0-rc.1 released</title>
       <link>https://github.com/open-component-model/open-component-model/releases/tag/v0.27.0-rc.1</link>
       <guid isPermaLink="true">https://github.com/open-component-model/open-component-model/releases/tag/v0.27.0-rc.1</guid>

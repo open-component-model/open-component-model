@@ -30,6 +30,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/deployer/cache"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
@@ -134,6 +135,10 @@ var _ = BeforeSuite(func() {
 	})
 
 	for _, namespaced := range []bool{false, true} {
+		var authorizer *serviceaccount.Authorizer
+		if namespaced {
+			authorizer = serviceaccount.NewAuthorizer(k8sManager.GetAPIReader(), k8sManager.GetClient())
+		}
 		Expect((&Reconciler{
 			BaseReconciler: &ocm.BaseReconciler{
 				Client:           k8sManager.GetClient(),
@@ -142,6 +147,7 @@ var _ = BeforeSuite(func() {
 				NewPluginManager: test.StaticPluginManager(pm),
 			},
 			Namespaced:           namespaced,
+			Authorizer:           authorizer,
 			DownloadCache:        downloadCache,
 			Resolver:             resolver,
 			MaxResourceSizeBytes: 2 * 1024 * 1024,

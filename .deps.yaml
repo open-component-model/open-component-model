@@ -104,6 +104,9 @@ rules:
   - managers: [gomod] # untagged pseudo-version module: a digest update would run
     names: [k8s.io/kube-openapi] # ahead of its k8s release train and break
     ignore: true # structured-merge-diff against apimachinery (#3770, #4373)
+  - managers: [gomod] # indirect and untagged: its commits can pin an untagged golang.org/x/tools,
+    names: [golang.org/x/exp] # which a digest bump pulls into our direct requires (#4430, #4502).
+    allowedUpdateTypes: [] # MVS moves it with its dependents; security updates still pass
   - managers: [gomod] # indirect via helm -> k8s.io/cli-runtime and bound to its
     names: [sigs.k8s.io/kustomize/api, sigs.k8s.io/kustomize/kyaml] # release train (#4184, #4185);
     ignore: true # the Kubernetes group raises them via MVS + go mod tidy

@@ -139,8 +139,9 @@ func TestLookupCredentialConfig(t *testing.T) {
 				t.Helper()
 				assert.NotNil(t, config)
 				assert.Len(t, config.Consumers, 2)
-				assert.Equal(t, "identity-1", config.Consumers[0].Identities[0]["type"])
-				assert.Equal(t, "identity-2", config.Consumers[1].Identities[0]["type"])
+				// The later config is prepended, so its consumers come first.
+				assert.Equal(t, "identity-2", config.Consumers[0].Identities[0]["type"])
+				assert.Equal(t, "identity-1", config.Consumers[1].Identities[0]["type"])
 			},
 		},
 		{

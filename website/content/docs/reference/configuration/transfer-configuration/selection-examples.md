@@ -18,7 +18,7 @@ resources:
 | -------- | ------------------------------------------------------------------------------------------------------------ |
 | `app`    | `ociArtifact/v1` `imageReference: ghcr.io/acme/app:1.0.0`; label `{name: ocm.software/transfer, value: oci}` |
 | `nginx`  | `ociArtifact/v1` `imageReference: docker.io/library/nginx:1.25`                                              |
-| `chart`  | `helm/v1` `helmRepository: https://charts.acme.io/stable`, `helmChart: app`, `version: 1.0.0`                |
+| `chart`  | `helm/v1` `helmRepository: oci://charts.acme.io/stable`, `helmChart: app`, `version: 1.0.0`                  |
 | `bundle` | `LocalBlob/v1` `mediaType: application/vnd.oci.image.manifest.v1+json`, `referenceName: acme/bundle:1.0.0`   |
 | `notes`  | `LocalBlob/v1` `mediaType: text/plain`                                                                       |
 | `docs`   | `Wget/v1` `url: https://docs.acme.io/guide.tar`                                                              |
@@ -228,7 +228,7 @@ configurations:
 | `notes`  | local blob |
 | `docs`   | local blob |
 
-`chart` goes through GetHelmChart → ConvertHelmToOCI → OCIAddLocalResource;
+`chart`, an `oci://` chart, is streamed as its original OCI artifact by a single TransferOCIArtifactToOCILocalBlob node;
 `docs` through DownloadWgetResource → OCIAddLocalResource. The OCI images `app`
 and `nginx` are streamed by a single TransferOCIArtifactToOCILocalBlob node each, and
 `bundle` and `notes`, which are local blobs already, by a single

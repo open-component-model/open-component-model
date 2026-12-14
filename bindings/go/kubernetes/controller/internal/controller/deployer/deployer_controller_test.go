@@ -261,6 +261,44 @@ stringData:
 			}, gotSec)).To(Succeed())
 			// stringData is converted by API server into data (base64); compare the decoded value.
 			Expect(string(gotSec.Data["password"])).To(Equal("s3cr3t"))
+
+			By("removing the recorded digest from the freshly resolvable descriptor while upstream stays Ready")
+			undigested := *newRes
+			undigested.Digest = nil
+			descNoDigest := &descruntime.Descriptor{
+				Meta: descruntime.Meta{Version: "v2"},
+				Component: descruntime.Component{
+					ComponentMeta: descruntime.ComponentMeta{ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: componentVersion}},
+					Provider:      descruntime.Provider{Name: "ocm.software"},
+					Resources:     []descruntime.Resource{undigested},
+				},
+			}
+			Expect(repo.AddComponentVersion(ctx, descNoDigest)).To(Succeed())
+
+			By("triggering the Deployer through a Resource status change")
+			oldResource := resourceObj.DeepCopy()
+			resourceObj.Status.Additional = &apiextensionsv1.JSON{Raw: []byte(`{"probe":"digest-removed"}`)}
+			Expect(k8sClient.Status().Patch(ctx, resourceObj, client.MergeFrom(oldResource))).To(Succeed())
+
+			test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployerObj, v1alpha1.GetOCMResourceFailedReason, "has no digest to verify")
+
+			By("verifying the previously applied ConfigMap and Secret are retained")
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.GetName(), Name: "sample-cm"}, gotCM)).To(Succeed())
+			Expect(gotCM.Data).To(Equal(map[string]string{"hello": "world"}))
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.GetName(), Name: "sample-secret"}, gotSec)).To(Succeed())
+			Expect(gotSec.Data).To(Equal(map[string][]byte{"password": []byte("s3cr3t")}))
+
+			By("restoring the recorded digest and triggering again")
+			Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
+			oldResource = resourceObj.DeepCopy()
+			resourceObj.Status.Additional = &apiextensionsv1.JSON{Raw: []byte(`{"probe":"digest-restored"}`)}
+			Expect(k8sClient.Status().Patch(ctx, resourceObj, client.MergeFrom(oldResource))).To(Succeed())
+
+			test.WaitForReadyObject(ctx, k8sClient, deployerObj, map[string]any{})
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.GetName(), Name: "sample-cm"}, gotCM)).To(Succeed())
+			Expect(gotCM.Data).To(Equal(map[string]string{"hello": "world"}))
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.GetName(), Name: "sample-secret"}, gotSec)).To(Succeed())
+			Expect(gotSec.Data).To(Equal(map[string][]byte{"password": []byte("s3cr3t")}))
 		})
 
 		It("reconciles a deployer when resource has no digest", func(ctx SpecContext) {
@@ -385,6 +423,11 @@ stringData:
 					},
 				},
 			)
+
+			By("opting the Resource out of digest verification so the no-digest cache path is exercised")
+			oldResourceSpec := resourceObj.DeepCopy()
+			resourceObj.Spec.VerificationPolicy = v1alpha1.VerificationPolicyNever
+			Expect(k8sClient.Patch(ctx, resourceObj, client.MergeFrom(oldResourceSpec))).To(Succeed())
 
 			By("creating a Deployer that references the Resource")
 			deployerObj := &v1alpha1.Deployer{

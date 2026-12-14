@@ -22,8 +22,9 @@ const (
 // TLS credentials (CA certificates, client certificates, private keys) should be
 // provided through the credential resolver.
 //
-// For Helm charts stored in OCI registries (oci:// scheme), use the OCI access
-// type instead.
+// Charts in OCI registries (oci:// scheme) are read as well, with the
+// OCIRegistry credential identity of the chart repository, but the OCI access
+// type is recommended for them.
 //
 // +k8s:deepcopy-gen:interfaces=ocm.software/open-component-model/bindings/go/runtime.Typed
 // +k8s:deepcopy-gen=true
@@ -86,6 +87,21 @@ func (h *Helm) ChartReference() (string, error) {
 		ref += ":" + version
 	}
 	return ref, nil
+}
+
+// OCIReference returns the OCI image reference of a chart in an oci:// repository: the
+// ChartReference without the scheme. An OCI tag cannot hold "+", so helm pushes a version
+// with build metadata (1.0.0+build) under a tag with "_" in its place (1.0.0_build), and
+// this does the same.
+func (h *Helm) OCIReference() (string, error) {
+	ref, err := h.ChartReference()
+	if err != nil {
+		return "", err
+	}
+	if version := h.GetVersion(); version != "" {
+		ref = strings.TrimSuffix(ref, version) + strings.ReplaceAll(version, "+", "_")
+	}
+	return strings.TrimPrefix(ref, "oci://"), nil
 }
 
 func (h *Helm) GetChartName() string {

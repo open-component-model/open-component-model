@@ -154,6 +154,9 @@ func TestGetConfig_ConfigFlagWithDashReadsStdin(t *testing.T) {
 
 // TestGetConfig_ConfigFlagsMergeInGivenOrder proves that "-" is an ordinary --config
 // entry: stdin and files merge in the order given, and a later entry wins.
+// The credential config merge prepends the consumers of a later config, because
+// credential lookup uses the first matching consumer. The effective config therefore
+// lists the consumers of the last --config entry first.
 func TestGetConfig_ConfigFlagsMergeInGivenOrder(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -164,20 +167,20 @@ func TestGetConfig_ConfigFlagsMergeInGivenOrder(t *testing.T) {
 		{
 			name:  "file then stdin",
 			args:  []string{"--config", "testdata/ocmconfig.yaml", "--config", "-"},
-			first: "file.example.com",
-			last:  "stdin.example.com",
+			first: "stdin.example.com",
+			last:  "file.example.com",
 		},
 		{
 			name:  "stdin then file",
 			args:  []string{"--config", "-", "--config", "testdata/ocmconfig.yaml"},
-			first: "stdin.example.com",
-			last:  "file.example.com",
+			first: "file.example.com",
+			last:  "stdin.example.com",
 		},
 		{
 			name:  "repeated stdin entry is ignored",
 			args:  []string{"--config", "-", "--config", "testdata/ocmconfig.yaml", "--config", "-"},
-			first: "stdin.example.com",
-			last:  "file.example.com",
+			first: "file.example.com",
+			last:  "stdin.example.com",
 		},
 	}
 	for _, tt := range tests {
@@ -195,7 +198,7 @@ func TestGetConfig_ConfigFlagsMergeInGivenOrder(t *testing.T) {
 			last := strings.Index(out.String(), tt.last)
 			r.NotEqual(-1, first)
 			r.NotEqual(-1, last)
-			r.Less(first, last, "--config entries are merged in the order given, later ones win")
+			r.Less(first, last, "consumers of a later --config entry come first, so they win")
 		})
 	}
 }

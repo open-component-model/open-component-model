@@ -140,7 +140,7 @@ func writeExpiredSigner(t *testing.T, dir string) (keyPath, chainPath string) {
 	key := mustKey(t)
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(time.Now().UnixNano()),
-		Subject:               pkix.Name{CommonName: "expired signer"},
+		Subject:               pkix.Name{CommonName: "signer"},
 		NotBefore:             time.Now().Add(-72 * time.Hour),
 		NotAfter:              time.Now().Add(-24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -174,6 +174,9 @@ configurations:
   signer:
     type: RSASigningConfiguration/v1alpha1
     signatureEncodingPolicy: PEM
+  verifier:
+    type: RSASigningConfiguration/v1alpha1
+    certificateSubject: CN=signer
 - type: credentials.config.ocm.software
   consumers:` + consumers + "\n"
 }

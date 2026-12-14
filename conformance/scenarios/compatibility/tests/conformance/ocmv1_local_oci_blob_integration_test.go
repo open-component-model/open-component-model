@@ -1,25 +1,12 @@
 package conformance
 
 import (
-	"archive/tar"
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	godigest "github.com/opencontainers/go-digest"
-	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
-	"sigs.k8s.io/yaml"
-
-	"ocm.software/open-component-model/bindings/go/blob/inmemory"
-	"ocm.software/open-component-model/bindings/go/ctf"
-	ctfv1 "ocm.software/open-component-model/bindings/go/ctf/index/v1"
-	componentconfig "ocm.software/open-component-model/bindings/go/oci/spec/config/component"
 )
 
 const (
@@ -122,136 +109,19 @@ resources:
 func rewriteAccessToLegacyLocalOciBlob(t *testing.T, ctfPath string) {
 	t.Helper()
 	r := require.New(t)
-	ctx := t.Context()
+	rewriteCompatDescriptor(t, ctfPath, ocmv1Version, func(document map[string]any, rawYAML []byte) {
+		component, ok := document["component"].(map[string]any)
+		r.True(ok, "descriptor has no component: %s", rawYAML)
+		resources, ok := component["resources"].([]any)
+		r.True(ok, "component has no resources: %s", rawYAML)
+		r.Len(resources, 1)
+		resource, ok := resources[0].(map[string]any)
+		r.True(ok, "resource is not an object: %s", rawYAML)
+		access, ok := resource["access"].(map[string]any)
+		r.True(ok, "resource has no access: %s", rawYAML)
+		localReference, ok := access["localReference"].(string)
+		r.True(ok, "access has no localReference: %v", access)
 
-	archive, err := ctf.OpenCTFFromOSPath(ctfPath, ctf.O_RDWR)
-	r.NoError(err)
-
-	index, err := archive.GetIndex(ctx)
-	r.NoError(err)
-	artifacts := index.GetArtifacts()
-	r.Len(artifacts, 1)
-	entry := artifacts[0]
-
-	manifest := readCompatJSONBlob[ociImageSpecV1.Manifest](t, archive, entry.Digest)
-	layerIndex := -1
-	for i, layer := range manifest.Layers {
-		if strings.HasPrefix(layer.MediaType, "application/vnd.ocm.software.component-descriptor") ||
-			strings.Contains(layer.MediaType, "component-descriptor") {
-			layerIndex = i
-			break
-		}
-	}
-	r.GreaterOrEqual(layerIndex, 0, "no component descriptor layer in %v", manifest.Layers)
-	layer := manifest.Layers[layerIndex]
-
-	name, descriptorYAML := readCompatDescriptorTar(t, archive, layer.Digest.String())
-	var document map[string]any
-	r.NoError(yaml.Unmarshal(descriptorYAML, &document))
-
-	component, ok := document["component"].(map[string]any)
-	r.True(ok, "descriptor has no component: %s", descriptorYAML)
-	resources, ok := component["resources"].([]any)
-	r.True(ok, "component has no resources: %s", descriptorYAML)
-	r.Len(resources, 1)
-	resource, ok := resources[0].(map[string]any)
-	r.True(ok, "resource is not an object: %s", descriptorYAML)
-	access, ok := resource["access"].(map[string]any)
-	r.True(ok, "resource has no access: %s", descriptorYAML)
-	localReference, ok := access["localReference"].(string)
-	r.True(ok, "access has no localReference: %v", access)
-
-	resource["access"] = map[string]any{"type": "localOciBlob", "digest": localReference}
-	rewritten, err := yaml.Marshal(document)
-	r.NoError(err)
-
-	layerData := compatDescriptorTar(t, name, rewritten)
-	r.NoError(archive.SaveBlob(ctx, inmemory.New(bytes.NewReader(layerData))))
-	manifest.Layers[layerIndex].Digest = godigest.FromBytes(layerData)
-	manifest.Layers[layerIndex].Size = int64(len(layerData))
-
-	// The OCM component config points at the descriptor layer, and that pointer is what a
-	// reader follows, so it has to move with the layer.
-	configData, configDescriptor, err := componentconfig.New(manifest.Layers[layerIndex])
-	r.NoError(err)
-	r.NoError(archive.SaveBlob(ctx, inmemory.New(bytes.NewReader(configData))))
-	manifest.Config = configDescriptor
-
-	manifestData, err := json.Marshal(manifest)
-	r.NoError(err)
-	r.NoError(archive.SaveBlob(ctx, inmemory.New(bytes.NewReader(manifestData))))
-
-	entry.Digest = godigest.FromBytes(manifestData).String()
-	rewrittenIndex := ctfv1.NewIndex()
-	rewrittenIndex.AddArtifact(entry)
-	r.NoError(archive.SetIndex(ctx, rewrittenIndex))
-}
-
-func readCompatJSONBlob[T any](t *testing.T, archive ctf.CTF, digest string) T {
-	t.Helper()
-	r := require.New(t)
-
-	blob, err := archive.GetBlob(t.Context(), digest)
-	r.NoError(err)
-	reader, err := blob.ReadCloser()
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(reader.Close()) })
-	data, err := io.ReadAll(reader)
-	r.NoError(err)
-
-	var decoded T
-	r.NoError(json.Unmarshal(data, &decoded))
-
-	return decoded
-}
-
-// readCompatDescriptorTar returns the name and the content of the single file in the component
-// descriptor layer, which OCM v1 stores as a tar archive.
-func readCompatDescriptorTar(t *testing.T, archive ctf.CTF, digest string) (string, []byte) {
-	t.Helper()
-	r := require.New(t)
-
-	blob, err := archive.GetBlob(t.Context(), digest)
-	r.NoError(err)
-	reader, err := blob.ReadCloser()
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(reader.Close()) })
-
-	tarReader := tar.NewReader(reader)
-	for {
-		header, err := tarReader.Next()
-		if err == io.EOF {
-			break
-		}
-		r.NoError(err)
-		if header.Typeflag != tar.TypeReg {
-			continue
-		}
-		data, err := io.ReadAll(tarReader)
-		r.NoError(err)
-
-		return header.Name, data
-	}
-	r.Fail("no component descriptor file in layer " + digest)
-
-	return "", nil
-}
-
-func compatDescriptorTar(t *testing.T, name string, data []byte) []byte {
-	t.Helper()
-	r := require.New(t)
-
-	var buffer bytes.Buffer
-	writer := tar.NewWriter(&buffer)
-	r.NoError(writer.WriteHeader(&tar.Header{
-		Typeflag: tar.TypeReg,
-		Name:     name,
-		Mode:     0o644,
-		Size:     int64(len(data)),
-	}))
-	_, err := writer.Write(data)
-	r.NoError(err)
-	r.NoError(writer.Close())
-
-	return buffer.Bytes()
+		resource["access"] = map[string]any{"type": "localOciBlob", "digest": localReference}
+	})
 }

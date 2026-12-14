@@ -13,7 +13,6 @@ import (
 	"github.com/opencontainers/go-digest"
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
-	"helm.sh/helm/v4/pkg/registry"
 
 	"ocm.software/open-component-model/bindings/go/blob/compression/gzippool"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
@@ -143,7 +142,7 @@ func pushConfigLayer(ctx context.Context, name, version string, target oras.Targ
 	}
 
 	configLayer := &ociImageSpecV1.Descriptor{
-		MediaType: registry.ConfigMediaType,
+		MediaType: internal.ConfigMediaType,
 		Digest:    digest.FromBytes(jsonConfig),
 		Size:      int64(len(jsonConfig)),
 	}
@@ -167,7 +166,7 @@ func pushProvenanceLayer(ctx context.Context, provenance *filesystem.Blob, targe
 	}()
 
 	provenanceLayer := ociImageSpecV1.Descriptor{
-		MediaType: registry.ProvLayerMediaType,
+		MediaType: internal.ProvLayerMediaType,
 		Digest:    digest.Digest(provDigStr),
 		Size:      provenance.Size(),
 	}
@@ -198,7 +197,7 @@ func pushChartLayer(ctx context.Context, chart *filesystem.Blob, target oras.Tar
 	}
 
 	chartLayer := ociImageSpecV1.Descriptor{
-		MediaType: registry.ChartLayerMediaType,
+		MediaType: internal.ChartLayerMediaType,
 		Digest:    digest.Digest(chartDigStr),
 		Size:      chart.Size(),
 	}

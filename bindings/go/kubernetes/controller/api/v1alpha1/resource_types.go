@@ -13,11 +13,13 @@ const KindResource = "Resource"
 type VerificationPolicy string
 
 const (
-	// VerificationPolicyAlways verifies the resource digest. Content is checked against what it is
-	// addressed by where possible (an OCI manifest, the digest a local blob is stored under, a Helm
-	// repository index, a checksum a wget server advertises) and downloaded otherwise, e.g. for
-	// git, gitHub and s3 accesses on every reconcile. A resource whose access type no digest
-	// processor supports fails.
+	// VerificationPolicyAlways verifies the resource against the digest the component version
+	// records for it. Content is checked against what it is addressed by where possible (an OCI
+	// manifest, the digest a local blob is stored under, a Helm repository index, a checksum a
+	// wget server advertises) and downloaded otherwise, e.g. for git, gitHub and s3 accesses on
+	// every reconcile. A resource fails if it records no digest or an invalid one, if its digest
+	// keeps it out of the signature ("NO-DIGEST"/"EXCLUDE-FROM-SIGNATURE"), or if no digest
+	// processor supports its access type.
 	VerificationPolicyAlways VerificationPolicy = "Always"
 	// VerificationPolicyNever skips resource digest verification unconditionally.
 	VerificationPolicyNever VerificationPolicy = "Never"
@@ -35,12 +37,22 @@ type ResourceSpec struct {
 
 	// OCMConfig defines references to secrets, config maps or ocm api
 	// objects providing configuration data including credentials.
+	// The service account in ServiceAccountName, or the default service account of the namespace if that is empty,
+	// must be allowed to get every referenced object in another namespace.
 	// +optional
 	OCMConfig []OCMConfiguration `json:"ocmConfig,omitempty"`
 
+	// ServiceAccountName is the name of the service account in the same namespace that must be allowed to get every
+	// Secret, ConfigMap and OCM object in another namespace the effective OCM configuration references, including the
+	// configuration propagated from the Component. Configuration in the same namespace is not reviewed.
+	// If empty, the default service account of the namespace is reviewed.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
 	// VerificationPolicy controls when resource digest verification is performed.
-	// Always (default): verify the resource digest, downloading the content only if it cannot be
-	// checked against what it is addressed by; a resource that cannot be verified fails.
+	// Always (default): verify the resource against the digest the component version records for
+	// it, downloading the content only if it cannot be checked against what it is addressed by; a
+	// resource that records no digest or an invalid one, or that cannot be verified, fails.
 	// Never: skip verification unconditionally.
 	// +kubebuilder:validation:Enum:="Always";"Never"
 	// +kubebuilder:default:="Always"
@@ -142,6 +154,11 @@ func (in *Resource) GetSpecifiedOCMConfig() []OCMConfiguration {
 
 func (in *Resource) GetEffectiveOCMConfig() []OCMConfiguration {
 	return in.Status.EffectiveOCMConfig
+}
+
+// GetServiceAccountName returns the service account named by the Resource, or empty if it names none.
+func (in *Resource) GetServiceAccountName() string {
+	return in.Spec.ServiceAccountName
 }
 
 // +kubebuilder:object:root=true

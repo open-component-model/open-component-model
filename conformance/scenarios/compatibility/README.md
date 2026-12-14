@@ -26,6 +26,11 @@ archive to check its recorded digest. Two more versions, a component and the
 component it references, carry signed labels with `value: null`. OCM v1 signs
 them with `jsonNormalisation/v3`; OCM v2 verifies that signature, resolves a v3
 digest pin, and checks the v3 reference digest in a recursive transfer.
+Further versions cover the signer of a certificate signature: OCM v1 expects
+the certificate subject to match the signature name, and both versions must
+reject a certificate of another signer under the same root CA whose signature
+was renamed to the expected name. A plain v1 signature is verified with the
+signer certificate as its public key.
 Generated artifacts and keys are temporary; the repository does not commit
 v1-generated blob trees.
 

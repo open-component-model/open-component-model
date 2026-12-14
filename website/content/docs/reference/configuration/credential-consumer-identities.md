@@ -42,7 +42,7 @@ The following types are defined by the core OCM modules:
 | Identity Type                                 | Used For                                            |
 |-----------------------------------------------|-----------------------------------------------------|
 | [`OCIRegistry`](#ociregistry)                 | Authenticating against OCI registries               |
-| [`HelmChartRepository`](#helmchartrepository) | Authenticating against Helm chart repositories      |
+| [`HelmChartRepository`](#helmchartrepository) | Authenticating against HTTP(S) Helm repositories    |
 | [`HTTP`](#wget)                               | Authenticating against plain HTTP/HTTPS servers     |
 | [`S3`](#s3)                                   | Authenticating against S3 and S3-compatible buckets |
 | [`GitHubRepository`](#githubrepository)       | Authenticating against the GitHub REST API          |
@@ -82,13 +82,14 @@ For every identity type, the `scheme` and `port` attributes are compared by the 
 - When neither side sets a `scheme`, a well-known port on the request supplies it (`443` implies `https`, `80` implies `http`), so a scheme-less `host:443` request matches an entry with no port just like `https://host` does. This inference is request-side only, so an entry that sets `port: "443"` without a scheme does not match a request that omits the port; use a hostname-only entry to cover the default ports (443/80) on a host.
 - A non-standard port has no implied scheme and must be configured explicitly.
 
-Most identities are derived from a URL that already carries a scheme, so the well-known-port inference mainly affects scheme-less references such as OCM OCI references like `host:443//component`. Avoid giving a hostname-only entry and the same host scoped to `port: "443"` different credentials: a path-bearing `host:443` request can match either, and resolution between overlapping entries is not ordered.
+Most identities are derived from a URL that already carries a scheme, so the well-known-port inference mainly affects scheme-less references such as OCM OCI references like `host:443//component`. A hostname-only entry and the same host scoped to `port: "443"` both match a scheme-less `host:443` request, and the entry that comes first in the config wins.
 
 ---
 
 ## OCIRegistry
 
-Used when OCM accesses an OCI registry — pushing, pulling, or resolving component versions and resources.
+Used when OCM accesses an OCI registry — pushing, pulling, or resolving component versions and resources. Helm charts
+in an `oci://` repository use this identity too, see [OCI-based Helm repositories](#helm-oci).
 
 ### Identity Attributes
 
@@ -119,6 +120,8 @@ Matching runs three chained checks — all must pass:
    `**` matches across `/`. If the configured entry has no `path`, any request path is accepted.
 2. **URL matcher** — compares `scheme`, `hostname`, and `port` as described in [Scheme and Port Matching](#scheme-and-port).
 3. **Equality matcher** — all remaining attributes (like `type`) must be exactly equal.
+
+**First match wins**: OCM checks the consumer entries in config order and uses the first entry that matches, so put specific entries before general entries. If more than one configuration file defines credentials, the entries of a file that loads later come before the entries of earlier files, so a later file overrides an earlier one. If the same identity occurs in more than one entry, OCM uses it from the first entry and ignores it in the later entries; that is how a later file overrides an earlier one. The other identities of those later entries still apply. OCM logs a warning if an earlier entry matches the identity of a later entry, because the later entry is then never selected for its own identity. This usually means that a general entry comes before a specific one.
 
 For detailed matching examples and edge cases, see [Tutorial: Understand Credential Resolution]({{< relref "docs/concepts/credential-resolution.md" >}}).
 
@@ -167,8 +170,14 @@ For detailed matching examples and edge cases, see [Tutorial: Understand Credent
 
 ## HelmChartRepository
 
-Used when OCM accesses a remote Helm chart repository — pulling or resolving Helm charts referenced as resources. The
-identity is derived from the Helm repository URL using the same URL-based attributes as `OCIRegistry`.
+Used when OCM accesses a remote HTTP(S) Helm chart repository — pulling or resolving Helm charts referenced as
+resources. The identity is derived from the Helm repository URL using the same URL-based attributes as `OCIRegistry`.
+
+{{< callout context="note" >}}
+For a Helm repository with the `oci` scheme (`oci://...`), configure an `OCIRegistry/v1` entry with
+`OCICredentials/v1`, not `HelmChartRepository/v1`. A `HelmChartRepository/v1` entry never matches an `oci://` chart.
+See [OCI-based Helm repositories](#helm-oci).
+{{< /callout >}}
 
 ### Identity Attributes
 
@@ -177,7 +186,7 @@ identity is derived from the Helm repository URL using the same URL-based attrib
 | `type`     | Yes      | Must be `HelmChartRepository/v1`                                               |
 | `hostname` | Yes      | Repository hostname (e.g. `charts.example.com`, `registry.example.com`)        |
 | `path`     | No       | Repository path (e.g. `stable`). If omitted, matches any path on the hostname. |
-| `scheme`   | No       | URL scheme (`https`, `http`, `oci`). If omitted, matches any scheme.           |
+| `scheme`   | No       | URL scheme (`https`, `http`). If omitted, matches any scheme.                  |
 | `port`     | No       | Port number as string. See [Scheme and Port Matching](#scheme-and-port).       |
 
 ### Credential Properties
@@ -202,13 +211,28 @@ identity is derived from the Helm repository URL using the same URL-based attrib
       password: helm-token
 ```
 
-**OCI-based Helm repository:**
+### OCI-based Helm repositories {#helm-oci}
+
+A chart in an `oci://` repository is an OCI repository. OCM looks it up as `OCIRegistry/v1` with `path` set to the
+repository path joined with the chart name, without version, tag or digest. This is the identity an `OCIImage` access
+to the same chart reference looks up, and the Helm access and the Helm input share it. For example, the access
+`helmRepository: oci://registry.example.com/charts` with `helmChart: mychart:0.1.0` and the input
+`helmRepository: oci://registry.example.com/charts/mychart:0.1.0` both look up:
+
+| Attribute  | Value                  |
+|------------|------------------------|
+| `type`     | `OCIRegistry`          |
+| `scheme`   | `oci`                  |
+| `hostname` | `registry.example.com` |
+| `path`     | `charts/mychart`       |
+
+An entry with `path: charts/mychart`, `path: charts/*` or `path: charts/**` matches. `path: charts` alone does not:
 
 ```yaml
 - identity:
-    type: HelmChartRepository/v1
+    type: OCIRegistry/v1
     hostname: registry.example.com
-    scheme: oci
+    path: charts/*
   credentials:
     - type: OCICredentials/v1
       username: registry-user

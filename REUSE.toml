@@ -33,3 +33,9 @@ path = "bindings/go/http/internal/retry/**"
 precedence = "override"
 SPDX-FileCopyrightText = "The ORAS Authors"
 SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "bindings/go/helm/internal/chartmodel/**"
+precedence = "override"
+SPDX-FileCopyrightText = "The Helm Authors"
+SPDX-License-Identifier = "Apache-2.0"
