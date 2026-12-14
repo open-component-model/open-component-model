@@ -17,13 +17,13 @@ import (
 const (
 	// VersionCheckEnvVar is the environment variable that disables the version check when set to a truthy value.
 	VersionCheckEnvVar = "OCM_DISABLE_VERSION_CHECK"
-	// versionCheckWaitTimeout is how long cobra.OnFinalize waits for the async check to complete.
+	// versionCheckWaitTimeout is how long the execution cleanup waits for the async check to complete.
 	// If the GitHub API hasn't responded by then, the warning is silently skipped.
 	versionCheckWaitTimeout = 2 * time.Second
 )
 
-// VersionCheck starts an asynchronous version check and registers a cobra.OnFinalize callback
-// to print the upgrade warning (if applicable) after command execution completes.
+// VersionCheck starts an asynchronous version check and registers a cleanup (see [AddCleanup])
+// to print the upgrade warning (if applicable) after the command ran.
 //
 // The check is skipped entirely when any opt-out mechanism is active or the binary has no
 // build version set. This function is called from PersistentPreRunE, so it runs before
@@ -57,7 +57,7 @@ func VersionCheck(cmd *cobra.Command, currentVersion string) {
 	}()
 
 	// Print the warning after the command finishes, so it doesn't interleave with command output.
-	cobra.OnFinalize(func() {
+	err = AddCleanup(cmd, func() {
 		select {
 		case result := <-ch:
 			if result != nil && result.UpdateAvailable {
@@ -68,6 +68,9 @@ func VersionCheck(cmd *cobra.Command, currentVersion string) {
 			slog.Debug("version check timed out waiting for result")
 		}
 	})
+	if err != nil {
+		slog.Debug("version check skipped", slog.String("error", err.Error()))
+	}
 }
 
 // isVersionCheckDisabled evaluates opt-out mechanisms.
