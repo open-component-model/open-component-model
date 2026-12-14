@@ -49,7 +49,7 @@ preference:
 
 Referenced charts are marked `relation: external`. On transfer, OCM resolves the
 chart and, with the OCI uploader applied, uploads it as a standalone OCI artifact
-in the target registry (see
+in the target registry. The OCI uploader does not upload an HTTP(S) chart (see
 [Upload OCI Images]({{< relref "docs/guides/transfer/upload-oci-images.md" >}})).
 
 ## Prerequisites
@@ -267,7 +267,7 @@ ocm download resource \
 
 ## Next Steps
 
-- [Guides: Upload OCI Images]({{< relref "docs/guides/transfer/upload-oci-images.md" >}}) - transfer the component version so the chart lands as a standalone, `helm pull`-able OCI artifact
+- [Guides: Upload OCI Images]({{< relref "docs/guides/transfer/upload-oci-images.md" >}}) - transfer the component version so an OCI-hosted chart lands as a standalone, `helm pull`-able OCI artifact
 - [Guides: Add OCI Artifacts]({{< relref "docs/guides/pack/add-oci-artifacts.md" >}}) - embed container images and OCI-hosted charts as native OCI artifacts
 
 ## Related Documentation
