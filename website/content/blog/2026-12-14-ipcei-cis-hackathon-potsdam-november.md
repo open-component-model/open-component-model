@@ -28,7 +28,8 @@ We worked on several projects, most notably these six:
 One cluster, three environments, one new component version, and suddenly everything runs the new version, because a
 kro `ResourceGraphDefinition` is cluster-scoped. We looked at revision pinning from
 [KREP-009](https://github.com/kubernetes-sigs/kro/blob/main/docs/design/proposals/versioning.md): an `Instance`
-chooses the revision of the RGD that it uses, so you deliver once and promote each environment when it is ready.
+chooses the revision of the RGD that it uses, so you deliver once and promote each environment when it is ready, as
+long as the `Component` is part of the graph.
 
 You can read more about this in
 [Deliver Once, Promote When Ready: Controlled Rollouts on Shared Clusters with OCM and kro]({{< relref "2026-11-25-revision-gated-instance-deployment-with-kro.md" >}}).
@@ -66,7 +67,7 @@ You can read more about this in
 ### What's in this registry?
 
 _Which components are in this registry?_ Until now, you needed 3rd party tools to answer this for an OCI registry. With
-the catalog API of the registry, `ocm get cv` and `ocm transfer cv` now list the components of an OCI registry, and the
+the catalog API, `ocm get cv` and `ocm transfer cv` now list the components of OCI registries that support it, and the
 new `ocm get components` makes the available component names discoverable through OCM.
 
 You can read more about this in
