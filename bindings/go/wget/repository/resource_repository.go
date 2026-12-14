@@ -39,13 +39,16 @@ const (
 	// downloaded blob.
 	genericBlobDigestV1 = "genericBlobDigest/v1"
 
-	// defaultDigestMaxAttempts bounds the downloads per resource when the body
-	// keeps failing transiently and the HTTP configuration sets no retry count.
-	// It matches the transfer retry policy.
-	defaultDigestMaxAttempts = 3
-	// defaultDigestRetryBackoff is the wait before the second download; it
-	// doubles per attempt.
-	defaultDigestRetryBackoff = time.Second
+	// defaultRestartAttempts bounds how often a download is started when its
+	// body keeps failing transiently mid-stream and the HTTP configuration sets
+	// no retry count. It matches the transfer retry policy. Only a reader that
+	// can discard what it read restarts a download; here that is the digest
+	// processor. Other readers rely on the resume of the HTTP client or on a
+	// retry of their caller.
+	defaultRestartAttempts = 3
+	// defaultRestartBackoff is the wait before the second download; it doubles
+	// per restart.
+	defaultRestartBackoff = time.Second
 )
 
 var _ repository.ResourceRepository = (*ResourceRepository)(nil)
@@ -58,10 +61,10 @@ type ResourceRepository struct {
 	// checksumConfig steers the digest processor's [checksumhttpv1alpha1.ChecksumMode].
 	// Nil means "compute from stream without external verification".
 	checksumConfig *checksumhttpv1alpha1.Config
-	// digestRetryBackoff is the wait before the digest processor downloads a
-	// resource again after a transient failure.
-	digestRetryBackoff time.Duration
-	// httpConfig supplies the retry count of the digest processor per host.
+	// restartBackoff is the wait before a download is restarted after its body
+	// failed transiently.
+	restartBackoff time.Duration
+	// httpConfig supplies the restart count per host.
 	httpConfig *httpv1alpha1.Config
 }
 
@@ -81,16 +84,16 @@ func NewResourceRepository(opts ...Option) *ResourceRepository {
 	} else {
 		maxSize = DefaultMaxDownloadSize
 	}
-	backoff := defaultDigestRetryBackoff
-	if options.digestRetryBackoff != nil {
-		backoff = *options.digestRetryBackoff
+	backoff := defaultRestartBackoff
+	if options.restartBackoff != nil {
+		backoff = *options.restartBackoff
 	}
 	return &ResourceRepository{
-		client:             client,
-		maxDownloadSize:    maxSize,
-		checksumConfig:     options.ChecksumConfig,
-		digestRetryBackoff: backoff,
-		httpConfig:         options.HTTPConfig,
+		client:          client,
+		maxDownloadSize: maxSize,
+		checksumConfig:  options.ChecksumConfig,
+		restartBackoff:  backoff,
+		httpConfig:      options.HTTPConfig,
 	}
 }
 
@@ -249,7 +252,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 	if err != nil {
 		return nil, fmt.Errorf("error downloading resource for digest processing: %w", err)
 	}
-	sha, err := r.hashWithRetry(ctx, data, r.digestMaxAttempts(policyURL(resource)))
+	sha, err := r.hashWithRetry(ctx, data, r.restartAttempts(policyURL(resource)))
 	if err != nil {
 		return nil, fmt.Errorf("error reading resource for digest processing: %w", err)
 	}
@@ -291,7 +294,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 // other failures (status codes, size limits, cancellation) or downloads whose
 // request may not be sent again (a method other than GET or HEAD).
 func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.Blob, maxAttempts int) (string, error) {
-	backoff := r.digestRetryBackoff
+	backoff := r.restartBackoff
 	for attempt := 1; ; attempt++ {
 		sha, err := hashBlob(data)
 		if err == nil {
@@ -319,20 +322,20 @@ func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.B
 	}
 }
 
-// digestMaxAttempts returns how many downloads the digest processor makes for
-// rawURL when the body keeps failing transiently. It follows retry.maxRetries
+// restartAttempts returns how often a download of rawURL is started when its
+// body keeps failing transiently. It follows retry.maxRetries
 // of the HTTP configuration in effect for the host of rawURL, the same setting
 // that bounds the transport retry: -1 disables the retry, 0 retries until the
 // context ends, and n allows n downloads after the first. Without a configured
-// value it is [defaultDigestMaxAttempts].
-func (r *ResourceRepository) digestMaxAttempts(rawURL string) int {
+// value it is [defaultRestartAttempts].
+func (r *ResourceRepository) restartAttempts(rawURL string) int {
 	var host string
 	if u, err := url.Parse(rawURL); err == nil {
 		host = u.Host
 	}
 	retry := r.httpConfig.ResolveHost(host).Retry
 	if retry == nil || retry.MaxRetries == nil {
-		return defaultDigestMaxAttempts
+		return defaultRestartAttempts
 	}
 	switch n := *retry.MaxRetries; {
 	case n < 0:

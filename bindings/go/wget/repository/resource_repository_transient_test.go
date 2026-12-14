@@ -130,7 +130,7 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 	want := hex.EncodeToString(sum[:])
 
 	newRepo := func(srv *httptest.Server, backoff time.Duration) *repository.ResourceRepository {
-		return repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv)), repository.WithDigestRetryBackoff(backoff))
+		return repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv)), repository.WithRestartBackoff(backoff))
 	}
 
 	t.Run("a stream reset mid-body is retried and the digest is computed", func(t *testing.T) {
@@ -167,7 +167,7 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 		assert.Contains(t, msg, "after 3 attempts")
 		assert.Equal(t, 1, strings.Count(msg, "stream error: stream ID"),
 			"the stream error must be reported once, not duplicated by Close: %s", msg)
-		assert.Equal(t, int32(repository.DefaultDigestMaxAttempts), srv.sends.Load(), "GETs must be bounded by the retry attempts")
+		assert.Equal(t, int32(repository.DefaultRestartAttempts), srv.sends.Load(), "GETs must be bounded by the retry attempts")
 		assert.Equal(t, int32(1), srv.heads.Load())
 	})
 
@@ -180,7 +180,7 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 			Hosts: map[string]*httpv1alpha1.HostConfig{host: {Retry: &httpv1alpha1.RetryConfig{MaxRetries: new(1)}}},
 		}
 		repo := repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv.Server)),
-			repository.WithHTTPConfig(cfg), repository.WithDigestRetryBackoff(time.Millisecond))
+			repository.WithHTTPConfig(cfg), repository.WithRestartBackoff(time.Millisecond))
 		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
 
 		_, err := repo.ProcessResourceDigest(t.Context(), resource, nil)
@@ -194,7 +194,7 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 		srv := newStreamResetServer(t, payload, func(send int32) bool { return send == 1 })
 		cfg := &httpv1alpha1.Config{Retry: &httpv1alpha1.RetryConfig{MaxRetries: new(-1)}}
 		repo := repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv.Server)),
-			repository.WithHTTPConfig(cfg), repository.WithDigestRetryBackoff(time.Millisecond))
+			repository.WithHTTPConfig(cfg), repository.WithRestartBackoff(time.Millisecond))
 		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
 		ctx, logs := captureWarnings(t)
 
@@ -275,7 +275,7 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 				_, _ = w.Write(payload)
 			}))
 			t.Cleanup(srv.Close)
-			repo := repository.NewResourceRepository(repository.WithHTTPClient(tc.client(srv)), repository.WithDigestRetryBackoff(time.Millisecond))
+			repo := repository.NewResourceRepository(repository.WithHTTPClient(tc.client(srv)), repository.WithRestartBackoff(time.Millisecond))
 			resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
 
 			processed, err := repo.ProcessResourceDigest(t.Context(), resource, nil)

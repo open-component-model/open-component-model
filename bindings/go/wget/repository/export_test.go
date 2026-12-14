@@ -2,19 +2,18 @@ package repository
 
 import "time"
 
-// DefaultDigestMaxAttempts is the number of downloads the digest processor
-// makes for one resource whose body keeps failing transiently, when the HTTP
-// configuration sets no retry count.
-const DefaultDigestMaxAttempts = defaultDigestMaxAttempts
+// DefaultRestartAttempts is how often a download is started when its body
+// keeps failing transiently and the HTTP configuration sets no retry count.
+const DefaultRestartAttempts = defaultRestartAttempts
 
-// DigestMaxAttempts exposes the per-URL attempt count of the digest processor.
-func DigestMaxAttempts(r *ResourceRepository, rawURL string) int {
-	return r.digestMaxAttempts(rawURL)
+// RestartAttempts exposes the per-URL restart count.
+func RestartAttempts(r *ResourceRepository, rawURL string) int {
+	return r.restartAttempts(rawURL)
 }
 
-// WithDigestRetryBackoff shortens the digest processor's retry backoff in tests.
-func WithDigestRetryBackoff(d time.Duration) Option {
+// WithRestartBackoff shortens the wait before a download is restarted in tests.
+func WithRestartBackoff(d time.Duration) Option {
 	return func(o *Options) {
-		o.digestRetryBackoff = &d
+		o.restartBackoff = &d
 	}
 }

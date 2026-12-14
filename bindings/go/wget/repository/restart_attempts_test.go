@@ -10,7 +10,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/wget/repository"
 )
 
-func TestDigestMaxAttempts(t *testing.T) {
+func TestRestartAttempts(t *testing.T) {
 	t.Parallel()
 	global := func(n int) *httpv1alpha1.Config {
 		return &httpv1alpha1.Config{Retry: &httpv1alpha1.RetryConfig{MaxRetries: new(n)}}
@@ -27,9 +27,9 @@ func TestDigestMaxAttempts(t *testing.T) {
 		url  string
 		want int
 	}{
-		{"no HTTP configuration", nil, "https://repo.example.com/a.tgz", repository.DefaultDigestMaxAttempts},
-		{"configuration without retry", &httpv1alpha1.Config{}, "https://repo.example.com/a.tgz", repository.DefaultDigestMaxAttempts},
-		{"retry without maxRetries", &httpv1alpha1.Config{Retry: &httpv1alpha1.RetryConfig{}}, "https://repo.example.com/a.tgz", repository.DefaultDigestMaxAttempts},
+		{"no HTTP configuration", nil, "https://repo.example.com/a.tgz", repository.DefaultRestartAttempts},
+		{"configuration without retry", &httpv1alpha1.Config{}, "https://repo.example.com/a.tgz", repository.DefaultRestartAttempts},
+		{"retry without maxRetries", &httpv1alpha1.Config{Retry: &httpv1alpha1.RetryConfig{}}, "https://repo.example.com/a.tgz", repository.DefaultRestartAttempts},
 		{"maxRetries -1 disables the retry", global(-1), "https://repo.example.com/a.tgz", 1},
 		{"maxRetries 0 retries until the context ends", global(0), "https://repo.example.com/a.tgz", math.MaxInt},
 		{"maxRetries n allows n downloads after the first", global(4), "https://repo.example.com/a.tgz", 5},
@@ -42,7 +42,7 @@ func TestDigestMaxAttempts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			repo := repository.NewResourceRepository(repository.WithHTTPConfig(tc.cfg))
-			assert.Equal(t, tc.want, repository.DigestMaxAttempts(repo, tc.url))
+			assert.Equal(t, tc.want, repository.RestartAttempts(repo, tc.url))
 		})
 	}
 }

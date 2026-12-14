@@ -26,9 +26,9 @@ type Options struct {
 	// the default number of attempts.
 	HTTPConfig *httpv1alpha1.Config
 
-	// digestRetryBackoff overrides the digest processor's retry backoff; set
-	// by tests only.
-	digestRetryBackoff *time.Duration
+	// restartBackoff overrides the wait before a download is restarted; set by
+	// tests only.
+	restartBackoff *time.Duration
 }
 
 // Option is a function that configures Options.
@@ -62,7 +62,7 @@ func WithChecksumConfig(cfg *checksumhttpv1alpha1.Config) Option {
 
 // WithHTTPConfig sets the HTTP configuration whose retry settings, global or
 // for the host of the resource URL, bound how often the digest processor
-// downloads a resource again after its body failed mid-stream. Its transport
+// restarts a download whose body failed mid-stream. Its transport
 // settings are not applied here: the client comes from [WithHTTPClient].
 func WithHTTPConfig(cfg *httpv1alpha1.Config) Option {
 	return func(o *Options) {
