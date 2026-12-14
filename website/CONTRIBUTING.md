@@ -45,13 +45,9 @@ task tools:markdownlint/website
 task tools:markdownlint/website -- --fix
 ```
 
-From `website/`, `npm run lint:markdown` runs the same check with the same config.
-
-The website also defines these npm scripts in `website/`:
+JavaScript linting and unit tests run from `website/` after `npm ci`:
 
 - `npm run lint:scripts`: ESLint for JavaScript (`npm run lint:scripts:fix` to auto-fix)
-- `npm run lint:styles`: Stylelint for SCSS
-- `npm run lint`: all three linters (scripts, styles, Markdown)
 - `npm test`: unit tests for the site scripts
 
 CI (`.github/workflows/website-verify.yml`) runs `npm run lint:scripts`, `npm test` and `npm run build`.
@@ -213,13 +209,13 @@ Are you teaching someone new to OCM how to use it?
   NO  -> Continue
          |
          v
-Are you helping accomplish a task or workflow?
-  YES -> GUIDE -> guides/<phase>/
+Are you explaining how to move off a removed or changed feature?
+  YES -> MIGRATION GUIDE -> changelog/migrate-<topic>.md
   NO  -> Continue
          |
          v
-Are you explaining how to move off a removed or changed feature?
-  YES -> MIGRATION GUIDE -> changelog/migrate-<topic>.md
+Are you helping accomplish a task or workflow?
+  YES -> GUIDE -> guides/<phase>/
   NO  -> Continue
          |
          v
@@ -263,10 +259,10 @@ Kubernetes controller / CRD / Helm Chart?
 
 A new way to start using OCM?
   -> website/content/docs/getting-started/
-Task or multi-step workflow?
-  -> website/content/docs/guides/<pack|sign|transfer|deploy>/
 Migration for a breaking change?
   -> website/content/docs/changelog/migrate-<topic>.md
+Task or multi-step workflow?
+  -> website/content/docs/guides/<pack|sign|transfer|deploy>/
 Conceptual explanation of OCM?
   -> website/content/docs/concepts/
 ```
