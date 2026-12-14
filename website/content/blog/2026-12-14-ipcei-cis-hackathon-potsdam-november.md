@@ -1,7 +1,7 @@
 ---
 title: "We did another Hackathon!"
 description: "Recap of the second IPCEI-CIS hackathon at SAP Innovation Center in Potsdam: what the OCM team built during three days of hacking in November."
-date: 2026-12-14T10:00:00+01:00
+date: 2026-12-14T12:00:00+01:00
 contributors: []
 tags: ["ocm", "kro", "flux", "cosign", "attestation", "oci", "neonephos"]
 draft: false
@@ -21,7 +21,7 @@ there. So that is what the OCM team focused on this time.
 This is what twice as many attendees looked like:
 ![The hackathon participants at SAP Innovation Center Potsdam in November](/images/ipcei-cis-potsdam-november.jpg)
 
-We worked on several projects, most notably these five:
+We worked on several projects, most notably these six:
 
 ### Controlled rollouts with OCM and kro
 
@@ -70,6 +70,16 @@ new `ocm get components` makes the available component names discoverable throug
 
 You can read more about this in
 [What's in This Registry? Listing Components with OCM]({{< relref "2026-12-09-listing-components-in-oci-registries.md" >}}).
+
+### What is attached to this component?
+
+_Which SBOMs, VEX documents, signatures, and provenance come with this component?_ Tools attach this evidence through
+three different channels: OCI referrers, BuildKit in-toto attestations in the image index, and OCM-local resources. No
+single query showed all of them. The prototype command `ocm get attestations` queries all three channels, merges the
+results per resource, and can follow component references through a whole product.
+
+You can read more about this in
+[Inspecting Every Attestation Attached to a Component]({{< relref "2026-12-14-inspecting-attestations-with-ocm.md" >}}).
 
 ## Conclusion
 
