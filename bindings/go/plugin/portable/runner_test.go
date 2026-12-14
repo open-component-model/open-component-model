@@ -39,11 +39,12 @@ func buildReactor(t *testing.T, pkg string) []byte {
 // from the (empty) error descriptor.
 func TestPortablePluginHappyPath(t *testing.T) {
 	wasm := buildReactor(t, "./internal/digestguest")
+	logs := captureSlog(t)
 
 	runner := portable.NewRunner(t.Context())
 	t.Cleanup(func() { _ = runner.Close(context.WithoutCancel(t.Context())) })
 
-	plugin, err := runner.Load(t.Context(), wasm, portable.DigestProcessorContract)
+	plugin, err := runner.Load(t.Context(), "digestguest", wasm, portable.DigestProcessorContract)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = plugin.Close(context.WithoutCancel(t.Context())) })
 
@@ -58,8 +59,12 @@ func TestPortablePluginHappyPath(t *testing.T) {
 	sum := sha256.Sum256([]byte(req.ResourceName + "@" + req.ResourceVersion))
 	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), res.Response.Digest)
 
-	// The guest's diagnostics reached the dedicated log descriptor.
-	require.Contains(t, string(res.Log), "processing example-resource@v1.2.3")
+	// The guest's diagnostics were re-emitted into the host logger (with plugin
+	// provenance), not retained on the Result.
+	out := logs()
+	require.Contains(t, out, "processing example-resource@v1.2.3")
+	require.Contains(t, out, `"plugin":"digestguest"`)
+	require.Contains(t, out, `"kind":"portable"`)
 }
 
 // TestPortablePluginMissingExportRejectedAtLoad is the host-side contract
@@ -74,7 +79,7 @@ func TestPortablePluginMissingExportRejectedAtLoad(t *testing.T) {
 	runner := portable.NewRunner(t.Context())
 	t.Cleanup(func() { _ = runner.Close(context.WithoutCancel(t.Context())) })
 
-	_, err := runner.Load(t.Context(), wasm, portable.DigestProcessorContract)
+	_, err := runner.Load(t.Context(), "digestguest", wasm, portable.DigestProcessorContract)
 	require.ErrorContains(t, err, "does not implement contract")
 	require.ErrorContains(t, err, portable.ExportGetIdentity)
 }
@@ -89,7 +94,7 @@ func TestPortablePluginRuntimeError(t *testing.T) {
 	runner := portable.NewRunner(t.Context())
 	t.Cleanup(func() { _ = runner.Close(context.WithoutCancel(t.Context())) })
 
-	plugin, err := runner.Load(t.Context(), wasm, portable.DigestProcessorContract)
+	plugin, err := runner.Load(t.Context(), "digestguest", wasm, portable.DigestProcessorContract)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = plugin.Close(context.WithoutCancel(t.Context())) })
 

@@ -15,9 +15,10 @@
 //
 // Each export reads its CBOR request from the input descriptor and writes its
 // CBOR response to the output descriptor, a structured CBOR Error to the error
-// descriptor if it fails at runtime, and diagnostics to the log descriptor. The
-// four descriptors are files in the guest's single preopened directory, which
-// wazero mounts at the root.
+// descriptor if it fails at runtime, and diagnostics to the log stream (the
+// guest's stderr, which the host observes live). input, output, and error are
+// files in the guest's single preopened directory, which wazero mounts at the
+// root; log is stderr.
 //
 // It needs NO privileges: it performs pure computation over its input and
 // imports no host functions, makes no network calls, and touches no files
@@ -32,6 +33,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"os"
 	"path"
 
@@ -45,8 +47,8 @@ import (
 func main() {}
 
 // descriptorRoot is where the host's preopened descriptor directory is mounted
-// in the guest (WithDirMount(dir, "/")).
-const descriptorRoot = "/"
+// in the guest (WithDirMount(dir, "/abi")).
+const descriptorRoot = "/abi"
 
 // ProcessResourceDigest is the portable export for the digestprocessor
 // ProcessResourceDigest method. It computes a sha256 over the resource identity;
@@ -100,15 +102,16 @@ func handle(fn func(portable.Request) (portable.Response, *portable.Error)) {
 	writeDescriptor(portable.DescriptorOutput, resp)
 }
 
-// logf appends a diagnostic line to the log descriptor. Logging is best-effort:
-// a failure to log must not fail the call.
+// logger emits structured slog JSON to stderr, which is the guest's log stream:
+// the host observes it live, re-emits it into the host logger at its level, and
+// treats each line as the activity signal that resets the idle timeout. Portable
+// plugins log as JSON slog (like native plugins) so the host can parse level and
+// attributes; a non-slog line would be surfaced by the host as a wrapped error.
+var logger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+// logf writes a best-effort diagnostic line to the log stream.
 func logf(format string, a ...any) {
-	f, err := os.OpenFile(path.Join(descriptorRoot, portable.DescriptorLog), os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-	fmt.Fprintf(f, "digestguest: "+format+"\n", a...)
+	logger.Info(fmt.Sprintf(format, a...))
 }
 
 // writeDescriptor CBOR-encodes v and writes it to the named descriptor.

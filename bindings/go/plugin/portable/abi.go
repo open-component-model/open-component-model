@@ -14,9 +14,12 @@
 //   - DescriptorOutput — the guest writes its CBOR response here.
 //   - DescriptorError  — the guest writes a structured CBOR Error here when a
 //     call fails; the host distinguishes this from a crash.
-//   - DescriptorLog    — the guest writes line-oriented diagnostics/progress
-//     here. Logging is an always-on, non-privileged channel; it reaches only the
-//     host's logger and conveys no capability.
+//   - DescriptorLog    — the NAME reserved for the log stream. In the current
+//     transport the log stream is the guest's stderr, which the host observes
+//     LIVE while the guest runs (not read back only afterward). Logging is an
+//     always-on, non-privileged channel that conveys no capability, but it is
+//     load-bearing for liveness: each write resets the optional idle timeout, so
+//     a progress-reporting guest is never terminated for running long.
 //
 // The error and log channels are deliberately distinct: a structured failure
 // result is not the same as diagnostic logging, and the host routes them
@@ -64,7 +67,9 @@ const (
 	DescriptorOutput = "output"
 	// DescriptorError carries a structured CBOR Error from guest to host.
 	DescriptorError = "error"
-	// DescriptorLog carries line-oriented diagnostics from guest to host.
+	// DescriptorLog is the reserved name for the log stream. The current
+	// transport carries it on the guest's stderr (a live, host-observed stream),
+	// not as a file in the preopened directory like the other three.
 	DescriptorLog = "log"
 )
 

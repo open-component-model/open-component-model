@@ -28,16 +28,16 @@ const (
 	// FSTemp allows the plugin to use a host-provided temporary directory.
 	// Has no resource (withoutResource).
 	FSTemp Kind = "fs:temp"
-	// FSReadInput allows reading the host-provided input path(s). Has no
-	// resource (the host chooses and scopes the path; it is not
-	// user-parameterized).
-	FSReadInput Kind = "fs:read-input"
-	// FSWriteOutput allows writing the host-provided output path(s). Has no
-	// resource.
-	FSWriteOutput Kind = "fs:write-output"
 	// NetFetch allows host-brokered network fetches. Has a resource: scoped to
 	// a host/URL pattern known at call time.
 	NetFetch Kind = "net:fetch"
+	// OCMSeeContent allows a plugin to SEE (be fed) content that originated from
+	// a particular source repository, even though the plugin never fetches it
+	// itself (the host does all I/O). It is the inbound, confidentiality dual of
+	// NetFetch: it gates whose data may flow into the plugin's view. Has a
+	// resource: a source repository URI (globbing allowed), matched at call time
+	// against the resolved provenance of the content handed to the plugin.
+	OCMSeeContent Kind = "ocm:see-content"
 	// OCMRepositoryRead allows host-brokered reads of an OCM repository. Has a
 	// resource: scoped to a repository known at call time.
 	OCMRepositoryRead Kind = "ocm:repository-read"
@@ -54,9 +54,8 @@ const (
 // chooses.
 var hasResource = map[Kind]bool{
 	FSTemp:               false,
-	FSReadInput:          false,
-	FSWriteOutput:        false,
 	NetFetch:             true,
+	OCMSeeContent:        true,
 	OCMRepositoryRead:    true,
 	OCMRepositoryWrite:   true,
 	OCMResolveCredential: true,
@@ -89,4 +88,21 @@ type Grant struct {
 	Kind Kind
 	// Target scopes a with-resource grant. Ignored for kinds without a resource.
 	Target string
+}
+
+// GrantsForTargets expands a single logical grant that names multiple targets
+// (for example an ocm:see-content grant listing several repository URIs) into
+// one Grant per target. This supports the config model where a user provides a
+// single privilege spec with an array of (optionally globbed) URIs; because the
+// policy is allow-only and additive, the resulting grants are a union. Passing
+// no targets yields a single broad (Wildcard) grant.
+func GrantsForTargets(kind Kind, targets ...string) []Grant {
+	if len(targets) == 0 {
+		return []Grant{{Kind: kind, Target: Wildcard}}
+	}
+	grants := make([]Grant, 0, len(targets))
+	for _, t := range targets {
+		grants = append(grants, Grant{Kind: kind, Target: t})
+	}
+	return grants
 }

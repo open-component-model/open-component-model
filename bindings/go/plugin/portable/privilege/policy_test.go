@@ -105,19 +105,50 @@ func TestCallCheck_Union(t *testing.T) {
 }
 
 func TestCallCheck_WithoutResourceUsesStartupGrant(t *testing.T) {
-	en, err := privilege.Compile(t.Context(), pid, []privilege.Grant{
+	granted, err := privilege.Compile(t.Context(), pid, []privilege.Grant{
 		{Kind: privilege.FSTemp},
 	})
 	require.NoError(t, err)
 
 	// A without-resource kind is authorized at call time by its (targetless) grant.
-	ok, err := en.CheckCall(pid, privilege.FSTemp, "")
+	ok, err := granted.CheckCall(pid, privilege.FSTemp, "")
 	require.NoError(t, err)
 	assert.True(t, ok)
 
-	ok, err = en.CheckCall(pid, privilege.FSWriteOutput, "")
+	// The same kind, when NOT granted, is denied at call time.
+	ungranted, err := privilege.Compile(t.Context(), pid, nil)
+	require.NoError(t, err)
+	ok, err = ungranted.CheckCall(pid, privilege.FSTemp, "")
 	require.NoError(t, err)
 	assert.False(t, ok, "ungranted without-resource kind denied")
+}
+
+// TestCallCheck_SeeContent exercises the ocm:see-content privilege: a
+// confidentiality grant keyed on a source repository URI, with globbing, and
+// supporting multiple URIs in one logical grant via GrantsForTargets.
+func TestCallCheck_SeeContent(t *testing.T) {
+	grants := privilege.GrantsForTargets(privilege.OCMSeeContent,
+		"ghcr.io/trusted/*",
+		"registry.example.com/team-a/svc",
+	)
+	en, err := privilege.Compile(t.Context(), pid, grants)
+	require.NoError(t, err)
+
+	// Globbed URI: any repo under ghcr.io/trusted is visible.
+	ok, err := en.CheckCall(pid, privilege.OCMSeeContent, "ghcr.io/trusted/widget")
+	require.NoError(t, err)
+	assert.True(t, ok, "glob grant should allow a matching source repo")
+
+	// Exact second URI from the array is visible.
+	ok, err = en.CheckCall(pid, privilege.OCMSeeContent, "registry.example.com/team-a/svc")
+	require.NoError(t, err)
+	assert.True(t, ok, "array grant should allow each listed source repo")
+
+	// A source repo not covered by any granted URI is denied (hard fail at the
+	// call site is the caller's responsibility; here we assert the decision).
+	ok, err = en.CheckCall(pid, privilege.OCMSeeContent, "ghcr.io/untrusted/evil")
+	require.NoError(t, err)
+	assert.False(t, ok, "content from an ungranted source repo must be denied")
 }
 
 func TestCompile_UnknownKindRejected(t *testing.T) {
