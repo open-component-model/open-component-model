@@ -1,0 +1,94 @@
+name: "Platform Unit Tests: /windows, /macos"
+
+on:
+  # A "/windows" or "/macos" comment on a pull request runs the native unit tests of that platform on its head commit.
+  issue_comment: # zizmor: ignore[dangerous-triggers] pr-command.js requires write access before any pull request code runs
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  parse:
+    name: Parse comment
+    if: >-
+      github.event.issue.pull_request &&
+      (startsWith(github.event.comment.body, '/windows') || startsWith(github.event.comment.body, '/macos'))
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # For the reactions.
+      pull-requests: write
+    outputs:
+      run: ${{ steps.parse.outputs.run }}
+      pr_sha: ${{ steps.parse.outputs.pr_sha }}
+      name: ${{ steps.parse.outputs.name }}
+      runner: ${{ steps.parse.outputs.runner }}
+      goos: ${{ steps.parse.outputs.goos }}
+      goarch: ${{ steps.parse.outputs.goarch }}
+      exe: ${{ steps.parse.outputs.exe }}
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Parse comment
+        id: parse
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const script = await import('${{ github.workspace }}/.github/scripts/platform-command.js');
+            await script.default({ github, context, core });
+
+  test:
+    name: Unit Tests (${{ needs.parse.outputs.goos }})
+    needs: parse
+    if: ${{ needs.parse.outputs.run == 'true' }}
+    # Job level, so a comment that never started a run does not cancel one. Per platform, so /macos does not cancel /windows.
+    concurrency:
+      group: ${{ needs.parse.outputs.goos }}-command-pr-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    # This runs pull request code in the default branch cache scope, so it must never save a cache.
+    cache-mode: read
+    permissions:
+      contents: read
+    uses: $/.github/workflows/unit-tests.yml
+    with:
+      runner: ${{ needs.parse.outputs.runner }}
+      goos: ${{ needs.parse.outputs.goos }}
+      goarch: ${{ needs.parse.outputs.goarch }}
+      exe: ${{ needs.parse.outputs.exe }}
+      ref: ${{ needs.parse.outputs.pr_sha }}
+
+  report:
+    name: Report to pull request
+    needs: [parse, test]
+    # A cancelled run was replaced by a newer comment of the same command, which reports instead.
+    if: ${{ always() && needs.parse.result == 'success' && needs.parse.outputs.run == 'true' && needs.test.result != 'cancelled' }}
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # For the comment.
+      pull-requests: write
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Comment result
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          NAME: ${{ needs.parse.outputs.name }}
+          PR_SHA: ${{ needs.parse.outputs.pr_sha }}
+          RESULT: ${{ needs.test.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const script = await import('${{ github.workspace }}/.github/scripts/platform-command.js');
+            await script.platformReport({ github, context });

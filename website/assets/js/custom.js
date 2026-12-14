@@ -109,3 +109,14 @@ if (document.readyState === "loading") {
 } else {
     revealHashTarget();
 }
+
+// Start the adopter marquee only after all logos have loaded, see the
+// .ocm-marquee.is-ready rule in _landing-ord.scss for why.
+function startMarquee() {
+    document.querySelector(".ocm-marquee")?.classList.add("is-ready");
+}
+if (document.readyState === "complete") {
+    startMarquee();
+} else {
+    window.addEventListener("load", startMarquee);
+}

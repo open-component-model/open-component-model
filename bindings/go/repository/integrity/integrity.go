@@ -301,5 +301,5 @@ func unsupportedNormalisation(normalisation string) error {
 }
 
 func mismatch(want, got digest.Digest) error {
-	return fmt.Errorf("digest mismatch: expected %s, got %s", want, got)
+	return fmt.Errorf("%w: expected %s, got %s", verified.ErrDigestMismatch, want, got)
 }

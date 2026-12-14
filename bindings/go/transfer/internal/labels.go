@@ -85,12 +85,6 @@ func addLabel(c *descriptor.Component, resourceName, kind string, toSpec runtime
 	return fmt.Sprintf("%s [Add %s as %s to %s]", componentLabel(c), resourceName, kind, targetName(toSpec))
 }
 
-// convertLabel renders the label for the Helm chart conversion, which always produces
-// an OCI artifact, e.g. "my-app@1.0.0 [Convert chart to OCIArtifact]".
-func convertLabel(c *descriptor.Component, resourceName string) string {
-	return fmt.Sprintf("%s [Convert %s to OCIArtifact]", componentLabel(c), resourceName)
-}
-
 // transferLabel renders the label for a fused transformation that streams a resource
 // from its source into the target, e.g. "my-app@1.0.0 [Transfer icons as OCIArtifact to OCI ghcr.io/org]".
 // kind is what the resource is stored as in the target (LocalBlob or OCIArtifact).

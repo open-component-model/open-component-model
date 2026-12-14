@@ -82,8 +82,8 @@ func TestBlob(t *testing.T) {
 		r.NoError(err)
 		// io.CopyN and io.ReadFull drop read errors once n bytes arrived; ReadAll does not.
 		_, err = io.ReadAll(io.LimitReader(rc, meta.Size))
-		r.ErrorContains(err, "digest mismatch")
-		r.ErrorContains(rc.Close(), "digest mismatch")
+		r.ErrorIs(err, verified.ErrDigestMismatch)
+		r.ErrorIs(rc.Close(), verified.ErrDigestMismatch)
 	})
 
 	t.Run("a partial read fails on close and still releases the content", func(t *testing.T) {

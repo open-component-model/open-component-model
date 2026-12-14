@@ -2,16 +2,64 @@ name: "Website: Update security.txt"
 
 on:
   schedule:
-    # Run every weekday in December at 09:00 UTC. The create-pull-request
-    # action is idempotent so repeated runs simply update the same PR branch.
-    - cron: '0 9 * 12 1-5'
+    # 09:00 UTC on the first of every month. The check job exits without opening
+    # a PR unless the committed Expires value needs to change, so in practice
+    # this yields one PR per year; the monthly cadence only retries missed
+    # renewals.
+    - cron: '0 9 1 * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  update:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      renew: ${{ steps.expires.outputs.renew }}
+      value: ${{ steps.expires.outputs.value }}
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        sparse-checkout: website/static/.well-known/security.txt
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+
+    - name: Compute Expires
+      id: expires
+      run: |
+        set -euo pipefail
+        FILE=website/static/.well-known/security.txt
+        CURRENT=$(sed -n 's/^Expires:[[:space:]]*//p' "$FILE" | head -n1)
+        if [ -z "$CURRENT" ]; then
+          echo "::error file=$FILE::no Expires field found"
+          exit 1
+        fi
+        CURRENT_EPOCH=$(date -u -d "$CURRENT" +%s)
+        # RFC 9116 wants Expires less than a year out, so the longest value we
+        # may commit is one year from now minus a day.
+        MAX_EPOCH=$(date -u -d 'now +1 year -1 day' +%s)
+        RENEW_EPOCH=$(date -u -d 'now +60 days' +%s)
+        if [ "$CURRENT_EPOCH" -gt "$RENEW_EPOCH" ] && [ "$CURRENT_EPOCH" -le "$MAX_EPOCH" ]; then
+          echo "Expires: $CURRENT is valid for more than 60 days and less than a year out, nothing to do"
+          echo "renew=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        NEW=$(date -u -d "@$MAX_EPOCH" +%Y-%m-%dT00:00:00.000Z)
+        echo "Expires: $CURRENT -> $NEW"
+        echo "renew=true" >> "$GITHUB_OUTPUT"
+        echo "value=${NEW}" >> "$GITHUB_OUTPUT"
+
+  # Split from the check above so the `pull-requests` environment — and the
+  # approval gate on it — is only entered on the runs that actually open a PR,
+  # not on every monthly no-op run.
+  renew:
+    needs: check
+    if: needs.check.outputs.renew == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pull-requests
@@ -28,14 +76,14 @@ jobs:
         sparse-checkout-cone-mode: false
         persist-credentials: false
 
-    - name: Set Expires to end of next year
+    - name: Set Expires
+      env:
+        NEW: ${{ needs.check.outputs.value }}
       run: |
         set -euo pipefail
         FILE=website/static/.well-known/security.txt
-        YEAR=$(( $(date +%Y) + 1 ))
-        NEW="${YEAR}-12-31T00:00:00.000Z"
         sed -i "s|^Expires:.*|Expires: ${NEW}|" "$FILE"
-        echo "Set Expires: ${NEW}"
+        grep '^Expires:' "$FILE"
 
     - name: Generate token
       id: generate_token
@@ -56,10 +104,9 @@ jobs:
         branch: automation/renew-security-txt
         delete-branch: true
         sign-commits: true
-        labels: |
-          kind/chore
         body: |
           Automated renewal of the `Expires` field in `website/static/.well-known/security.txt`.
 
-          Sets the expiry date to December 31st of next year. Please review and merge to keep
-          the security.txt valid per [RFC 9116](https://www.rfc-editor.org/rfc/rfc9116).
+          Sets the expiry to `${{ needs.check.outputs.value }}`, the latest value that is
+          still less than a year away as [RFC 9116](https://www.rfc-editor.org/rfc/rfc9116)
+          requires. Please review and merge to keep the security.txt valid.

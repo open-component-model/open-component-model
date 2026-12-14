@@ -46,7 +46,20 @@ The DNS domain at the start of the name (e.g., `acme.org` in `acme.org/webshop/b
 | `acme.org/webshop/backend` | Acme Corp |
 | `acme.org/webshop/frontend` | Acme Corp |
 
-The name must match the regex: `^[a-z][-a-z0-9]*([.][a-z][-a-z0-9]*)*[.][a-z]{2,}(/[a-z][-a-z0-9_]*([.][a-z][-a-z0-9_]*)*)+$`
+The name must match the regex: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*[.][a-z]{2,}(/[a-z0-9]+(([.]|_|__|-+)[a-z0-9]+)*)+$` and must not be longer than 255 characters.
+
+The grammar follows the OCI repository path grammar, so a name maps directly to the OCI repository path `<base>/component-descriptors/<name>`:
+
+- The DNS domain uses DNS-style labels and ends in an alphabetic top-level label (for example `.org`, `.com`). Labels follow the OCI path-component rules and, unlike strict DNS, are not capped at 63 characters.
+- Each path segment follows the OCI path-component grammar. Segments may start with a digit or consist only of digits (for example `1password.com/cli`, `acme.org/1`, `acme.org/v1/2`). Separators (`.`, `_`, `__`, one or more `-`) must sit between two non-empty alphanumeric runs, so names like `acme.org/foo-`, `acme.org/a_-b` or `acme.org/a___b` are invalid.
+- Names are lowercase only.
+- The `component-descriptors` segment is reserved for the storage mapping and must not appear in a name.
+
+This is grammar compatibility only. The 255 character limit applies to the name itself. A component version is stored at the OCI repository path `<subPath>/component-descriptors/<name>`, with no per-segment limit. Registries and clients apply their own length limits to the full path. Registries based on `distribution` limit the repository path without the host to 255 characters. Many clients limit the host (with optional port), the `/` separator, and the repository path together to 255 characters, as the [OCI distribution specification](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#pulling-manifests) notes. The `component-descriptors/` prefix (22 characters) and any repository `subPath` therefore reduce the usable name length, and for such clients the registry host does too. A name that is valid on its own may still be rejected when the full path is too long. The grammar does not check this.
+
+{{< callout context="note" >}}
+Digit-led and digit-only segments (for example `acme.org/1`) are readable only by legacy OCM tooling (v1) from `v0.57.0` (including the prerelease `v0.57.0-rc.1`); `v0.56.0` and older reject such names. See [Component Name Grammar Aligned with OCI]({{< relref "docs/changelog/component-name-grammar-oci.md" >}}) for details.
+{{< /callout >}}
 
 ### Component Version
 

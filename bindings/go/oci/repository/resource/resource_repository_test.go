@@ -1,7 +1,9 @@
 package resource
 
 import (
+	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +12,6 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob"
@@ -281,7 +282,7 @@ func TestNewResourceRepositoryHTTPConfig_InsecureSkipVerify(t *testing.T) {
 	}
 }
 
-func TestAccessToBaseURL(t *testing.T) {
+func TestAccessToReference(t *testing.T) {
 	for _, accessType := range []string{v1.OCIImageType, v1.OCIImageLayerType} {
 		t.Run(accessType, func(t *testing.T) {
 			for _, tt := range []struct {
@@ -309,16 +310,54 @@ func TestAccessToBaseURL(t *testing.T) {
 					} else {
 						access = &v1.OCIImageLayer{Reference: tt.reference}
 					}
-					baseURL, err := accessToBaseURL(access)
+					ref, err := accessToReference(access)
 					if wantErr != "" {
 						r.ErrorContains(err, wantErr)
 						r.ErrorContains(err, `field "ref"`)
 						return
 					}
 					r.NoError(err)
-					r.Equal(tt.wantURL, baseURL)
+					r.Equal(tt.wantURL, ref.RegistryWithScheme())
 				})
 			}
+		})
+	}
+}
+
+// TestGetResourceCredentialConsumerIdentity_Path asserts that an identity
+// created from an ImageReference that contains a path, contains
+// the path.
+func TestGetResourceCredentialConsumerIdentity_Path(t *testing.T) {
+	repo := NewResourceRepository(nil)
+	for _, tt := range []struct {
+		name   string
+		access runtime.Typed
+		want   runtime.Identity
+	}{
+		{
+			name:   "image with tag",
+			access: &v1.OCIImage{Type: runtime.NewVersionedType(v1.OCIImageType, v1.Version), ImageReference: "http://localhost:5000/project1/hello:1.0.0"},
+			want:   runtime.Identity{"type": "OCIRegistry", "scheme": "http", "hostname": "localhost", "port": "5000", "path": "project1/hello"},
+		},
+		{
+			name:   "image with digest",
+			access: &v1.OCIImage{Type: runtime.NewVersionedType(v1.OCIImageType, v1.Version), ImageReference: "ghcr.io/org/app@" + digest.FromString("x").String()},
+			want:   runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "org/app"},
+		},
+		{
+			name:   "image layer",
+			access: &v1.OCIImageLayer{Type: runtime.NewVersionedType(v1.OCIImageLayerType, v1.Version), Reference: "ghcr.io/org/app@" + digest.FromString("x").String()},
+			want:   runtime.Identity{"type": "OCIRegistry", "hostname": "ghcr.io", "path": "org/app"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			identity, err := repo.GetResourceCredentialConsumerIdentity(t.Context(), &descriptor.Resource{Access: tt.access})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, identity)
+
+			digestIdentity, err := repo.GetResourceDigestProcessorCredentialConsumerIdentity(t.Context(), &descriptor.Resource{Access: tt.access})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, digestIdentity)
 		})
 	}
 }
@@ -463,16 +502,17 @@ func TestNewResourceRepositoryHTTPConfig_PlainHTTP(t *testing.T) {
 	}
 }
 
-// oras lower-cases the registry it matches static credentials against, while the
-// base URL host keeps the case the user wrote; host names must match regardless.
-func TestCredentialFunc_HostCaseInsensitive(t *testing.T) {
+// oras lower-cases the registry name it passes to the credential function, while the
+// identity createRepository derives from the base URL keeps the case the user wrote;
+// host names must match regardless.
+func TestCreateRepository_CredentialHostCaseInsensitive(t *testing.T) {
 	for _, host := range []string{"registry.example.com", "REGISTRY.EXAMPLE.COM", "Registry.Example.Com"} {
 		t.Run(host, func(t *testing.T) {
 			r := require.New(t)
-			var saw bool
+			var sawAuth atomic.Bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if _, _, ok := req.BasicAuth(); ok {
-					saw = true
+				if user, pass, ok := req.BasicAuth(); ok && user == "user" && pass == "pass" {
+					sawAuth.Store(true)
 					return
 				}
 				w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
@@ -480,19 +520,24 @@ func TestCredentialFunc_HostCaseInsensitive(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			client := &auth.Client{
-				Client:         srv.Client(),
-				Cache:          auth.NewCache(),
-				CredentialFunc: credentialFunc(host, &ocicredsv1.OCICredentials{Username: "user", Password: "pass"}),
+			// Requests address host, so oras looks credentials up for it, but every
+			// connection is dialled to the test server.
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 			}
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v2/some/repo/manifests/latest", nil)
+			client := &http.Client{Transport: transport}
+			t.Cleanup(transport.CloseIdleConnections)
+
+			plain := &httpv1alpha1.Config{ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)}}
+			repo, err := createRepository(
+				&ociv1.Repository{BaseUrl: host},
+				&ocicredsv1.OCICredentials{Username: "user", Password: "pass"},
+				nil, "test", client, plain,
+			)
 			r.NoError(err)
-			// oras derives the credential lookup from the request host, not the dialled address.
-			req.Host = host
-			resp, err := client.Do(req)
-			r.NoError(err)
-			r.NoError(resp.Body.Close())
-			r.True(saw, "request went out unauthenticated")
+			r.NoError(repo.CheckHealth(t.Context()))
+			r.True(sawAuth.Load(), "request went out unauthenticated")
 		})
 	}
 }

@@ -13,10 +13,10 @@ The OCM Kubernetes Controller Toolkit ships with the minimum RBAC permissions ne
 the objects your deployers create, such as kro `ResourceGraphDefinitions`. You grant those yourself, and who needs
 which verbs depends on the deployer kind:
 
-| Deployer kind        | Write verbs (`create`, `update`, `patch`, `delete`)  | Read verbs (`get`, `list`, `watch`) |
-|----------------------|------------------------------------------------------|-------------------------------------|
-| `NamespacedDeployer` | Its service account                                  | The controller's service account    |
-| `Deployer`           | The controller's service account                     | The controller's service account    |
+| Deployer kind        | Write verbs (`create`, `update`, `patch`, `delete`) | Read verbs (`get`, `list`, `watch`)                      |
+|----------------------|-----------------------------------------------------|----------------------------------------------------------|
+| `NamespacedDeployer` | Its service account                                 | Its service account and the controller's service account |
+| `Deployer`           | The controller's service account                    | The controller's service account                         |
 
 ## Prerequisites
 
@@ -116,6 +116,13 @@ Check the service account's access:
 kubectl auth can-i create deployments.apps -n my-team \
   --as=system:serviceaccount:my-team:my-deployer
 ```
+
+Keep `list` and `watch` in the service account's rules. Before it applies anything, the controller checks
+with a `SubjectAccessReview` that the service account may `list` and `watch` every deployed kind in its target
+namespace, or cluster-wide if the kind is cluster-scoped, which only a `ClusterRole` bound with a `ClusterRoleBinding`
+grants. Otherwise it applies nothing and reports `ApplyFailed`. If the `NamespacedDeployer` references OCM configuration in
+another namespace, the service account also needs `get` on it, see
+[Configuration Access]({{< relref "/docs/concepts/ocm-controllers.md#configuration-access" >}}).
 
 The controller additionally needs read access to the same kinds, see the next section.
 
@@ -456,6 +463,19 @@ kubectl auth can-i create resources.delivery.ocm.software \
 
 See [Deploy a Helm Chart with Crossplane and GitOps]({{< relref "/docs/guides/deploy/deploy-helm-chart-bootstrap-crossplane.md" >}})
 for a worked example of the specific kinds this pattern needs.
+
+## Who may create OCM objects
+
+The permission to create or update OCM objects in a namespace is yours to grant as well. Treat it like the permission
+to create `Pods` there. An object reads the OCM configuration of its own namespace without a review of its service
+account, so whoever may create one can have the controller use every `Secret` in that namespace that holds OCM
+configuration or a `.dockerconfigjson`, image pull secrets included. `spec.serviceAccountName` only restricts
+references into other namespaces, see
+[Configuration Access]({{< relref "/docs/concepts/ocm-controllers.md#configuration-access" >}}).
+
+The cluster-scoped `Deployer` has no service account. Its configuration is never reviewed, in any namespace, and it
+applies with the controller's permissions, so grant `create` and `update` on `deployers` to cluster administrators
+only.
 
 ## Related Documentation
 

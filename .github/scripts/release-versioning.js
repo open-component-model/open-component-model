@@ -7,12 +7,14 @@ import { execFileSync } from "child_process";
 //
 // Computes the next RC version for the unified product release. The release
 // tag scheme is:
-//   v0.X.Y                          canonical release tag (user-facing)
-//   bindings/go/v0.X.Y              Go-module side tag, same commit. Since cli and
+//   vX.Y.Z                          canonical release tag (user-facing)
+//   bindings/go/vX.Y.Z              Go-module side tag, same commit. Since cli and
 //                                   kubernetes/controller are folded into the single
 //                                   bindings/go module, this one tag resolves the CLI,
 //                                   the controller API and every binding package for
 //                                   Go and Hugo module consumers.
+//
+// X is 0 or 1 (see parseBranch).
 //
 // noinspection JSUnusedGlobalSymbols
 /** @param {import('@actions/github-script').AsyncFunctionArguments} args */
@@ -25,7 +27,7 @@ export default async function computeRcVersion({ core }) {
 
     const basePrefix = parseBranch(releaseBranch);
 
-    // Stable tags on this minor: v0.X.Y (no component prefix)
+    // Stable tags on this minor: vX.Y.Z (no component prefix)
     const stableTags = run(core, "git", [
         "tag", "--list", `v${basePrefix}.*`,
         "--sort=-version:refname"
@@ -34,7 +36,7 @@ export default async function computeRcVersion({ core }) {
         .split("\n")
         .filter(t => t && /^v\d+\.\d+\.\d+$/.test(t))[0] || "";
 
-    // RC tags on this minor: v0.X.Y-rc.N
+    // RC tags on this minor: vX.Y.Z-rc.N
     const rcTags = run(core, "git", [
         "tag", "--list", `v${basePrefix}.*-rc.*`,
         "--sort=-version:refname"
@@ -120,12 +122,16 @@ export function run(core, executable, args) {
 /**
  * Extract the base version prefix from a release branch name.
  *
- * @param {string} branch Release branch (e.g. "releases/v0.7").
- * @returns {string} The base prefix (e.g. "0.7").
+ * Only major versions 0 and 1 are accepted. The bindings/go module is tagged
+ * with the release version, and from v2 on Go requires a /v2 suffix on the
+ * module path, which bindings/go does not have.
+ *
+ * @param {string} branch Release branch (e.g. "releases/v1.0").
+ * @returns {string} The base prefix (e.g. "1.0").
  * @throws {Error} If the branch does not match the expected pattern.
  */
 export function parseBranch(branch) {
-  const match = /^releases\/v(0\.\d+)$/.exec(branch);
+  const match = /^releases\/v((?:0|1)\.\d+)$/.exec(branch);
   if (!match) throw new Error(`Invalid branch format: ${branch}`);
   return match[1];
 }

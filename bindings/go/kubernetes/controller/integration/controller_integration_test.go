@@ -31,6 +31,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/resource"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/status"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
@@ -113,7 +114,8 @@ func startResourceController(t *testing.T) client.Client {
 			EventRecorder:    &record.FakeRecorder{},
 			NewPluginManager: newPluginManager,
 		},
-		Resolver: resolution.NewResolver(&resolutionLogger),
+		Resolver:   resolution.NewResolver(&resolutionLogger),
+		Authorizer: serviceaccount.NewAuthorizer(mgr.GetAPIReader(), mgr.GetClient()),
 	}).SetupWithManager(ctx, mgr, 4))
 
 	mgrDone := make(chan error, 1)

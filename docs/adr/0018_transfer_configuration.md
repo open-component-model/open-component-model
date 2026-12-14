@@ -245,7 +245,7 @@ spec:
       repository: target-org/images/monitoring
       tag: "2.3.1"
 
-  # Helm chart — compiler infers GetHelm → ConvertToOCI → AddOCIArtifact
+  # oci:// Helm chart — copied as its original OCI artifact
   - resource:
       name: mariadb
     oci:
@@ -278,8 +278,8 @@ resolves a default based on the source access type:
 | Field | Source: `ociImage` | Source: `localBlob` | Source: `helm` |
 |---|---|---|---|
 | `registry` | Transfer target registry | Transfer target registry | Transfer target registry |
-| `repository` | Original repository from source access | **Error** — local blobs have no repository; field is required | **Error** — the Helm-to-OCI conversion (GetHelmChart → ConvertHelmToOCI → AddOCIArtifact) does not produce a default repository path; field is required |
-| `tag` | Original tag from source access | Resource version from the component descriptor | Chart version from the Helm chart metadata (available after GetHelmChart) |
+| `repository` | Original repository from source access | **Error** — local blobs have no repository; field is required | `oci://` chart: the path of the Helm repository URL plus the chart name. HTTP(S) chart: **Error** — it is copied only as a `.tgz` local blob, never as an OCI artifact |
+| `tag` | Original tag from source access | Resource version from the component descriptor | Chart version from the Helm access |
 
 #### Resource Identity
 
@@ -315,17 +315,17 @@ matching or globbing.
 * The compiler looks at the source access type of the matched resource
   and infers the appropriate transformation chain:
   * `ociImage/v1` → Get → AddOCIArtifact
-  * `helm/v1` → GetHelmChart → ConvertHelmToOCI → AddOCIArtifact
+  * `helm/v1` from an `oci://` repository → Get the original OCI artifact → AddOCIArtifact
+  * `helm/v1` from an HTTP(S) repository → error: the chart is copied
+    only as a `.tgz` local blob, so its recorded digest and signature stay valid
   * `localBlob/v1` → Get → AddOCIArtifact
   * Unsupported source type → clear error
-* For `helm/v1` sources, the `repository` field is required because
-  the Helm-to-OCI conversion chain does not preserve a source
-  repository path — the original Helm chart reference (chart name +
-  repo URL) has no direct OCI repository equivalent. The `tag` field
-  defaults to the chart version from the Helm chart metadata, which
-  is available after the GetHelmChart step in the conversion chain.
-  The `registry` field follows the same default as all other source
-  types (the transfer target registry).
+* For `helm/v1` sources from an `oci://` repository, the chart is not
+  converted: its original OCI artifact is copied. The `repository` field
+  defaults to the path of the Helm repository URL plus the chart name,
+  and the `tag` field to the chart version in the Helm access. The
+  `registry` field follows the same default as all other source types
+  (the transfer target registry).
 * Resources not matched by any override entry fall through to the
   default behaviour (as determined by `--upload-as` / `--copy-resources`
   flags).

@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -154,10 +156,23 @@ func (m Metadata) PruneScope() *PruneScope {
 
 // Config for creating an ApplySet.
 type Config struct {
-	Client          client.Client
+	Client client.Client
+	// Reader reads the applied objects by name for conflict detection, as Client's identity. It must read live: a
+	// cache needs an informer per applied kind, which requires the watch permission and holds every object of that
+	// kind in memory. Required by Apply, and never defaulted to Client, which may be cached.
+	Reader client.Reader
+	// Members optionally spares Reader the applied objects a cache shows as members of this ApplySet.
+	Members         MemberLookup
 	RESTMapper      meta.RESTMapper
 	Log             logr.Logger
 	ParentNamespace string // fallback namespace for namespaced resources without namespace set
+}
+
+// MemberLookup returns what a cache holds of an object, for Config.Members.
+type MemberLookup interface {
+	// Lookup returns the cached metadata of the object of gvk at key. It reports false while the cache cannot answer
+	// for gvk or does not hold the object, and must neither start nor wait for an informer.
+	Lookup(ctx context.Context, gvk schema.GroupVersionKind, key client.ObjectKey) (metav1.Object, bool)
 }
 
 // applyEntry pairs a Resource with its resolved RESTMapping for apply.
@@ -177,6 +192,8 @@ func New(cfg Config, parent interface {
 	applySetID := ID(parent)
 	return &ApplySet{
 		client:            cfg.Client,
+		reader:            cfg.Reader,
+		members:           cfg.Members,
 		restMapper:        cfg.RESTMapper,
 		log:               cfg.Log,
 		applySetID:        applySetID,
@@ -189,6 +206,8 @@ func New(cfg Config, parent interface {
 // ApplySet implements Interface for server-side apply with membership tracking.
 type ApplySet struct {
 	client            client.Client
+	reader            client.Reader
+	members           MemberLookup
 	restMapper        meta.RESTMapper
 	log               logr.Logger
 	applySetID        string
@@ -235,6 +254,10 @@ func (a *ApplySet) Project(resources []Resource) (Metadata, error) {
 // Apply runs SSA on all resources.
 // Caller should call Prune separately after Apply succeeds, using Project() output for scope.
 func (a *ApplySet) Apply(ctx context.Context, resources []Resource, mode ApplyMode) (*ApplyResult, error) {
+	if a.reader == nil {
+		return nil, errors.New("apply needs a reader for conflict detection")
+	}
+
 	result := &ApplyResult{}
 
 	// Resources with resolved mappings, ready to apply
@@ -257,10 +280,8 @@ func (a *ApplySet) Apply(ctx context.Context, resources []Resource, mode ApplyMo
 		toApply = append(toApply, applyEntry{resource: r, mapping: mapping})
 	}
 
-	// Batch conflict detection: LIST per unique (GVK, namespace) instead of
-	// individual GETs per resource. This reduces N API calls to K (K = unique
-	// GVK+namespace combos).
-	conflicts, err := a.detectConflicts(ctx, toApply)
+	// Conflict detection reads only the objects being applied, never every member of their kinds.
+	conflicts, cachedUIDs, err := a.detectConflicts(ctx, toApply)
 	if err != nil {
 		return nil, fmt.Errorf("conflict detection failed: %w", err)
 	}
@@ -295,32 +316,12 @@ func (a *ApplySet) Apply(ctx context.Context, resources []Resource, mode ApplyMo
 				namespace: lookupNamespace,
 				name:      entry.resource.Object.GetName(),
 			}
+			var item ApplyResultItem
 			if ownerID, found := conflicts[key]; found {
-				item := ApplyResultItem{
-					ID: entry.resource.ID,
-					Error: &ApplySetConflictError{
-						ResourceName:      entry.resource.Object.GetName(),
-						ResourceNamespace: lookupNamespace,
-						ResourceGVK:       entry.resource.Object.GroupVersionKind().String(),
-						CurrentApplySetID: ownerID,
-						DesiredApplySetID: a.applySetID,
-					},
-				}
-				a.log.V(2).Info("applyset conflict detected",
-					"id", entry.resource.ID,
-					"name", entry.resource.Object.GetName(),
-					"namespace", lookupNamespace,
-					"gvk", entry.resource.Object.GroupVersionKind().String(),
-					"existingApplySetID", ownerID,
-					"desiredApplySetID", a.applySetID,
-				)
-				mu.Lock()
-				result.Applied = append(result.Applied, item)
-				mu.Unlock()
-				return nil
+				item = a.conflictItem(entry, key, ownerID)
+			} else {
+				item = a.applyCached(egCtx, entry, key, cachedUIDs[key], applyOptions)
 			}
-
-			item := a.applyResource(egCtx, entry.resource, entry.mapping, applyOptions)
 			mu.Lock()
 			result.Applied = append(result.Applied, item)
 			mu.Unlock()
@@ -439,43 +440,35 @@ type conflictKey struct {
 	name      string
 }
 
-// detectConflicts performs batch LIST calls per unique (GVK, namespace) to find
-// resources already owned by a different ApplySet. This replaces individual GET
-// calls per resource, reducing N GETs to K LISTs (K = unique GVK+namespace combos).
+// detectConflicts finds the applied resources that already belong to a different ApplySet, checking each
+// (GVK, namespace) in parallel.
 //
-// Returns a map from conflictKey to the owning ApplySet ID for any conflicts found.
-func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (map[conflictKey]string, error) {
-	// Group entries by unique (GVK, namespace) pairs to minimize LIST calls.
+// It returns the owning ApplySet ID of every conflict, and the UID Members saw for each applied resource it vouched
+// for as this ApplySet's own.
+func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (map[conflictKey]string, map[conflictKey]types.UID, error) {
 	type listTask struct {
 		gvk       schema.GroupVersionKind
 		namespace string
 	}
-	tasks := sets.New[listTask]()
+	tasks := make(map[listTask][]conflictKey)
 	for _, e := range entries {
 		ns := ""
 		if e.mapping.Scope.Name() == meta.RESTScopeNameNamespace {
 			ns = a.resolveNamespace(e.resource.Object.GetNamespace())
 		}
-		tasks.Insert(listTask{gvk: e.resource.Object.GroupVersionKind(), namespace: ns})
+		task := listTask{gvk: e.resource.Object.GroupVersionKind(), namespace: ns}
+		tasks[task] = append(tasks[task], conflictKey{gvk: task.gvk, namespace: ns, name: e.resource.Object.GetName()})
 	}
 
 	conflicts := make(map[conflictKey]string)
+	cachedUIDs := make(map[conflictKey]types.UID)
 	var mu sync.Mutex
 
 	eg, egCtx := errgroup.WithContext(ctx)
-	for task := range tasks {
+	for task, applied := range tasks {
 		eg.Go(func() error {
-			list := &unstructured.UnstructuredList{}
-			list.SetGroupVersionKind(task.gvk.GroupVersion().WithKind(task.gvk.Kind + "List"))
-
-			listOpts := []client.ListOption{
-				client.HasLabels{ApplysetPartOfLabel},
-			}
-			if task.namespace != "" {
-				listOpts = append(listOpts, client.InNamespace(task.namespace))
-			}
-
-			if err := a.client.List(egCtx, list, listOpts...); err != nil {
+			owners, uids, err := a.ownersOf(egCtx, applied)
+			if err != nil {
 				if task.namespace != "" {
 					return fmt.Errorf("conflict detection list %v in %s: %w", task.gvk, task.namespace, err)
 				}
@@ -484,25 +477,167 @@ func (a *ApplySet) detectConflicts(ctx context.Context, entries []applyEntry) (m
 
 			mu.Lock()
 			defer mu.Unlock()
-			for i := range list.Items {
-				ownerID := list.Items[i].GetLabels()[ApplysetPartOfLabel]
-				if ownerID != "" && ownerID != a.applySetID {
-					conflicts[conflictKey{
-						gvk:       task.gvk,
-						namespace: list.Items[i].GetNamespace(),
-						name:      list.Items[i].GetName(),
-					}] = ownerID
+			for _, key := range applied {
+				if ownerID := owners[key]; ownerID != "" && ownerID != a.applySetID {
+					conflicts[key] = ownerID
 				}
 			}
+			maps.Copy(cachedUIDs, uids)
 			return nil
 		})
 	}
 
 	if err := eg.Wait(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return conflicts, nil
+	return conflicts, cachedUIDs, nil
+}
+
+// ownersOf returns the owning ApplySet of each applied key, and the UID the cache saw for each key it shows as this
+// ApplySet's own. Every other key is read live by name with Reader: the cache lags and reads as the controller, while
+// Apply forces ownership.
+func (a *ApplySet) ownersOf(ctx context.Context, applied []conflictKey) (map[conflictKey]string, map[conflictKey]types.UID, error) {
+	owners := make(map[conflictKey]string, len(applied))
+	uids := make(map[conflictKey]types.UID)
+	for _, key := range applied {
+		if member, ok := a.cachedMember(ctx, key); ok && member.ownerID == a.applySetID {
+			owners[key] = a.applySetID
+			uids[key] = member.uid
+			continue
+		}
+
+		ownerID, err := a.liveOwner(ctx, key)
+		if err != nil {
+			return nil, nil, err
+		}
+		owners[key] = ownerID
+	}
+
+	return owners, uids, nil
+}
+
+// liveOwner reads the ApplySet the object at key belongs to with Reader, or "" if there is none. A read by name is a
+// single key on the API server and needs only the list permission.
+func (a *ApplySet) liveOwner(ctx context.Context, key conflictKey) (string, error) {
+	live := newMemberList(key.gvk)
+	opts := []client.ListOption{client.MatchingFields{"metadata.name": key.name}}
+	if key.namespace != "" {
+		opts = append(opts, client.InNamespace(key.namespace))
+	}
+	if err := a.reader.List(ctx, live, opts...); err != nil {
+		return "", fmt.Errorf("read %s: %w", key.name, err)
+	}
+	for i := range live.Items {
+		if member := membershipOf(&live.Items[i]); member.name == key.name {
+			return member.ownerID, nil
+		}
+	}
+
+	return "", nil
+}
+
+// cachedMember returns what Members holds of the object at key, if anything.
+func (a *ApplySet) cachedMember(ctx context.Context, key conflictKey) (membership, bool) {
+	if a.members == nil {
+		return membership{}, false
+	}
+	obj, ok := a.members.Lookup(ctx, key.gvk, client.ObjectKey{Namespace: key.namespace, Name: key.name})
+	if !ok {
+		return membership{}, false
+	}
+
+	return membershipOf(obj), true
+}
+
+func newMemberList(gvk schema.GroupVersionKind) *metav1.PartialObjectMetadataList {
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+
+	return list
+}
+
+// membership is what conflict detection reads from an ApplySet member.
+type membership struct {
+	namespace string
+	name      string
+	uid       types.UID
+	ownerID   string
+}
+
+func membershipOf(obj metav1.Object) membership {
+	return membership{
+		namespace: obj.GetNamespace(),
+		name:      obj.GetName(),
+		uid:       obj.GetUID(),
+		ownerID:   obj.GetLabels()[ApplysetPartOfLabel],
+	}
+}
+
+// conflictItem reports that the applied resource at key belongs to the ApplySet ownerID.
+func (a *ApplySet) conflictItem(entry applyEntry, key conflictKey, ownerID string) ApplyResultItem {
+	a.log.V(2).Info("applyset conflict detected",
+		"id", entry.resource.ID,
+		"name", key.name,
+		"namespace", key.namespace,
+		"gvk", key.gvk.String(),
+		"existingApplySetID", ownerID,
+		"desiredApplySetID", a.applySetID,
+	)
+
+	return ApplyResultItem{
+		ID: entry.resource.ID,
+		Error: &ApplySetConflictError{
+			ResourceName:      key.name,
+			ResourceNamespace: key.namespace,
+			ResourceGVK:       key.gvk.String(),
+			CurrentApplySetID: ownerID,
+			DesiredApplySetID: a.applySetID,
+		},
+	}
+}
+
+// applyCached applies a resource. If Members vouched for it as this ApplySet's own, the apply carries the UID the cache
+// saw, so that it fails instead of taking over an object deleted or recreated since. The object is then read live and
+// handled like one the cache did not know, so a cache that never catches up cannot block it.
+func (a *ApplySet) applyCached(ctx context.Context, entry applyEntry, key conflictKey, cachedUID types.UID, options metav1.ApplyOptions) ApplyResultItem {
+	if cachedUID == "" {
+		return a.applyResource(ctx, entry.resource, entry.mapping, options)
+	}
+
+	entry.resource.Object.SetUID(cachedUID)
+	item := a.applyResource(ctx, entry.resource, entry.mapping, options)
+	if !uidRejected(item.Error) {
+		return item
+	}
+
+	entry.resource.Object.SetUID("")
+	ownerID, err := a.liveOwner(ctx, key)
+	if err != nil {
+		item.Error = fmt.Errorf("conflict detection: %w", err)
+		return item
+	}
+	if ownerID != "" && ownerID != a.applySetID {
+		return a.conflictItem(entry, key, ownerID)
+	}
+
+	return a.applyResource(ctx, entry.resource, entry.mapping, options)
+}
+
+// uidRejected reports whether the API server rejected an apply for the UID it carried: a conflict when no object
+// exists, or an immutable metadata.uid when another object has the name.
+func uidRejected(err error) bool {
+	if apierrors.IsConflict(err) {
+		return true
+	}
+	var status apierrors.APIStatus
+	if !apierrors.IsInvalid(err) || !errors.As(err, &status) || status.Status().Details == nil {
+		return false
+	}
+
+	return slices.ContainsFunc(status.Status().Details.Causes, func(cause metav1.StatusCause) bool {
+		return cause.Field == "metadata.uid"
+	})
 }
 
 func (a *ApplySet) resolvedNamespace(mapping *meta.RESTMapping, obj *unstructured.Unstructured) (string, bool) {

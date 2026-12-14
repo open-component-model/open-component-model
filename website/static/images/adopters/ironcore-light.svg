@@ -45,5 +45,5 @@
         </g>
     </g>
 </g>
-  <text x="66" y="40" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="600" fill="#1c1c1e">IronCore</text>
+  <text x="66" y="40" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="600" textLength="100" lengthAdjust="spacingAndGlyphs" fill="#1c1c1e">IronCore</text>
 </svg>

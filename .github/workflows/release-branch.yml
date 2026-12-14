@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target_branch:
-        description: 'Branch to cut to, must match regex releases/v0.[0-9]+'
+        description: 'Branch to cut to, must match regex releases/v(0|1).[0-9]+'
         required: true
       source_branch:
         description: 'Branch to cut from (default main)'
@@ -51,7 +51,9 @@ jobs:
             const target = process.env.TARGET_BRANCH.trim();
             let source = process.env.SOURCE_BRANCH.trim();
 
-            const regex = /^releases\/v0\.[0-9]+$/;
+            // Major versions 0 and 1 only: bindings/go is tagged with the same
+            // version, and from v2 on Go requires a /v2 module path suffix.
+            const regex = /^releases\/v(0|1)\.[0-9]+$/;
             if (!regex.test(target)) {
               core.setFailed(`Invalid branch name '${target}'. Must match regex '${regex.toString()}'`);
               return;

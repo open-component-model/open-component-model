@@ -61,13 +61,10 @@ func TestParse_WithOptions(t *testing.T) {
 		}
 	})
 
-	t.Run("NonStrict allows unknown but drops it", func(t *testing.T) {
+	t.Run("NonStrict rejects unknown", func(t *testing.T) {
 		t.Parallel()
-		got, err := dn.ParseWithOptions("FOO=bar", dn.Options{Strict: false})
-		require.NoError(t, err)
-		if len(got.ExtraNames) != 0 {
-			t.Fatalf("expected no ExtraNames, got %+v", got.ExtraNames)
-		}
+		_, err := dn.Parse("commonName=OCM Release Signing Key,O=Acme")
+		require.ErrorContains(t, err, `unknown attribute "commonName"`)
 	})
 
 	t.Run("Fallback disabled leaves empty Name", func(t *testing.T) {
@@ -93,4 +90,43 @@ func TestParse_WithOptions(t *testing.T) {
 			t.Fatalf("expected fallback CN, got %q", got.CommonName)
 		}
 	})
+}
+
+func TestParse_SurroundingWhitespace(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		input  string
+		wantCN string
+	}{
+		{name: "leading whitespace and unescaped trailing spaces are trimmed", input: " \tCN=signer  ", wantCN: "signer"},
+		{name: "escaped trailing space is kept", input: `CN=signer\ `, wantCN: "signer "},
+		{name: "escaped trailing space is kept before unescaped spaces", input: `CN=signer\  `, wantCN: "signer "},
+		{name: "trailing tab is part of the value", input: "CN=signer\t", wantCN: "signer\t"},
+		{name: "trailing non-breaking space is part of the value", input: "CN=signer\u00a0", wantCN: "signer\u00a0"},
+		{name: "space after an escaped backslash is trimmed", input: `CN=signer\\ `, wantCN: `signer\`},
+		{name: "multiple trailing spaces as rendered by Go", input: `CN=signer \ `, wantCN: "signer  "},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := require.New(t)
+			got, err := dn.Parse(tc.input)
+			r.NoError(err)
+			r.Equal(tc.wantCN, got.CommonName)
+		})
+	}
+}
+
+func TestParse_DanglingBackslash(t *testing.T) {
+	t.Parallel()
+
+	for _, input := range []string{`CN=Foo\`, `CN=signer,C=DE\`, `O=Acme+CN=x\`} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			_, err := dn.Parse(input)
+			require.ErrorContains(t, err, "dangling backslash")
+		})
+	}
 }

@@ -25,7 +25,7 @@ controls:
     level: basic
     status: partial
     gspp: [TEST.1.3]
-    ocm: The chart creates a dedicated `ServiceAccount` for the controller and binds it to a `ClusterRole` with least-privilege verbs on OCM custom resources. It grants no wildcards, no escalate/bind, and no write access to RBAC, workloads, webhooks, or Secrets. Read access to Secrets is accepted, see [RBAC scope](#rbac-scope). The NamespacedDeployer adds a role that lets the controller impersonate service accounts cluster-wide, so that it applies and prunes resources as the service account named in the `NamespacedDeployer` spec; it is the chart's widest grant and is accepted for that purpose (`OCM-KSV-0004`, which fails any other role granting impersonation). It can be switched off with `manager.namespacedDeployer.enabled=false`.
+    ocm: The chart creates a dedicated `ServiceAccount` for the controller and binds it to a `ClusterRole` with least-privilege verbs on OCM custom resources. It grants no wildcards, no escalate/bind, and no write access to RBAC, workloads, webhooks, or Secrets. Read access to Secrets, and `create` on `serviceaccounts/token`, which no controller code uses today and which amounts to impersonation, are accepted, see [RBAC scope](#rbac-scope). The NamespacedDeployer adds a role that lets the controller impersonate service accounts cluster-wide, so that it applies and prunes resources as the service account named in the `NamespacedDeployer` spec; it is the chart's widest explicit grant and is accepted for that purpose (`OCM-KSV-0004`, which fails any other role granting impersonation). It can be switched off with `manager.namespacedDeployer.enabled=false`.
     operator: "Operator manages cluster-wide RBAC, authentication, and restricts who can modify the OCM `ClusterRole`. Where the NamespacedDeployer is used, the operator controls which service accounts it may act as, by restricting who can create `NamespacedDeployer` resources and by scoping the permissions of the service accounts it impersonates; otherwise the deployer is disabled."
     rules:
       - trivy:KSV-0041
@@ -105,7 +105,7 @@ controls:
     title: Use of Kubernetes service accounts
     level: standard
     status: partial
-    ocm: The chart creates a named `ServiceAccount` bound only to the controller's `ClusterRole`. The controller does not use the default `ServiceAccount`. The token is mounted because the controller needs API access; this is accepted.
+    ocm: The chart creates a named `ServiceAccount` bound to the controller's `ClusterRole` and, while the NamespacedDeployer is enabled (the default), to the impersonation `ClusterRole` described in APP.4.4.A3. The controller does not use the default `ServiceAccount`. The token is mounted because the controller needs API access; this is accepted.
     operator: Operator restricts token projection for pods that do not need API access.
     rules:
       - trivy:KSV-0036

@@ -71,8 +71,17 @@ type DiscoverySpec struct {
 
 	// OCMConfig defines references to secrets, config maps or ocm api
 	// objects providing configuration data including credentials.
+	// The service account in ServiceAccountName, or the default service account of the namespace if that is empty,
+	// must be allowed to get every referenced object in another namespace.
 	// +optional
 	OCMConfig []OCMConfiguration `json:"ocmConfig,omitempty"`
+
+	// ServiceAccountName is the name of the service account in the same namespace that must be allowed to get every
+	// Secret, ConfigMap and OCM object in another namespace the effective OCM configuration references, including the
+	// configuration propagated from the Component. Configuration in the same namespace is not reviewed.
+	// If empty, the default service account of the namespace is reviewed.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 
 	// Suspend tells the controller to suspend the reconciliation of this
 	// Discovery.
@@ -210,6 +219,11 @@ func (in *Discovery) GetSpecifiedOCMConfig() []OCMConfiguration {
 
 func (in *Discovery) GetEffectiveOCMConfig() []OCMConfiguration {
 	return in.Status.EffectiveOCMConfig
+}
+
+// GetServiceAccountName returns the service account named by the Discovery, or empty if it names none.
+func (in *Discovery) GetServiceAccountName() string {
+	return in.Spec.ServiceAccountName
 }
 
 // +kubebuilder:object:root=true

@@ -63,7 +63,8 @@ func (i *InputMethod) GetResourceCredentialConsumerIdentity(ctx context.Context,
 		return nil, nil
 	}
 
-	return helminternal.CredentialConsumerIdentity(helm.HelmRepository)
+	// The input's helmRepository is the full chart reference (chart name included).
+	return helminternal.CredentialConsumerIdentity(helm.HelmRepository, "")
 }
 
 // ProcessResource processes a helm-based resource input by converting the input specification
