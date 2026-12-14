@@ -93,9 +93,16 @@ Retries cover 5xx, `429`, `408`, network timeouts, connections that are reset or
 closed before the response arrived, unexpected EOF, and lost HTTP/2 connections
 or streams. A request with a body is
 retried only when the body can be rewound; seekable bodies such as file-backed
-blobs are rewound automatically. A failure after the response started streaming
-cannot be retried by the client; `ocm transfer` retries the whole affected step
-up to three times instead.
+blobs are rewound automatically.
+
+A `GET` response body that fails mid-stream with one of these errors is resumed
+under the same policy: the client requests the rest of the content with
+`Range: bytes=<received>-` and `If-Match` (or `If-Unmodified-Since`) so a changed
+resource is never stitched together, and the reader continues without noticing.
+This needs a complete `200` response of known length with a strong `ETag` or a
+`Last-Modified` header, and a server that answers the range request with `206`.
+When the content cannot be resumed, the original read error is returned;
+`ocm transfer` then retries the whole affected step up to three times.
 
 ### HTTP/2
 

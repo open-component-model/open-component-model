@@ -182,6 +182,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		if duration < 0 {
+			if respErr == nil && resumable(req, resp) {
+				resp.Body = newResumingBody(t, req, resp)
+			}
 			return resp, respErr
 		}
 
