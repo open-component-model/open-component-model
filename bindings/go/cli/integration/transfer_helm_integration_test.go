@@ -122,7 +122,7 @@ func pushOCIHelmChart(t *testing.T, reg *internal.OCIRegistry, ref, chartPath, p
 	provData, err := os.ReadFile(provPath)
 	r.NoError(err)
 
-	client, err := registry.NewClient(registry.ClientOptBasicAuth(reg.User, reg.Password), registry.ClientOptPlainHTTP())
+	client, err := registry.NewClient(registry.ClientOptBasicAuthAllHosts(reg.User, reg.Password), registry.ClientOptPlainHTTP())
 	r.NoError(err)
 	res, err := client.Push(chartData, reg.Reference(ref), registry.PushOptProvData(provData))
 	r.NoError(err, "pushing the chart to the registry should succeed")

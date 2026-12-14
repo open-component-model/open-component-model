@@ -1,4 +1,4 @@
-// Ported from helm.sh/helm/v4@v4.3.2 pkg/chart/v2/loader/{load,directory,archive}.go.
+// Ported from helm.sh/helm/v4@v4.3.3 pkg/chart/v2/loader/{load,directory,archive}.go.
 //
 // Copyright The Helm Authors.
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -79,11 +79,18 @@ func LoadFile(name string) (*Chart, error) {
 
 // LoadArchive loads from a reader containing a compressed tar archive.
 func LoadArchive(in io.Reader) (*Chart, error) {
-	files, err := archive.LoadArchiveFiles(in)
+	return loadArchive(in, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount))
+}
+
+// loadArchive loads a chart archive tracking the recursion depth and a shared
+// decompression budget so that nested subchart archives are bounded across the
+// whole chart tree.
+func loadArchive(in io.Reader, depth int, budget *archive.BudgetedReader) (*Chart, error) {
+	files, err := archive.LoadArchiveFilesWithBudget(in, budget)
 	if err != nil {
 		return nil, err
 	}
-	return LoadFiles(files)
+	return loadFiles(files, depth, budget)
 }
 
 // LoadDir loads a chart from a directory. This loads charts only from directories.
@@ -113,7 +120,7 @@ func loadDir(dir string, budget int64) (*Chart, error) {
 
 	files := []*archive.BufferedFile{}
 	topdir += string(filepath.Separator)
-	budgetReader := archive.NewBudgetedReader(budget)
+	budgetReader := archive.NewBudgetedReader(budget, archive.MaxChartTarEntryCount)
 
 	walk := func(name string, fi os.FileInfo, err error) error {
 		n := strings.TrimPrefix(name, topdir)
@@ -163,13 +170,29 @@ func loadDir(dir string, budget int64) (*Chart, error) {
 		return c, err
 	}
 
-	return LoadFiles(files)
+	// Hand the same budget to the subchart archives under charts/, so
+	// MaxDecompressedChartSize covers the directory and its subcharts together
+	// rather than restarting at the charts/ boundary.
+	return loadFiles(files, 0, budgetReader)
 }
 
 // LoadFiles loads from in-memory files.
+func LoadFiles(files []*archive.BufferedFile) (*Chart, error) {
+	return loadFiles(files, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount))
+}
+
+// loadFiles loads from in-memory files, tracking the subchart recursion depth
+// and a shared decompression budget. depth is the nesting level of the chart
+// being loaded (0 for the top-level chart); budget is decremented as nested
+// subchart archives are decompressed so the total is bounded across the whole
+// chart tree.
 //
 //nolint:gocyclo,cyclop // kept structurally identical to the Helm original.
-func LoadFiles(files []*archive.BufferedFile) (*Chart, error) {
+func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.BudgetedReader) (*Chart, error) {
+	if depth > archive.MaxChartDependencyDepth {
+		return nil, fmt.Errorf("chart dependency depth exceeds the maximum of %d", archive.MaxChartDependencyDepth)
+	}
+
 	c := new(Chart)
 	subcharts := make(map[string][]*archive.BufferedFile)
 
@@ -280,7 +303,7 @@ func LoadFiles(files []*archive.BufferedFile) (*Chart, error) {
 				return c, fmt.Errorf("error unpacking subchart tar in %s: expected %s, got %s", c.Name(), n, file.Name)
 			}
 			// Untar the chart and add to c.Dependencies
-			sc, err = LoadArchive(bytes.NewBuffer(file.Data))
+			sc, err = loadArchive(bytes.NewBuffer(file.Data), depth+1, budget)
 		default:
 			// We have to trim the prefix off of every file, and ignore any file
 			// that is in charts/, but isn't actually a chart.
@@ -293,7 +316,7 @@ func LoadFiles(files []*archive.BufferedFile) (*Chart, error) {
 				f.Name = parts[1]
 				buff = append(buff, f)
 			}
-			sc, err = LoadFiles(buff)
+			sc, err = loadFiles(buff, depth+1, budget)
 		}
 
 		if err != nil {
