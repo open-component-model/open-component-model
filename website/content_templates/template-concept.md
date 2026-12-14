@@ -86,8 +86,8 @@ If this concept has common misconceptions, address them here briefly.
 
 Add links to related guides where you DO or LEARN more about the topic.
 
-- [How-To: <name>]({{< relref "docs/how-to/<file>.md" >}})
-- [Tutorial: <name>]({{< relref "docs/tutorials/<file>.md" >}})
+- [Guide: <name>]({{< relref "docs/guides/<phase>/<file>.md" >}})
+- [Getting Started: <name>]({{< relref "docs/getting-started/<file>.md" >}})
 
 ## Related documentation
 

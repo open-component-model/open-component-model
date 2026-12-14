@@ -139,7 +139,7 @@ Remove resources created:
 
 Add links to related guides where you DO or LEARN more about the topic.
 
-- [Tutorial: <name>]({{< relref "docs/tutorials/<file>.md" >}})
+- [Guide: <name>]({{< relref "docs/guides/<phase>/<file>.md" >}})
 
 ## Related documentation
 

@@ -237,8 +237,7 @@ rm component-constructor.yaml
 
 Add links to related guides where you DO or LEARN more about the topic.
 
-- [How-to: <name>]({{< relref "docs/how-to/<file>.md" >}})
-- [Tutorial: <name>]({{< relref "docs/tutorials/<file>.md" >}})
+- [Guide: <name>]({{< relref "docs/guides/<phase>/<file>.md" >}})
 
 ## Related documentation
 
