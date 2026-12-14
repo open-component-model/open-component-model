@@ -24,12 +24,13 @@ const (
   + (resource.access.toOCI().tag == "" ? "" : ":" + resource.access.toOCI().tag)}`
 
 	// DefaultOCIImageReferenceHelm names a Helm chart by the path of its repository URL and
-	// the chart name, tagged with the chart version: https://charts.example/stable with chart
-	// app and version 1.0.0 becomes <target>/stable/app:1.0.0.
+	// the chart name, tagged with the chart version: oci://charts.example/stable with chart
+	// app and version 1.0.0 becomes <target>/stable/app:1.0.0. An OCI tag cannot hold "+", so
+	// a version with build metadata (1.0.0+build) is tagged 1.0.0_build, as helm does.
 	DefaultOCIImageReferenceHelm = "${" + ociTargetPrefix + ` + (url(resource.access.helmRepository).path.split("/") + [resource.access.helmChart.split(":")[0]]).filter(s, s != "").join("/")
   + (has(resource.access.version) && resource.access.version != ""
-    ? ":" + resource.access.version
-    : (resource.access.helmChart.contains(":") ? ":" + resource.access.helmChart.split(":")[1] : ""))}`
+    ? ":" + resource.access.version.replace("+", "_")
+    : (resource.access.helmChart.contains(":") ? ":" + resource.access.helmChart.split(":")[1].replace("+", "_") : ""))}`
 
 	// DefaultOCIImageReferenceLocalBlob names a local blob holding an OCI manifest or
 	// artifact set by its referenceName, verbatim: org/image:v1 becomes
@@ -43,12 +44,15 @@ const (
 )
 
 // DefaultOCIUploaderMatch is the match an [OCIUploaderConfig] uses when none is set: OCI
-// registry targets only; OCI images, Helm charts, and local blobs that hold an OCI
+// registry targets only; OCI images, oci:// Helm charts, and local blobs that hold an OCI
 // manifest or legacy artifact set and have a referenceName.
 //
 // Writing it explicitly into a config is equivalent to omitting match.
 const DefaultOCIUploaderMatch = `target.type == "OCIRepository"
-  && (resource.access.isType(["OCIImage", "Helm", "relativeOciReference"])
+  && (resource.access.isType(["OCIImage", "relativeOciReference"])
+    || (resource.access.isType("Helm")
+      && has(resource.access.helmRepository)
+      && resource.access.helmRepository.startsWith("oci://"))
     || (resource.access.isType("LocalBlob")
       && has(resource.access.mediaType)
       && (isOCIManifest(resource.access.mediaType)

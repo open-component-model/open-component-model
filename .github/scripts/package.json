@@ -19,7 +19,7 @@
     "@xmldom/xmldom": "0.9.12",
     "eslint": "10.16.0",
     "globals": "17.15.0",
-    "marked": "18.4.0",
+    "marked": "18.4.1",
     "sanitize-html": "2.18.2"
   },
   "overrides": {
