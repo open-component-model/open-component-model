@@ -24,8 +24,8 @@ func TestWithout(t *testing.T) {
 
 	t.Run("nil error yields nil", func(t *testing.T) {
 		t.Parallel()
-		assert.NoError(t, without(nil, readErr))
-		assert.NoError(t, without(nil, nil))
+		require.NoError(t, without(nil, readErr))
+		require.NoError(t, without(nil, nil))
 	})
 
 	t.Run("nil target keeps the error", func(t *testing.T) {
@@ -35,19 +35,19 @@ func TestWithout(t *testing.T) {
 
 	t.Run("the repeated error itself is removed", func(t *testing.T) {
 		t.Parallel()
-		assert.NoError(t, without(readErr, readErr))
+		require.NoError(t, without(readErr, readErr))
 	})
 
 	t.Run("the repeated error is removed from a join", func(t *testing.T) {
 		t.Parallel()
 		// Close of a download reader: its terminal error joined with a nil body close error.
-		assert.NoError(t, without(errors.Join(readErr, nil), readErr))
+		require.NoError(t, without(errors.Join(readErr, nil), readErr))
 	})
 
 	t.Run("the repeated error is removed from nested joins", func(t *testing.T) {
 		t.Parallel()
 		nested := errors.Join(errors.Join(readErr, errors.Join(readErr)), readErr)
-		assert.NoError(t, without(nested, readErr))
+		require.NoError(t, without(nested, readErr))
 	})
 
 	t.Run("an independent close error is kept alongside the read error", func(t *testing.T) {

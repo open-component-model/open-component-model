@@ -367,7 +367,8 @@ func (r *ResourceRepository) restartPolicy(rawURL string) restartPolicy {
 		switch n := *retry.MaxRetries; {
 		case n < 0:
 			policy.attempts = 1
-		case n == 0:
+		case n == 0, n == math.MaxInt:
+			// n == math.MaxInt would overflow n + 1; both mean unlimited.
 			policy.attempts = math.MaxInt
 		default:
 			policy.attempts = n + 1

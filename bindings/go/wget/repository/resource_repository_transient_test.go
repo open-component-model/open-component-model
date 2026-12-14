@@ -361,6 +361,7 @@ func TestRestartAttempts(t *testing.T) {
 		{"maxRetries -1 disables the retry", global(-1), "https://repo.example.com/a.tgz", 1},
 		{"maxRetries 0 retries until the context ends", global(0), "https://repo.example.com/a.tgz", math.MaxInt},
 		{"maxRetries n allows n downloads after the first", global(4), "https://repo.example.com/a.tgz", 5},
+		{"maxRetries math.MaxInt saturates instead of overflowing", global(math.MaxInt), "https://repo.example.com/a.tgz", math.MaxInt},
 		{"host entry wins for its host", withHost("repo.example.com", 1), "https://repo.example.com/a.tgz", 2},
 		{"host entry with port wins for that port", withHost("repo.example.com:8443", 1), "https://repo.example.com:8443/a.tgz", 2},
 		{"host entry does not apply to other hosts", withHost("repo.example.com", 1), "https://other.example.com/a.tgz", 6},
