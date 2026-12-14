@@ -29,6 +29,12 @@ func Test_Parse_UnknownVersionValidationPolicy(t *testing.T) {
 	require.ErrorContains(t, err, `unknown version validation policy "Sometimes"`)
 }
 
+func Test_Parse_EmptyVersionValidationPolicyMeansAlways(t *testing.T) {
+	_, err := Parse("ghcr.io/org//acme.org/demo:29864-00",
+		WithVersionValidationPolicy(VersionValidationPolicyNever), WithVersionValidationPolicy(""))
+	require.ErrorIs(t, err, ErrInvalidVersion)
+}
+
 func Test_Parse_InvalidVersionErrorNamesSchemes(t *testing.T) {
 	_, err := Parse("ghcr.io/org//acme.org/demo:1.2.3", WithVersioningRegistry(buildRegistry()))
 	require.ErrorIs(t, err, ErrInvalidVersion)

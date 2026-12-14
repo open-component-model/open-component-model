@@ -77,10 +77,14 @@ func WithVersioningRegistry(registry *versioning.Registry) Option {
 }
 
 // WithVersionValidationPolicy sets how a version that no scheme accepts is
-// treated. An unknown policy is an error.
+// treated. An empty policy means VersionValidationPolicyAlways; an unknown
+// policy is an error.
 func WithVersionValidationPolicy(policy VersionValidationPolicy) Option {
 	return OptionFunc(func(opts *Options) error {
 		switch policy {
+		case "":
+			opts.VersionValidationPolicy = VersionValidationPolicyAlways
+			return nil
 		case VersionValidationPolicyAlways, VersionValidationPolicyNever:
 			opts.VersionValidationPolicy = policy
 			return nil
