@@ -35,7 +35,7 @@ Controller e2e (own flow): `task bindings/go/kubernetes/controller:test/e2e -- -
 
 Controller performance benchmark (own Kind cluster `ocm-perf`): same flow as e2e: `task bindings/go/kubernetes/controller:test/performance/setup/local`, then `:test/performance`, then `:test/performance/setup/teardown`. See `bindings/go/kubernetes/controller/test/performance/README.md`.
 
-Website (from `website/`): `npm ci && npm run dev` serves <http://localhost:1313> live (`npm run dev:drafts` includes drafts); `npm run lint` = eslint + stylelint + markdownlint; `npm test` runs register-docs-version tests. New docs: classify per Diataxis, start from `website/content_templates/` (templates carry the required frontmatter), and use `{{< relref >}}` for internal links — see `website/CONTRIBUTING.md` and `website/README.md`.
+Website (from `website/`): `npm ci && npm run dev` serves <http://localhost:1313> live (`npm run dev:drafts` includes drafts); `npm run lint` = eslint + stylelint + markdownlint; `npm test` runs register-docs-version tests. New docs: classify per Diataxis, start from `website/content_templates/` (templates carry the required frontmatter), and use `{{< relref >}}` for internal links (`{{< docref >}}` in `website/content/docs/changelog/`) — see `website/CONTRIBUTING.md` and `website/README.md`.
 
 ## Project Structure
 

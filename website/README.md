@@ -69,6 +69,7 @@ We follow the **Diataxis** documentation framework to structure our content. The
 
 - [**Tutorial Template**](content_templates/template-tutorial.md) – For learning-oriented, step-by-step guides
 - [**How-To Guide Template**](content_templates/template-how-to.md) – For task-focused, goal-oriented instructions
+- [**Concept Template**](content_templates/template-concept.md) – For explanations of design decisions and rationale
 - [**Section Overview Template**](content_templates/_index.md) – For section `_index.md` files
 
 Use these templates when creating new documentation to ensure consistency and best practices.
