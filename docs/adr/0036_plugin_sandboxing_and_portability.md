@@ -263,7 +263,22 @@ read/write. The host passes four descriptors:
 - `input` — the plugin reads its request from this descriptor.
 - `output` — the plugin writes its response to this descriptor.
 - `error` — the plugin writes error information to this descriptor.
-- `log` — the plugin writes diagnostics and progress messages to this descriptor.
+- `log` — the plugin writes diagnostics and progress messages to this stream. Unlike the
+  other three, `log` is a **live stream the host observes while the guest runs** (not read back
+  only after the call): the host connects it to an in-memory pipe and consumes it line by line
+  in a goroutine, so **nothing is retained in memory**. A plugin emits **structured slog JSON**
+  lines (the same convention native plugins use); the host re-emits each line into its own logger
+  at the line's level, adding **provenance** attributes (`plugin`, `kind`) so a user can always
+  tell a log line came from a plugin and which one. A line that is **not** valid slog JSON is
+  never dropped and never fatal: the host surfaces it as an **error-level** record carrying a
+  fixed "malformed" message plus the original text verbatim in a `raw` attribute, so the user
+  still sees the content and understands it is shown as an error because its source was
+  malformed. Beyond diagnostics `log` is **load-bearing**: each line is the guest's activity
+  signal and resets the idle execution timeout (see "Execution duration, parallelism, and
+  resource limits"). A plugin author must know that a long-running computation that never logs
+  can be terminated under an idle timeout; emitting periodic progress to `log` prevents that.
+  (This structured re-emit, provenance, and malformed-line wrapping apply to the `portable`
+  path; the existing `native` log handling is intentionally left unchanged.)
 
 Typed/structured data exchanged over these descriptors (the contract request and response, and
 structured error information) is marshalled with **CBOR** (Concise Binary Object
@@ -291,6 +306,44 @@ Two further channels are unchanged by the transport choice:
   registries not known in advance) without the host having to pre-open connections. The
   input/output/error/log descriptors carry the structured contract call; host functions carry
   the granted, casbin-checked capability calls — the two coexist.
+
+#### Execution duration, parallelism, and resource limits
+
+**Execution duration (opt-in idle timeout).** By default a portable-plugin call has **no
+timeout at all**. A caller may optionally set an **idle timeout**, exposed in the same fashion
+as the existing native-plugin idle timeout (`WithIdleTimeout`). Its semantics are specific to
+portable plugins: the timer starts when the guest function is called and is **reset every time
+the guest writes to its `log` descriptor**, so a plugin that reports progress is never killed
+for taking a long time — only a plugin that goes silent for the whole idle interval is
+terminated (with a clean host error). An *overall* wall-clock cap is intentionally **not**
+provided by the core: a user can trivially impose one with a CI step timeout or by interrupting
+the CLI, whereas "terminate only on no activity" is the hard-to-DIY part the core adds value by
+providing. Termination is implemented with wazero's context-cancellation support
+(`WithCloseOnContextDone`): the host cancels the call context when the idle interval elapses.
+
+**Parallelism is owned by the host.** A portable plugin has **no ability to decide whether it
+runs in parallel**. If the OCM core chooses to execute portable-plugin calls concurrently it is
+free to do so; if it chooses to serialize them it may. This is inherent to the model: the guest
+runs single-threaded (the WebAssembly threads feature is not enabled), one module instance per
+call, with no way to spawn host concurrency. "How many cores may a guest consume" is therefore a
+host scheduling decision, never a guest one.
+
+**One module instance per call.** The host compiles a module once (at load) and instantiates a
+**fresh instance for every invocation**, tearing it down afterward. This is a deliberate choice
+for isolation — no guest state leaks between calls — at the cost of per-call instantiation
+overhead. Instance reuse is a possible future optimization if call volume ever makes the
+overhead significant; it is intentionally not done now.
+
+**Memory, output size, and expansion ratio are intentionally not capped.** The core does **not**
+impose a guest memory limit, an output-size limit, or an input-to-output expansion-ratio limit.
+Rationale: OCM runs as a CLI process, so a memory-hungry guest is no worse a denial-of-service
+vector than any other CLI tool (or than the core's own code), and a user cannot meaningfully
+predict a correct per-operation memory budget — a cap would mostly produce false failures on
+legitimate large operations. Likewise, output size is bounded by the same disk/memory that
+bounds any OCM operation (a `download` that exceeds available space fails regardless), and an
+expansion-ratio cap is unenforceable without source metadata declaring the ratio (tar/gz, for
+example, have no reliable a-priori ratio). The one execution resource the core bounds is
+duration, via the opt-in idle timeout above.
 
 > Adding a CBOR library to the core is a new dependency and is therefore an "ask first" item
 > under the contributor guidelines; this ADR records the format decision, and the dependency is
@@ -674,6 +727,22 @@ directly. Several of the reported problems (the management overhead, the memory-
 "hosting our own running environment") are properties of that extra framework layer, not of
 WebAssembly itself, so they do not transfer unchanged to a wazero-based design.
 
+There is, however, a real tension to name. One OCM maintainer's position is that the project
+"definitely should not host its own running environment," while the lead developer's direction
+(recorded as ADR-0035 R11) is that the core **should** provide a general, cross-OS,
+user-grantable plugin-privilege model. These pull in opposite directions, and this ADR does not
+paper over it: **defining, portably, the privilege types a user may grant a plugin necessarily
+means taking on some ownership of an execution environment** — the privilege model *is* an
+execution environment, since it decides what the guest may touch. The question is therefore not
+*whether* to own a running environment but *how heavy* that ownership is. The maintainer's
+objection targets a **heavyweight, framework-style** environment (a separate hosted runtime, a
+plugin-development-kit, host/guest version coupling, possibly CGO or a sidecar). The lead's
+requirement is satisfied by a **lightweight, in-process, library-local** environment. This ADR
+deliberately takes on only the minimal ownership the privilege model requires — wazero as a
+linked library, host-brokered capabilities, an opt-in idle timeout — and rejects the heavyweight
+framework the objection warns about. The concern is valid about *degree*; the resolution is to
+keep the owned surface small, explicit, and library-local.
+
 **Concerns this design concretely handles today:**
 
 - **Hosting a runtime / overhead.** wazero is a **pure-Go, CGO-free library linked into the
@@ -712,10 +781,15 @@ WebAssembly itself, so they do not transfer unchanged to a wazero-based design.
 - **Concurrency.** The intended model is one short-lived module instance per invocation (no
   shared mutable guest state), with the host deciding serial vs. parallel execution. Isolation of
   concurrent invocations has not yet been demonstrated. *POC needed.*
-- **CPU / resource limits.** wazero supports bounding guest execution (context cancellation, and
-  runtime-level mechanisms to stop a module), but this design has not yet selected or
-  demonstrated a concrete limit-and-terminate approach for a runaway guest. *Investigation + POC
-  needed.*
+- **CPU / resource limits.** Resolved in design (see "Execution duration, parallelism, and
+  resource limits"); a proof-of-concept of the idle-timeout termination is the remaining work.
+  The only execution resource the core bounds is **duration**, via an **opt-in idle timeout**
+  (off by default) that resets on `log` activity and terminates a silent guest through wazero's
+  `WithCloseOnContextDone`. CPU-core limiting is **not applicable by construction**: the guest is
+  single-threaded (threads feature not enabled) and parallelism is a host decision, so a guest
+  cannot consume cores of its own accord, and the duration bound transitively caps CPU. Memory,
+  output size, and expansion ratio are **deliberately not capped** (rationale in that section).
+  *POC of the idle-timeout termination needed; the limit model itself is decided.*
 - **"When to build" / build model.** The author compiles the plugin to `wasm32`/`wasip1` ahead
   of time and ships the `.wasm`; the host does not build plugins. The end-to-end authoring and
   build/release workflow (including the guest SDK) is not yet specified. *Design work needed.*
