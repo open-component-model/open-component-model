@@ -43,6 +43,7 @@ jobs:
               - 'conformance/scenarios/sovereign/components/notes/**'
             ci:
               - '.github/workflows/ci.yml'
+              - '.github/workflows/unit-tests.yml'
             govulncheck:
               - '.github/workflows/govulncheck.yml'
             # Tool versions and build flags the jobs resolve at runtime; govulncheck
@@ -334,7 +335,6 @@ jobs:
   run_unit_tests:
     name: "Unit Tests (${{ matrix.goos }})"
     needs: changes
-    runs-on: ${{ matrix.runner }}
     if: ${{ needs.changes.outputs.run_go == 'true' }}
     strategy:
       fail-fast: false
@@ -342,54 +342,12 @@ jobs:
         # The CLI ships windows binaries that cli.yml only cross-compiles, so
         # OS-specific paths (file paths, plugin processes, sockets) need a native run.
         include: ${{ fromJSON(needs.changes.outputs.run_windows == 'true' && '[{"runner":"ubuntu-26.04-arm","goos":"linux","goarch":"arm64"},{"runner":"windows-latest","goos":"windows","goarch":"amd64","exe":".exe"}]' || '[{"runner":"ubuntu-26.04-arm","goos":"linux","goarch":"arm64"}]') }}
-    defaults:
-      run:
-        # Task resolves grep/mkdir/mv from PATH; on Windows Git Bash provides them.
-        shell: bash
-    steps:
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          version: 3.x
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            bindings/go
-          persist-credentials: false
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: '${{ github.workspace }}/bindings/go/go.mod'
-          cache-dependency-path: '${{ github.workspace }}/bindings/go/go.sum'
-      - name: Build and smoke test CLI
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          EXE: ${{ matrix.exe }}
-        run: |
-          task bindings/go/cli:build/single GOOS="$GOOS" GOARCH="$GOARCH"
-          bin="bindings/go/cli/tmp/bin/ocm-$GOOS-$GOARCH"
-          # Windows only executes files with an .exe extension.
-          cp "$bin" "bindings/go/cli/tmp/bin/ocm$EXE"
-          "bindings/go/cli/tmp/bin/ocm$EXE" version
-      - name: Run Tests
-        run: task bindings/go:test
-      - name: Coverage summary and threshold
-        # The floor is calibrated on Linux, which also covers the controller.
-        if: ${{ always() && matrix.goos == 'linux' }}
-        working-directory: bindings/go
-        run: |
-          if [ ! -f output/coverage.unit.out ]; then
-            echo "### Unit coverage: n/a (tests did not run)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # Floor = filtered baseline (~79% with -coverpkg=./..., generated files excluded) minus a margin for churn. Ratchet up over time.
-          floor=75
-          pct=$(go tool cover -func=output/coverage.unit.out | awk '/^total:/{gsub(/%/,"",$NF);print $NF}')
-          echo "### Unit coverage: ${pct}% (floor ${floor}%)" >> "$GITHUB_STEP_SUMMARY"
-          awk -v p="$pct" -v f="$floor" 'BEGIN{exit (p+0 < f+0)}' \
-            || { echo "::error::unit coverage ${pct}% is below the ${floor}% floor"; exit 1; }
+    uses: $/.github/workflows/unit-tests.yml
+    with:
+      runner: ${{ matrix.runner }}
+      goos: ${{ matrix.goos }}
+      goarch: ${{ matrix.goarch }}
+      exe: ${{ matrix.exe }}
 
   govulncheck:
     name: "govulncheck"
