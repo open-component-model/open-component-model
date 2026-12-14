@@ -155,7 +155,7 @@ One or two sentences answering the question, with a link to the concept.
 
 ## Troubleshooting
 
-### Symptom: `component constructor not found`
+### Symptom: `component constructor "component-constructor.yaml" does not exist`
 
 **Cause:** `ocm add cv` looks for `component-constructor.yaml` in the current directory.
 

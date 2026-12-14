@@ -210,7 +210,7 @@ Are you helping accomplish a task or workflow?
          |
          v
 Are you explaining why/how OCM works?
-  YES -> CONCEPT -> concepts/
+  YES -> CONCEPT -> concepts/ (overview/ for the project introduction)
   NO  -> Continue
          |
          v
@@ -356,7 +356,7 @@ Applies to Getting Started pages, guides and migration guides. Use the [Guide Te
 
 ### Reference Example (reference/)
 
-**Good:** "ocm transfer Command Reference"
+**Good:** "ocm transfer"
 
 ---
 
