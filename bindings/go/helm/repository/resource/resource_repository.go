@@ -75,7 +75,8 @@ func (r *ResourceRepository) GetResourceRepositoryScheme() *runtime.Scheme {
 
 // GetResourceCredentialConsumerIdentity resolves the credential consumer identity
 // for the given helm resource. For OCI-based helm repositories the identity type
-// is OCIRegistry; for HTTP/HTTPS repositories it is HelmChartRepository.
+// is OCIRegistry with the chart's OCI repository as path (e.g. charts/mychart);
+// for HTTP/HTTPS repositories it is HelmChartRepository.
 // Returns nil if the resource has no remote repository (local chart).
 func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(ctx context.Context, resource *descriptor.Resource) (runtime.Identity, error) {
 	helm, err := r.convertAccess(resource)
@@ -88,7 +89,7 @@ func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(ctx context.C
 		return nil, nil
 	}
 
-	return helminternal.CredentialConsumerIdentity(helm.HelmRepository)
+	return helminternal.CredentialConsumerIdentity(helm.HelmRepository, helm.GetChartName())
 }
 
 // DownloadResource fetches a helm chart (and optional provenance file) from the

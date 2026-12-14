@@ -79,7 +79,7 @@ func (p *DigestProcessor) GetResourceDigestProcessorCredentialConsumerIdentity(
 		return nil, nil
 	}
 
-	return helminternal.CredentialConsumerIdentity(helm.HelmRepository)
+	return helminternal.CredentialConsumerIdentity(helm.HelmRepository, helm.GetChartName())
 }
 
 // ProcessResourceDigest resolves the digest of a Helm chart resource.

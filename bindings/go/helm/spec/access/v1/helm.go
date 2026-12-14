@@ -22,8 +22,9 @@ const (
 // TLS credentials (CA certificates, client certificates, private keys) should be
 // provided through the credential resolver.
 //
-// For Helm charts stored in OCI registries (oci:// scheme), use the OCI access
-// type instead.
+// Charts in OCI registries (oci:// scheme) are read as well, with the
+// OCIRegistry credential identity of the chart repository, but the OCI access
+// type is recommended for them.
 //
 // +k8s:deepcopy-gen:interfaces=ocm.software/open-component-model/bindings/go/runtime.Typed
 // +k8s:deepcopy-gen=true
