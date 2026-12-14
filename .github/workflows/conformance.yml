@@ -104,7 +104,7 @@ jobs:
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           # renovate: datasource=github-releases depName=helm/helm
-          version: v4.3.2
+          version: v4.3.3
       - name: Setup Flux CLI
         uses: fluxcd/flux2/action@23dcfe98fe672acdf44ecd9c60cbac41b57f5de8 # v2.10.1
 
