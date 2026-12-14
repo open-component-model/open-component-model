@@ -2,13 +2,16 @@ package chartmodel_test
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v4/pkg/chart/loader/archive"
 	helmloader "helm.sh/helm/v4/pkg/chart/v2/loader"
 	helmutil "helm.sh/helm/v4/pkg/chart/v2/util"
 
@@ -229,6 +232,126 @@ func TestLoadArchiveValidationParity(t *testing.T) {
 			requireLoadParity(t, path)
 		})
 	}
+}
+
+// TestLoadLimitParity proves that the ported loader enforces Helm's size, tar entry and
+// subchart depth limits across the whole chart tree, through both the archive and the
+// directory entry point. In each limit case every archive stays under the limit on its
+// own, so a loader that restarts the budget per subchart accepts what Helm rejects.
+func TestLoadLimitParity(t *testing.T) {
+	sizeCase := func(t *testing.T) map[string][]byte {
+		t.Helper()
+		lowerLimit(t, &archive.MaxDecompressedChartSize, 1<<20)
+		sub := tgz(t, map[string][]byte{
+			"sub/Chart.yaml": []byte("apiVersion: v2\nname: sub\nversion: 0.1.0\n"),
+			"sub/data.txt":   bytes.Repeat([]byte("a"), 600*1024),
+		})
+		return map[string][]byte{
+			"Chart.yaml":           []byte(validChart),
+			"data.txt":             bytes.Repeat([]byte("a"), 600*1024),
+			"charts/sub-0.1.0.tgz": sub,
+		}
+	}
+	entryCase := func(t *testing.T) map[string][]byte {
+		t.Helper()
+		lowerLimit(t, &archive.MaxChartTarEntryCount, 100)
+		sub := map[string][]byte{"sub/Chart.yaml": []byte("apiVersion: v2\nname: sub\nversion: 0.1.0\n")}
+		outer := map[string][]byte{"Chart.yaml": []byte(validChart)}
+		for i := range 59 {
+			sub[fmt.Sprintf("sub/files/f%d", i)] = nil
+			outer[fmt.Sprintf("files/f%d", i)] = nil
+		}
+		outer["charts/sub-0.1.0.tgz"] = tgz(t, sub)
+		return outer
+	}
+	depthCase := func(t *testing.T) map[string][]byte {
+		t.Helper()
+		lowerLimit(t, &archive.MaxChartDependencyDepth, 3)
+		return map[string][]byte{"Chart.yaml": []byte(validChart), "charts/c-0.1.0.tgz": nestedChart(t, 10)}
+	}
+	happyCase := func(t *testing.T) map[string][]byte {
+		t.Helper()
+		return map[string][]byte{"Chart.yaml": []byte(validChart), "charts/c-0.1.0.tgz": nestedChart(t, 2)}
+	}
+
+	cases := map[string]func(t *testing.T) map[string][]byte{
+		"size shared with subchart archives":        sizeCase,
+		"tar entries shared with subchart archives": entryCase,
+		"subchart depth":                            depthCase,
+		"shallow nesting within the limits":         happyCase,
+	}
+	for name, chart := range cases {
+		t.Run(name+" (archive)", func(t *testing.T) {
+			files := map[string][]byte{}
+			for n, data := range chart(t) {
+				files["mychart/"+n] = data
+			}
+			path := filepath.Join(t.TempDir(), "mychart-0.1.0.tgz")
+			require.NoError(t, os.WriteFile(path, tgz(t, files), 0o600))
+			requireLoadParity(t, path)
+		})
+		t.Run(name+" (directory)", func(t *testing.T) {
+			files := map[string]string{}
+			for n, data := range chart(t) {
+				files[n] = string(data)
+			}
+			requireLoadParity(t, chartDir(t, files))
+		})
+	}
+
+	t.Run("subchart depth in nested directories", func(t *testing.T) {
+		lowerLimit(t, &archive.MaxChartDependencyDepth, 3)
+		files := map[string]string{"Chart.yaml": validChart}
+		prefix := ""
+		for range 10 {
+			prefix += "charts/c/"
+			files[prefix+"Chart.yaml"] = "apiVersion: v2\nname: c\nversion: 0.1.0\n"
+		}
+		requireLoadParity(t, chartDir(t, files))
+	})
+}
+
+// lowerLimit sets one of Helm's package-level loader limits for the duration of the test.
+func lowerLimit[T any](t *testing.T, limit *T, value T) {
+	t.Helper()
+	old := *limit
+	*limit = value
+	t.Cleanup(func() { *limit = old })
+}
+
+// nestedChart builds a chart archive whose subchart archives nest depth levels deep.
+func nestedChart(t *testing.T, depth int) []byte {
+	t.Helper()
+	var inner []byte
+	for range depth {
+		files := map[string][]byte{"c/Chart.yaml": []byte("apiVersion: v2\nname: c\nversion: 0.1.0\n")}
+		if inner != nil {
+			files["c/charts/c-0.1.0.tgz"] = inner
+		}
+		inner = tgz(t, files)
+	}
+	return inner
+}
+
+// tgz builds a gzipped tar archive from name/content pairs.
+func tgz(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zipper := gzip.NewWriter(&buf)
+	out := tar.NewWriter(zipper)
+	for name, data := range files {
+		require.NoError(t, out.WriteHeader(&tar.Header{
+			Name:    name,
+			Mode:    0o644,
+			Size:    int64(len(data)),
+			ModTime: time.Unix(0, 0),
+		}))
+		_, err := out.Write(data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, out.Close())
+	require.NoError(t, zipper.Close())
+	return buf.Bytes()
 }
 
 // writeArchive writes a gzipped tar with a single entry to path.
