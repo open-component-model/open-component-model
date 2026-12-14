@@ -93,9 +93,9 @@ func Test_Integration_AddComponentVersion_WgetAccess_StreamResetRetried(t *testi
 		r := require.New(t)
 		srv, heads, gets := newServer(t, func(get int32) bool { return get == 1 })
 
-		const componentName, componentVersion = "ocm.software/wget-stream-reset", "1.1517"
+		const componentName, componentVersion = "ocm.software/wget-stream-reset", "1.0.0"
 		ctfDir := filepath.Join(t.TempDir(), "ctf")
-		r.NoError(wgetTransientAddCV(t, wgetTransientConfig(t, srv, ""), ctfDir, componentName, componentVersion, srv.URL+"/stemcell.tgz"),
+		r.NoError(wgetTransientAddCV(t, wgetTransientConfig(t, srv, ""), ctfDir, componentName, componentVersion, srv.URL+"/large-artifact.tgz"),
 			"add cv must survive a transient HTTP/2 stream reset")
 
 		res := wgetTransientReadResource(t, ctfDir, componentName, componentVersion)
@@ -113,7 +113,7 @@ func Test_Integration_AddComponentVersion_WgetAccess_StreamResetRetried(t *testi
 		srv, heads, gets := newServer(t, func(int32) bool { return true })
 
 		ctfDir := filepath.Join(t.TempDir(), "ctf")
-		err := wgetTransientAddCV(t, wgetTransientConfig(t, srv, ""), ctfDir, "ocm.software/wget-stream-reset-always", "1.1517", srv.URL+"/stemcell.tgz")
+		err := wgetTransientAddCV(t, wgetTransientConfig(t, srv, ""), ctfDir, "ocm.software/wget-stream-reset-always", "1.0.0", srv.URL+"/large-artifact.tgz")
 		r.ErrorContains(err, "with digest processor: error reading resource for digest processing: after 3 attempts: stream error: stream ID")
 		msg := err.Error()
 		r.Contains(msg, "INTERNAL_ERROR; received from peer")
@@ -140,7 +140,7 @@ func Test_Integration_AddComponentVersion_WgetAccess_NexusBehindCDN(t *testing.T
 	baseURL, adminPassword := startNexus(t)
 
 	payload := wgetTransientPayload(streamResetPayloadSize)
-	const artifactPath = "/repository/maven-releases/software/ocm/stemcell/1.1517/stemcell-1.1517.bin"
+	const artifactPath = "/repository/maven-releases/software/ocm/large-artifact/1.0.0/large-artifact-1.0.0.bin"
 	status, body := nexusRequest(t, http.MethodPut, baseURL+artifactPath, adminPassword, "application/octet-stream", payload)
 	r.Equal(http.StatusCreated, status, "uploading the artifact to maven-releases: %s", body)
 
@@ -183,7 +183,7 @@ func Test_Integration_AddComponentVersion_WgetAccess_NexusBehindCDN(t *testing.T
       password: %q`, cdnURL.Hostname(), cdnURL.Port(), adminPassword)
 	cfgPath := wgetTransientConfig(t, cdn, creds)
 
-	const componentName, componentVersion = "ocm.software/wget-nexus-cdn", "1.1517"
+	const componentName, componentVersion = "ocm.software/wget-nexus-cdn", "1.0.0"
 	ctfDir := filepath.Join(t.TempDir(), "ctf")
 	r.NoError(wgetTransientAddCV(t, cfgPath, ctfDir, componentName, componentVersion, cdn.URL+artifactPath),
 		"add cv must survive a transient HTTP/2 stream reset")
@@ -247,7 +247,7 @@ func wgetTransientAddCV(t *testing.T, cfgPath, ctfDir, name, version, resourceUR
   provider:
     name: ocm.software
   resources:
-  - name: ali-stemcell-jammy
+  - name: large-artifact
     version: %q
     type: blob
     access:

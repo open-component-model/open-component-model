@@ -38,6 +38,7 @@ func Register(inputRegistry *input.RepositoryRegistry,
 	wgetResourceRepository := wgetrepository.NewResourceRepository(
 		wgetrepository.WithHTTPClient(httpclient.New(httpclient.WithConfig(httpConfig))),
 		wgetrepository.WithChecksumConfig(checksumHTTPConfig),
+		wgetrepository.WithHTTPConfig(httpConfig),
 	)
 	if err := resourcePluginRegistry.RegisterInternalResourcePlugin(wgetResourceRepository); err != nil {
 		return fmt.Errorf("could not register wget resource repository plugin: %w", err)

@@ -5,8 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
+	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -35,9 +39,10 @@ const (
 	// downloaded blob.
 	genericBlobDigestV1 = "genericBlobDigest/v1"
 
-	// digestMaxAttempts bounds the downloads per resource when the body keeps
-	// failing transiently, matching the transfer retry policy.
-	digestMaxAttempts = 3
+	// defaultDigestMaxAttempts bounds the downloads per resource when the body
+	// keeps failing transiently and the HTTP configuration sets no retry count.
+	// It matches the transfer retry policy.
+	defaultDigestMaxAttempts = 3
 	// defaultDigestRetryBackoff is the wait before the second download; it
 	// doubles per attempt.
 	defaultDigestRetryBackoff = time.Second
@@ -56,6 +61,8 @@ type ResourceRepository struct {
 	// digestRetryBackoff is the wait before the digest processor downloads a
 	// resource again after a transient failure.
 	digestRetryBackoff time.Duration
+	// httpConfig supplies the retry count of the digest processor per host.
+	httpConfig *httpv1alpha1.Config
 }
 
 // NewResourceRepository builds a wget resource repository.
@@ -83,6 +90,7 @@ func NewResourceRepository(opts ...Option) *ResourceRepository {
 		maxDownloadSize:    maxSize,
 		checksumConfig:     options.ChecksumConfig,
 		digestRetryBackoff: backoff,
+		httpConfig:         options.HTTPConfig,
 	}
 }
 
@@ -241,7 +249,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 	if err != nil {
 		return nil, fmt.Errorf("error downloading resource for digest processing: %w", err)
 	}
-	sha, err := r.hashWithRetry(ctx, data)
+	sha, err := r.hashWithRetry(ctx, data, r.digestMaxAttempts(policyURL(resource)))
 	if err != nil {
 		return nil, fmt.Errorf("error reading resource for digest processing: %w", err)
 	}
@@ -278,11 +286,11 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 // response headers, so a body that fails mid-stream (an HTTP/2 stream reset by
 // a CDN, a cut connection) surfaces here. Such a transient body failure reads
 // the blob again, which sends a fresh request, with a fresh hasher, up to
-// [digestMaxAttempts] times. Failures before the response headers are not
+// maxAttempts times. Failures before the response headers are not
 // retried here, since the transport has already retried them, and neither are
 // other failures (status codes, size limits, cancellation) or downloads whose
 // request may not be sent again (a method other than GET or HEAD).
-func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.Blob) (string, error) {
+func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.Blob, maxAttempts int) (string, error) {
 	backoff := r.digestRetryBackoff
 	for attempt := 1; ; attempt++ {
 		sha, err := hashBlob(data)
@@ -292,11 +300,14 @@ func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.B
 		if !retryableBodyError(err) || !data.Repeatable() || ctx.Err() != nil {
 			return "", err
 		}
-		if attempt >= digestMaxAttempts {
+		if attempt >= maxAttempts {
+			if attempt == 1 {
+				return "", err
+			}
 			return "", fmt.Errorf("after %d attempts: %w", attempt, err)
 		}
 		slogcontext.FromCtx(ctx).WarnContext(ctx, "wget: retrying download for digest processing after transient error",
-			"url", data.SafeURL(), "attempt", attempt, "maxAttempts", digestMaxAttempts, "backoff", backoff, "error", err)
+			"url", data.SafeURL(), "attempt", attempt, "maxAttempts", maxAttempts, "backoff", backoff, "error", err)
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -308,11 +319,46 @@ func (r *ResourceRepository) hashWithRetry(ctx context.Context, data *download.B
 	}
 }
 
+// digestMaxAttempts returns how many downloads the digest processor makes for
+// rawURL when the body keeps failing transiently. It follows retry.maxRetries
+// of the HTTP configuration in effect for the host of rawURL, the same setting
+// that bounds the transport retry: -1 disables the retry, 0 retries until the
+// context ends, and n allows n downloads after the first. Without a configured
+// value it is [defaultDigestMaxAttempts].
+func (r *ResourceRepository) digestMaxAttempts(rawURL string) int {
+	var host string
+	if u, err := url.Parse(rawURL); err == nil {
+		host = u.Host
+	}
+	retry := r.httpConfig.ResolveHost(host).Retry
+	if retry == nil || retry.MaxRetries == nil {
+		return defaultDigestMaxAttempts
+	}
+	switch n := *retry.MaxRetries; {
+	case n < 0:
+		return 1
+	case n == 0:
+		return math.MaxInt
+	default:
+		return n + 1
+	}
+}
+
 // retryableBodyError reports whether err is a transient network failure of a
 // response body that was already streaming.
+//
+// A [download.BodyError] proves that the error came from the network, so a
+// truncated body (io.ErrUnexpectedEOF) counts as transient even when the client
+// is not an ocmhttp client and its transport did not mark the body read.
 func retryableBodyError(err error) bool {
 	var bodyErr *download.BodyError
-	return errors.As(err, &bodyErr) && ocmhttp.IsTransientError(err)
+	if !errors.As(err, &bodyErr) {
+		return false
+	}
+	if errors.Is(bodyErr.Err, context.Canceled) || errors.Is(bodyErr.Err, context.DeadlineExceeded) {
+		return false
+	}
+	return ocmhttp.IsTransientError(bodyErr.Err) || errors.Is(bodyErr.Err, io.ErrUnexpectedEOF)
 }
 
 // hashBlob reads data once and returns its hex SHA-256.

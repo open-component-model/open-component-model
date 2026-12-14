@@ -95,7 +95,10 @@ or streams. A request with a body is
 retried only when the body can be rewound; seekable bodies such as file-backed
 blobs are rewound automatically. A failure after the response started streaming
 cannot be retried by the client; `ocm transfer` retries the whole affected step
-up to three times instead.
+up to three times instead. The Wget digest processor downloads a resource again
+after such a failure, as often as `maxRetries` allows (up to 3 downloads in total
+when it is not set); see
+[Wget Resource Repository]({{< relref "docs/reference/resource-repositories.md#wget-resource-repository" >}}).
 
 ### HTTP/2
 

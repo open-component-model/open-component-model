@@ -195,7 +195,12 @@ Request timeouts, retries, and per-host settings come from the
 The Wget digest processor downloads the referenced content and hashes it with SHA-256, using the
 `genericBlobDigest/v1` normalisation. When the resource already carries a digest, the computed value is verified against
 it and a mismatch fails the operation. Because the digest is computed over the fetched bytes, a URL whose content
-changes will not verify against a previously recorded digest.
+changes will not verify against a previously recorded digest. When the response body of a `GET` or `HEAD` download
+fails mid-stream with a transient network error (for example an HTTP/2 stream reset or a cut connection), the content
+is downloaded and hashed again. `retry.maxRetries` of the
+[HTTP client configuration]({{< relref "http-client.md" >}}), global or for the host of the URL, sets how many
+downloads follow the first one (`-1` disables the retry, `0` retries until the operation is cancelled). Without it,
+the content is downloaded up to 3 times in total.
 
 A resource can carry a digest before it has ever been fetched: setting the optional `digest` field on the resource in
 `component-constructor.yaml` turns the recorded value into an assertion, so `ocm add cv` fails rather than recording
