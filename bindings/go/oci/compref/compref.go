@@ -223,14 +223,11 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 	}
 
 	// Step 3: Extract optional version (e.g., :1.2.3)
-	var versionPart string
+	var hasVersionSeparator bool
 	if idx := strings.LastIndex(input, ":"); idx != -1 && !strings.Contains(input[idx:], "/") {
-		versionPart = input[idx+1:]
+		hasVersionSeparator = true
+		ref.Version = input[idx+1:]
 		input = input[:idx]
-		if versionPart == "" {
-			return nil, fmt.Errorf("%w in %q", ErrEmptyVersion, originalInput)
-		}
-		ref.Version = versionPart
 	}
 
 	// Step 4: Find prefix
@@ -255,6 +252,12 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 
 	if !foundPrefix {
 		return nil, fmt.Errorf("no valid descriptor prefix found in %q (expected one of: %v)", originalInput, ValidPrefixes)
+	}
+
+	// Checked only once the input is a component reference: a repository path
+	// may itself end in ":" (for example the CTF directory "./archive:").
+	if hasVersionSeparator && ref.Version == "" {
+		return nil, fmt.Errorf("%w in %q", ErrEmptyVersion, originalInput)
 	}
 
 	// Step 5: Validate component name

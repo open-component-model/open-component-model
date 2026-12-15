@@ -314,6 +314,14 @@ func Test_ComponentReference(t *testing.T) {
 			err: assert.NoError,
 		},
 		{
+			// no component separator: not an empty version, but no component reference at all
+			input:    "ctf::./archive:",
+			expected: nil,
+			err: func(t assert.TestingT, err error, i ...interface{}) bool {
+				return assert.Error(t, err, i...) && assert.NotErrorIs(t, err, ErrEmptyVersion, i...)
+			},
+		},
+		{
 			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:",
 			expected: nil,
 			err:      errorIs(ErrEmptyVersion),
