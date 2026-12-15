@@ -68,6 +68,8 @@ Verification is header-only: OCM understands the IETF-standard
 the non-standard `x-checksum-sha256`/`x-checksum-sha1`/`x-checksum-md5` family
 (plus `x-goog-meta-*` and `x-amz-meta-*` variants).
 
+On the access side, when the response headers advertise no SHA-256 or SHA-512 checksum, OCM also requests the SHA-256 checksum file next to the artifact (`<artifact URL>.sha256`, the Maven convention) with the same headers and credentials. If that file holds a SHA-256, the digest is pinned from it without downloading the body.
+
 ### `Require`
 
 - **Access side:** issues a single HEAD to the artifact URL and pins the

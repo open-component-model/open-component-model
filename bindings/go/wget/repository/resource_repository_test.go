@@ -599,6 +599,76 @@ func TestProcessResourceDigest_AccessFastPath(t *testing.T) {
 		})
 	}
 
+	// checksumFileServer advertises no checksum header, serves sidecar at
+	// /resource.sha256 (404 when empty) and content at /resource. It counts the
+	// GETs of /resource and records the Authorization of the sidecar request.
+	type checksumFileServer struct {
+		*httptest.Server
+		bodyGETs  atomic.Int32
+		sidecarAu atomic.Value
+	}
+	newChecksumFileServer := func(t *testing.T, sidecar string) *checksumFileServer {
+		t.Helper()
+		s := &checksumFileServer{}
+		s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/resource.sha256":
+				s.sidecarAu.Store(r.Header.Get("Authorization") + "|" + r.URL.RawQuery)
+				if sidecar == "" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, sidecar)
+			case r.URL.Path == "/resource" && r.Method == http.MethodGet:
+				s.bodyGETs.Add(1)
+				_, _ = w.Write(content)
+			default:
+				w.WriteHeader(http.StatusOK)
+			}
+		}))
+		t.Cleanup(s.Close)
+		return s
+	}
+	preferRepo := func(srv *httptest.Server) *repository.ResourceRepository {
+		return repository.NewResourceRepository(repository.WithHTTPClient(srv.Client()),
+			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: checksumhttpv1alpha1.ChecksumModePrefer}))
+	}
+
+	t.Run("SHA-256 checksum file pins the resource digest without a body download", func(t *testing.T) {
+		t.Parallel()
+		srv := newChecksumFileServer(t, sha256+"  resource\n")
+		creds := &credv1.WgetCredentials{
+			Type:     runtime.NewVersionedType(credv1.WgetCredentialsType, credv1.Version),
+			Username: "user",
+			Password: "pass",
+		}
+		processed, err := preferRepo(srv.Server).ProcessResourceDigest(t.Context(),
+			wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/resource?token=x"}), creds)
+		require.NoError(t, err)
+		require.NotNil(t, processed.Digest)
+		assert.Equal(t, "SHA-256", processed.Digest.HashAlgorithm)
+		assert.Equal(t, sha256, processed.Digest.Value)
+		assert.Zero(t, srv.bodyGETs.Load(), "the artifact body must not be downloaded")
+		assert.Equal(t, "Basic dXNlcjpwYXNz|token=x", srv.sidecarAu.Load(),
+			"the checksum file is requested with the artifact's credentials and query")
+	})
+
+	for name, sidecar := range map[string]string{
+		"a missing checksum file falls back to downloading":   "",
+		"a malformed checksum file falls back to downloading": "not-a-digest\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newChecksumFileServer(t, sidecar)
+			processed, err := preferRepo(srv.Server).ProcessResourceDigest(t.Context(),
+				wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/resource"}), nil)
+			require.NoError(t, err)
+			require.NotNil(t, processed.Digest)
+			assert.Equal(t, sha256, processed.Digest.Value)
+			assert.Equal(t, int32(1), srv.bodyGETs.Load())
+		})
+	}
+
 	t.Run("SHA-256 header pins the resource digest without a body download", func(t *testing.T) {
 		t.Parallel()
 		server := httptest.NewServer(noBodyGET(map[string]string{"x-checksum-sha256": sha256}))
