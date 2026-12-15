@@ -1,10 +1,9 @@
 // Package httpverify runs a resolved [checksum.Policy] over a downloaded body
 // or a source's advertised response headers (RFC 9530 Content-Digest and the
 // x-checksum-* family). Verify checks a fully read response body against its
-// headers; Peek issues a single credentialed HEAD, and requests the SHA-256
-// checksum file next to the artifact when the headers advertise nothing.
-// The wget input method verifies downloaded bytes against headers; the access
-// resource repository uses Peek to pin a digest without an artifact download.
+// headers. BodyChecks also accepts the SHA-256 checksum file next to the artifact
+// when headers advertise nothing. Peek uses HEAD and the same checksum file to
+// pin an access digest without an artifact download.
 package httpverify
 
 import (
@@ -66,41 +65,7 @@ func Peek(
 	policy checksum.Policy,
 	prefer []checksum.Algorithm,
 ) (checksum.Expected, bool, error) {
-	if baseClient == nil {
-		baseClient = http.DefaultClient
-	}
-
-	// newRequest builds a request with the artifact request's headers,
-	// credentials and redirect policy.
-	newRequest := func(method, target string, body []byte) (*http.Client, *http.Request, error) {
-		var r io.Reader
-		if len(body) > 0 {
-			r = bytes.NewReader(body)
-		}
-		httpReq, err := http.NewRequestWithContext(ctx, method, target, r)
-		if err != nil {
-			return nil, nil, fmt.Errorf("cannot build %s request for %q: %w", method, target, err)
-		}
-		for k, vals := range req.Header {
-			for _, v := range vals {
-				httpReq.Header.Add(k, v)
-			}
-		}
-		client := baseClient
-		if credentials != nil {
-			if err := httpauth.Apply(ctx, httpReq, &client, credentials); err != nil {
-				return nil, nil, fmt.Errorf("cannot apply credentials for checksum peek: %w", err)
-			}
-		}
-		if req.NoRedirect || credentials != nil {
-			clone := *client
-			clone.CheckRedirect = func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			}
-			client = &clone
-		}
-		return client, httpReq, nil
-	}
+	newRequest := newRequestBuilder(ctx, baseClient, credentials, req)
 
 	// HEAD the artifact URL to harvest response headers. A failure (e.g. 405)
 	// is not fatal: fall through with empty headers so ResolveAdvertised can
@@ -139,6 +104,43 @@ func Peek(
 		return checksum.Expected{Algorithm: checksum.SHA256, Value: value}, true, nil
 	}
 	return exp, ok, nil
+}
+
+type requestBuilder func(method, target string, body []byte) (*http.Client, *http.Request, error)
+
+func newRequestBuilder(ctx context.Context, baseClient *http.Client, credentials runtime.Typed, req PeekRequest) requestBuilder {
+	if baseClient == nil {
+		baseClient = http.DefaultClient
+	}
+	return func(method, target string, body []byte) (*http.Client, *http.Request, error) {
+		var r io.Reader
+		if len(body) > 0 {
+			r = bytes.NewReader(body)
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, method, target, r)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cannot build %s request for %q: %w", method, target, err)
+		}
+		for k, vals := range req.Header {
+			for _, v := range vals {
+				httpReq.Header.Add(k, v)
+			}
+		}
+		client := baseClient
+		if credentials != nil {
+			if err := httpauth.Apply(ctx, httpReq, &client, credentials); err != nil {
+				return nil, nil, fmt.Errorf("cannot apply credentials for checksum request: %w", err)
+			}
+		}
+		if req.NoRedirect || credentials != nil {
+			clone := *client
+			clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			client = &clone
+		}
+		return client, httpReq, nil
+	}
 }
 
 // checksumFile returns the SHA-256 in <artifactURL>.sha256. found is false when

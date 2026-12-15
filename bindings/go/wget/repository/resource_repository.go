@@ -102,28 +102,39 @@ func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(ctx context.C
 // transfer path (access → local blob), so it re-runs the source-side
 // verification rules: under Require the advertised checksum must verify (and
 // must exist), under Prefer it verifies when advertised, and Skip performs no
-// verification. No request is sent here: Require with nothing advertised fails
-// the blob's reader before the body is read, and a checksum mismatch fails it at
+// verification. A SHA-256 checksum file can satisfy Require or Prefer when no
+// checksum header is advertised. No request is sent here: Require with neither
+// source available fails before the body is read, and a mismatch fails it at
 // the end of the body (its last Read and its Close).
 func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *descriptor.Resource, credentials runtime.Typed) (blob.ReadOnlyBlob, error) {
 	if resource == nil {
 		return nil, fmt.Errorf("resource is required")
 	}
-	url := policyURL(resource)
+	if resource.Access == nil {
+		return nil, fmt.Errorf("resource access is required")
+	}
+	wget := v1.Wget{}
+	if err := accessspec.Scheme.Convert(resource.Access, &wget); err != nil {
+		return nil, fmt.Errorf("error converting resource access spec: %w", err)
+	}
+	url := wget.URL
 	policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(url))
 
 	var extra []download.Option
 	if hasPolicy {
+		check, verify := httpverify.BodyChecks(ctx, r.client, credentials, download.Request{
+			URL: url, Header: wget.Header, Verb: wget.Verb, Body: wget.Body, NoRedirect: wget.NoRedirect,
+		}, policy)
 		extra = append(extra,
 			download.WithHeaderCheck(func(header http.Header) error {
-				if _, _, err := checksum.Expect(ctx, policy, checksum.Input{URL: url, Headers: header}, nil); err != nil {
+				if err := check(header); err != nil {
 					return fmt.Errorf("checksum verification failed for wget access %q: %w", url, err)
 				}
 				return nil
 			}),
 			download.WithDigestAlgorithms(httpverify.DigestAlgorithms(policy)...),
 			download.WithVerifier(func(header http.Header, computed download.Computed) error {
-				if err := httpverify.Verify(ctx, url, policy, header, computed); err != nil {
+				if err := verify(header, computed); err != nil {
 					return fmt.Errorf("checksum verification failed for wget access %q: %w", url, err)
 				}
 				return nil

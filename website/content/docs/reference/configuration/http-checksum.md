@@ -63,7 +63,7 @@ The `mode` field selects how checksum verification behaves. It can be set at
 the top level (applying to all hosts) and overridden per host in the `hosts`
 map.
 
-Body verification is header-only: OCM understands the IETF-standard
+Checksum verification starts with headers: OCM understands the IETF-standard
 [RFC 9530](https://www.rfc-editor.org/rfc/rfc9530) `Content-Digest` field and
 the non-standard `x-checksum-sha256`/`x-checksum-sha1`/`x-checksum-md5` family
 (plus `x-goog-meta-*` and `x-amz-meta-*` variants).
@@ -73,16 +73,27 @@ SHA-512 checksum, OCM also requests the SHA-256 checksum file next to the
 artifact (`<artifact URL>.sha256`, the Maven convention) with the same
 headers and credentials. If the first field is a SHA-256 hex value, it
 satisfies both `Require` and `Prefer` without an artifact body download.
-This fallback applies only to GET access with no request body and a URL
-path that does not end in `/`. It is skipped when HEAD fails or returns
-401, 403, 404, or 410.
+
+Input resources and by-value downloads also use the checksum file when their
+response headers advertise no accepted checksum. OCM verifies the streamed
+bytes against it. This check uses the actual download response, without an
+additional HEAD, and reads the checksum file at most once per blob.
+
+During body verification, the artifact response stays open while the checksum
+file is fetched. A custom HTTP/1 client must leave connection capacity for
+that request while artifact responses are open.
+
+Checksum-file requests are limited to GET requests with no body and a URL
+path that does not end in `/`. On the access fast path, the request is
+skipped when HEAD fails or returns 401, 403, 404, or 410.
 
 ### `Require`
 
 - **Access side:** issues HEAD and pins the digest from a checksum header
   or the SHA-256 checksum file. Aborts if neither supplies a usable checksum.
-- **Input side:** downloads the body, verifies the bytes against the
-  advertised header. Fails if no checksum header is advertised.
+- **Input side:** downloads the body and verifies the bytes against a
+  checksum header or the SHA-256 checksum file. Fails if neither supplies
+  an accepted checksum.
 
 Use this mode when every mirror is expected to supply a checksum.
 
@@ -93,9 +104,9 @@ This is the default when `mode` is not set.
 - **Access side:** checks response headers via HEAD, then the SHA-256
   checksum file. If neither supplies a usable checksum, downloads the body
   and hashes it as SHA-256.
-- **Input side:** downloads the body, verifies against the advertised header
-  when present. If no checksum header is advertised, records SHA-256
-  unverified.
+- **Input side:** downloads the body and verifies against a checksum header
+  or the SHA-256 checksum file when available. If neither supplies an
+  accepted checksum, records SHA-256 unverified.
 
 ### `Skip`
 
@@ -129,7 +140,8 @@ The wget input embeds the download as a local blob, so the resource identity
 - Always streams the body to disk.
 - Always records `SHA-256` with `genericBlobDigest/v1`.
 - (When the mode enables verification) also verifies the bytes against
-  whatever algorithm the source advertises in response headers.
+  whatever algorithm the source advertises in response headers, or against
+  the SHA-256 checksum file when no accepted header checksum is available.
 
 {{< callout context="note" >}}
 Verification and storage are decoupled: the mode may verify against any
