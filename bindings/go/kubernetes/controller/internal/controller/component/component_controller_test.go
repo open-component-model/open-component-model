@@ -113,7 +113,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    "1.0.0",
+					Version:   &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -169,7 +169,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    "1.0.0",
+					Version:   &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -222,7 +222,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    "1.0.0",
+					Version:   &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -280,7 +280,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    ">=1.0.0",
+					Version:   &v1alpha1.VersionSelector{Constraint: ">=1.0.0"},
 					Interval:  metav1.Duration{Duration: time.Second},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -357,7 +357,7 @@ var _ = Describe("Component Controller", func() {
 					},
 					Component:       componentName,
 					DowngradePolicy: v1alpha1.DowngradePolicyDeny,
-					Semver:          "0.0.3",
+					Version:         &v1alpha1.VersionSelector{Constraint: "0.0.3"},
 					Interval:        metav1.Duration{Duration: time.Second},
 				},
 			}
@@ -369,7 +369,7 @@ var _ = Describe("Component Controller", func() {
 			})
 
 			By("trying to decrease component version")
-			component.Spec.Semver = "0.0.2"
+			component.Spec.Version = &v1alpha1.VersionSelector{Constraint: "0.0.2"}
 			Expect(k8sClient.Update(ctx, component)).To(Succeed())
 
 			By("checking that downgrade was not allowed")
@@ -435,7 +435,7 @@ var _ = Describe("Component Controller", func() {
 					},
 					Component:       componentName,
 					DowngradePolicy: v1alpha1.DowngradePolicyAllow,
-					Semver:          "<1.0.0",
+					Version:         &v1alpha1.VersionSelector{Constraint: "<1.0.0"},
 					Interval:        metav1.Duration{Duration: time.Second},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -448,7 +448,7 @@ var _ = Describe("Component Controller", func() {
 			})
 
 			By("decreasing the component version")
-			component.Spec.Semver = "0.0.2"
+			component.Spec.Version = &v1alpha1.VersionSelector{Constraint: "0.0.2"}
 			Expect(k8sClient.Update(ctx, component)).To(Succeed())
 
 			By("checking that the decreased version has been discovered successfully")
@@ -493,7 +493,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    componentVersionPlus,
+					Version:   &v1alpha1.VersionSelector{Constraint: componentVersionPlus},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -539,7 +539,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    "1.0.0",
+					Version:   &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -621,7 +621,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    Version1,
+					Version:   &v1alpha1.VersionSelector{Constraint: Version1},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -693,8 +693,8 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component:    componentName,
-					Semver:       ">=1.0.0-0",
-					SemverFilter: `^[0-9]+\.[0-9]+\.[0-9]+$`,
+					Semver:       ">=1.0.0-0",                //nolint:staticcheck // backwards-compatibility test for deprecated field
+					SemverFilter: `^[0-9]+\.[0-9]+\.[0-9]+$`, //nolint:staticcheck // backwards-compatibility test for deprecated field
 					Interval:     metav1.Duration{Duration: time.Minute * 10},
 				},
 			}
@@ -741,10 +741,12 @@ var _ = Describe("Component Controller", func() {
 					RepositoryRef: corev1.LocalObjectReference{
 						Name: repositoryObj.GetName(),
 					},
-					Component:    componentName,
-					Semver:       ">=1.0.0",
-					SemverFilter: "(",
-					Interval:     metav1.Duration{Duration: time.Minute * 10},
+					Component: componentName,
+					Version: &v1alpha1.VersionSelector{
+						Constraint: ">=1.0.0",
+						Filter:     "(",
+					},
+					Interval: metav1.Duration{Duration: time.Minute * 10},
 				},
 			}
 			Expect(k8sClient.Create(ctx, component)).To(Succeed())
@@ -807,7 +809,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    Version1,
+					Version:   &v1alpha1.VersionSelector{Constraint: Version1},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 					OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
 				},
@@ -878,7 +880,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    Version1,
+					Version:   &v1alpha1.VersionSelector{Constraint: Version1},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 					OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
 				},
@@ -1041,7 +1043,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    Version1,
+					Version:   &v1alpha1.VersionSelector{Constraint: Version1},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 					OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
 				},
@@ -1117,7 +1119,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    Version1,
+					Version:   &v1alpha1.VersionSelector{Constraint: Version1},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 					OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
 				},
@@ -1184,7 +1186,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    Version1,
+					Version:   &v1alpha1.VersionSelector{Constraint: Version1},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 					OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
 				},
@@ -1255,7 +1257,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    Version1,
+					Version:   &v1alpha1.VersionSelector{Constraint: Version1},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 					OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
 				},
@@ -1332,7 +1334,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    Version1,
+					Version:   &v1alpha1.VersionSelector{Constraint: Version1},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 					OCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
 				},
@@ -1565,7 +1567,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    "1.0.0",
+					Version:   &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 					OCMConfig: []v1alpha1.OCMConfiguration{
 						{
 							NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{
@@ -1646,7 +1648,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    "1.0.0",
+					Version:   &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 					Interval:  metav1.Duration{Duration: time.Minute * 10},
 				},
 				Status: v1alpha1.ComponentStatus{},
@@ -1716,7 +1718,7 @@ var _ = Describe("Component Controller", func() {
 						Name: repositoryObj.GetName(),
 					},
 					Component: componentName,
-					Semver:    "1.0.0",
+					Version:   &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 					OCMConfig: []v1alpha1.OCMConfiguration{
 						{
 							NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{
@@ -1756,6 +1758,352 @@ var _ = Describe("Component Controller", func() {
 
 			By("delete resources manually")
 			test.DeleteObject(ctx, k8sClient, component)
+		})
+	})
+
+	Context("custom versioning schemes", func() {
+		var (
+			namespace      *corev1.Namespace
+			repositoryName string
+			componentName  string
+			ctfpath        string
+		)
+
+		BeforeEach(func(ctx SpecContext) {
+			namespace = test.NamespaceForTest(ctx)
+			Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+			repositoryName = test.SanitizeNameForK8s(ctx.SpecReport().LeafNodeText)
+			componentName = "ocm.software/calver-component"
+			ctfpath = GinkgoT().TempDir()
+		})
+
+		AfterEach(func(ctx SpecContext) {
+			Expect(k8sClient.Delete(ctx, namespace)).To(Succeed())
+		})
+
+		It("reconciles a calver component through a propagated versioning ocmConfig", func(ctx SpecContext) {
+			By("populating a CTF repository with calver and semver versions")
+			_, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.03.15"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.06.01"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.11.01"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "1.0.0"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+			})
+
+			By("creating a ConfigMap with calver-full and loose-semver schemes")
+			versioningCM := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      "calver-versioning",
+				},
+				Data: map[string]string{
+					v1alpha1.OCMConfigKey: `
+type: generic.config.ocm.software/v1
+configurations:
+- type: versioning.config.ocm.software/v1alpha1
+  schemes:
+  - builtin: calver-full
+  - builtin: loose-semver
+`,
+				},
+			}
+			Expect(k8sClient.Create(ctx, versioningCM)).To(Succeed())
+
+			By("creating a Repository that propagates the versioning config")
+			propagatedConfig := []v1alpha1.OCMConfiguration{
+				{
+					NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{
+						APIVersion: corev1.SchemeGroupVersion.String(),
+						Kind:       "ConfigMap",
+						Name:       versioningCM.Name,
+						Namespace:  versioningCM.Namespace,
+					},
+					Policy: v1alpha1.ConfigurationPolicyPropagate,
+				},
+			}
+			repo := &v1alpha1.Repository{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      repositoryName,
+				},
+				Spec: v1alpha1.RepositorySpec{
+					RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
+					Interval:       metav1.Duration{Duration: time.Minute * 10},
+					OCMConfig:      propagatedConfig,
+				},
+			}
+			Expect(k8sClient.Create(ctx, repo)).To(Succeed())
+			repo.Status.EffectiveOCMConfig = propagatedConfig
+			apimeta.SetStatusCondition(&repo.Status.Conditions, metav1.Condition{
+				Type:    v1alpha1.ReadyCondition,
+				Status:  metav1.ConditionTrue,
+				Reason:  v1alpha1.SucceededReason,
+				Message: "ready",
+			})
+			Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
+
+			By("creating a Component selecting a calver range via spec.version")
+			component := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj,
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version: &v1alpha1.VersionSelector{
+						Constraint: ">=2024.03.15 <2024.10.01",
+						Filter:     `^2024\.`,
+					},
+					Interval: metav1.Duration{Duration: time.Minute * 10},
+				},
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+
+			By("verifying the component resolves to 2024.06.01")
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": "2024.06.01",
+			})
+
+			test.DeleteObject(ctx, k8sClient, component)
+			test.DeleteObject(ctx, k8sClient, repo)
+		})
+
+		It("reports not ready on invalid versioning config", func(ctx SpecContext) {
+			_, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "1.0.0"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+			})
+
+			invalidCM := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      "invalid-versioning",
+				},
+				Data: map[string]string{
+					v1alpha1.OCMConfigKey: `
+type: generic.config.ocm.software/v1
+configurations:
+- type: versioning.config.ocm.software/v1alpha1
+  schemes:
+  - builtin: does-not-exist
+`,
+				},
+			}
+			Expect(k8sClient.Create(ctx, invalidCM)).To(Succeed())
+
+			repo := test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
+
+			component := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj,
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
+					OCMConfig: []v1alpha1.OCMConfiguration{
+						{
+							NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{
+								APIVersion: corev1.SchemeGroupVersion.String(),
+								Kind:       "ConfigMap",
+								Name:       invalidCM.Name,
+								Namespace:  invalidCM.Namespace,
+							},
+							Policy: v1alpha1.ConfigurationPolicyDoNotPropagate,
+						},
+					},
+					Interval: metav1.Duration{Duration: time.Minute * 10},
+				},
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+
+			test.WaitForNotReadyObject(ctx, k8sClient, component, v1alpha1.GetConfigurationFailedReason)
+
+			test.DeleteObject(ctx, k8sClient, component)
+			test.DeleteObject(ctx, k8sClient, repo)
+		})
+
+		It("handles live versioning config changes under Deny and Allow downgrade policies", func(ctx SpecContext) {
+			_, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "1.0.0"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.03.15"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+			})
+
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      "live-versioning",
+				},
+				Data: map[string]string{
+					v1alpha1.OCMConfigKey: `
+type: generic.config.ocm.software/v1
+configurations:
+- type: versioning.config.ocm.software/v1alpha1
+  schemes:
+  - builtin: loose-semver
+`,
+				},
+			}
+			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
+
+			repo := test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
+
+			component := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj,
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
+					OCMConfig: []v1alpha1.OCMConfiguration{
+						{
+							NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{
+								APIVersion: corev1.SchemeGroupVersion.String(),
+								Kind:       "ConfigMap",
+								Name:       cm.Name,
+								Namespace:  cm.Namespace,
+							},
+							Policy: v1alpha1.ConfigurationPolicyDoNotPropagate,
+						},
+					},
+					Interval: metav1.Duration{Duration: time.Minute * 10},
+				},
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": "1.0.0",
+			})
+
+			By("switching the ConfigMap to calver-full only and updating the constraint")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm)).To(Succeed())
+				cm.Data[v1alpha1.OCMConfigKey] = `
+type: generic.config.ocm.software/v1
+configurations:
+- type: versioning.config.ocm.software/v1alpha1
+  schemes:
+  - builtin: calver-full
+`
+				g.Expect(k8sClient.Update(ctx, cm)).To(Succeed())
+			}).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(component), component)).To(Succeed())
+				component.Spec.Version = &v1alpha1.VersionSelector{Constraint: ">=2024.01.01"}
+				g.Expect(k8sClient.Update(ctx, component)).To(Succeed())
+			}).Should(Succeed())
+
+			By("verifying Ready=False under default Deny because 1.0.0 is invalid under calver-full")
+			test.WaitForNotReadyObject(ctx, k8sClient, component, v1alpha1.CheckVersionFailedReason)
+
+			By("setting downgradePolicy=Allow to migrate to 2024.03.15")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(component), component)).To(Succeed())
+				component.Spec.DowngradePolicy = v1alpha1.DowngradePolicyAllow
+				g.Expect(k8sClient.Update(ctx, component)).To(Succeed())
+			}).Should(Succeed())
+
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": "2024.03.15",
+			})
+
+			test.DeleteObject(ctx, k8sClient, component)
+			test.DeleteObject(ctx, k8sClient, repo)
+		})
+
+		It("enforces CRD CEL mutual exclusion between version and semver", func(ctx SpecContext) {
+			baseSpec := func() v1alpha1.ComponentSpec {
+				return v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: "some-repo"},
+					Component:     componentName,
+					Interval:      metav1.Duration{Duration: time.Minute * 10},
+				}
+			}
+
+			By("rejecting both spec.version and spec.semver")
+			both := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace.GetName(), Name: "cel-both"},
+				Spec:       baseSpec(),
+			}
+			both.Spec.Version = &v1alpha1.VersionSelector{Constraint: ">=1.0.0"}
+			both.Spec.Semver = ">=1.0.0" //nolint:staticcheck // testing CEL rejection of deprecated field
+			Expect(k8sClient.Create(ctx, both)).To(MatchError(ContainSubstring("exactly one of semver or version must be specified")))
+
+			By("rejecting spec.version with spec.semverFilter")
+			mixedFilter := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace.GetName(), Name: "cel-mixed-filter"},
+				Spec:       baseSpec(),
+			}
+			mixedFilter.Spec.Version = &v1alpha1.VersionSelector{Constraint: ">=1.0.0"}
+			mixedFilter.Spec.SemverFilter = `^1\.` //nolint:staticcheck // testing CEL rejection of deprecated field
+			Expect(k8sClient.Create(ctx, mixedFilter)).To(MatchError(ContainSubstring("semverFilter can only be set together with semver")))
+
+			By("rejecting empty spec.version")
+			emptyVer := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace.GetName(), Name: "cel-empty-version"},
+				Spec:       baseSpec(),
+			}
+			emptyVer.Spec.Version = &v1alpha1.VersionSelector{}
+			Expect(k8sClient.Create(ctx, emptyVer)).To(MatchError(ContainSubstring("constraint must be specified")))
+
+			By("rejecting neither spec.version nor spec.semver")
+			neither := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace.GetName(), Name: "cel-neither"},
+				Spec:       baseSpec(),
+			}
+			Expect(k8sClient.Create(ctx, neither)).To(MatchError(ContainSubstring("exactly one of semver or version must be specified")))
 		})
 	})
 })

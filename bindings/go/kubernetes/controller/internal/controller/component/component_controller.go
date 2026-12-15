@@ -22,6 +22,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/descriptor/normalisation/json/v4alpha3"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -278,6 +280,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		return ctrl.Result{}, fmt.Errorf("failed to load configurations: %w", err)
 	}
 
+	var genericCfg *genericv1.Config
+	if cfg != nil {
+		genericCfg = cfg.Config
+	}
+	registry, err := versioningspec.RegistryFromConfig(genericCfg)
+	if err != nil {
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetConfigurationFailedReason, err.Error())
+
+		return ctrl.Result{}, fmt.Errorf("failed to build versioning registry: %w", err)
+	}
+
 	pm, err := r.PluginManagerFor(ctx, cfg)
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetConfigurationFailedReason, err.Error())
@@ -312,7 +325,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		return ctrl.Result{}, fmt.Errorf("failed to get repository for component %s: %w", component.Spec.Component, err)
 	}
 
-	version, err := r.DetermineEffectiveVersionFromRepo(ctx, component, cvRepo)
+	version, err := r.DetermineEffectiveVersionFromRepo(ctx, component, cvRepo, registry)
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, component, v1alpha1.CheckVersionFailedReason, err.Error())
 
@@ -444,17 +457,22 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, component *v1alpha1.Co
 }
 
 func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, component *v1alpha1.Component,
-	repo repository.ComponentVersionRepository,
+	repo repository.ComponentVersionRepository, registry *versioning.Registry,
 ) (string, error) {
-	// The controller resolves versions with the loose-semver default; Spec.Semver
-	// is a semver constraint by CRD contract.
-	registry := versioning.Default()
+	if registry == nil {
+		registry = versioning.Default()
+	}
 
-	// Fast path: if Spec.Semver is a single version (not a constraint),
-	// skip the ListComponentVersions call. Any not-found error will be
-	// surfaced by the subsequent GetComponentVersion call.
-	if registry.Valid(component.Spec.Semver) {
-		return ocm.ApplyDowngradePolicy(registry, component, component.Spec.Semver)
+	selector, err := component.Spec.EffectiveVersion()
+	if err != nil {
+		return "", reconcile.TerminalError(fmt.Errorf("invalid version selector: %w", err))
+	}
+
+	// Fast path: if Constraint is a single version valid in the configured
+	// registry, skip the ListComponentVersions call. Any not-found error will
+	// be surfaced by the subsequent GetComponentVersion call.
+	if registry.Valid(selector.Constraint) {
+		return ocm.ApplyDowngradePolicy(registry, component, selector.Constraint)
 	}
 
 	versions, err := repo.ListComponentVersions(ctx, component.Spec.Component)
@@ -464,11 +482,11 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 	if len(versions) == 0 {
 		return "", fmt.Errorf("component %s not found in repository", component.Spec.Component)
 	}
-	filter, err := ocm.RegexpFilter(component.Spec.SemverFilter)
+	filter, err := ocm.RegexpFilter(selector.Filter)
 	if err != nil {
 		return "", reconcile.TerminalError(fmt.Errorf("failed to parse regexp filter: %w", err))
 	}
-	latestVersion, err := ocm.GetLatestValidVersion(ctx, registry, versions, component.Spec.Semver, filter)
+	latestVersion, err := ocm.GetLatestValidVersion(ctx, registry, versions, selector.Constraint, filter)
 	if err != nil {
 		return "", reconcile.TerminalError(fmt.Errorf("failed to get valid latest version: %w", err))
 	}

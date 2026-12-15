@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,7 +18,27 @@ var (
 
 const KindComponent = "Component"
 
+// VersionSelector selects a component version from the repository.
+// +kubebuilder:validation:XValidation:rule="has(self.constraint) && self.constraint != ”",message="constraint must be specified"
+type VersionSelector struct {
+	// Constraint selects the newest version matching this expression,
+	// evaluated in each configured versioning scheme's grammar (for example
+	// ">=1.2.0" for semver or ">=2024.03.15 <2024.10.01" for calver).
+	// An exact version valid in the configured registry takes the fast path
+	// without listing versions.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	Constraint string `json:"constraint,omitempty"`
+
+	// Filter is a regular expression applied to candidate versions before
+	// Constraint evaluation.
+	// +optional
+	Filter string `json:"filter,omitempty"`
+}
+
 // ComponentSpec defines the desired state of Component.
+// +kubebuilder:validation:XValidation:rule="(has(self.semver) && self.semver != ” ? 1 : 0) + (has(self.version) ? 1 : 0) == 1",message="exactly one of semver or version must be specified"
+// +kubebuilder:validation:XValidation:rule="!has(self.semverFilter) || self.semverFilter == ” || (has(self.semver) && self.semver != ”)",message="semverFilter can only be set together with semver"
 type ComponentSpec struct {
 	// RepositoryRef is a reference to a Repository.
 	// +required
@@ -36,12 +57,21 @@ type ComponentSpec struct {
 	// +optional
 	DowngradePolicy DowngradePolicy `json:"downgradePolicy,omitempty"`
 
+	// Version selects which component version to reconcile.
+	// Mutually exclusive with the deprecated Semver and SemverFilter fields.
+	// +optional
+	Version *VersionSelector `json:"version,omitempty"`
+
 	// Semver defines the constraint of the fetched version. '>=v0.1'.
-	// +required
-	Semver string `json:"semver"`
+	//
+	// Deprecated: Use Version.Constraint instead.
+	// +optional
+	Semver string `json:"semver,omitempty"`
 
 	// SemverFilter is a regex pattern to filter the versions within the Semver
 	// range.
+	//
+	// Deprecated: Use Version.Filter instead.
 	// +optional
 	SemverFilter string `json:"semverFilter,omitempty"`
 
@@ -70,6 +100,34 @@ type ComponentSpec struct {
 	Suspend bool `json:"suspend,omitempty"`
 }
 
+// EffectiveVersion validates and returns the effective VersionSelector,
+// translating the deprecated Semver and SemverFilter fields when Version is not set.
+func (s ComponentSpec) EffectiveVersion() (VersionSelector, error) {
+	hasSemver := s.Semver != ""
+	hasFilter := s.SemverFilter != ""
+	hasVersion := s.Version != nil
+
+	switch {
+	case hasVersion && hasSemver:
+		return VersionSelector{}, errors.New("spec.version and deprecated spec.semver are mutually exclusive")
+	case hasVersion:
+		if hasFilter {
+			return VersionSelector{}, errors.New("deprecated spec.semverFilter cannot be used with spec.version; use spec.version.filter")
+		}
+		if s.Version.Constraint == "" {
+			return VersionSelector{}, errors.New("spec.version.constraint must be specified")
+		}
+		return *s.Version, nil
+	case hasSemver:
+		return VersionSelector{
+			Constraint: s.Semver,
+			Filter:     s.SemverFilter,
+		}, nil
+	default:
+		return VersionSelector{}, errors.New("exactly one of spec.version or spec.semver must be specified")
+	}
+}
+
 // ComponentStatus defines the observed state of Component.
 type ComponentStatus struct {
 	// ObservedGeneration is the last observed generation of the ComponentStatus
@@ -82,7 +140,7 @@ type ComponentStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// Component specifies the concrete version of the component that was
-	// fetched after based on the semver constraints during the last successful
+	// fetched based on the version selector during the last successful
 	// reconciliation.
 	// +optional
 	Component ComponentInfo `json:"component,omitempty"`

@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -247,10 +248,18 @@ func (r *Reconciler) reconcile(ctx context.Context, discovery *v1alpha1.Discover
 		}
 	}
 
+	registry, err := versioningspec.RegistryFromConfig(genericCfg)
+	if err != nil {
+		status.MarkNotReady(r.EventRecorder, discovery, v1alpha1.GetConfigurationFailedReason, err.Error())
+
+		return ctrl.Result{}, fmt.Errorf("failed to build versioning registry: %w", err)
+	}
+
 	resolver, err := resolvers.NewFromConfig(ctx, genericCfg, ocirepository.Scheme, resolvers.Options{
-		RepoProvider:      pm.ComponentVersionRepositoryRegistry,
-		CredentialGraph:   credentialGraph,
-		ComponentPatterns: []string{info.Component},
+		RepoProvider:       pm.ComponentVersionRepositoryRegistry,
+		CredentialGraph:    credentialGraph,
+		ComponentPatterns:  []string{info.Component},
+		VersioningRegistry: registry,
 	}, spec)
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, discovery, v1alpha1.GetRepositoryFailedReason, err.Error())

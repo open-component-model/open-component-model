@@ -63,7 +63,7 @@ func TestReconcile_RepositoryNotReady_RequeuesWithBackoff(t *testing.T) {
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "test-repo"},
 			Component:     "ocm.software/test",
-			Semver:        "1.0.0",
+			Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			Interval:      metav1.Duration{Duration: time.Minute},
 		},
 	}
@@ -120,7 +120,7 @@ func TestReconcile_RepositoryBeingDeleted_RequeuesWithBackoff(t *testing.T) {
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "test-repo"},
 			Component:     "ocm.software/test",
-			Semver:        "1.0.0",
+			Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			Interval:      metav1.Duration{Duration: time.Minute},
 		},
 	}
@@ -158,7 +158,7 @@ func TestReconcile_RepositoryNotFound_ReturnsError(t *testing.T) {
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "nonexistent-repo"},
 			Component:     "ocm.software/test",
-			Semver:        "1.0.0",
+			Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			Interval:      metav1.Duration{Duration: time.Minute},
 		},
 	}
@@ -224,7 +224,7 @@ func TestReconcile_RepositoryNotReady_ComponentMarkedNotReady(t *testing.T) {
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "test-repo"},
 			Component:     "ocm.software/test",
-			Semver:        "1.0.0",
+			Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			Interval:      metav1.Duration{Duration: time.Minute},
 		},
 	}

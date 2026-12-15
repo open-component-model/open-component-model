@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"encoding/json/v2"
+	"errors"
 	"log/slog"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -18,6 +19,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
@@ -763,6 +765,25 @@ var _ = Describe("ocm utility", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(versionLatest).To(Equal(Version1))
 		})
+		It("supports custom versioning schemes and excludes foreign-grammar versions", func(ctx SpecContext) {
+			calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+			Expect(ok).To(BeTrue())
+			semver, ok := versioning.BuiltinScheme(versioning.BuiltinLooseSemver)
+			Expect(ok).To(BeTrue())
+			mixed := versioning.NewRegistry(calver, semver)
+
+			versions := []string{"2024.03.15", "2024.06.01", "2024.11.01", "1.0.0", "1.2.0", "2.0.0"}
+
+			// CalVer constraint must select only CalVer versions.
+			gotCalver, err := GetLatestValidVersion(ctx, mixed, versions, ">=2024.03.15 <2024.10.01")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(gotCalver).To(Equal("2024.06.01"))
+
+			// Semver constraint must NOT pick a higher-rank CalVer version.
+			gotSemver, err := GetLatestValidVersion(ctx, mixed, versions, ">=1.0.0 <2.0.0")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(gotSemver).To(Equal("1.2.0"))
+		})
 	})
 
 	Context("apply downgrade policy", func() {
@@ -820,10 +841,41 @@ var _ = Describe("ocm utility", func() {
 			Expect(err.Error()).To(ContainSubstring("unknown downgrade policy: bogus"))
 		})
 
-		It("returns a terminal error if the previously-reconciled version is malformed", func() {
+		It("returns a non-terminal error under Deny if the previously-reconciled version is not valid under configured schemes", func() {
 			_, err := ApplyDowngradePolicy(versioning.Default(), componentWith("not-a-version", v1alpha1.DowngradePolicyDeny), "1.0.0")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("failed to check reconciled version"))
+			Expect(err.Error()).To(ContainSubstring("spec.downgradePolicy=Allow"))
+			Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
+		})
+
+		It("allows transitioning from an incompatible previous version under Allow", func() {
+			calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+			Expect(ok).To(BeTrue())
+			calverOnly := versioning.NewRegistry(calver)
+
+			got, err := ApplyDowngradePolicy(calverOnly, componentWith("1.0.0", v1alpha1.DowngradePolicyAllow), "2024.03.15")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got).To(Equal("2024.03.15"))
+		})
+
+		It("treats scheme rank order as part of upgrade and downgrade checks", func() {
+			calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+			Expect(ok).To(BeTrue())
+			awsDate, ok := versioning.BuiltinScheme(versioning.BuiltinAWSDate)
+			Expect(ok).To(BeTrue())
+
+			// aws-date outranks calver: transitioning calver -> aws-date is an upgrade.
+			awsDateFirst := versioning.NewRegistry(awsDate, calver)
+			got, err := ApplyDowngradePolicy(awsDateFirst, componentWith("2024.03.15", v1alpha1.DowngradePolicyDeny), "2024-03-15")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got).To(Equal("2024-03-15"))
+
+			// calver outranks aws-date: transitioning calver -> aws-date is a downgrade.
+			calverFirst := versioning.NewRegistry(calver, awsDate)
+			_, err = ApplyDowngradePolicy(calverFirst, componentWith("2024.03.15", v1alpha1.DowngradePolicyDeny), "2024-03-15")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cannot be downgraded"))
 		})
 	})
 })
