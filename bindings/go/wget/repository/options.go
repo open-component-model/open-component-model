@@ -21,8 +21,8 @@ type Options struct {
 	// ChecksumConfig steers the digest processor's checksum mode. Nil means
 	// "compute SHA-256 without external verification".
 	ChecksumConfig *checksumhttpv1alpha1.Config
-	// HTTPConfig supplies the retry settings of the digest processor. Nil keeps
-	// the default number of attempts.
+	// HTTPConfig supplies the retry settings of the digest processor and, when
+	// Client is nil, the configuration of the client. Nil keeps the defaults.
 	HTTPConfig *httpv1alpha1.Config
 }
 
@@ -55,10 +55,12 @@ func WithChecksumConfig(cfg *checksumhttpv1alpha1.Config) Option {
 	}
 }
 
-// WithHTTPConfig sets the HTTP configuration whose retry settings, global or
-// for the host of the resource URL, bound how often the digest processor
-// restarts a download whose body failed mid-stream. Its transport
-// settings are not applied here: the client comes from [WithHTTPClient].
+// WithHTTPConfig sets the HTTP configuration of the repository. Its retry
+// settings, global or for the host of the resource URL, bound how often the
+// digest processor restarts a download whose body failed mid-stream. When no
+// client is set with [WithHTTPClient], the repository also builds its client
+// from it, so its TLS, timeout and transport retry settings apply. A client
+// set with [WithHTTPClient] is used as given.
 func WithHTTPConfig(cfg *httpv1alpha1.Config) Option {
 	return func(o *Options) {
 		o.HTTPConfig = cfg

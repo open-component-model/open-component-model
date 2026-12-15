@@ -79,7 +79,10 @@ func NewResourceRepository(opts ...Option) *ResourceRepository {
 	}
 	client := options.Client
 	if client == nil {
-		client = ocmhttp.New()
+		// Without an explicit client, build it from the HTTP configuration so its
+		// TLS, timeout and retry settings apply. A nil configuration yields the
+		// default client.
+		client = ocmhttp.New(ocmhttp.WithConfig(options.HTTPConfig))
 	}
 	var maxSize int64
 	if options.MaxDownloadSize != nil {
