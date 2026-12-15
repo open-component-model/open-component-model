@@ -115,7 +115,7 @@ func NewTransportWithTLS(cfg *httpv1alpha1.TimeoutConfig, tlsCfg *httpv1alpha1.T
 		tlsConf = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 	if insecure {
-		tlsConf.InsecureSkipVerify = true
+		tlsConf.InsecureSkipVerify = true //nolint:gosec // G402: explicit user opt-in via TLSConfig.InsecureSkipVerify, warned about below
 		slog.Warn("HTTP transport built with InsecureSkipVerify=true; TLS certificate verification is disabled — connections are vulnerable to MITM attacks")
 	} else {
 		tlsConf.RootCAs = rootCAs
