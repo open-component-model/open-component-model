@@ -13,6 +13,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"sigs.k8s.io/yaml"
 
 	"ocm.software/open-component-model/bindings/go/cli/cmd/configuration"
@@ -26,6 +29,7 @@ import (
 	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
@@ -35,6 +39,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/transfer"
 	transferv1alpha1 "ocm.software/open-component-model/bindings/go/transfer/v1alpha1/spec"
 	graphPkg "ocm.software/open-component-model/bindings/go/transform/graph"
+	graphBuilder "ocm.software/open-component-model/bindings/go/transform/graph/builder"
 	graphRuntime "ocm.software/open-component-model/bindings/go/transform/graph/runtime"
 	transformv1alpha1 "ocm.software/open-component-model/bindings/go/transform/spec/v1alpha1"
 )
@@ -51,6 +56,23 @@ const (
 	// Each node emits 2 events (Running + Completed/Failed) and since the tracker consumes
 	// them faster than the transfer produces, 16 is enough to avoid blocking with room to grow.
 	eventBufferSize = 16
+)
+
+// Tracing of the command. The root span covers the whole transfer: resolving
+// the component versions, building the graph and running it. Each phase of the
+// command is a child span of the root span.
+const (
+	ScopeName    = "ocm.software/open-component-model/bindings/go/cli/cmd/transfer/component-version"
+	SpanTransfer = "Transfer.ComponentVersion"
+
+	SpanLoadSpec                 = "Transfer.LoadSpec"
+	SpanResolveComponentVersions = "Transfer.ResolveComponentVersions"
+	SpanBuildGraph               = "Transfer.BuildGraph"
+	SpanProcessGraph             = "Transfer.ProcessGraph"
+
+	AttrSource = "ocm.transfer.source"
+	AttrTarget = "ocm.transfer.target"
+	AttrNodes  = "ocm.transfer.graph.nodes"
 )
 
 func New() *cobra.Command {
@@ -188,6 +210,21 @@ transfer component-version --transfer-spec spec.yaml
 	return cmd
 }
 
+// startTransferSpan starts the root span of the transfer and puts its context
+// into cmd, so the spans of the resolution and of the graph nodes are below it.
+func startTransferSpan(cmd *cobra.Command, args []string) (context.Context, trace.Span) {
+	var attrs []attribute.KeyValue
+	if len(args) == 2 {
+		attrs = append(attrs,
+			attribute.String(AttrSource, telemetry.RedactText(args[0])),
+			attribute.String(AttrTarget, telemetry.RedactText(args[1])),
+		)
+	}
+	ctx, span := otel.Tracer(ScopeName).Start(cmd.Context(), SpanTransfer, trace.WithAttributes(attrs...)) //nolint:spancheck // the caller ends the span
+	cmd.SetContext(ctx)
+	return ctx, span //nolint:spancheck // see above
+}
+
 func transferArgs(cmd *cobra.Command, args []string) error {
 	specPath, err := cmd.Flags().GetString(FlagTransferSpec)
 	if err != nil {
@@ -209,8 +246,12 @@ func transferArgs(cmd *cobra.Command, args []string) error {
 	return cobra.ExactArgs(2)(cmd, args)
 }
 
-func TransferComponentVersion(cmd *cobra.Command, args []string) error {
-	ctx := cmd.Context()
+func TransferComponentVersion(cmd *cobra.Command, args []string) (err error) {
+	ctx, span := startTransferSpan(cmd, args)
+	defer func() {
+		telemetry.FailSpan(span, err)
+		span.End()
+	}()
 
 	dryRun, err := cmd.Flags().GetBool(FlagDryRun)
 	if err != nil {
@@ -257,7 +298,7 @@ func TransferComponentVersion(cmd *cobra.Command, args []string) error {
 
 	if specPath != "" {
 		op := tracker.StartOperation("Loading transfer spec")
-		tgd, err = loadTransferSpec(specPath, cmd.InOrStdin())
+		tgd, err = loadTransferSpec(ctx, specPath, cmd.InOrStdin())
 		op.Finish(err)
 		if err != nil {
 			return err
@@ -295,11 +336,10 @@ func TransferComponentVersion(cmd *cobra.Command, args []string) error {
 	buildOp := tracker.StartOperation("Building transformation graph",
 		progress.WithEvents(buildEvents, mapEvent, len(tgd.Transformations)),
 		progress.WithErrorFormatter(formatError))
-	graph, err := b.
+	graph, err := buildGraph(ctx, b.
 		WithConcurrency(concurrency).
 		WithEvents(make(chan graphRuntime.ProgressEvent, eventBufferSize)).
-		WithBuildEvents(buildEvents).
-		BuildAndCheck(tgd)
+		WithBuildEvents(buildEvents), tgd)
 	buildOp.Finish(err)
 	if err != nil {
 		reader, rerr := renderTGD(tgd, output)
@@ -343,7 +383,7 @@ func TransferComponentVersion(cmd *cobra.Command, args []string) error {
 		progress.WithConcurrency[*graphPkg.Transformation](concurrency),
 		progress.WithErrorFormatter(formatError))
 
-	if err := graph.Process(ctx); err != nil {
+	if err := processGraph(ctx, graph); err != nil {
 		op.Finish(err)
 		return fmt.Errorf("graph execution failed: %w", err)
 	}
@@ -354,10 +394,32 @@ func TransferComponentVersion(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// buildGraph wires and checks every transformation node of tgd.
+func buildGraph(ctx context.Context, b *graphBuilder.Builder, tgd *transformv1alpha1.TransformationGraphDefinition) (_ *graphBuilder.Graph, err error) {
+	_, span := otel.Tracer(ScopeName).Start(ctx, SpanBuildGraph)
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
+	return b.BuildAndCheck(tgd)
+}
+
+// processGraph runs the transformations of graph. The span of each node is a
+// child of the span of this phase.
+func processGraph(ctx context.Context, graph *graphBuilder.Graph) (err error) {
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanProcessGraph, trace.WithAttributes(
+		attribute.Int(AttrNodes, graph.NodeCount()),
+	))
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
+	return graph.Process(ctx)
+}
+
 // loadTransferSpec reads a TransformationGraphDefinition from a file path or stdin (when path is "-").
-func loadTransferSpec(path string, stdin io.Reader) (*transformv1alpha1.TransformationGraphDefinition, error) {
+func loadTransferSpec(ctx context.Context, path string, stdin io.Reader) (_ *transformv1alpha1.TransformationGraphDefinition, err error) {
+	_, span := otel.Tracer(ScopeName).Start(ctx, SpanLoadSpec)
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
+
 	var data []byte
-	var err error
 
 	if path == "-" {
 		data, err = io.ReadAll(stdin)
@@ -413,8 +475,10 @@ func buildGraphDefinitionFromArgs(
 	pm *manager.PluginManager,
 	credGraph credentials.Resolver,
 	resolutionEvents chan<- resolutionEvent,
-) (*transformv1alpha1.TransformationGraphDefinition, error) {
-	ctx := cmd.Context()
+) (_ *transformv1alpha1.TransformationGraphDefinition, err error) {
+	ctx, span := otel.Tracer(ScopeName).Start(cmd.Context(), SpanResolveComponentVersions)
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
 	cfg := octx.Configuration()
 
 	if len(args) != 2 {

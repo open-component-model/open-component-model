@@ -11,8 +11,14 @@ import (
 	"strings"
 	"sync"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"ocm.software/open-component-model/bindings/go/descriptor/normalisation/algorithms"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
+	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -58,12 +64,19 @@ type multiResolver struct {
 // digest recorded during recursive discovery of parent component references; if both exist,
 // both must match. An OCI digest root pin (see [repository.ParseDigestPin]) reads the component
 // version from the artifact with that digest instead of resolving the version tag.
-func (r *multiResolver) Resolve(ctx context.Context, key string) (*discoveryValue, error) {
+func (r *multiResolver) Resolve(ctx context.Context, key string) (_ *discoveryValue, err error) {
 	parts := strings.SplitN(key, ":", 2)
 	if len(parts) != 2 {
 		return nil, fmt.Errorf("invalid key format %q: expected component:version", key)
 	}
 	component, version := parts[0], parts[1]
+
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanResolveComponentVersion, trace.WithAttributes(
+		attribute.String(oci.AttrComponentName, component),
+		attribute.String(oci.AttrComponentVersion, version),
+	))
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
 
 	slog.DebugContext(ctx, "resolving component version", "component", component, "version", version)
 

@@ -72,12 +72,16 @@ func (t *TransferOCIArtifact) Transform(ctx context.Context, step runtime.Typed)
 		return nil, fmt.Errorf("repository does not support streaming transfers")
 	}
 
-	stream, err := streamingRepo.DownloadResourceStream(ctx, srcResource, srcCreds)
+	stream, err := inSpan(ctx, SpanDownloadResourceStream, resourceAttrs(srcResource), func(ctx context.Context) (ocistream.ResourceStream, error) {
+		return streamingRepo.DownloadResourceStream(ctx, srcResource, srcCreds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed creating resource stream for %v: %w", srcResource.ToIdentity(), err)
 	}
 
-	updatedResource, err := streamingRepo.UploadResourceStream(ctx, targetResource, stream, dstCreds)
+	updatedResource, err := inSpan(ctx, SpanUploadResourceStream, resourceAttrs(targetResource), func(ctx context.Context) (*descriptor.Resource, error) {
+		return streamingRepo.UploadResourceStream(ctx, targetResource, stream, dstCreds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed streaming OCI artifact %v: %w", srcResource.ToIdentity(), err)
 	}

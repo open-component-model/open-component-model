@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 
+	"go.opentelemetry.io/otel/attribute"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/spec/transformation/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -50,12 +52,19 @@ func (t *GetComponentVersion) Transform(ctx context.Context, step runtime.Typed)
 		}
 	}
 
-	repo, err := t.RepoProvider.GetComponentVersionRepository(ctx, repoSpec, creds)
+	repo, err := inSpan(ctx, SpanGetRepository, repositoryAttrs(repoSpec), func(ctx context.Context) (repository.ComponentVersionRepository, error) {
+		return t.RepoProvider.GetComponentVersionRepository(ctx, repoSpec, creds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed getting component version repository: %w", err)
 	}
 
-	desc, err := repo.GetComponentVersion(ctx, component, version)
+	desc, err := inSpan(ctx, SpanGetComponentVersion, []attribute.KeyValue{
+		attribute.String(oci.AttrComponentName, component),
+		attribute.String(oci.AttrComponentVersion, version),
+	}, func(ctx context.Context) (*descriptor.Descriptor, error) {
+		return repo.GetComponentVersion(ctx, component, version)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed getting component version %s:%s: %w", component, version, err)
 	}

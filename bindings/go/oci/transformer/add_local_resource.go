@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/credentials"
@@ -94,7 +95,9 @@ func (t *AddLocalResource) Transform(ctx context.Context, step runtime.Typed) (r
 	}
 
 	// Get repository
-	repo, err := t.RepoProvider.GetComponentVersionRepository(ctx, repoSpec, creds)
+	repo, err := inSpan(ctx, SpanGetRepository, repositoryAttrs(repoSpec), func(ctx context.Context) (repository.ComponentVersionRepository, error) {
+		return t.RepoProvider.GetComponentVersionRepository(ctx, repoSpec, creds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed getting component version repository: %w", err)
 	}
@@ -124,7 +127,9 @@ func (t *AddLocalResource) Transform(ctx context.Context, step runtime.Typed) (r
 	}
 
 	// Get blob from file spec
-	content, err := filesystem.GetBlobFromSpec(ctx, &contentSpec)
+	content, err := inSpan(ctx, SpanOpenBlob, nil, func(ctx context.Context) (blob.ReadOnlyBlob, error) {
+		return filesystem.GetBlobFromSpec(ctx, &contentSpec)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed getting blob from file spec: %w", err)
 	}
