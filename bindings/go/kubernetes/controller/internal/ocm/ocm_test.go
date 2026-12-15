@@ -1,11 +1,15 @@
 package ocm
 
 import (
+	"bytes"
+	"crypto"
 	"encoding/json/v2"
+	"log/slog"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,12 +22,68 @@ import (
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/runtime/versioning"
+	"ocm.software/open-component-model/bindings/go/signing"
 )
+
+var _ = Describe("ResolveReferencePath", func() {
+	It("returns the final descriptor and warns about a reference without digest below a digested one", func(ctx SpecContext) {
+		newDesc := func(name string, refs ...descruntime.Reference) *descruntime.Descriptor {
+			return &descruntime.Descriptor{
+				Meta: descruntime.Meta{Version: "v2"},
+				Component: descruntime.Component{
+					ComponentMeta: descruntime.ComponentMeta{
+						ObjectMeta: descruntime.ObjectMeta{Name: name, Version: "1.0.0"},
+					},
+					Provider:   descruntime.Provider{Name: "ocm.software"},
+					References: refs,
+				},
+			}
+		}
+		ref := func(name, component string) descruntime.Reference {
+			return descruntime.Reference{
+				ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: name, Version: "1.0.0"}},
+				Component:   component,
+			}
+		}
+
+		c := newDesc("ocm.software/c")
+		b := newDesc("ocm.software/b", ref("c", "ocm.software/c"))
+		repo, specData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), []*descruntime.Descriptor{b, c})
+
+		stored, err := repo.GetComponentVersion(ctx, "ocm.software/b", "1.0.0")
+		Expect(err).NotTo(HaveOccurred())
+		dig, err := signing.GenerateDigest(ctx, stored, slog.New(slog.DiscardHandler),
+			signing.DefaultNormalisationAlgorithm, crypto.SHA256.String())
+		Expect(err).NotTo(HaveOccurred())
+		refB := ref("b", "ocm.software/b")
+		refB.Digest = *dig
+		a := newDesc("ocm.software/a", refB)
+
+		repoSpec := &runtime.Raw{}
+		Expect(runtime.NewScheme(runtime.WithAllowUnknown()).Decode(bytes.NewReader(specData), repoSpec)).To(Succeed())
+
+		pm, err := setup.NewPluginManager(ctx, nil, slog.New(slog.DiscardHandler), setup.WithTempDir(GinkgoT().TempDir()))
+		Expect(err).NotTo(HaveOccurred())
+		logger := logr.Discard()
+
+		desc, _, err := ResolveReferencePath(ctx, resolution.NewResolver(&logger), a,
+			[]runtime.Identity{{"name": "b"}, {"name": "c"}},
+			&resolution.Options{RepositorySpec: repoSpec, PluginManager: pm})
+
+		Expect(desc).NotTo(BeNil())
+		Expect(desc.Component.Name).To(Equal("ocm.software/c"))
+		Expect(err).To(MatchError(ErrUnverifiedReference))
+		Expect(err.Error()).To(ContainSubstring("reference path step 2: component reference c:1.0.0 records no digest"))
+		Expect(err.Error()).NotTo(ContainSubstring("reference path step 1"))
+	})
+})
 
 var _ = Describe("ocm utility", func() {
 	Context("get effective config", func() {

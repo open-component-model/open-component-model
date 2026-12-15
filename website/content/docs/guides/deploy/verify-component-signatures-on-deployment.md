@@ -237,10 +237,12 @@ Component references can carry digests. When the controller resolves a reference
 digest, it computes a fresh digest of the referenced component and compares it against the
 recorded value. If they do not match, reconciliation fails.
 
-A reference without a digest is resolved without verification. A reference with only some digest
-fields set fails the `Resource`, `Deployer` or `NamespacedDeployer` whose reference path goes
-through it: a digest must be complete or absent. When signature verification is configured, the
-`Component` itself reports both cases only as the "not safely digestible" warning described below.
+A reference without a digest is resolved without verification, and the `Resource`, `Deployer` or
+`NamespacedDeployer` emits a `Warning` event for each such reference on its reference path. It
+stays Ready. A reference with only some digest fields set fails the `Resource`, `Deployer` or
+`NamespacedDeployer` whose reference path goes through it: a digest must be complete or absent.
+When signature verification is configured, the `Component` itself reports both cases only as the
+"not safely digestible" warning described below.
 
 Reference digests are computed and added automatically by `ocm add cv`. The `ocm sign cv`
 command checks that the component version is safely digestible and warns if any reference or
@@ -344,6 +346,18 @@ the recorded digest when it downloads the content.
 `verificationPolicy` covers the content of the selected resource only. Whether the component
 version that records the digest is authentic depends on the signature verification and the
 reference digests described on this page.
+
+### Symptom: "component reference not verified" event
+
+A `Resource`, `Deployer` or `NamespacedDeployer` is Ready, but emits a `Warning` event containing
+"component reference not verified: reference path step N: component reference ... records no digest".
+
+**Cause:** A component reference on the reference path records no digest, so the controller cannot
+check the referenced component version against its parent. This happens with or without signature
+verification.
+
+**Fix:** Rebuild the parent component version so that its references carry digests (`ocm add cv`
+computes them), re-sign it if it is signed, and then publish it.
 
 ### Symptom: "not safely digestible" event
 

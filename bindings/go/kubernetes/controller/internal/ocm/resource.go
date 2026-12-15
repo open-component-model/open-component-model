@@ -107,10 +107,15 @@ func RequireResourceDigest(res *descriptor.Resource) error {
 	return nil
 }
 
+// ErrUnverifiedReference is returned together with the resolved descriptor when a component reference on the
+// reference path records no digest, so the component version it points to is not verified against its parent.
+var ErrUnverifiedReference = errors.New("component reference not verified")
+
 // ResolveReferencePath walks a reference path from a parent component version to a final component version.
 // It returns the final descriptor and repository spec.
-// Each referenced component version is integrity-checked against the digest of its reference. A reference without a
-// digest is resolved unverified; a partial digest is rejected.
+// Each referenced component version is integrity-checked against the digest of its reference; a partial digest is
+// rejected. A reference without a digest is resolved unverified and reported in an error wrapping
+// ErrUnverifiedReference, returned together with the final descriptor and repository spec.
 func ResolveReferencePath(
 	ctx context.Context,
 	resolver *resolution.Resolver,
@@ -125,6 +130,7 @@ func ResolveReferencePath(
 	}
 
 	currentDesc := parentDesc
+	var unverified error
 	for i, refIdentity := range referencePath {
 		logger.V(1).Info("resolving reference", "step", i+1, "identity", refIdentity)
 
@@ -139,8 +145,8 @@ func ResolveReferencePath(
 			return nil, nil, fmt.Errorf("reference path step %d: %w", i+1, err)
 		}
 		if dig == nil {
-			logger.Info("component reference has no digest, the referenced component version is used without verification",
-				"step", i+1, "component", matchedRef.Component, "version", matchedRef.Version)
+			unverified = errors.Join(unverified, fmt.Errorf("%w: reference path step %d: component reference %s:%s records no digest, so %s:%s is not verified against its parent",
+				ErrUnverifiedReference, i+1, matchedRef.Name, matchedRef.Version, matchedRef.Component, matchedRef.Version))
 		}
 
 		refDesc, err := resolver.GetComponentVersion(ctx, opts, resolution.Verification{Digest: dig},
@@ -153,7 +159,7 @@ func ResolveReferencePath(
 		currentDesc = refDesc
 	}
 
-	return currentDesc, opts.RepositorySpec, nil
+	return currentDesc, opts.RepositorySpec, unverified
 }
 
 func findMatchingReference(desc *descriptor.Descriptor, identity runtime.Identity) *descriptor.Reference {

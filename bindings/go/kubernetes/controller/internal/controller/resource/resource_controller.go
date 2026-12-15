@@ -344,7 +344,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		resource.Spec.Resource.ByReference.ReferencePath,
 		resolveOpts,
 	)
-	if err != nil {
+	switch {
+	case errors.Is(err, ocm.ErrUnverifiedReference):
+		event.New(r.EventRecorder, resource, nil, v1alpha1.EventSeverityError, "%s", err.Error())
+	case err != nil:
 		status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetOCMResourceFailedReason, err.Error())
 
 		return ctrl.Result{}, fmt.Errorf("failed to resolve reference path: %w", err)

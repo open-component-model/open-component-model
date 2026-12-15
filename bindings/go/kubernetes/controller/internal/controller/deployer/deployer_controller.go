@@ -602,7 +602,7 @@ func (r *Reconciler) resolveComponentAndMatchResource(
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ComponentDriftResolutionInProgress, err.Error())
 
 		return nil, nil, err
-	case errors.Is(err, resolution.ErrNotSafelyDigestible):
+	case errors.Is(err, resolution.ErrNotSafelyDigestible), errors.Is(err, ocm.ErrUnverifiedReference):
 		// Ignore error, but log event
 		event.New(r.EventRecorder, deployer, nil, deliveryv1alpha1.EventSeverityError, "%s", err.Error())
 	default:
@@ -1179,12 +1179,13 @@ func (r *Reconciler) getEffectiveComponentDescriptor(
 		resource.Spec.Resource.ByReference.ReferencePath,
 		resolveOpts,
 	)
-	if errReferencePath != nil {
+	if errReferencePath != nil && !errors.Is(errReferencePath, ocm.ErrUnverifiedReference) {
 		return nil, fmt.Errorf("failed to resolve resource reference path: %w", errReferencePath)
 	}
 
-	// err may carry ErrNotSafelyDigestible of the parent, which the caller reports as an event.
-	return resourceDescriptor, err
+	// err may carry ErrNotSafelyDigestible of the parent and errReferencePath ErrUnverifiedReference; the caller
+	// reports both as an event.
+	return resourceDescriptor, errors.Join(err, errReferencePath)
 }
 
 func updateDeployedObjectStatusReferences[T client.Object](objs []T, deployer deliveryv1alpha1.DeployerObject) {
