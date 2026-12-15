@@ -239,10 +239,12 @@ recorded value. If they do not match, reconciliation fails.
 
 A reference without a digest is resolved without verification, and the `Resource`, `Deployer` or
 `NamespacedDeployer` emits a `Warning` event for each such reference on its reference path. It
-stays Ready. A reference with only some digest fields set fails the `Resource`, `Deployer` or
-`NamespacedDeployer` whose reference path goes through it: a digest must be complete or absent.
-When signature verification is configured, the `Component` itself reports both cases only as the
-"not safely digestible" warning described below.
+stays Ready. A reference with only some digest fields set fails the `Resource` whose reference
+path goes through it: a digest must be complete or absent. A `Deployer` or `NamespacedDeployer`
+that uses that `Resource` then reports `ResourceIsNotAvailable`. When signature verification is
+configured, the `Component` reports both cases as the "not safely digestible" warning described
+below, but only for the references of its own component version. References further down the
+path are only checked when a `Resource`, `Deployer` or `NamespacedDeployer` resolves them.
 
 Reference digests are computed and added automatically by `ocm add cv`. The `ocm sign cv`
 command checks that the component version is safely digestible and warns if any reference or
@@ -255,8 +257,9 @@ error message. A signature error from inherited configuration appears on the `Co
 `Resource`, `Deployer` or `NamespacedDeployer` that depends on it only reports reason
 `ResourceIsNotAvailable` with "object is not ready". A dependent reports a signature error itself
 only for verifications that its own `ocmConfig` adds. Reference digest errors appear on the
-`Resource` with reason `GetOCMResourceFailed`, and on a `Deployer` or `NamespacedDeployer` with
-reason `GetComponentVersionFailed`. Check the condition with:
+`Resource` with reason `GetOCMResourceFailed`. A `Deployer` or `NamespacedDeployer` that uses
+that `Resource` only reports `ResourceIsNotAvailable` with "object is not ready", so check the
+`Resource` condition. Check the condition with:
 
 ```bash
 kubectl get component <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
@@ -306,16 +309,18 @@ parent component version with correct reference digests, re-sign it, and then pu
 
 ### Symptom: "a digest must be complete or absent"
 
-A `Resource` is not Ready with reason `GetOCMResourceFailed`, or a `Deployer` or
-`NamespacedDeployer` with reason `GetComponentVersionFailed`, and the message contains "digest of
-component reference ... is incomplete".
+A `Resource` is not Ready with reason `GetOCMResourceFailed`, and the message contains "digest of
+component reference ... is incomplete". A `Deployer` or `NamespacedDeployer` that uses that
+`Resource` is not Ready with reason `ResourceIsNotAvailable`.
 
 **Cause:** A component reference on the reference path records only some of its digest fields
 (hash algorithm, normalisation algorithm, value). A partial digest cannot be checked, so the
 controller does not resolve the referenced component version.
 
-**Fix:** Rebuild the parent component version so that its references carry complete digests
-(`ocm add cv` computes them), re-sign it, and then publish it.
+**Fix:** Rebuild the component version that holds the reference so that its references carry
+complete digests (`ocm add cv` computes them). This changes its own digest, so the digest its
+parent records no longer matches: rebuild each component version above it on the path the same
+way, up to the root. Re-sign every one that is signed, and then publish all of them.
 
 ### Symptom: "has no digest to verify" or "has an invalid digest"
 
@@ -356,8 +361,10 @@ A `Resource`, `Deployer` or `NamespacedDeployer` is Ready, but emits a `Warning`
 check the referenced component version against its parent. This happens with or without signature
 verification.
 
-**Fix:** Rebuild the parent component version so that its references carry digests (`ocm add cv`
-computes them), re-sign it if it is signed, and then publish it.
+**Fix:** Rebuild the component version that holds the reference so that its references carry
+digests (`ocm add cv` computes them). This changes its own digest, so the digest its parent
+records no longer matches: rebuild each component version above it on the path the same way, up
+to the root. Re-sign every one that is signed, and then publish all of them.
 
 ### Symptom: "not safely digestible" event
 
