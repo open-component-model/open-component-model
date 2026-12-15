@@ -17,11 +17,11 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/internal/render"
 	daglist "ocm.software/open-component-model/bindings/go/cli/internal/render/graph/list"
 	"ocm.software/open-component-model/bindings/go/cli/internal/repository/ocm"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/dag"
 	"ocm.software/open-component-model/bindings/go/dag/sync"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
-	"ocm.software/open-component-model/bindings/go/oci/compref"
 	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
 )
 
@@ -66,6 +66,10 @@ func GetPlugin(cmd *cobra.Command, args []string) error {
 	}
 
 	config := ocmctx.FromContext(ctx).Configuration()
+	versioningRegistry, err := versioningspec.RegistryFromConfig(config)
+	if err != nil {
+		return fmt.Errorf("could not build versioning registry: %w", err)
+	}
 
 	pluginRegistryFlag, err := cmd.Flags().GetString(FlagRegistry)
 	if err != nil {
@@ -113,7 +117,7 @@ func GetPlugin(cmd *cobra.Command, args []string) error {
 	for _, reg := range pluginRegistries {
 		logger.Debug("Getting plugin registry descriptor", "registry", reg)
 
-		ref, err := compref.Parse(reg)
+		ref, err := ocm.ParseComponentReference(reg, versioningRegistry)
 		if err != nil {
 			return fmt.Errorf("creating component reference for plugin registry %q failed: %w", reg, err)
 		}
@@ -132,7 +136,7 @@ func GetPlugin(cmd *cobra.Command, args []string) error {
 
 		// Get latest version of plugin registry if neither a version nor a digest is specified
 		if ref.Version == "" && ref.Digest == "" {
-			descs, err := ocm.GetComponentVersions(ctx, ocm.GetComponentVersionsOptions{VersionOptions: ocm.VersionOptions{LatestOnly: true}}, ref.Component, ref.Version, repo)
+			descs, err := ocm.GetComponentVersions(ctx, ocm.GetComponentVersionsOptions{VersionOptions: ocm.VersionOptions{LatestOnly: true, Registry: versioningRegistry}}, ref.Component, ref.Version, repo)
 			if err != nil {
 				return fmt.Errorf("failed getting component versions for plugin registry: %w", err)
 			}
