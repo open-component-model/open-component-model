@@ -19,13 +19,10 @@ var (
 const KindComponent = "Component"
 
 // VersionSelector selects a component version from the repository.
-// +kubebuilder:validation:XValidation:rule="has(self.constraint) && self.constraint != ”",message="constraint must be specified"
+// +kubebuilder:validation:XValidation:rule="has(self.constraint) && self.constraint.size() > 0",message="constraint must be specified"
 type VersionSelector struct {
-	// Constraint selects the newest version matching this expression,
-	// evaluated in each configured versioning scheme's grammar (for example
-	// ">=1.2.0" for semver or ">=2024.03.15 <2024.10.01" for calver).
-	// An exact version valid in the configured registry takes the fast path
-	// without listing versions.
+	// Constraint selects the newest version matching this expression in the
+	// configured versioning scheme's grammar (e.g. ">=1.2.0" or ">=2024.03.15").
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	Constraint string `json:"constraint,omitempty"`
@@ -37,8 +34,8 @@ type VersionSelector struct {
 }
 
 // ComponentSpec defines the desired state of Component.
-// +kubebuilder:validation:XValidation:rule="(has(self.semver) && self.semver != ” ? 1 : 0) + (has(self.version) ? 1 : 0) == 1",message="exactly one of semver or version must be specified"
-// +kubebuilder:validation:XValidation:rule="!has(self.semverFilter) || self.semverFilter == ” || (has(self.semver) && self.semver != ”)",message="semverFilter can only be set together with semver"
+// +kubebuilder:validation:XValidation:rule="(has(self.semver) && self.semver.size() > 0 ? 1 : 0) + (has(self.version) ? 1 : 0) == 1",message="exactly one of semver or version must be specified"
+// +kubebuilder:validation:XValidation:rule="!has(self.semverFilter) || self.semverFilter.size() == 0 || (has(self.semver) && self.semver.size() > 0)",message="semverFilter can only be set together with semver"
 type ComponentSpec struct {
 	// RepositoryRef is a reference to a Repository.
 	// +required

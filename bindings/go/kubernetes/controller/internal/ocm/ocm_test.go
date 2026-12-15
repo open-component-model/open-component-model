@@ -829,6 +829,16 @@ var _ = Describe("ocm utility", func() {
 			Expect(err.Error()).To(ContainSubstring("cannot be downgraded from version 1.0.0 to version 0.9.0"))
 		})
 
+		It("treats an empty downgrade policy as Deny", func() {
+			got, err := ApplyDowngradePolicy(versioning.Default(), componentWith("1.0.0", ""), "2.0.0")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got).To(Equal("2.0.0"))
+
+			_, err = ApplyDowngradePolicy(versioning.Default(), componentWith("1.0.0", ""), "0.9.0")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cannot be downgraded from version 1.0.0 to version 0.9.0"))
+		})
+
 		It("allows a downgrade with policy Allow", func() {
 			got, err := ApplyDowngradePolicy(versioning.Default(), componentWith("1.0.0", v1alpha1.DowngradePolicyAllow), "0.9.0")
 			Expect(err).ToNot(HaveOccurred())

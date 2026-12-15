@@ -168,8 +168,8 @@ func ApplyDowngradePolicy(registry *versioning.Registry, component *v1alpha1.Com
 		// Explicit opt-out of downgrade protection; this also allows migrating a
 		// live Component across incompatible versioning schemes in one step.
 		return candidate, nil
-	case v1alpha1.DowngradePolicyDeny:
-		// proceed with downgrade check below
+	case "", v1alpha1.DowngradePolicyDeny:
+		// proceed with downgrade check below (empty defaults to Deny)
 	default:
 		return "", reconcile.TerminalError(errors.New("unknown downgrade policy: " + string(component.Spec.DowngradePolicy)))
 	}

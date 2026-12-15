@@ -468,10 +468,18 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 		return "", reconcile.TerminalError(fmt.Errorf("invalid version selector: %w", err))
 	}
 
+	filter, err := ocm.RegexpFilter(selector.Filter)
+	if err != nil {
+		return "", reconcile.TerminalError(fmt.Errorf("failed to parse regexp filter: %w", err))
+	}
+
 	// Fast path: if Constraint is a single version valid in the configured
 	// registry, skip the ListComponentVersions call. Any not-found error will
 	// be surfaced by the subsequent GetComponentVersion call.
 	if registry.Valid(selector.Constraint) {
+		if !filter(selector.Constraint) {
+			return "", reconcile.TerminalError(fmt.Errorf("version %q does not match filter %q", selector.Constraint, selector.Filter))
+		}
 		return ocm.ApplyDowngradePolicy(registry, component, selector.Constraint)
 	}
 
@@ -481,10 +489,6 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 	}
 	if len(versions) == 0 {
 		return "", fmt.Errorf("component %s not found in repository", component.Spec.Component)
-	}
-	filter, err := ocm.RegexpFilter(selector.Filter)
-	if err != nil {
-		return "", reconcile.TerminalError(fmt.Errorf("failed to parse regexp filter: %w", err))
 	}
 	latestVersion, err := ocm.GetLatestValidVersion(ctx, registry, versions, selector.Constraint, filter)
 	if err != nil {

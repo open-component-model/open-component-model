@@ -176,11 +176,8 @@ spec:
                 properties:
                   constraint:
                     description: |-
-                      Constraint selects the newest version matching this expression,
-                      evaluated in each configured versioning scheme's grammar (for example
-                      ">=1.2.0" for semver or ">=2024.03.15 <2024.10.01" for calver).
-                      An exact version valid in the configured registry takes the fast path
-                      without listing versions.
+                      Constraint selects the newest version matching this expression in the
+                      configured versioning scheme's grammar (e.g. ">=1.2.0" or ">=2024.03.15").
                     minLength: 1
                     type: string
                   filter:
@@ -191,7 +188,7 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - message: constraint must be specified
-                  rule: has(self.constraint) && self.constraint != ''
+                  rule: has(self.constraint) && self.constraint.size() > 0
             required:
             - component
             - interval
@@ -199,11 +196,11 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: exactly one of semver or version must be specified
-              rule: '(has(self.semver) && self.semver != '''' ? 1 : 0) + (has(self.version)
+              rule: '(has(self.semver) && self.semver.size() > 0 ? 1 : 0) + (has(self.version)
                 ? 1 : 0) == 1'
             - message: semverFilter can only be set together with semver
-              rule: '!has(self.semverFilter) || self.semverFilter == '''' || (has(self.semver)
-                && self.semver != '''')'
+              rule: '!has(self.semverFilter) || self.semverFilter.size() == 0 || (has(self.semver)
+                && self.semver.size() > 0)'
           status:
             description: ComponentStatus defines the observed state of Component.
             properties:
