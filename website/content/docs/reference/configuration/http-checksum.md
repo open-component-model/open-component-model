@@ -63,30 +63,35 @@ The `mode` field selects how checksum verification behaves. It can be set at
 the top level (applying to all hosts) and overridden per host in the `hosts`
 map.
 
-Verification is header-only: OCM understands the IETF-standard
+Body verification is header-only: OCM understands the IETF-standard
 [RFC 9530](https://www.rfc-editor.org/rfc/rfc9530) `Content-Digest` field and
 the non-standard `x-checksum-sha256`/`x-checksum-sha1`/`x-checksum-md5` family
 (plus `x-goog-meta-*` and `x-amz-meta-*` variants).
 
-On the access side, when the response headers advertise no SHA-256 or SHA-512 checksum, OCM also requests the SHA-256 checksum file next to the artifact (`<artifact URL>.sha256`, the Maven convention) with the same headers and credentials. If that file holds a SHA-256, the digest is pinned from it without downloading the body.
+On the access side, when the response headers advertise no SHA-256 or
+SHA-512 checksum, OCM also requests the SHA-256 checksum file next to the
+artifact (`<artifact URL>.sha256`, the Maven convention) with the same
+headers and credentials. If the first field is a SHA-256 hex value, it
+satisfies both `Require` and `Prefer` without an artifact body download.
+This fallback applies only to GET access with no request body, and is
+skipped after HEAD returns 401, 403, 404, or 410.
 
 ### `Require`
 
-- **Access side:** issues a single HEAD to the artifact URL and pins the
-  digest from the source-advertised response headers. Aborts if no checksum
-  header is advertised.
+- **Access side:** issues HEAD and pins the digest from a checksum header
+  or the SHA-256 checksum file. Aborts if neither supplies a usable checksum.
 - **Input side:** downloads the body, verifies the bytes against the
   advertised header. Fails if no checksum header is advertised.
 
-Use this mode when every mirror is expected to advertise a checksum.
+Use this mode when every mirror is expected to supply a checksum.
 
 ### `Prefer` (default) {#mode-default}
 
 This is the default when `mode` is not set.
 
-- **Access side:** issues a single HEAD and pins the digest from the
-  source-advertised response headers. If nothing is advertised, falls back to
-  downloading the body and hashing it as SHA-256.
+- **Access side:** checks response headers via HEAD, then the SHA-256
+  checksum file. If neither supplies a usable checksum, downloads the body
+  and hashes it as SHA-256.
 - **Input side:** downloads the body, verifies against the advertised header
   when present. If no checksum header is advertised, records SHA-256
   unverified.
@@ -137,9 +142,9 @@ construction before anything is stored.
 
 A `Wget/v1` **access** references bytes on a remote server that any consumer
 will re-fetch on demand. Whenever the mode enables it, the access-side digest
-processor pins the resource digest from what the source advertises in response
-headers via a single HEAD — **the artifact body is never fetched** (unless the
-mode falls back to a download-and-hash).
+processor pins the resource digest from HEAD response headers or the SHA-256
+checksum file. **The artifact body is never fetched** unless the mode falls
+back to a download-and-hash.
 
 ```yaml
 type: generic.config.ocm.software/v1
@@ -153,9 +158,9 @@ configurations:
 
 Semantics:
 
-- The digest processor issues **one HEAD** to the artifact URL to harvest
-  response headers. It **never fetches the artifact body** unless the mode
-  falls through to the download-and-hash path.
+- The digest processor issues **one HEAD** to the artifact URL, then requests
+  the SHA-256 checksum file if needed and allowed. It **never fetches the
+  artifact body** unless the mode falls through to the download-and-hash path.
 - The processor pins only a source-advertised **SHA-256** or **SHA-512** digest
   (SHA-256 preferred) — the algorithms OCM/OCI storage and signing accept on a
   resource. Recording a weaker algorithm would make the component
@@ -163,10 +168,10 @@ Semantics:
   The recorded digest carries `normalisationAlgorithm: genericBlobDigest/v1`;
   it is a legitimate pin because any downstream consumer re-fetches from the
   same source and re-verifies against the same authority.
-- If no SHA-256/SHA-512 digest is advertised and the mode is `Require`, the
-  processor aborts without downloading. `Prefer` falls through to a
-  download-and-hash path (SHA-256), so a source that ships only SHA-1/MD5 still
-  yields a self-describing SHA-256 pin.
+- If neither the headers nor the checksum file supplies a usable
+  SHA-256/SHA-512 digest, `Require` aborts without downloading. `Prefer` falls
+  through to a download-and-hash path (SHA-256), so a source that ships only
+  SHA-1/MD5 still yields a self-describing SHA-256 pin.
 - When the resource already carries a pinned `digest`, its algorithm and value
   MUST agree with the source-advertised digest for the same algorithm; a
   mismatch is a hard error.

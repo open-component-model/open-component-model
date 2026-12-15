@@ -601,7 +601,7 @@ func TestProcessResourceDigest_AccessFastPath(t *testing.T) {
 
 	// checksumFileServer advertises no checksum header, serves sidecar at
 	// /resource.sha256 (404 when empty) and content at /resource. It counts the
-	// GETs of /resource and records the Authorization of the sidecar request.
+	// body requests of /resource and records the Authorization of the sidecar request.
 	type checksumFileServer struct {
 		*httptest.Server
 		bodyGETs  atomic.Int32
@@ -619,7 +619,7 @@ func TestProcessResourceDigest_AccessFastPath(t *testing.T) {
 					return
 				}
 				_, _ = io.WriteString(w, sidecar)
-			case r.URL.Path == "/resource" && r.Method == http.MethodGet:
+			case r.URL.Path == "/resource" && r.Method != http.MethodHead:
 				s.bodyGETs.Add(1)
 				_, _ = w.Write(content)
 			default:
@@ -629,28 +629,49 @@ func TestProcessResourceDigest_AccessFastPath(t *testing.T) {
 		t.Cleanup(s.Close)
 		return s
 	}
-	preferRepo := func(srv *httptest.Server) *repository.ResourceRepository {
+	checksumRepo := func(srv *httptest.Server, mode checksumhttpv1alpha1.ChecksumMode) *repository.ResourceRepository {
 		return repository.NewResourceRepository(repository.WithHTTPClient(srv.Client()),
-			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: checksumhttpv1alpha1.ChecksumModePrefer}))
+			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: mode}))
 	}
 
-	t.Run("SHA-256 checksum file pins the resource digest without a body download", func(t *testing.T) {
+	for _, mode := range []checksumhttpv1alpha1.ChecksumMode{checksumhttpv1alpha1.ChecksumModePrefer, checksumhttpv1alpha1.ChecksumModeRequire} {
+		t.Run("SHA-256 checksum file pins without a body download/"+string(mode), func(t *testing.T) {
+			t.Parallel()
+			srv := newChecksumFileServer(t, strings.ToUpper(sha256)+"  resource\n")
+			creds := &credv1.WgetCredentials{
+				Type:     runtime.NewVersionedType(credv1.WgetCredentialsType, credv1.Version),
+				Username: "user",
+				Password: "pass",
+			}
+			resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/resource?token=x"})
+			repo := checksumRepo(srv.Server, mode)
+			processed, err := repo.ProcessResourceDigest(t.Context(), resource, creds)
+			require.NoError(t, err)
+			require.NotNil(t, processed.Digest)
+			assert.Equal(t, "SHA-256", processed.Digest.HashAlgorithm)
+			assert.Equal(t, sha256, processed.Digest.Value)
+			assert.Equal(t, "Basic dXNlcjpwYXNz|token=x", srv.sidecarAu.Load(),
+				"the checksum file is requested with the artifact's credentials and query")
+			resource.Digest = processed.Digest.DeepCopy()
+			resource.Digest.Value = strings.Repeat("0", 64)
+			_, err = repo.ProcessResourceDigest(t.Context(), resource, creds)
+			require.ErrorContains(t, err, "does not match source-advertised")
+			assert.Zero(t, srv.bodyGETs.Load(), "the artifact body must not be downloaded")
+		})
+	}
+
+	t.Run("non-GET access does not use the checksum file", func(t *testing.T) {
 		t.Parallel()
-		srv := newChecksumFileServer(t, sha256+"  resource\n")
-		creds := &credv1.WgetCredentials{
-			Type:     runtime.NewVersionedType(credv1.WgetCredentialsType, credv1.Version),
-			Username: "user",
-			Password: "pass",
-		}
-		processed, err := preferRepo(srv.Server).ProcessResourceDigest(t.Context(),
-			wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/resource?token=x"}), creds)
+		srv := newChecksumFileServer(t, strings.Repeat("0", 64))
+		resource := wgetResource(t, srv.URL, map[string]any{"verb": http.MethodPost})
+		processed, err := checksumRepo(srv.Server, checksumhttpv1alpha1.ChecksumModePrefer).ProcessResourceDigest(t.Context(), resource, nil)
 		require.NoError(t, err)
 		require.NotNil(t, processed.Digest)
-		assert.Equal(t, "SHA-256", processed.Digest.HashAlgorithm)
 		assert.Equal(t, sha256, processed.Digest.Value)
-		assert.Zero(t, srv.bodyGETs.Load(), "the artifact body must not be downloaded")
-		assert.Equal(t, "Basic dXNlcjpwYXNz|token=x", srv.sidecarAu.Load(),
-			"the checksum file is requested with the artifact's credentials and query")
+		_, err = checksumRepo(srv.Server, checksumhttpv1alpha1.ChecksumModeRequire).ProcessResourceDigest(t.Context(), resource, nil)
+		require.ErrorContains(t, err, "cannot peek HTTP method")
+		assert.Equal(t, int32(1), srv.bodyGETs.Load())
+		assert.Nil(t, srv.sidecarAu.Load(), "the checksum file must not be requested")
 	})
 
 	for name, sidecar := range map[string]string{
@@ -660,7 +681,7 @@ func TestProcessResourceDigest_AccessFastPath(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := newChecksumFileServer(t, sidecar)
-			processed, err := preferRepo(srv.Server).ProcessResourceDigest(t.Context(),
+			processed, err := checksumRepo(srv.Server, checksumhttpv1alpha1.ChecksumModePrefer).ProcessResourceDigest(t.Context(),
 				wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/resource"}), nil)
 			require.NoError(t, err)
 			require.NotNil(t, processed.Digest)
@@ -917,6 +938,7 @@ func TestProcessResourceDigest_PeekRedirectSafety(t *testing.T) {
 	t.Run("credentialed HEAD does not follow a redirect that would leak Authorization", func(t *testing.T) {
 		t.Parallel()
 		var leaked, downstreamHit bool
+		var checksumFileGETs atomic.Int32
 		// downstream records whether the redirect was followed and whether
 		// Authorization survived it.
 		downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -930,6 +952,9 @@ func TestProcessResourceDigest_PeekRedirectSafety(t *testing.T) {
 		defer downstream.Close()
 
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/resource.sha256" {
+				checksumFileGETs.Add(1)
+			}
 			http.Redirect(w, r, downstream.URL+"/elsewhere", http.StatusFound)
 		}))
 		defer origin.Close()
@@ -950,6 +975,7 @@ func TestProcessResourceDigest_PeekRedirectSafety(t *testing.T) {
 		assert.Contains(t, err.Error(), "no advertised checksum")
 		assert.False(t, leaked, "Authorization must not be forwarded across an origin-changing redirect")
 		assert.False(t, downstreamHit, "a credentialed peek must refuse the redirect rather than follow it")
+		assert.Equal(t, int32(1), checksumFileGETs.Load(), "checksum-file redirects must also be refused")
 	})
 
 	t.Run("HEAD mirrors representation-selecting headers from the access spec", func(t *testing.T) {

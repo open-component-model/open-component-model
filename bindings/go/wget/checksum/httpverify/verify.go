@@ -2,9 +2,9 @@
 // or a source's advertised response headers (RFC 9530 Content-Digest and the
 // x-checksum-* family). Verify checks a fully read response body against its
 // headers; Peek issues a single credentialed HEAD, and requests the SHA-256
-// checksum file next to the artifact when the headers advertise nothing. Both the
-// wget input method and the access resource repository use it so both paths
-// verify identically.
+// checksum file next to the artifact when the headers advertise nothing.
+// The wget input method verifies downloaded bytes against headers; the access
+// resource repository uses Peek to pin a digest without an artifact download.
 package httpverify
 
 import (
@@ -53,7 +53,9 @@ type PeekRequest struct {
 // advertised digest whose algorithm appears in prefer (empty means
 // [checksum.All]). When the headers advertise nothing and prefer allows SHA-256,
 // the SHA-256 checksum file next to the artifact (<artifact URL>.sha256, the
-// Maven convention) is requested the same way. Redirects are refused when
+// Maven convention) is requested the same way, unless the request has a body
+// or HEAD reports 401, 403, 404 or 410. Callers must use this fast path only for
+// artifacts fetched with GET. Redirects are refused when
 // NoRedirect is set or credentials are attached, so a 3xx cannot forward
 // Authorization across an origin change.
 func Peek(
@@ -104,12 +106,14 @@ func Peek(
 	// is not fatal: fall through with empty headers so ResolveAdvertised can
 	// report "nothing advertised".
 	headers := http.Header{}
+	var headStatus int
 	client, httpReq, err := newRequest(http.MethodHead, req.URL, req.Body)
 	if err != nil {
 		return checksum.Expected{}, false, err
 	}
 	if resp, herr := client.Do(httpReq); herr == nil {
 		headers = resp.Header
+		headStatus = resp.StatusCode
 		_ = resp.Body.Close()
 	} else {
 		slog.DebugContext(ctx, "httpverify: HEAD failed; falling through with empty headers",
@@ -124,6 +128,12 @@ func Peek(
 	// request body.
 	if err != nil || ok || len(req.Body) > 0 || (len(prefer) > 0 && !slices.Contains(prefer, checksum.SHA256)) {
 		return exp, ok, err
+	}
+	switch headStatus {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		slog.DebugContext(ctx, "httpverify: skipping checksum file after artifact HEAD",
+			"url", req.URL, "status", headStatus)
+		return exp, false, nil
 	}
 	if value, found := checksumFile(ctx, newRequest, req.URL); found {
 		return checksum.Expected{Algorithm: checksum.SHA256, Value: value}, true, nil
@@ -146,31 +156,41 @@ func checksumFile(
 	if u.RawPath != "" {
 		u.RawPath += ".sha256"
 	}
-	client, httpReq, err := newRequest(http.MethodGet, u.String(), nil)
+	checksumURL := u.String()
+	client, httpReq, err := newRequest(http.MethodGet, checksumURL, nil)
 	if err != nil {
+		slog.DebugContext(ctx, "httpverify: cannot build checksum file request", "url", checksumURL, "err", err)
 		return "", false
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		slog.DebugContext(ctx, "httpverify: checksum file request failed", "url", artifactURL, "err", err)
+		slog.DebugContext(ctx, "httpverify: checksum file request failed", "url", checksumURL, "err", err)
 		return "", false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		slog.DebugContext(ctx, "httpverify: checksum file unavailable", "url", checksumURL,
+			"status", resp.StatusCode, "reason", "not-200")
 		return "", false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if err != nil {
+		slog.DebugContext(ctx, "httpverify: cannot read checksum file", "url", checksumURL,
+			"status", resp.StatusCode, "reason", "read", "err", err)
 		return "", false
 	}
 	fields := strings.Fields(string(body))
 	if len(fields) == 0 || len(fields[0]) != hex.EncodedLen(checksum.SHA256.Hash.Size()) {
+		slog.DebugContext(ctx, "httpverify: invalid checksum file", "url", checksumURL,
+			"status", resp.StatusCode, "reason", "malformed")
 		return "", false
 	}
 	if _, err := hex.DecodeString(fields[0]); err != nil {
+		slog.DebugContext(ctx, "httpverify: invalid checksum file", "url", checksumURL,
+			"status", resp.StatusCode, "reason", "malformed", "err", err)
 		return "", false
 	}
-	slog.DebugContext(ctx, "httpverify: digest read from checksum file", "url", artifactURL)
+	slog.DebugContext(ctx, "httpverify: digest read from checksum file", "url", artifactURL, "checksumURL", checksumURL)
 	return strings.ToLower(fields[0]), true
 }
 

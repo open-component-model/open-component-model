@@ -193,9 +193,9 @@ func (r *ResourceRepository) GetResourceDigestProcessorCredentialConsumerIdentit
 }
 
 // ProcessResourceDigest establishes a wget access resource's digest, either by
-// pinning from source-advertised response headers via a single HEAD (Require,
-// Prefer) or by downloading and hashing SHA-256 (Skip, or Prefer with nothing
-// advertised). A pinned Digest must agree with whichever authority was used.
+// pinning from source-advertised response headers via HEAD or a SHA-256 checksum
+// file (Require, Prefer), or by downloading and hashing SHA-256 (Skip, or Prefer
+// with no usable checksum). A pinned Digest must agree with the source used.
 func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource *descriptor.Resource, credentials runtime.Typed) (*descriptor.Resource, error) {
 	url := policyURL(resource)
 	mode := r.checksumConfig.ModeForURL(url)
@@ -293,6 +293,13 @@ func (r *ResourceRepository) processDigestViaPeek(
 	wget := v1.Wget{}
 	if err := accessspec.Scheme.Convert(resource.Access, &wget); err != nil {
 		return nil, false, fmt.Errorf("error converting resource access spec: %w", err)
+	}
+	// HEAD and a static checksum file cannot describe a non-GET response.
+	if wget.Verb != "" && wget.Verb != http.MethodGet {
+		if policy.OnMissing == checksum.Fail {
+			return nil, false, fmt.Errorf("no advertised checksum for wget access %q: cannot peek HTTP method %q", url, wget.Verb)
+		}
+		return nil, false, nil
 	}
 	exp, ok, err := httpverify.Peek(ctx, r.client, credentials, httpverify.PeekRequest{
 		URL:        wget.URL,
