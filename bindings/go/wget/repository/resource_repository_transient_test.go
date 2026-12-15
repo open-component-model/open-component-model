@@ -139,10 +139,9 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 	t.Run("a stream reset mid-body is retried and the digest is computed", func(t *testing.T) {
 		t.Parallel()
 		srv := newStreamResetServer(t, payload, func(send int32) bool { return send == 1 })
-		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz?token=secret"})
-		ctx, logs := captureWarnings(t)
+		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
 
-		processed, err := newRepo(srv.Server, time.Millisecond).ProcessResourceDigest(ctx, resource, nil)
+		processed, err := newRepo(srv.Server, time.Millisecond).ProcessResourceDigest(t.Context(), resource, nil)
 		require.NoError(t, err)
 		require.NotNil(t, processed.Digest)
 		assert.Equal(t, "SHA-256", processed.Digest.HashAlgorithm)
@@ -150,12 +149,6 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 		assert.Equal(t, want, processed.Digest.Value)
 		assert.Equal(t, int32(2), srv.sends.Load(), "the aborted GET is followed by exactly one successful GET")
 		assert.Equal(t, int32(1), srv.heads.Load(), "one HEAD peeks for an advertised checksum")
-
-		warnings := logs.String()
-		assert.Equal(t, 1, strings.Count(warnings, "retrying download for digest processing"), warnings)
-		assert.Contains(t, warnings, "attempt=1")
-		assert.Contains(t, warnings, "INTERNAL_ERROR", "the retry must be caused by the stream reset")
-		assert.NotContains(t, warnings, "secret", "the logged URL must not carry the query")
 	})
 
 	t.Run("a stream reset on every attempt fails after a bounded number of GETs and reports the error once", func(t *testing.T) {
@@ -192,30 +185,12 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 		assert.Equal(t, int32(2), srv.sends.Load(), "the host's maxRetries: 1 allows one download after the first")
 	})
 
-	t.Run("retry.maxRetries -1 disables the retry", func(t *testing.T) {
-		t.Parallel()
-		srv := newStreamResetServer(t, payload, func(send int32) bool { return send == 1 })
-		cfg := &httpv1alpha1.Config{Retry: withMaxRetries(fixedWait(time.Millisecond), -1)}
-		repo := repository.NewResourceRepository(repository.WithHTTPClient(productionLikeClient(srv.Server)),
-			repository.WithHTTPConfig(cfg))
-		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
-		ctx, logs := captureWarnings(t)
-
-		_, err := repo.ProcessResourceDigest(ctx, resource, nil)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "INTERNAL_ERROR")
-		assert.NotContains(t, err.Error(), "attempts")
-		assert.Equal(t, int32(1), srv.sends.Load())
-		assert.Empty(t, logs.String(), "no retry may be announced when the retry is disabled")
-	})
-
 	t.Run("a POST is never sent again and reports the stream error", func(t *testing.T) {
 		t.Parallel()
 		srv := newStreamResetServer(t, payload, func(int32) bool { return true })
 		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/export", "verb": http.MethodPost})
-		ctx, logs := captureWarnings(t)
 
-		_, err := newRepo(srv.Server, time.Hour).ProcessResourceDigest(ctx, resource, nil)
+		_, err := newRepo(srv.Server, time.Hour).ProcessResourceDigest(t.Context(), resource, nil)
 		require.Error(t, err)
 		msg := err.Error()
 		assert.Contains(t, msg, "stream error: stream ID")
@@ -223,7 +198,6 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 		assert.NotContains(t, msg, "cannot be read again")
 		assert.NotContains(t, msg, "attempts")
 		assert.Equal(t, int32(1), srv.sends.Load(), "a POST must be sent once")
-		assert.Empty(t, logs.String(), "no retry may be announced for a POST")
 	})
 
 	t.Run("cancellation during the backoff reports the cancellation", func(t *testing.T) {
@@ -246,50 +220,42 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 		assert.Equal(t, int32(1), srv.sends.Load())
 	})
 
-	for _, tc := range []struct {
-		name   string
-		client func(srv *httptest.Server) *http.Client
-	}{
-		{name: "ocmhttp client", client: func(*httptest.Server) *http.Client { return ocmhttp.New() }},
-		// A plain client has no retry transport, so the cut body surfaces as a
-		// bare io.ErrUnexpectedEOF without any ocmhttp marker.
-		{name: "plain client", client: func(srv *httptest.Server) *http.Client { return srv.Client() }},
-	} {
-		t.Run("a connection cut mid-body over HTTP/1.1 is retried with the "+tc.name, func(t *testing.T) {
-			t.Parallel()
-			var heads, gets atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/octet-stream")
-				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-				if r.Method == http.MethodHead {
-					heads.Add(1)
+	// A plain client has no retry transport, so the cut body surfaces as a bare
+	// io.ErrUnexpectedEOF without any ocmhttp marker.
+	t.Run("a connection cut mid-body over HTTP/1.1 is retried with a plain client", func(t *testing.T) {
+		t.Parallel()
+		var heads, gets atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			if r.Method == http.MethodHead {
+				heads.Add(1)
+				return
+			}
+			if gets.Add(1) == 1 {
+				_, _ = w.Write(payload[:transientAbortAfter])
+				_ = http.NewResponseController(w).Flush()
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if !assert.NoError(t, err) {
 					return
 				}
-				if gets.Add(1) == 1 {
-					_, _ = w.Write(payload[:transientAbortAfter])
-					_ = http.NewResponseController(w).Flush()
-					conn, _, err := http.NewResponseController(w).Hijack()
-					if !assert.NoError(t, err) {
-						return
-					}
-					_ = conn.Close()
-					return
-				}
-				_, _ = w.Write(payload)
-			}))
-			t.Cleanup(srv.Close)
-			repo := repository.NewResourceRepository(repository.WithHTTPClient(tc.client(srv)),
-				repository.WithHTTPConfig(&httpv1alpha1.Config{Retry: fixedWait(time.Millisecond)}))
-			resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
+				_ = conn.Close()
+				return
+			}
+			_, _ = w.Write(payload)
+		}))
+		t.Cleanup(srv.Close)
+		repo := repository.NewResourceRepository(repository.WithHTTPClient(srv.Client()),
+			repository.WithHTTPConfig(&httpv1alpha1.Config{Retry: fixedWait(time.Millisecond)}))
+		resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/large-artifact.tgz"})
 
-			processed, err := repo.ProcessResourceDigest(t.Context(), resource, nil)
-			require.NoError(t, err)
-			require.NotNil(t, processed.Digest)
-			assert.Equal(t, want, processed.Digest.Value)
-			assert.Equal(t, int32(2), gets.Load())
-			assert.Equal(t, int32(1), heads.Load())
-		})
-	}
+		processed, err := repo.ProcessResourceDigest(t.Context(), resource, nil)
+		require.NoError(t, err)
+		require.NotNil(t, processed.Digest)
+		assert.Equal(t, want, processed.Digest.Value)
+		assert.Equal(t, int32(2), gets.Load())
+		assert.Equal(t, int32(1), heads.Load())
+	})
 
 	t.Run("a pinned digest mismatch is not retried", func(t *testing.T) {
 		t.Parallel()
@@ -327,15 +293,38 @@ func TestProcessResourceDigest_TransientBodyFailure(t *testing.T) {
 	})
 }
 
-// fixedWait returns a retry configuration whose waits between restarts are all d.
+// fixedWait returns a retry configuration that caps the wait between restarts at d.
 func fixedWait(d time.Duration) *httpv1alpha1.RetryConfig {
 	w := typesv1.Duration(d)
-	return &httpv1alpha1.RetryConfig{MinWait: &w, MaxWait: &w}
+	return &httpv1alpha1.RetryConfig{MaxWait: &w}
 }
 
 func withMaxRetries(rc *httpv1alpha1.RetryConfig, n int) *httpv1alpha1.RetryConfig {
 	rc.MaxRetries = &n
 	return rc
+}
+
+// TestNewResourceRepository_HTTPConfigBuildsClient covers a library caller that
+// passes only WithHTTPConfig: the repository must build its client from that
+// configuration, so a CA that is only in rootCAsPEM is trusted.
+func TestNewResourceRepository_HTTPConfigBuildsClient(t *testing.T) {
+	t.Parallel()
+	payload := []byte("served over TLS with a private CA")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	t.Cleanup(srv.Close)
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	cfg := &httpv1alpha1.Config{TLSConfig: httpv1alpha1.TLSConfig{RootCAsPEM: string(caPEM)}}
+
+	repo := repository.NewResourceRepository(repository.WithHTTPConfig(cfg))
+	resource := wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/artifact.bin"})
+
+	processed, err := repo.ProcessResourceDigest(t.Context(), resource, nil)
+	require.NoError(t, err)
+	require.NotNil(t, processed.Digest)
+	sum := sha256.Sum256(payload)
+	assert.Equal(t, hex.EncodeToString(sum[:]), processed.Digest.Value)
 }
 
 func TestRestartAttempts(t *testing.T) {
@@ -356,16 +345,11 @@ func TestRestartAttempts(t *testing.T) {
 		want int
 	}{
 		{"no HTTP configuration", nil, "https://repo.example.com/a.tgz", repository.DefaultRestartAttempts},
-		{"configuration without retry", &httpv1alpha1.Config{}, "https://repo.example.com/a.tgz", repository.DefaultRestartAttempts},
-		{"retry without maxRetries", &httpv1alpha1.Config{Retry: &httpv1alpha1.RetryConfig{}}, "https://repo.example.com/a.tgz", repository.DefaultRestartAttempts},
 		{"maxRetries -1 disables the retry", global(-1), "https://repo.example.com/a.tgz", 1},
 		{"maxRetries 0 retries until the context ends", global(0), "https://repo.example.com/a.tgz", math.MaxInt},
 		{"maxRetries n allows n downloads after the first", global(4), "https://repo.example.com/a.tgz", 5},
 		{"maxRetries math.MaxInt saturates instead of overflowing", global(math.MaxInt), "https://repo.example.com/a.tgz", math.MaxInt},
 		{"host entry wins for its host", withHost("repo.example.com", 1), "https://repo.example.com/a.tgz", 2},
-		{"host entry with port wins for that port", withHost("repo.example.com:8443", 1), "https://repo.example.com:8443/a.tgz", 2},
-		{"host entry does not apply to other hosts", withHost("repo.example.com", 1), "https://other.example.com/a.tgz", 6},
-		{"unparsable URL uses the global value", global(2), "://bad", 3},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

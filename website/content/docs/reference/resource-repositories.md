@@ -203,7 +203,7 @@ is downloaded and hashed again. `retry.maxRetries` of the
 [HTTP client configuration]({{< relref "http-client.md" >}}), global or for the host of the URL, sets how many
 downloads follow the first one (`-1` disables the retry, `0` retries until the operation is cancelled). Without it,
 the content is downloaded up to 3 times in total. The wait before the next download starts at 1 second and doubles,
-bounded by `retry.minWait` and `retry.maxWait` (200 ms and 3 s by default).
+up to `retry.maxWait` (3 s by default).
 
 A resource can carry a digest before it has ever been fetched: setting the optional `digest` field on the resource in
 `component-constructor.yaml` turns the recorded value into an assertion, so `ocm add cv` fails rather than recording
