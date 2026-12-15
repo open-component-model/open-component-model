@@ -478,7 +478,7 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 	// range expressions so an unanchored custom regex cannot match a substring
 	// inside a range like ">=2024.03.15 <2024.10.01". Any not-found error will
 	// be surfaced by the subsequent GetComponentVersion call.
-	if !strings.ContainsAny(selector.Constraint, " \t<>=!~^*,|") && registry.Valid(selector.Constraint) {
+	if !strings.ContainsAny(selector.Constraint, " \t\r\n<>=!~^*,|") && registry.Valid(selector.Constraint) {
 		if !filter(selector.Constraint) {
 			return "", reconcile.TerminalError(fmt.Errorf("version %q does not match filter %q", selector.Constraint, selector.Filter))
 		}
