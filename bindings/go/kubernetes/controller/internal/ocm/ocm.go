@@ -117,7 +117,7 @@ func GetLatestValidVersion(ctx context.Context, registry *versioning.Registry, v
 
 	if constraint != "" {
 		if err := registry.ValidateConstraint(constraint); err != nil {
-			return "", err
+			return "", fmt.Errorf("invalid version constraint %q: %w", constraint, err)
 		}
 	}
 
@@ -134,7 +134,7 @@ func GetLatestValidVersion(ctx context.Context, registry *versioning.Registry, v
 		validCount++
 		ok, err := registry.Satisfies(version, constraint)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("failed to evaluate constraint %q against version %q: %w", constraint, version, err)
 		}
 		if ok {
 			matched = append(matched, version)
