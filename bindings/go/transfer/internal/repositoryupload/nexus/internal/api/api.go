@@ -34,7 +34,7 @@ type Repository struct {
 // URL returns where repository name of the Nexus server at serverURL serves its files:
 // <server>/repository/<name>.
 func URL(serverURL, name string) (string, error) {
-	repoURL, err := url.JoinPath(serverURL, "repository", name)
+	repoURL, err := url.JoinPath(serverURL, "repository", url.PathEscape(name))
 	if err != nil {
 		return "", fmt.Errorf("invalid nexus url: %w", err)
 	}
