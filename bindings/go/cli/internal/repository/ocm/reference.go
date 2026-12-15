@@ -63,14 +63,18 @@ func ParseComponentOrRepository(ctx context.Context, input string, registry *ver
 	if compErr == nil {
 		return Reference{component: ref}, nil
 	}
-	// A separator with no component after it is most likely a mistake (for
-	// example an unset shell variable). Do not widen it to the whole repository.
+	// A separator with no component or version after it is most likely a
+	// mistake (for example an unset shell variable). Do not widen it to the
+	// whole repository.
 	if errors.Is(compErr, compref.ErrMissingComponent) {
 		err := fmt.Errorf("argument %q has no component after the separator: %w", input, compErr)
 		if hint := repositoryHint(input); hint != "" {
 			err = fmt.Errorf("%w; did you mean %q?", err, hint)
 		}
 		return Reference{}, err
+	}
+	if errors.Is(compErr, compref.ErrEmptyVersion) {
+		return Reference{}, fmt.Errorf("argument %q has no version after the separator: %w", input, compErr)
 	}
 	repo, repoErr := compref.ParseRepository(input)
 	if repoErr != nil {
