@@ -112,12 +112,15 @@ generated for the run. The Components reference a Secret that holds only the pub
 verify the root as well. The controller verifies the root by signature and every component version below it
 against the digest its parent records for it.
 
-The controller only warns about a descriptor that misses a reference digest; the signature does not cover
-the content behind it. A Resource that selects a resource without a digest fails under the default
-`verificationPolicy: Always`.
-The benchmark therefore writes every image and reference digest, and refuses to sign a component version
+A Resource fails under the default `verificationPolicy: Always` if a component reference on its reference path or
+the resource it selects has no digest, signed or not.
+The benchmark therefore writes every image and reference digest, and refuses to publish a component version
 that is not safely digestible, the same check `ocm sign cv` makes. Component versions are published level
 by level, leaves first, because a reference digest needs the referenced component version.
+
+`--sign=false` drops only the signatures and their verification: the references still record digests, and the
+controller compares them. Results of earlier unsigned runs, which published references without digests, are not
+comparable.
 
 The NamespacedDeployers apply one ConfigMap each as the `perf-deployer` service account, which a Role in their
 namespace allows to write ConfigMaps. The ConfigMap's data holds the release version, so the phases read the deployed
@@ -169,7 +172,7 @@ controller.
 | `--depth`              | `5`                        | Reference chain from the root to the component that holds the manifest. Every level is one more component version the Resource and the Deployer resolve. |
 | `--resources`          | `100`                      | OCI image resources per root descriptor. Nothing deploys them; they make the descriptor large.                                                           |
 | `--repositories`       | `10`                       | Repositories the pipelines share round-robin, each on its own registry sub-path and in its own repository cache entry. Capped at `--objects`.            |
-| `--sign`               | `true`                     | Signs every component version; the controller verifies the root signature and every reference digest below it.                                           |
+| `--sign`               | `true`                     | Signs every component version; the controller verifies the root signature. It verifies the reference digests below the root either way.                  |
 | `--timeout`            | `20m`                      | Per phase: the wait for its objects, and again for the queues to drain. Also bounds the controller restart and the namespace deletion.                   |
 | `--sample-interval`    | `2s`                       | Resolution of the sampled peaks and of the settled time, which takes 3 idle samples in a row.                                                            |
 | `--restart-controller` | `true`                     | Empty caches for every run. Turn it off to keep a port-forward to the pod, for [profiling](#profiling).                                                  |

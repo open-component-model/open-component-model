@@ -46,6 +46,7 @@ var (
 	k8sManager    ctrl.Manager
 	testEnv       *envtest.Environment
 	recorder      record.EventRecorder
+	events        *test.EventLog
 	ctx           context.Context
 	cancel        context.CancelFunc
 	pm            *manager.PluginManager
@@ -105,22 +106,7 @@ var _ = BeforeSuite(func() {
 
 	ctx, cancel = context.WithCancel(context.Background())
 
-	events := make(chan string)
-	recorder = &record.FakeRecorder{
-		Events:        events,
-		IncludeObject: true,
-	}
-
-	go func() {
-		for {
-			select {
-			case event := <-events:
-				GinkgoLogr.Info("Event received", "event", event)
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	recorder, events = test.RecordEvents(ctx)
 
 	// The plugins the controller registers in production, so downloads cover the same
 	// access types.

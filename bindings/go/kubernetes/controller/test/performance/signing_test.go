@@ -85,6 +85,25 @@ func TestPublisherSign(t *testing.T) {
 	}))
 }
 
+func TestPublisherSignWithoutSigner(t *testing.T) {
+	r := require.New(t)
+	p := &publisher{digests: map[string]descriptor.Digest{}}
+
+	desc := &descriptor.Descriptor{
+		Meta: descriptor.Meta{Version: "v2"},
+		Component: descriptor.Component{
+			Provider:      descriptor.Provider{Name: "ocm.software"},
+			ComponentMeta: descriptor.ComponentMeta{ObjectMeta: descriptor.ObjectMeta{Name: "child", Version: "1.0.0"}},
+		},
+	}
+	r.NoError(p.sign(t.Context(), desc))
+	r.Empty(desc.Signatures)
+
+	dig, err := p.componentDigest("child", "1.0.0")
+	r.NoError(err, "a parent needs the digest for its reference, signed or not")
+	r.NoError(signing.VerifyDigestMatchesDescriptor(t.Context(), desc, descriptor.Signature{Digest: dig}, slog.Default()))
+}
+
 func TestPublisherSignRefusesMissingDigest(t *testing.T) {
 	r := require.New(t)
 	s, err := newSigner()

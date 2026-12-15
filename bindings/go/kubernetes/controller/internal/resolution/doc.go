@@ -39,7 +39,8 @@
 // Set [Verification.Verifications] for top-level components, built from the signing.config.ocm.software
 // entries of the reconciled object's OCM configuration (see [verification.GetVerifications]).
 // Set [Verification.Digest] for child components resolved through a reference path, where integrity is
-// checked against the parent's reference digest rather than a standalone signature.
+// checked against the parent's reference digest rather than a standalone signature. It stays unset if the
+// verificationPolicy of the Resource is Never.
 // The two are mutually exclusive.
 //
 // # Error Handling

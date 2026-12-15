@@ -10,6 +10,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/pkg/configuration"
@@ -107,21 +108,18 @@ func RequireResourceDigest(res *descriptor.Resource) error {
 	return nil
 }
 
-// ErrUnverifiedReference is returned together with the resolved descriptor when a component reference on the
-// reference path records no digest, so the component version it points to is not verified against its parent.
-var ErrUnverifiedReference = errors.New("component reference not verified")
-
 // ResolveReferencePath walks a reference path from a parent component version to a final component version.
 // It returns the final descriptor and repository spec.
-// Each referenced component version is integrity-checked against the digest of its reference; a partial digest is
-// rejected. A reference without a digest is resolved unverified and reported in an error wrapping
-// ErrUnverifiedReference, returned together with the final descriptor and repository spec.
+// Each referenced component version is integrity-checked against the digest of its reference, which must be complete.
+// With VerificationPolicyNever the reference digests are ignored and the returned descriptor is unverified; callers
+// must warn about that.
 func ResolveReferencePath(
 	ctx context.Context,
 	resolver *resolution.Resolver,
 	parentDesc *descriptor.Descriptor,
 	referencePath []runtime.Identity,
 	opts *resolution.Options,
+	policy v1alpha1.VerificationPolicy,
 ) (*descriptor.Descriptor, runtime.Typed, error) {
 	logger := log.FromContext(ctx)
 
@@ -130,7 +128,6 @@ func ResolveReferencePath(
 	}
 
 	currentDesc := parentDesc
-	var unverified error
 	for i, refIdentity := range referencePath {
 		logger.V(1).Info("resolving reference", "step", i+1, "identity", refIdentity)
 
@@ -140,16 +137,16 @@ func ResolveReferencePath(
 				refIdentity, currentDesc.Component.Name, currentDesc.Component.Version, i+1)
 		}
 
-		dig, err := extractDigest(matchedRef)
-		if err != nil {
-			return nil, nil, fmt.Errorf("reference path step %d: %w", i+1, err)
-		}
-		if dig == nil {
-			unverified = errors.Join(unverified, fmt.Errorf("%w: reference path step %d: component reference %s:%s records no digest, so %s:%s is not verified against its parent",
-				ErrUnverifiedReference, i+1, matchedRef.Name, matchedRef.Version, matchedRef.Component, matchedRef.Version))
+		var verification resolution.Verification
+		if policy != v1alpha1.VerificationPolicyNever {
+			dig, err := requireReferenceDigest(matchedRef)
+			if err != nil {
+				return nil, nil, fmt.Errorf("reference path step %d: %w", i+1, err)
+			}
+			verification.Digest = dig
 		}
 
-		refDesc, err := resolver.GetComponentVersion(ctx, opts, resolution.Verification{Digest: dig},
+		refDesc, err := resolver.GetComponentVersion(ctx, opts, verification,
 			matchedRef.Component, matchedRef.Version)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to get referenced component version %s:%s: %w",
@@ -159,7 +156,7 @@ func ResolveReferencePath(
 		currentDesc = refDesc
 	}
 
-	return currentDesc, opts.RepositorySpec, unverified
+	return currentDesc, opts.RepositorySpec, nil
 }
 
 func findMatchingReference(desc *descriptor.Descriptor, identity runtime.Identity) *descriptor.Reference {
@@ -171,24 +168,16 @@ func findMatchingReference(desc *descriptor.Descriptor, identity runtime.Identit
 	return nil
 }
 
-// extractDigest returns the digest of ref, or nil if ref records none. By analogy to ADR 0033 (proposed, written for
-// resources), a digest must be complete or absent, so a partially set digest is an error. Unlike for resources, a
-// missing normalisation algorithm makes a reference digest partial: a descriptor digest cannot be checked without it.
-func extractDigest(ref *descriptor.Reference) (*v2.Digest, error) {
+// requireReferenceDigest returns the digest of ref, which must be complete. Unlike for a resource, this includes the
+// normalisation algorithm: a descriptor digest cannot be checked without it.
+func requireReferenceDigest(ref *descriptor.Reference) (*v2.Digest, error) {
 	d := ref.Digest
-	switch {
-	case d.HashAlgorithm == "" && d.NormalisationAlgorithm == "" && d.Value == "":
-		return nil, nil
-	case d.HashAlgorithm != "" && d.NormalisationAlgorithm != "" && d.Value != "":
-		return &v2.Digest{
-			HashAlgorithm:          d.HashAlgorithm,
-			NormalisationAlgorithm: d.NormalisationAlgorithm,
-			Value:                  d.Value,
-		}, nil
-	default:
-		return nil, fmt.Errorf("digest of component reference %s:%s is incomplete (hashAlgorithm %q, normalisationAlgorithm %q, value %q): "+
-			"a digest must be complete or absent", ref.Name, ref.Version, d.HashAlgorithm, d.NormalisationAlgorithm, d.Value)
+	if d.HashAlgorithm == "" || d.NormalisationAlgorithm == "" || d.Value == "" {
+		return nil, fmt.Errorf("component reference %s:%s has no complete digest to verify (hashAlgorithm %q, normalisationAlgorithm %q, value %q), "+
+			"set verificationPolicy Never on the Resource to skip verification",
+			ref.Name, ref.Version, d.HashAlgorithm, d.NormalisationAlgorithm, d.Value)
 	}
+	return descriptor.ConvertToV2Digest(&d), nil
 }
 
 // IdentityFuncIgnoreVersion is a custom identity matching function that ignores the "version" field if it is not set.

@@ -33,7 +33,7 @@ import (
 )
 
 var _ = Describe("ResolveReferencePath", func() {
-	It("returns the final descriptor and warns about a reference without digest below a digested one", func(ctx SpecContext) {
+	DescribeTable("walks a digested reference and one without a digest", func(ctx SpecContext, policy v1alpha1.VerificationPolicy, failure string) {
 		newDesc := func(name string, refs ...descruntime.Reference) *descruntime.Descriptor {
 			return &descruntime.Descriptor{
 				Meta: descruntime.Meta{Version: "v2"},
@@ -73,16 +73,27 @@ var _ = Describe("ResolveReferencePath", func() {
 		Expect(err).NotTo(HaveOccurred())
 		logger := logr.Discard()
 
-		desc, _, err := ResolveReferencePath(ctx, resolution.NewResolver(&logger), a,
+		desc, spec, err := ResolveReferencePath(ctx, resolution.NewResolver(&logger), a,
 			[]runtime.Identity{{"name": "b"}, {"name": "c"}},
-			&resolution.Options{RepositorySpec: repoSpec, PluginManager: pm})
+			&resolution.Options{RepositorySpec: repoSpec, PluginManager: pm}, policy)
 
-		Expect(desc).NotTo(BeNil())
+		if failure != "" {
+			Expect(err).To(MatchError(ContainSubstring(failure)))
+			Expect(desc).To(BeNil())
+			Expect(spec).To(BeNil())
+			return
+		}
+		Expect(err).NotTo(HaveOccurred())
 		Expect(desc.Component.Name).To(Equal("ocm.software/c"))
-		Expect(err).To(MatchError(ErrUnverifiedReference))
-		Expect(err.Error()).To(ContainSubstring("reference path step 2: component reference c:1.0.0 records no digest"))
-		Expect(err.Error()).NotTo(ContainSubstring("reference path step 1"))
-	})
+		Expect(spec).To(Equal(repoSpec))
+	},
+		Entry("Never resolves it", v1alpha1.VerificationPolicyNever, ""),
+		Entry("Always fails at the reference without a digest", v1alpha1.VerificationPolicyAlways,
+			"reference path step 2: component reference c:1.0.0 has no complete digest to verify"),
+		// The API server defaults an empty policy, so only a unit test can cover it.
+		Entry("an empty policy counts as Always", v1alpha1.VerificationPolicy(""),
+			"reference path step 2: component reference c:1.0.0 has no complete digest to verify"),
+	)
 })
 
 var _ = Describe("ocm utility", func() {
@@ -817,7 +828,7 @@ var _ = Describe("ocm utility", func() {
 	})
 })
 
-var _ = Describe("extractDigest", func() {
+var _ = Describe("requireReferenceDigest", func() {
 	reference := func(d descruntime.Digest) *descruntime.Reference {
 		return &descruntime.Reference{
 			ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "child", Version: "1.0.0"}},
@@ -826,14 +837,8 @@ var _ = Describe("extractDigest", func() {
 		}
 	}
 
-	It("returns nil for an absent digest", func() {
-		got, err := extractDigest(reference(descruntime.Digest{}))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(got).To(BeNil())
-	})
-
 	It("returns a complete digest", func() {
-		got, err := extractDigest(reference(descruntime.Digest{
+		got, err := requireReferenceDigest(reference(descruntime.Digest{
 			HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
 		}))
 		Expect(err).NotTo(HaveOccurred())
@@ -842,14 +847,19 @@ var _ = Describe("extractDigest", func() {
 		}))
 	})
 
-	DescribeTable("rejects a partial digest",
+	DescribeTable("rejects an incomplete digest",
 		func(d descruntime.Digest) {
-			got, err := extractDigest(reference(d))
-			Expect(err).To(MatchError(ContainSubstring("a digest must be complete or absent")))
+			got, err := requireReferenceDigest(reference(d))
+			Expect(err).To(MatchError(And(
+				ContainSubstring("component reference child:1.0.0 has no complete digest to verify"),
+				ContainSubstring("set verificationPolicy Never on the Resource to skip verification"),
+			)))
 			Expect(got).To(BeNil())
 		},
+		Entry("no digest", descruntime.Digest{}),
 		Entry("value only", descruntime.Digest{Value: "abcd"}),
-		Entry("hash and value without normalisation", descruntime.Digest{HashAlgorithm: "SHA-256", Value: "abcd"}),
-		Entry("normalisation only", descruntime.Digest{NormalisationAlgorithm: "jsonNormalisation/v4alpha1"}),
+		Entry("no hash algorithm", descruntime.Digest{NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd"}),
+		Entry("no normalisation algorithm", descruntime.Digest{HashAlgorithm: "SHA-256", Value: "abcd"}),
+		Entry("no value", descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1"}),
 	)
 })

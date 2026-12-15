@@ -2,7 +2,9 @@ package resource
 
 import (
 	"bytes"
+	"crypto"
 	"encoding/json/v2"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +33,7 @@ import (
 	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	"ocm.software/open-component-model/bindings/go/runtime"
+	"ocm.software/open-component-model/bindings/go/signing"
 )
 
 var _ = Describe("Resource Controller verification", func() {
@@ -200,6 +203,123 @@ var _ = Describe("Resource Controller verification", func() {
 			v1alpha1.VerificationPolicyAlways, v1alpha1.GetOCMResourceFailedReason, "has no digest to verify", ""),
 		Entry("partial digest", func(*descruntime.Digest) *descruntime.Digest { return &descruntime.Digest{HashAlgorithm: "SHA-256"} },
 			v1alpha1.VerificationPolicyAlways, v1alpha1.GetOCMResourceFailedReason, "has an invalid digest", "incomplete digest"),
+	)
+
+	// The policy covers the reference path to the resource as well: Always compares every reference digest, Never
+	// resolves the path without looking at them and warns.
+	DescribeTable("verifies component references according to the policy",
+		func(ctx SpecContext, mutate func(d *descruntime.Digest), policy v1alpha1.VerificationPolicy, failure string) {
+			name := "reference-" + test.SanitizeNameForK8s(ctx.SpecReport().LeafNodeText)
+			parentName, childName := "ocm.software/"+name+"-parent", "ocm.software/"+name+"-child"
+			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+			Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+
+			By("storing a child component version with a digested local blob")
+			repo, specData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), nil)
+			blob, err := repo.AddLocalResource(ctx, childName, "v1.0.0", &descruntime.Resource{
+				ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "data", Version: "v1.0.0"}},
+				Type:        "plainText",
+				Relation:    descruntime.LocalRelation,
+				Access: &v2.LocalBlob{
+					Type:      runtime.Type{Name: v2.LocalBlobAccessType, Version: v2.LocalBlobAccessTypeVersion},
+					MediaType: "text/plain",
+				},
+			}, inmemory.New(bytes.NewReader([]byte("content"))))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(repo.AddComponentVersion(ctx, &descruntime.Descriptor{
+				Meta: descruntime.Meta{Version: "v2"},
+				Component: descruntime.Component{
+					ComponentMeta: descruntime.ComponentMeta{ObjectMeta: descruntime.ObjectMeta{Name: childName, Version: "v1.0.0"}},
+					Provider:      descruntime.Provider{Name: "ocm.software"},
+					Resources:     []descruntime.Resource{*blob},
+				},
+			})).To(Succeed())
+
+			By("storing an unsigned parent that references the child")
+			child, err := repo.GetComponentVersion(ctx, childName, "v1.0.0")
+			Expect(err).NotTo(HaveOccurred())
+			referenceDigest, err := signing.GenerateDigest(ctx, child, slog.New(slog.DiscardHandler),
+				signing.DefaultNormalisationAlgorithm, crypto.SHA256.String())
+			Expect(err).NotTo(HaveOccurred())
+			mutate(referenceDigest)
+			Expect(repo.AddComponentVersion(ctx, &descruntime.Descriptor{
+				Meta: descruntime.Meta{Version: "v2"},
+				Component: descruntime.Component{
+					ComponentMeta: descruntime.ComponentMeta{ObjectMeta: descruntime.ObjectMeta{Name: parentName, Version: "v1.0.0"}},
+					Provider:      descruntime.Provider{Name: "ocm.software"},
+					References: []descruntime.Reference{{
+						ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "child", Version: "v1.0.0"}},
+						Component:   childName,
+						Digest:      *referenceDigest,
+					}},
+				},
+			})).To(Succeed())
+			parent, err := repo.GetComponentVersion(ctx, parentName, "v1.0.0")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(parent.Component.References[0].Digest).To(Equal(*referenceDigest))
+
+			componentObj := test.MockComponent(ctx, "component", namespace.GetName(), &test.MockComponentOptions{
+				Client:   k8sClient,
+				Recorder: recorder,
+				Info: v1alpha1.ComponentInfo{
+					Component:      parentName,
+					Version:        "v1.0.0",
+					RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
+				},
+				Repository: "ocm.software/test-repository",
+			})
+			DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, componentObj) })
+
+			resourceObj := &v1alpha1.Resource{
+				ObjectMeta: metav1.ObjectMeta{Name: "resource", Namespace: namespace.GetName()},
+				Spec: v1alpha1.ResourceSpec{
+					ComponentRef:       corev1.LocalObjectReference{Name: componentObj.GetName()},
+					VerificationPolicy: policy,
+					Resource: v1alpha1.ResourceID{
+						ByReference: v1alpha1.ResourceReference{
+							Resource:      runtime.Identity{"name": "data"},
+							ReferencePath: []runtime.Identity{{"name": "child"}},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, resourceObj)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, resourceObj) })
+
+			if failure != "" {
+				test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, resourceObj, v1alpha1.GetOCMResourceFailedReason, failure)
+				return
+			}
+			test.WaitForReadyObject(ctx, k8sClient, resourceObj, map[string]any{"Status.Component.Component": childName})
+
+			warning := And(
+				HavePrefix("Warning "),
+				ContainSubstring("verificationPolicy is Never"),
+				ContainSubstring(childName+":v1.0.0"),
+				ContainSubstring("component references"),
+			)
+			if policy == v1alpha1.VerificationPolicyNever {
+				Eventually(events.All).WithTimeout(10 * time.Second).WithContext(ctx).Should(ContainElement(warning))
+			} else {
+				Expect(events.All()).NotTo(ContainElement(warning))
+			}
+		},
+		Entry("always with a matching digest", func(*descruntime.Digest) {},
+			v1alpha1.VerificationPolicyAlways, ""),
+		Entry("always with another digest", func(d *descruntime.Digest) { d.Value = digest.FromString("other").Encoded() },
+			v1alpha1.VerificationPolicyAlways, "digest mismatch"),
+		Entry("always without a digest", func(d *descruntime.Digest) { *d = descruntime.Digest{} },
+			v1alpha1.VerificationPolicyAlways, "component reference child:v1.0.0 has no complete digest to verify"),
+		Entry("always with a partial digest", func(d *descruntime.Digest) { d.NormalisationAlgorithm = "" },
+			v1alpha1.VerificationPolicyAlways, "component reference child:v1.0.0 has no complete digest to verify"),
+		Entry("never with a matching digest", func(*descruntime.Digest) {},
+			v1alpha1.VerificationPolicyNever, ""),
+		Entry("never with another digest", func(d *descruntime.Digest) { d.Value = digest.FromString("other").Encoded() },
+			v1alpha1.VerificationPolicyNever, ""),
+		Entry("never without a digest", func(d *descruntime.Digest) { *d = descruntime.Digest{} },
+			v1alpha1.VerificationPolicyNever, ""),
+		Entry("never with a partial digest", func(d *descruntime.Digest) { d.NormalisationAlgorithm = "" },
+			v1alpha1.VerificationPolicyNever, ""),
 	)
 
 	// The recorded digest of a local blob is verified and kept exactly as written: a supported but

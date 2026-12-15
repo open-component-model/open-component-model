@@ -233,18 +233,28 @@ helloworld-component   github.com/acme.org/helloworld             False   7s    
 
 ## How verification protects component references
 
-Component references can carry digests. When the controller resolves a reference that includes a
-digest, it computes a fresh digest of the referenced component and compares it against the
-recorded value. If they do not match, reconciliation fails.
+A component reference records the digest of the component version it points to. When a `Resource`
+selects its resource through a `referencePath`, the controller computes a fresh digest of each
+referenced component version and compares it against the recorded value. The signature on the root
+covers the recorded digests, so this extends its protection to every component version on the path.
 
-A reference without a digest is resolved without verification, and the `Resource`, `Deployer` or
-`NamespacedDeployer` emits a `Warning` event for each such reference on its reference path. It
-stays Ready. A reference with only some digest fields set fails the `Resource` whose reference
-path goes through it: a digest must be complete or absent. A `Deployer` or `NamespacedDeployer`
-that uses that `Resource` then reports `ResourceIsNotAvailable`. When signature verification is
-configured, the `Component` reports both cases as the "not safely digestible" warning described
-below, but only for the references of its own component version. References further down the
-path are only checked when a `Resource`, `Deployer` or `NamespacedDeployer` resolves them.
+The `verificationPolicy` of the `Resource` controls this check together with the check of the
+resource content:
+
+- `Always` (the default): every reference on the path must record a complete digest (hash algorithm,
+  normalisation algorithm and value), and the digest must match. Otherwise the `Resource` fails. This
+  applies with and without signature verification.
+- `Never`: the controller resolves the path without looking at the reference digests, even if they
+  are recorded, and emits a `Warning` event. The referenced component versions are then not
+  authenticated, even if the root is signed.
+
+A `Deployer` or `NamespacedDeployer` resolves the path again and applies the policy of its
+`Resource`.
+
+When signature verification is configured, the `Component` reports missing and incomplete reference
+digests as the "not safely digestible" warning described below, but only for the references of its
+own component version. References further down the path are only checked when a `Resource`,
+`Deployer` or `NamespacedDeployer` resolves them.
 
 Reference digests are computed and added automatically by `ocm add cv`. The `ocm sign cv`
 command checks that the component version is safely digestible and warns if any reference or
@@ -307,20 +317,23 @@ ocm get cv ghcr.io/<your-namespace>//github.com/acme.org/parent-component:1.0.0 
 Look at the `componentReferences:` section and their `digest` fields. To resolve, rebuild the
 parent component version with correct reference digests, re-sign it, and then publish it.
 
-### Symptom: "a digest must be complete or absent"
+### Symptom: "component reference ... has no complete digest to verify"
 
-A `Resource` is not Ready with reason `GetOCMResourceFailed`, and the message contains "digest of
-component reference ... is incomplete". A `Deployer` or `NamespacedDeployer` that uses that
-`Resource` is not Ready with reason `ResourceIsNotAvailable`.
+A `Resource` is not Ready with reason `GetOCMResourceFailed` and this message. A `Deployer` or
+`NamespacedDeployer` that uses that `Resource` is not Ready with reason `ResourceIsNotAvailable`.
 
-**Cause:** A component reference on the reference path records only some of its digest fields
-(hash algorithm, normalisation algorithm, value). A partial digest cannot be checked, so the
-controller does not resolve the referenced component version.
+**Cause:** With `verificationPolicy: Always` (the default), every component reference on the
+reference path must record a hash algorithm, a normalisation algorithm and a value. The message
+shows which of them are empty. References without any digest typically come from component versions
+that were built with OCM v1 and never signed.
 
-**Fix:** Rebuild the component version that holds the reference so that its references carry
-complete digests (`ocm add cv` computes them). This changes its own digest, so the digest its
-parent records no longer matches: rebuild each component version above it on the path the same
-way, up to the root. Re-sign every one that is signed, and then publish all of them.
+**Fix:** Rebuild the component version that holds the reference with `ocm add cv`, which computes
+the reference digests. This changes its own digest, so the digest its parent records no longer
+matches: rebuild each component version above it on the path the same way, up to the root. Re-sign
+every one that is signed, and then publish all of them.
+
+You can instead set `verificationPolicy: Never` on the `Resource`. That switches off the checks of
+all reference digests on the path and of the resource content.
 
 ### Symptom: "has no digest to verify" or "has an invalid digest"
 
@@ -348,23 +361,21 @@ to use the resource without checking its content. An invalid digest has to be co
 component version: `Never` lets the `Resource` become Ready, but a `Deployer` can still fail on
 the recorded digest when it downloads the content.
 
-`verificationPolicy` covers the content of the selected resource only. Whether the component
-version that records the digest is authentic depends on the signature verification and the
-reference digests described on this page.
+`verificationPolicy` does not affect signature verification: the signatures of the component version
+that the `Component` selects are verified under both policies.
 
-### Symptom: "component reference not verified" event
+### Symptom: "verificationPolicy is Never" event
 
-A `Resource`, `Deployer` or `NamespacedDeployer` is Ready, but emits a `Warning` event containing
-"component reference not verified: reference path step N: component reference ... records no digest".
+A `Resource` is Ready, but emits a `Warning` event that the resource and, with a `referencePath`, the
+component references on the path to it are not verified. A `Deployer` or `NamespacedDeployer` that
+uses a `Resource` with a `referencePath` emits a similar event for the references.
 
-**Cause:** A component reference on the reference path records no digest, so the controller cannot
-check the referenced component version against its parent. This happens with or without signature
-verification.
+**Cause:** The `Resource` sets `verificationPolicy: Never`, so the controller does not compare them
+against the recorded digests.
 
-**Fix:** Rebuild the component version that holds the reference so that its references carry
-digests (`ocm add cv` computes them). This changes its own digest, so the digest its parent
-records no longer matches: rebuild each component version above it on the path the same way, up
-to the root. Re-sign every one that is signed, and then publish all of them.
+**Fix:** Remove `verificationPolicy` or set it to `Always`. If you need `Never`, for example for a
+resource whose access type the controller cannot verify, make sure that a later step verifies the
+content.
 
 ### Symptom: "not safely digestible" event
 
@@ -380,7 +391,8 @@ component version emits the same event.
 
 The configured signatures are still verified, and the `Component` only becomes Ready if they are
 valid. The signature does not cover content behind a missing digest, so that content is not
-authenticated.
+authenticated. A `Resource` that selects such a resource, or whose `referencePath` uses such a
+reference, fails under `verificationPolicy: Always`.
 
 **Fix:** Rebuild the component version with consistent digests, re-sign it, and then publish it.
 The `ocm sign cv` command warns when a component version is not safely digestible.

@@ -88,6 +88,13 @@ which costs time and bandwidth for large repositories or objects. If a downstrea
 example Flux fetching a pinned commit, set `verificationPolicy: Never` for such resources. A resource whose access type
 the controller cannot verify at all fails unless verification is set to `Never`.
 
+If the resource is selected through a `referencePath`, `Always` also checks every component version on the path against
+the digest its parent records for it. A reference without a complete digest fails.
+
+`Never` skips both checks, and the controller emits a warning event. With a `referencePath`, the component version that
+names the resource is then not verified against its parent either, even if the root is signed. A commit that Flux pins
+is then only as trustworthy as the registry that component version comes from.
+
 [API reference]({{< relref "/docs/reference/kubernetes-api/resource.md" >}})
 
 ### Deployer

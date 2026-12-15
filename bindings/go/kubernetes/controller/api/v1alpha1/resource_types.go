@@ -13,15 +13,18 @@ const KindResource = "Resource"
 type VerificationPolicy string
 
 const (
-	// VerificationPolicyAlways verifies the resource against the digest the component version
-	// records for it. Content is checked against what it is addressed by where possible (an OCI
-	// manifest, the digest a local blob is stored under, a Helm repository index, a checksum a
-	// wget server advertises) and downloaded otherwise, e.g. for git, gitHub and s3 accesses on
-	// every reconcile. A resource fails if it records no digest or an invalid one, if its digest
+	// VerificationPolicyAlways verifies the component versions on the reference path and the
+	// resource. Each component version on the path is checked against the digest its parent records
+	// for it; a reference without a complete digest fails.
+	// The resource is checked against the digest its component version records for it. Content is
+	// checked against what it is addressed by where possible (an OCI manifest, the digest a local
+	// blob is stored under, a Helm repository index, a checksum a wget server advertises) and
+	// downloaded otherwise, e.g. for git, gitHub and s3 accesses on every reconcile. A resource fails if it records no digest or an invalid one, if its digest
 	// keeps it out of the signature ("NO-DIGEST"/"EXCLUDE-FROM-SIGNATURE"), or if no digest
 	// processor supports its access type.
 	VerificationPolicyAlways VerificationPolicy = "Always"
-	// VerificationPolicyNever skips resource digest verification unconditionally.
+	// VerificationPolicyNever skips the verification of the reference path and of the resource
+	// unconditionally and emits a warning event instead. Signature verification is not affected.
 	VerificationPolicyNever VerificationPolicy = "Never"
 )
 
@@ -49,11 +52,13 @@ type ResourceSpec struct {
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 
-	// VerificationPolicy controls when resource digest verification is performed.
-	// Always (default): verify the resource against the digest the component version records for
-	// it, downloading the content only if it cannot be checked against what it is addressed by; a
+	// VerificationPolicy controls whether the digests of the resource and of the component references on the
+	// referencePath to it are verified. It does not affect signature verification.
+	// Always (default): verify each component version on the referencePath against the digest its parent records for
+	// it, and the resource against the digest the component version records for it, downloading the content only if
+	// it cannot be checked against what it is addressed by; a component reference without a complete digest, and a
 	// resource that records no digest or an invalid one, or that cannot be verified, fails.
-	// Never: skip verification unconditionally.
+	// Never: skip both verifications unconditionally and emit a warning event.
 	// +kubebuilder:validation:Enum:="Always";"Never"
 	// +kubebuilder:default:="Always"
 	// +optional

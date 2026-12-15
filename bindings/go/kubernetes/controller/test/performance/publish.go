@@ -75,7 +75,8 @@ type publisher struct {
 	plainHTTP bool
 	tempDir   string
 	client    *http.Client
-	// signer is nil for unsigned workloads, which then carry no image or reference digests either.
+	// signer is nil for unsigned workloads. They carry the same image and reference digests as signed ones: the
+	// default verificationPolicy fails a reference path through a reference without a digest.
 	signer *signer
 
 	mu sync.Mutex
@@ -207,7 +208,11 @@ func (p *publisher) push(ctx context.Context, repo *oci.Repository, cv component
 	for _, r := range cv.Resources {
 		meta := descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: r.Name, Version: cv.Version}}
 		if r.ImageReference != "" {
-			res := descriptor.Resource{
+			dig, err := p.imageDigest(r.ImageReference)
+			if err != nil {
+				return err
+			}
+			desc.Component.Resources = append(desc.Component.Resources, descriptor.Resource{
 				Relation:    descriptor.ExternalRelation,
 				ElementMeta: meta,
 				Type:        "ociImage",
@@ -215,15 +220,8 @@ func (p *publisher) push(ctx context.Context, repo *oci.Repository, cv component
 					Type:           ocmruntime.NewVersionedType(ociaccessv1.OCIImageType, "v1"),
 					ImageReference: r.ImageReference,
 				},
-			}
-			if p.signer != nil {
-				dig, err := p.imageDigest(r.ImageReference)
-				if err != nil {
-					return err
-				}
-				res.Digest = dig
-			}
-			desc.Component.Resources = append(desc.Component.Resources, res)
+				Digest: dig,
+			})
 			continue
 		}
 
@@ -243,24 +241,19 @@ func (p *publisher) push(ctx context.Context, repo *oci.Repository, cv component
 	}
 
 	for _, ref := range cv.References {
-		r := descriptor.Reference{
-			ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: ref.Name, Version: ref.Version}},
-			Component:   ref.Component,
-		}
-		if p.signer != nil {
-			dig, err := p.componentDigest(ref.Component, ref.Version)
-			if err != nil {
-				return err
-			}
-			r.Digest = dig
-		}
-		desc.Component.References = append(desc.Component.References, r)
-	}
-
-	if p.signer != nil {
-		if err := p.sign(ctx, desc); err != nil {
+		dig, err := p.componentDigest(ref.Component, ref.Version)
+		if err != nil {
 			return err
 		}
+		desc.Component.References = append(desc.Component.References, descriptor.Reference{
+			ElementMeta: descriptor.ElementMeta{ObjectMeta: descriptor.ObjectMeta{Name: ref.Name, Version: ref.Version}},
+			Component:   ref.Component,
+			Digest:      dig,
+		})
+	}
+
+	if err := p.sign(ctx, desc); err != nil {
+		return err
 	}
 	if err := repo.AddComponentVersion(ctx, desc); err != nil {
 		return fmt.Errorf("adding component version: %w", err)
@@ -268,10 +261,10 @@ func (p *publisher) push(ctx context.Context, repo *oci.Repository, cv component
 	return nil
 }
 
-// sign signs desc and records its digest for the component versions that reference it.
+// sign records the digest of desc for the component versions that reference it, and signs desc if the workload is signed.
 func (p *publisher) sign(ctx context.Context, desc *descriptor.Descriptor) error {
 	// A missing digest leaves the content behind it outside the signature, so the signed run would not
-	// authenticate it.
+	// authenticate it. An unsigned run must differ from a signed one by the signature only.
 	if err := signing.IsSafelyDigestible(&desc.Component); err != nil {
 		return fmt.Errorf("%s:%s: %w", desc.Component.Name, desc.Component.Version, err)
 	}
@@ -279,8 +272,10 @@ func (p *publisher) sign(ctx context.Context, desc *descriptor.Descriptor) error
 	if err != nil {
 		return fmt.Errorf("digesting %s:%s: %w", desc.Component.Name, desc.Component.Version, err)
 	}
-	if err := p.signer.sign(ctx, desc, *dig); err != nil {
-		return err
+	if p.signer != nil {
+		if err := p.signer.sign(ctx, desc, *dig); err != nil {
+			return err
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

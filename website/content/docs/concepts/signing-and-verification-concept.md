@@ -91,9 +91,9 @@ for verification and compatibility rules.
 
 #### Recursive Component References
 
-When a component version is **signed**, the digests of referenced components are calculated and embedded into the component descriptor.
-This does **not** happen automatically when references are created — without signing, references can exist without digests,
-and in that case there is no integrity guarantee for the referenced components.
+When `ocm add cv` builds a component version, it calculates the digests of the referenced components and embeds them into the component descriptor.
+Signing does **not** add them: `ocm sign cv` only warns about a reference without a digest. Such references typically come from
+component versions that were built with OCM v1 and never signed, and there is no integrity guarantee for the components they point to.
 
 ```yaml
 references:

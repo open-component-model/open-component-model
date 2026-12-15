@@ -433,6 +433,11 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 
 			return ctrl.Result{}, fmt.Errorf("failed to verify resource: %w", err)
 		}
+	} else if len(resource.Spec.Resource.ByReference.ReferencePath) > 0 {
+		// Only the references are unverified for certain: the download still checks a recorded resource digest.
+		event.New(r.EventRecorder, deployer, nil, deliveryv1alpha1.EventSeverityError,
+			"verificationPolicy of Resource %s is Never: the component references on the reference path to %s:%s are not verified",
+			resource.GetName(), componentDescriptor.Component.Name, componentDescriptor.Component.Version)
 	}
 
 	key := buildResourceCacheKey(matchedResource, componentDescriptor, cfg, resource.Spec.Resource.ByReference.Resource.String())
@@ -602,7 +607,7 @@ func (r *Reconciler) resolveComponentAndMatchResource(
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ComponentDriftResolutionInProgress, err.Error())
 
 		return nil, nil, err
-	case errors.Is(err, resolution.ErrNotSafelyDigestible), errors.Is(err, ocm.ErrUnverifiedReference):
+	case errors.Is(err, resolution.ErrNotSafelyDigestible):
 		// Ignore error, but log event
 		event.New(r.EventRecorder, deployer, nil, deliveryv1alpha1.EventSeverityError, "%s", err.Error())
 	default:
@@ -1103,7 +1108,8 @@ func watchEvent(deployer deliveryv1alpha1.DeployerObject, obj client.Object) dyn
 //     verification (if any).
 //   - If the resource is from a component version that was resolved through a reference path in the resource
 //     controller, we need to resolve the path again starting from the component specified in the component CR, to make
-//     sure we get the same component version with an intact integrity chain (if a digest was provided to check it).
+//     sure we get the same component version with an intact integrity chain. The verification policy of the resource
+//     applies to the references on that path; with Never, they are not checked.
 func (r *Reconciler) getEffectiveComponentDescriptor(
 	ctx context.Context,
 	deployer deliveryv1alpha1.DeployerObject,
@@ -1128,7 +1134,7 @@ func (r *Reconciler) getEffectiveComponentDescriptor(
 	}
 
 	// The verifications apply to the parent component version only; component versions resolved through a
-	// reference path are integrity-checked against their reference digest instead.
+	// reference path are integrity-checked against their reference digest instead, unless the policy is Never.
 	verifications, err := verification.GetVerifications(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get verifications: %w", err)
@@ -1178,14 +1184,14 @@ func (r *Reconciler) getEffectiveComponentDescriptor(
 		componentDescriptorComponent,
 		resource.Spec.Resource.ByReference.ReferencePath,
 		resolveOpts,
+		resource.Spec.VerificationPolicy,
 	)
-	if errReferencePath != nil && !errors.Is(errReferencePath, ocm.ErrUnverifiedReference) {
+	if errReferencePath != nil {
 		return nil, fmt.Errorf("failed to resolve resource reference path: %w", errReferencePath)
 	}
 
-	// err may carry ErrNotSafelyDigestible of the parent and errReferencePath ErrUnverifiedReference; the caller
-	// reports both as an event.
-	return resourceDescriptor, errors.Join(err, errReferencePath)
+	// err may carry ErrNotSafelyDigestible of the parent, which the caller reports as an event.
+	return resourceDescriptor, err
 }
 
 func updateDeployedObjectStatusReferences[T client.Object](objs []T, deployer deliveryv1alpha1.DeployerObject) {
