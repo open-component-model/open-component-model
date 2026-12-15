@@ -59,10 +59,10 @@ var (
 	discoveryIndex = "Discovery.spec.componentRef.name"
 )
 
-// constraintOperatorChars are whitespace and constraint-operator characters
-// that cannot appear in a literal version tag. They keep range expressions off
-// the exact-version fast path even when a custom scheme regex is unanchored.
-const constraintOperatorChars = " \t\r\n<>=!~^*,|"
+// versionRangeChars are whitespace and range-operator characters that cannot
+// appear in a literal version tag. They keep range expressions off the
+// exact-version fast path even when a custom scheme regex is unanchored.
+const versionRangeChars = " \t\r\n<>=!~^*,|"
 
 // SetupWithManager sets up the controller with the Manager. Manager bootstrap
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, concurrency int) error {
@@ -481,7 +481,7 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 	// Fast path: if Constraint is a single literal version valid in the
 	// configured registry, skip the ListComponentVersions call. Any not-found
 	// error will be surfaced by the subsequent GetComponentVersion call.
-	if !strings.ContainsAny(selector.Constraint, constraintOperatorChars) && registry.Valid(selector.Constraint) {
+	if !strings.ContainsAny(selector.Constraint, versionRangeChars) && registry.Valid(selector.Constraint) {
 		if !filter(selector.Constraint) {
 			return "", reconcile.TerminalError(fmt.Errorf("version %q does not match filter %q", selector.Constraint, selector.Filter))
 		}
