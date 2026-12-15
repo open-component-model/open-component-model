@@ -24,6 +24,10 @@ import (
 // descriptor is not safely digestible: content behind a missing digest is not covered by the signature.
 var ErrNotSafelyDigestible = errors.New("not safely digestible")
 
+// digestHashAlgorithmsEnforced reports whether weak digest hash algorithms are refused (GODEBUG=fips140=only). It is
+// a variable so tests can exercise both modes.
+var digestHashAlgorithmsEnforced = signing.DigestHashAlgorithmsEnforced
+
 // resolveOptions contains everything required to fetch and verify a single component version.
 type resolveOptions struct {
 	component  string
@@ -60,7 +64,7 @@ func getComponentVersion(ctx context.Context, opts resolveOptions) (*descriptor.
 		return compareDigest(ctx, desc, opts.digest)
 	case len(opts.verifications) > 0:
 		if err := signing.ValidateDigestHashAlgorithms(&desc.Component); err != nil {
-			if signing.DigestHashAlgorithmsEnforced() {
+			if digestHashAlgorithmsEnforced() {
 				return nil, fmt.Errorf("refusing to verify component version %s:%s with GODEBUG=fips140=only: %w",
 					opts.component, opts.version, err)
 			}

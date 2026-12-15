@@ -71,16 +71,17 @@ func TestGetComponentVersion(t *testing.T) {
 		}}
 		return &c
 	}
-	weakHashErr := "signing registry is required"
-	if signing.DigestHashAlgorithmsEnforced() {
-		weakHashErr = "refusing to verify"
-	}
+	weakReference := withReference(descriptor.Digest{
+		HashAlgorithm: "MD5", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
+	})
 
 	tests := []struct {
-		name    string
-		repo    *fakeRepository
-		opts    resolveOptions
-		wantErr string
+		name string
+		repo *fakeRepository
+		opts resolveOptions
+		// fipsEnforced simulates GODEBUG=fips140=only.
+		fipsEnforced bool
+		wantErr      string
 	}{
 		{
 			name: "no verification returns the descriptor",
@@ -127,18 +128,28 @@ func TestGetComponentVersion(t *testing.T) {
 			wantErr: "signing registry is required",
 		},
 		{
-			name: "weak reference digest is refused with fips140=only, otherwise verification runs",
-			repo: &fakeRepository{desc: withReference(descriptor.Digest{
-				HashAlgorithm: "MD5", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
-			})},
+			name:         "weak reference digest is refused with fips140=only",
+			repo:         &fakeRepository{desc: weakReference},
+			opts:         resolveOptions{verifications: []verification.Verification{{Signature: "sig"}}},
+			fipsEnforced: true,
+			wantErr:      "refusing to verify",
+		},
+		{
+			// Reaching the signing registry error proves that verification continues after the weak hash.
+			name:    "weak reference digest is only logged without fips140=only",
+			repo:    &fakeRepository{desc: weakReference},
 			opts:    resolveOptions{verifications: []verification.Verification{{Signature: "sig"}}},
-			wantErr: weakHashErr,
+			wantErr: "signing registry is required",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := require.New(t)
+
+			original := digestHashAlgorithmsEnforced
+			digestHashAlgorithmsEnforced = func() bool { return tt.fipsEnforced }
+			t.Cleanup(func() { digestHashAlgorithmsEnforced = original })
 
 			tt.opts.component = desc.Component.Name
 			tt.opts.version = desc.Component.Version
