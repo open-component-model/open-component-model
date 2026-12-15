@@ -473,10 +473,12 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 		return "", reconcile.TerminalError(fmt.Errorf("failed to parse regexp filter: %w", err))
 	}
 
-	// Fast path: if Constraint is a single version valid in the configured
-	// registry, skip the ListComponentVersions call. Any not-found error will
+	// Fast path: if Constraint is a single literal version valid in the
+	// configured registry, skip the ListComponentVersions call. Guard against
+	// range expressions so an unanchored custom regex cannot match a substring
+	// inside a range like ">=2024.03.15 <2024.10.01". Any not-found error will
 	// be surfaced by the subsequent GetComponentVersion call.
-	if registry.Valid(selector.Constraint) {
+	if !strings.ContainsAny(selector.Constraint, " \t<>=!~^*,|") && registry.Valid(selector.Constraint) {
 		if !filter(selector.Constraint) {
 			return "", reconcile.TerminalError(fmt.Errorf("version %q does not match filter %q", selector.Constraint, selector.Filter))
 		}
