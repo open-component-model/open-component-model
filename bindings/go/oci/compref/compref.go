@@ -25,8 +25,12 @@ var Base = slog.With(slog.String("realm", "compref"))
 // separator ("//" or "/component-descriptors/") but no component name after it.
 var ErrMissingComponent = errors.New("missing component after prefix")
 
-// ErrInvalidVersion is returned by Parse when the version matches none of the
-// schemes of the versioning registry and the VersionValidationPolicy is Always.
+// ErrEmptyVersion is returned by Parse when the input has a version separator
+// (":") but no version after it.
+var ErrEmptyVersion = errors.New("empty version after separator")
+
+// ErrInvalidVersion is returned by Ref.ValidateVersion when the version matches
+// none of the schemes of the versioning registry.
 var ErrInvalidVersion = errors.New("invalid version")
 
 const (
@@ -87,7 +91,7 @@ func init() {
 //
 // For valid prefixes, see ValidPrefixes.
 // For valid components, see ComponentRegex.
-// Versions are validated against a versioning registry, see WithVersioningRegistry.
+// Versions are not checked against a versioning scheme, see Ref.ValidateVersion.
 // For valid digests, see DigestRegex.
 type Ref struct {
 	// Type represents the repository type (e.g., "oci", "ctf")
@@ -104,10 +108,10 @@ type Ref struct {
 	// Validated as per ComponentRegex.
 	Component string
 
-	// Version is the semantic version of the component. It can be specified without Digest,
+	// Version is the version of the component. It can be specified without Digest,
 	// in which case it is a "soft" version pinning in that the content behind the version
 	// can change without the specification becoming invalid.
-	// Validated against the versioning registry passed to Parse.
+	// Parse does not check it against a versioning scheme, see ValidateVersion.
 	Version string
 
 	// Digest is an optional pin of the component version, "[<normalisation>+]<hash>:<hex>".
@@ -177,10 +181,8 @@ func (ref *Ref) Identity() runtime.Identity {
 //
 // All non-supported special cases are currently under review of being accepted forms.
 //
-// The version is validated against the versioning registry (WithVersioningRegistry,
-// default versioning.Default(), loose semver). A version that matches none of its schemes
-// is an error wrapping ErrInvalidVersion, unless the VersionValidationPolicy is Never, in
-// which case a warning is logged and the reference is returned.
+// Parse checks syntax only. Which versions are valid depends on the versioning
+// configuration, so the version is checked separately with Ref.ValidateVersion.
 //
 // This code roughly resembles
 // https://github.com/open-component-model/ocm/blob/2ea69c7ecca1e8be7e9d9f94dfdcac6090f1c69d/api/oci/ref_test.go
@@ -225,8 +227,8 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 	if idx := strings.LastIndex(input, ":"); idx != -1 && !strings.Contains(input[idx:], "/") {
 		versionPart = input[idx+1:]
 		input = input[:idx]
-		if err := validateVersion(versionPart, originalInput, &parsedOptions); err != nil {
-			return nil, err
+		if versionPart == "" {
+			return nil, fmt.Errorf("%w in %q", ErrEmptyVersion, originalInput)
 		}
 		ref.Version = versionPart
 	}
@@ -294,23 +296,22 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 	return ref, nil
 }
 
-// validateVersion checks version against the registry in opts and applies the
-// VersionValidationPolicy on a mismatch.
-func validateVersion(version, input string, opts *Options) error {
-	registry := opts.VersioningRegistry
+// ValidateVersion reports whether the version of ref is valid under registry
+// (nil: versioning.Default(), loose semver). It returns an error wrapping
+// ErrInvalidVersion that names the version and the registry's schemes, or nil
+// when ref has no version.
+func (ref *Ref) ValidateVersion(registry *versioning.Registry) error {
+	if ref.Version == "" {
+		return nil
+	}
 	if registry == nil {
 		registry = versioning.Default()
 	}
-	if registry.Valid(version) {
+	if registry.Valid(ref.Version) {
 		return nil
 	}
-	schemes := schemeNames(registry)
-	if opts.VersionValidationPolicy == VersionValidationPolicyNever {
-		slog.Warn(fmt.Sprintf("version %q in %q matches none of the configured versioning schemes %v; continuing", version, input, schemes),
-			"version", version, "input", input, "schemes", schemes)
-		return nil
-	}
-	return fmt.Errorf("%w %q in %q: matches none of the configured versioning schemes %v", ErrInvalidVersion, version, input, schemes)
+	return fmt.Errorf("%w %q of component %q: matches none of the configured versioning schemes %v",
+		ErrInvalidVersion, ref.Version, ref.Component, schemeNames(registry))
 }
 
 func schemeNames(registry *versioning.Registry) []string {

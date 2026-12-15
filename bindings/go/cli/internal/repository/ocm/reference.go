@@ -1,8 +1,10 @@
 package ocm
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"ocm.software/open-component-model/bindings/go/oci/compref"
@@ -34,17 +36,19 @@ func (r Reference) Component() *compref.Ref { return r.component }
 // Repository returns the repository, or nil for a component reference.
 func (r Reference) Repository() runtime.Typed { return r.repository }
 
-// ParseComponentReference parses a CLI component reference. Its version is
-// checked against registry (nil: loose semver) with
-// compref.VersionValidationPolicyNever: a mismatch only warns, because a
-// reference addresses an existing version and the repository decides whether it
-// exists. Versions are validated where they are created (add cv). opts are
-// applied after these defaults.
-func ParseComponentReference(input string, registry *versioning.Registry, opts ...compref.Option) (*compref.Ref, error) {
-	return compref.Parse(input, append([]compref.Option{
-		compref.WithVersioningRegistry(registry),
-		compref.WithVersionValidationPolicy(compref.VersionValidationPolicyNever),
-	}, opts...)...)
+// ParseComponentReference parses a CLI component reference and checks its
+// version against registry (nil: loose semver). A mismatch only warns: a
+// reference addresses an existing version, so the repository decides whether
+// it exists. Versions are enforced where they are created (add cv).
+func ParseComponentReference(ctx context.Context, input string, registry *versioning.Registry, opts ...compref.Option) (*compref.Ref, error) {
+	ref, err := compref.Parse(input, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if err := ref.ValidateVersion(registry); err != nil {
+		slog.WarnContext(ctx, err.Error()+"; continuing", "reference", input)
+	}
+	return ref, nil
 }
 
 // ParseComponentOrRepository parses input first as a component reference and,
@@ -54,8 +58,8 @@ func ParseComponentReference(input string, registry *versioning.Registry, opts .
 // path holds a component separator ("//" or "/component-descriptors/") is
 // never parsed as a repository reference. When input is neither, the returned
 // error joins both parse failures.
-func ParseComponentOrRepository(input string, registry *versioning.Registry) (Reference, error) {
-	ref, compErr := ParseComponentReference(input, registry)
+func ParseComponentOrRepository(ctx context.Context, input string, registry *versioning.Registry) (Reference, error) {
+	ref, compErr := ParseComponentReference(ctx, input, registry)
 	if compErr == nil {
 		return Reference{component: ref}, nil
 	}

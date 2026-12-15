@@ -134,7 +134,7 @@ func DownloadPlugin(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("could not build versioning registry: %w", err)
 	}
-	ref, err := ocm.ParseComponentReference(reference, registry)
+	ref, err := ocm.ParseComponentReference(ctx, reference, registry)
 	if err != nil {
 		return fmt.Errorf("parsing component reference %q failed: %w", reference, err)
 	}

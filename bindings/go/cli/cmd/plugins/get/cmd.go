@@ -117,7 +117,7 @@ func GetPlugin(cmd *cobra.Command, args []string) error {
 	for _, reg := range pluginRegistries {
 		logger.Debug("Getting plugin registry descriptor", "registry", reg)
 
-		ref, err := ocm.ParseComponentReference(reg, versioningRegistry)
+		ref, err := ocm.ParseComponentReference(ctx, reg, versioningRegistry)
 		if err != nil {
 			return fmt.Errorf("creating component reference for plugin registry %q failed: %w", reg, err)
 		}

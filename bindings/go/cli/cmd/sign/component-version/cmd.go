@@ -289,12 +289,12 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0 --s
 
 // parseReference parses the component reference to sign, opened read-write,
 // with its version checked against the configured versioning schemes.
-func parseReference(config *genericv1.Config, reference string) (*compref.Ref, error) {
+func parseReference(ctx context.Context, config *genericv1.Config, reference string) (*compref.Ref, error) {
 	registry, err := versioningspec.RegistryFromConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("could not build versioning registry: %w", err)
 	}
-	ref, err := ocm.ParseComponentReference(reference, registry, compref.WithCTFAccessMode(ctfv1.AccessModeReadWrite))
+	ref, err := ocm.ParseComponentReference(ctx, reference, registry, compref.WithCTFAccessMode(ctfv1.AccessModeReadWrite))
 	if err != nil {
 		return nil, fmt.Errorf("parsing component reference %q failed: %w", reference, err)
 	}
@@ -341,7 +341,7 @@ func SignComponentVersion(cmd *cobra.Command, args []string) error {
 
 	reference := args[0]
 	config := ocmContext.Configuration()
-	ref, err := parseReference(config, reference)
+	ref, err := parseReference(ctx, config, reference)
 	if err != nil {
 		return err
 	}

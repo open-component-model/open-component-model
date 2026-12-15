@@ -162,7 +162,7 @@ func DownloadResource(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("could not build versioning registry: %w", err)
 	}
 	reference := args[0]
-	ref, err := ocm.ParseComponentReference(reference, registry)
+	ref, err := ocm.ParseComponentReference(cmd.Context(), reference, registry)
 	if err != nil {
 		return fmt.Errorf("parsing component reference %q failed: %w", reference, err)
 	}

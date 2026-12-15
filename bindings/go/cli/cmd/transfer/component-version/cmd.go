@@ -501,7 +501,7 @@ func resolveSource(
 	registry *versioning.Registry,
 	resolutionEvents chan<- resolutionEvent,
 ) (fromSpec *compref.Ref, repoProvider resolvers.ComponentVersionRepositoryResolver, sourceComponents []string, err error) {
-	parsed, err := ocm.ParseComponentOrRepository(source, registry)
+	parsed, err := ocm.ParseComponentOrRepository(ctx, source, registry)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("invalid source reference: %w", err)
 	}

@@ -17,7 +17,6 @@ func Test_ComponentReference(t *testing.T) {
 	cases := []struct {
 		input    string
 		expected *Ref
-		opts     []Option
 		err      assert.ErrorAssertionFunc
 	}{
 		{
@@ -301,43 +300,7 @@ func Test_ComponentReference(t *testing.T) {
 			err: assert.NoError,
 		},
 		{
-			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:invalid-0.23.0",
-			expected: nil,
-			err:      errorIs(ErrInvalidVersion),
-		},
-		{
-			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:invalid-0.23.0",
-			expected: nil,
-			opts:     []Option{WithVersionValidationPolicy(VersionValidationPolicyAlways)},
-			err:      errorIs(ErrInvalidVersion),
-		},
-		{
-			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:29864-00",
-			expected: nil,
-			err:      errorIs(ErrInvalidVersion),
-		},
-		{
-			input: "github.com/open-component-model/ocm//ocm.software/ocmcli:29864-00",
-			expected: &Ref{
-				Type: runtime.NewVersionedType(ociv1.Type, ociv1.Version).String(),
-				Repository: &ociv1.Repository{
-					BaseUrl: "github.com",
-					SubPath: "open-component-model/ocm",
-				},
-				Component: "ocm.software/ocmcli",
-				Version:   "29864-00",
-			},
-			opts: []Option{WithVersioningRegistry(buildRegistry())},
-			err:  assert.NoError,
-		},
-		{
-			// a custom-only registry has no implicit loose-semver fallback
-			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:1.2.3",
-			expected: nil,
-			opts:     []Option{WithVersioningRegistry(buildRegistry())},
-			err:      errorIs(ErrInvalidVersion),
-		},
-		{
+			// Parse checks syntax only; version schemes are checked by Ref.ValidateVersion.
 			input: "github.com/open-component-model/ocm//ocm.software/ocmcli:invalid-0.23.0",
 			expected: &Ref{
 				Type: runtime.NewVersionedType(ociv1.Type, ociv1.Version).String(),
@@ -348,8 +311,17 @@ func Test_ComponentReference(t *testing.T) {
 				Component: "ocm.software/ocmcli",
 				Version:   "invalid-0.23.0",
 			},
-			opts: []Option{WithVersionValidationPolicy(VersionValidationPolicyNever)},
-			err:  assert.NoError,
+			err: assert.NoError,
+		},
+		{
+			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:",
+			expected: nil,
+			err:      errorIs(ErrEmptyVersion),
+		},
+		{
+			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:@sha256:" + strings.Repeat("a", 64),
+			expected: nil,
+			err:      errorIs(ErrEmptyVersion),
 		},
 	}
 
@@ -357,7 +329,7 @@ func Test_ComponentReference(t *testing.T) {
 		t.Run(tc.input, func(t *testing.T) {
 			t.Logf("%q", tc.input)
 			r := require.New(t)
-			parsed, err := Parse(tc.input, tc.opts...)
+			parsed, err := Parse(tc.input)
 			tc.err(t, err)
 			if err != nil {
 				return

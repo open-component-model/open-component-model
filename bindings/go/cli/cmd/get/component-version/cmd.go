@@ -181,7 +181,7 @@ func GetComponentVersion(cmd *cobra.Command, args []string) error {
 
 	reference := args[0]
 
-	parsed, err := ocm.ParseComponentOrRepository(reference, registry)
+	parsed, err := ocm.ParseComponentOrRepository(cmd.Context(), reference, registry)
 	if err != nil {
 		return fmt.Errorf("invalid reference: %w", err)
 	}

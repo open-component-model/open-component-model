@@ -104,7 +104,7 @@ func ListPlugins(cmd *cobra.Command, _ []string) error {
 	for _, reg := range pluginRegistries {
 		logger.Debug("Getting plugin registry", "registry", reg)
 
-		ref, err := ocm.ParseComponentReference(reg, versioningRegistry)
+		ref, err := ocm.ParseComponentReference(ctx, reg, versioningRegistry)
 		if err != nil {
 			return fmt.Errorf("creating component reference for plugin registry %q failed: %w", reg, err)
 		}

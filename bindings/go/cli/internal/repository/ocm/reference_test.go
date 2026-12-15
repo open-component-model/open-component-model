@@ -53,7 +53,7 @@ func TestParseComponentOrRepository(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			ref, err := ParseComponentOrRepository(tt.input, nil)
+			ref, err := ParseComponentOrRepository(t.Context(), tt.input, nil)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				if tt.wantHint {
