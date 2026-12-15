@@ -63,6 +63,7 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 	content := []byte("hello world")
 	sha := godigest.FromBytes(content).Encoded()
 	bad := strings.Repeat("0", 64)
+	padding := strings.Repeat(" ", (4<<10)-len(sha))
 	const (
 		requireMode = checksumhttpv1alpha1.ChecksumModeRequire
 		preferMode  = checksumhttpv1alpha1.ChecksumModePrefer
@@ -84,6 +85,12 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 		}{
 			{name: "Require checksum file", mode: requireMode, file: strings.ToUpper(sha) + "  resource\n", wantFileGETs: 1},
 			{name: "Prefer checksum file", mode: preferMode, file: sha, wantFileGETs: 1},
+			{name: "Require truncated token", mode: requireMode, file: padding + sha + "Z", wantErr: "onMissing", wantFileGETs: 1},
+			{name: "Prefer truncated token", mode: preferMode, file: padding + bad + "Z", wantFileGETs: 1},
+			{name: "token ends at look-ahead limit", mode: requireMode, file: padding + " " + sha + "Z", wantErr: "onMissing", wantFileGETs: 1},
+			{name: "EOF at read limit", mode: requireMode, file: padding + sha, wantFileGETs: 1},
+			{name: "delimiter after read limit", mode: requireMode, file: padding + sha + " resource\n", wantFileGETs: 1},
+			{name: "long filename", mode: requireMode, file: sha + " " + strings.Repeat("filename", 1024), wantFileGETs: 1},
 			{name: "Require mismatch", mode: requireMode, file: bad, wantErr: "checksum mismatch", wantFileGETs: 1},
 			{name: "Prefer mismatch", mode: preferMode, file: bad, wantErr: "checksum mismatch", wantFileGETs: 1},
 			{name: "Require missing", mode: requireMode, wantErr: "onMissing", wantFileGETs: 1},

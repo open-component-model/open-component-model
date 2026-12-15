@@ -175,14 +175,18 @@ func checksumFile(
 			"status", resp.StatusCode, "reason", "not-200")
 		return "", false
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	// Read one extra byte to distinguish EOF from a token cut off at the limit.
+	const limit = 4 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		slog.DebugContext(ctx, "httpverify: cannot read checksum file", "url", checksumURL,
 			"status", resp.StatusCode, "reason", "read", "err", err)
 		return "", false
 	}
-	fields := strings.Fields(string(body))
-	if len(fields) == 0 || len(fields[0]) != hex.EncodedLen(checksum.SHA256.Hash.Size()) {
+	text := string(body)
+	fields := strings.Fields(text)
+	truncated := len(body) > limit && len(fields) == 1 && strings.HasSuffix(text, fields[0])
+	if len(fields) == 0 || len(fields[0]) != hex.EncodedLen(checksum.SHA256.Hash.Size()) || truncated {
 		slog.DebugContext(ctx, "httpverify: invalid checksum file", "url", checksumURL,
 			"status", resp.StatusCode, "reason", "malformed")
 		return "", false
