@@ -37,7 +37,7 @@ type Repository struct {
 // the /artifactory segment: where it serves its files (<server>/artifactory/<name>) and its Helm
 // repository API (<server>/artifactory/api/helm/<name>).
 func URLs(serverURL, name string) (repoURL, helmURL string, err error) {
-	repoURL, err = url.JoinPath(serverURL, "artifactory", name)
+	repoURL, err = url.JoinPath(serverURL, "artifactory", url.PathEscape(name))
 	if err != nil {
 		return "", "", fmt.Errorf("invalid artifactory url: %w", err)
 	}
