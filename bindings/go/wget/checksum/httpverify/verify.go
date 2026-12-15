@@ -54,8 +54,8 @@ type PeekRequest struct {
 // [checksum.All]). When the headers advertise nothing and prefer allows SHA-256,
 // the SHA-256 checksum file next to the artifact (<artifact URL>.sha256, the
 // Maven convention) is requested the same way, unless the request has a body
-// or HEAD reports 401, 403, 404 or 410. Callers must use this fast path only for
-// artifacts fetched with GET. Redirects are refused when
+// or HEAD fails or reports 401, 403, 404 or 410. Callers must use this fast path
+// only for artifacts fetched with GET. Redirects are refused when
 // NoRedirect is set or credentials are attached, so a 3xx cannot forward
 // Authorization across an origin change.
 func Peek(
@@ -130,7 +130,7 @@ func Peek(
 		return exp, ok, err
 	}
 	switch headStatus {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+	case 0, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
 		slog.DebugContext(ctx, "httpverify: skipping checksum file after artifact HEAD",
 			"url", req.URL, "status", headStatus)
 		return exp, false, nil
@@ -149,7 +149,7 @@ func checksumFile(
 	artifactURL string,
 ) (string, bool) {
 	u, err := url.Parse(artifactURL)
-	if err != nil || u.Path == "" {
+	if err != nil || u.Path == "" || strings.HasSuffix(u.Path, "/") {
 		return "", false
 	}
 	u.Path += ".sha256"

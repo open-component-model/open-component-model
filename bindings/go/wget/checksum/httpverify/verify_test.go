@@ -18,12 +18,15 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name       string
+		path       string
 		headStatus int
 		body       []byte
 		prefer     []checksum.Algorithm
 		wantGETs   int32
 	}{
 		{name: "HEAD OK", headStatus: http.StatusOK, wantGETs: 1},
+		{name: "HEAD transport failure"},
+		{name: "trailing slash", path: "/resource/", headStatus: http.StatusOK},
 		{name: "HEAD unauthorized", headStatus: http.StatusUnauthorized},
 		{name: "HEAD forbidden", headStatus: http.StatusForbidden},
 		{name: "HEAD not found", headStatus: http.StatusNotFound},
@@ -36,9 +39,17 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var fileGETs atomic.Int32
+			artifactPath := tt.path
+			if artifactPath == "" {
+				artifactPath = "/resource"
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/resource" {
+				if r.URL.Path == artifactPath {
 					assert.Equal(t, http.MethodHead, r.Method)
+					if tt.headStatus == 0 {
+						// Abort the response so HEAD fails at the transport layer.
+						panic(http.ErrAbortHandler)
+					}
 					w.WriteHeader(tt.headStatus)
 					return
 				}
@@ -49,7 +60,7 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			_, ok, err := Peek(t.Context(), srv.Client(), nil,
-				PeekRequest{URL: srv.URL + "/resource", Body: tt.body},
+				PeekRequest{URL: srv.URL + artifactPath, Body: tt.body},
 				checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail}, tt.prefer)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantGETs == 1, ok)

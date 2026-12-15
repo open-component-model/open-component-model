@@ -73,8 +73,9 @@ SHA-512 checksum, OCM also requests the SHA-256 checksum file next to the
 artifact (`<artifact URL>.sha256`, the Maven convention) with the same
 headers and credentials. If the first field is a SHA-256 hex value, it
 satisfies both `Require` and `Prefer` without an artifact body download.
-This fallback applies only to GET access with no request body, and is
-skipped after HEAD returns 401, 403, 404, or 410.
+This fallback applies only to GET access with no request body and a URL
+path that does not end in `/`. It is skipped when HEAD fails or returns
+401, 403, 404, or 410.
 
 ### `Require`
 
