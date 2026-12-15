@@ -335,7 +335,8 @@ const BINDING_MOUNTS = [
     { pkg: "oci", source: "spec/config/cache/v1alpha1/schemas", target: "schemas/bindings/go/oci/cache/v1alpha1", since: "0.24" },
     // Credential schema dirs added after the initial credential set; gated to their first release tag.
     { pkg: "s3",          source: "spec/credentials/v1/schemas",                        target: "schemas/bindings/go/credentials/s3/v1",       since: "0.16" },
-    { pkg: "signing/tsa", source: "spec/credentials/v1alpha1/schemas",                  target: "schemas/bindings/go/credentials/tsa/v1alpha1", since: "0.21" }
+    { pkg: "signing/tsa", source: "spec/credentials/v1alpha1/schemas",                  target: "schemas/bindings/go/credentials/tsa/v1alpha1", since: "0.21" },
+    { pkg: "notation",    source: "spec/credentials/v1/schemas",                        target: "schemas/bindings/go/credentials/notation/v1", since: "0.27" }
 ];
 
 // Return the bindings schema imports for a version. The layout is auto-detected
