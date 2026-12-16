@@ -27,6 +27,8 @@ func TestRedactURL(t *testing.T) {
 		{"no scheme with port", "localhost:5000/repo:tag", "localhost:5000/repo:tag"},
 		{"no scheme enterprise host", "ghe.corp:8443/o/r", "ghe.corp:8443/o/r"},
 		{"relative reference", "/chart.tgz?sig=secret", "/chart.tgz?sig=REDACTED"},
+		{"no scheme, scheme in query", "TOKEN@github.com/o/r?next=https://example.com", "github.com/o/r?next=REDACTED"},
+		{"no scheme, scheme in fragment", "TOKEN@github.com/o/r#https://example.com", "github.com/o/r"},
 		{"empty", "", ""},
 		{"invalid", "http://[::1", "<redacted url>"},
 	}

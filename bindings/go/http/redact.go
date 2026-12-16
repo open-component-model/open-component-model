@@ -3,6 +3,7 @@ package http
 import (
 	"errors"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -24,7 +25,7 @@ func RedactURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	noScheme := !strings.Contains(raw, "://") && !strings.HasPrefix(raw, "/")
+	noScheme := !leadingScheme.MatchString(raw) && !strings.HasPrefix(raw, "/")
 	toParse := raw
 	if noScheme {
 		toParse = noSchemePrefix + raw
@@ -46,6 +47,10 @@ func RedactURL(raw string) string {
 
 // noSchemePrefix lets url.Parse read the host of a reference without a scheme.
 const noSchemePrefix = "dummy://"
+
+// leadingScheme matches a scheme (RFC 3986) at the start; "://" later in the
+// query or fragment doesn't make a reference absolute.
+var leadingScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
 
 // redactQuery keeps the names of a raw query and replaces the values.
 func redactQuery(rawQuery string) string {
