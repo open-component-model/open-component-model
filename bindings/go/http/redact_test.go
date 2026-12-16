@@ -22,7 +22,12 @@ func TestRedactURL(t *testing.T) {
 		{"userinfo", "https://user:pass@host/path", "https://host/path"},
 		{"fragment", "https://host/path#token=secret", "https://host/path"},
 		{"clean", "https://host/path", "https://host/path"},
-		{"opaque", "user:pass@host/path", "<redacted url>"},
+		{"no scheme with userinfo", "user:pass@host/path", "host/path"},
+		{"no scheme with token", "TOKEN@github.com/o/r?token=secret", "github.com/o/r?token=REDACTED"},
+		{"no scheme with port", "localhost:5000/repo:tag", "localhost:5000/repo:tag"},
+		{"no scheme enterprise host", "ghe.corp:8443/o/r", "ghe.corp:8443/o/r"},
+		{"relative reference", "/chart.tgz?sig=secret", "/chart.tgz?sig=REDACTED"},
+		{"empty", "", ""},
 		{"invalid", "http://[::1", "<redacted url>"},
 	}
 	for _, tt := range tests {

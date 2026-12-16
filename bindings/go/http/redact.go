@@ -16,11 +16,20 @@ const redactedValue = "REDACTED"
 // parameter value replaced by REDACTED, so credentials and presigned parameters
 // never reach logs or errors while the parameter names stay visible for
 // debugging. Names keep their order and escaping; a parameter without "=" may
-// itself be the token and is replaced whole. A URL that can't be parsed, or an
-// opaque one ("user:pass@host/path" parses with "user" as the scheme and keeps
-// the rest verbatim), is replaced whole.
+// itself be the token and is replaced whole. A reference without a scheme
+// ("TOKEN@github.com/o/r", "localhost:5000/repo:tag") is parsed as if it had
+// one, like runtime.ParseURLAndAllowNoScheme does, and returned without it. A
+// URL that can't be parsed is replaced whole.
 func RedactURL(raw string) string {
-	u, err := url.Parse(raw)
+	if raw == "" {
+		return ""
+	}
+	noScheme := !strings.Contains(raw, "://") && !strings.HasPrefix(raw, "/")
+	toParse := raw
+	if noScheme {
+		toParse = noSchemePrefix + raw
+	}
+	u, err := url.Parse(toParse)
 	if err != nil || u.Opaque != "" {
 		return redactedURL
 	}
@@ -29,8 +38,14 @@ func RedactURL(raw string) string {
 	u.ForceQuery = false
 	u.Fragment = ""
 	u.RawFragment = ""
+	if noScheme {
+		return strings.TrimPrefix(u.String(), noSchemePrefix)
+	}
 	return u.String()
 }
+
+// noSchemePrefix lets url.Parse read the host of a reference without a scheme.
+const noSchemePrefix = "dummy://"
 
 // redactQuery keeps the names of a raw query and replaces the values.
 func redactQuery(rawQuery string) string {
