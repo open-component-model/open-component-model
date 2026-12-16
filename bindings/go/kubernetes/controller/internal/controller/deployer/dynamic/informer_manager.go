@@ -294,7 +294,7 @@ func (mgr *InformerManager) work(ctx context.Context) error {
 			if err != nil {
 				// The child is a deployed object, possibly a Secret: log GVK and key only.
 				logger.Error(err, "register failed",
-					"parentGVK", obj.Parent.GetObjectKind().GroupVersionKind(), "parent", client.ObjectKeyFromObject(obj.Parent),
+					"parent", client.ObjectKeyFromObject(obj.Parent),
 					"childGVK", obj.Child.GetObjectKind().GroupVersionKind(), "child", client.ObjectKeyFromObject(obj.Child))
 			}
 		case obj := <-mgr.unregister:
@@ -304,7 +304,7 @@ func (mgr *InformerManager) work(ctx context.Context) error {
 			if err != nil {
 				// The child is a deployed object, possibly a Secret: log GVK and key only.
 				logger.Error(err, "unregister failed",
-					"parentGVK", obj.Parent.GetObjectKind().GroupVersionKind(), "parent", client.ObjectKeyFromObject(obj.Parent),
+					"parent", client.ObjectKeyFromObject(obj.Parent),
 					"childGVK", obj.Child.GetObjectKind().GroupVersionKind(), "child", client.ObjectKeyFromObject(obj.Child))
 			}
 		}
