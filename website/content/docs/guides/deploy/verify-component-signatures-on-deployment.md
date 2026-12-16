@@ -340,7 +340,8 @@ The parent of that component must then reference the new version, so continue wi
 each component above it on the path, up to the root. Build from the bottom up: `ocm add cv` has to
 find the referenced component version in the same constructor, in the target repository or through a
 [resolver]({{< relref "docs/guides/pack/add-component-references.md" >}}). Sign the new versions if
-the old ones were signed.
+the old ones were signed. Publish them to the repository the controller uses, and update `semver` in
+the `Component` and any `version` in the `referencePath` if they pin the old versions.
 
 If you rebuild existing versions instead, the order matters even more: a parent that is built before
 its child is replaced records the digest of the old child, and later fails with "digest mismatch".
