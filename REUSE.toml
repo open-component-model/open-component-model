@@ -31,6 +31,7 @@ SPDX-License-Identifier = "Apache-2.0"
 [[annotations]]
 path = [
     "bindings/go/cel/expression/inspector/inspector.go",
+    "bindings/go/kubernetes/controller/internal/cel/conversion/conversions.go",
     "bindings/go/transform/graph/runtime/resolver/resolver.go",
 ]
 precedence = "override"
@@ -53,6 +54,16 @@ SPDX-License-Identifier = "Apache-2.0"
 path = "bindings/go/http/internal/retry/**"
 precedence = "override"
 SPDX-FileCopyrightText = "The ORAS Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# buildReferrersTag, generateIndex and filterReferrers are copied from oras-go.
+[[annotations]]
+path = "bindings/go/oci/ctf/referrers.go"
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "Copyright Open Component Model contributors.",
+    "Copyright The ORAS Authors",
+]
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
