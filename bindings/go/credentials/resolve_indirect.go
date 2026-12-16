@@ -66,7 +66,7 @@ func (g *Graph) resolveFromRepository(ctx context.Context, identity runtime.Iden
 				credentials = typed
 			}
 		}
-		slog.DebugContext(ctx, "Resolving credentials via repository", "identity", identity, "config", cfg)
+		slog.DebugContext(ctx, "Resolving credentials via repository", "identity", identity, "config", cfg.GetType())
 		credentials, err := plugin.Resolve(ctx, cfg, identity, credentials)
 
 		mu.Lock()
