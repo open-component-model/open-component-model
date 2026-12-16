@@ -84,9 +84,10 @@ func (i *InputMethod) GetResourceCredentialConsumerIdentity(_ context.Context, r
 // returns a blob streaming it as local blob data to be stored in the component version.
 //
 // The blob's digest is known up front when the resource pins a SHA-256 digest or
-// the source advertises one. The pinned digest and the checksum
-// policy are verified against the bytes as they are read: a mismatch fails the
-// blob's reader at the end of the body (its last Read and its Close).
+// the source advertises one in response headers. The pinned digest and the
+// checksum policy (response headers or the adjacent .sha256 checksum file) are
+// verified against the bytes as they are read: a mismatch fails the blob's
+// reader at the end of the body (its last Read and its Close).
 func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructorruntime.Resource, credentials runtime.Typed) (*constructor.ResourceInputMethodResult, error) {
 	wget := v1.Wget{}
 	if err := i.GetInputMethodScheme().Convert(resource.Input, &wget); err != nil {
@@ -97,12 +98,18 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 		return nil, fmt.Errorf("url is required in wget input spec")
 	}
 
-	var client *nethttp.Client
+	client := httpclient.New()
 	if i.HTTPConfig != nil {
 		client = httpclient.New(httpclient.WithConfig(i.HTTPConfig))
 	}
 
 	policy, hasPolicy := httpverify.PolicyForMode(i.ChecksumConfig.ModeForURL(wget.URL))
+	var verifier *httpverify.BodyVerifier
+	if hasPolicy {
+		verifier = httpverify.NewBodyVerifier(client, credentials, download.Request{
+			URL: wget.URL, Header: wget.Header, Verb: wget.Verb, Body: wget.Body, NoRedirect: wget.NoRedirect,
+		}, policy)
+	}
 
 	var providedHex string
 	if resource.Digest != nil {
@@ -126,7 +133,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 			download.WithDigestAlgorithms(httpverify.DigestAlgorithms(policy)...),
 			download.WithVerifier(func(header nethttp.Header, computed download.Computed) error {
 				if hasPolicy {
-					if err := httpverify.Verify(ctx, wget.URL, policy, header, computed); err != nil {
+					if err := verifier.Verify(ctx, header, computed); err != nil {
 						return fmt.Errorf("checksum verification failed for wget input from %q: %w", wget.URL, err)
 					}
 				}
@@ -144,7 +151,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 	if hasPolicy {
 		opts = append(opts,
 			download.WithHeaderCheck(func(header nethttp.Header) error {
-				if _, _, err := checksum.Expect(ctx, policy, checksum.Input{URL: wget.URL, Headers: header}, nil); err != nil {
+				if err := verifier.CheckHeader(ctx, header); err != nil {
 					return fmt.Errorf("checksum verification failed for wget input from %q: %w", wget.URL, err)
 				}
 				return nil
