@@ -185,7 +185,7 @@ where it labels the scheme in diagnostics.
 Authoring a scheme is a single configuration entry — no plugin and no build step:
 
 1. Give the scheme a `name`.
-2. Write a Go (RE2) `pattern` with **named capture groups** for the fields that determine ordering.
+2. Write a Go (RE2) `pattern` with **named capture groups** for the fields that determine ordering. Patterns always match the whole version string (even without explicit `^` and `$` anchors).
 3. List those group names in `comparisonGroups`, **most significant first**.
 
 Example — a "release train + hotfix" scheme where `2024Q3.2` orders by train (`2024Q3`) then hotfix (`2`):
