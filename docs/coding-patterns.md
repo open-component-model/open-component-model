@@ -243,6 +243,16 @@ Reconcilers wrap non-retriable errors with `reconcile.TerminalError()` to preven
 return reconcile.TerminalError(fmt.Errorf("invalid config: %w", err))
 ```
 
+### Secrets in URLs
+
+The CLI and the controller remove URL credentials (userinfo, query) where text leaves the process: error output, log handlers, status conditions and events all pass through `redact.Text` (`bindings/go/http/redact`). Nothing has to be added per call site for that.
+
+Library callers render errors themselves, so `redact.URL` and `redact.Error` at a call site are best effort for them, not a requirement:
+
+```go
+return fmt.Errorf("error fetching index.yaml from %q: %w", redact.URL(repoURL), redact.Error(err))
+```
+
 ---
 
 ## Context
