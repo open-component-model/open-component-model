@@ -1,11 +1,15 @@
 package ocm
 
 import (
+	"bytes"
+	"crypto"
 	"encoding/json/v2"
+	"log/slog"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,13 +20,81 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/runtime/versioning"
+	"ocm.software/open-component-model/bindings/go/signing"
 )
+
+var _ = Describe("ResolveReferencePath", func() {
+	DescribeTable("walks a digested reference and one without a digest", func(ctx SpecContext, policy v1alpha1.VerificationPolicy, failure string) {
+		newDesc := func(name string, refs ...descruntime.Reference) *descruntime.Descriptor {
+			return &descruntime.Descriptor{
+				Meta: descruntime.Meta{Version: "v2"},
+				Component: descruntime.Component{
+					ComponentMeta: descruntime.ComponentMeta{
+						ObjectMeta: descruntime.ObjectMeta{Name: name, Version: "1.0.0"},
+					},
+					Provider:   descruntime.Provider{Name: "ocm.software"},
+					References: refs,
+				},
+			}
+		}
+		ref := func(name, component string) descruntime.Reference {
+			return descruntime.Reference{
+				ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: name, Version: "1.0.0"}},
+				Component:   component,
+			}
+		}
+
+		c := newDesc("ocm.software/c")
+		b := newDesc("ocm.software/b", ref("c", "ocm.software/c"))
+		repo, specData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), []*descruntime.Descriptor{b, c})
+
+		stored, err := repo.GetComponentVersion(ctx, "ocm.software/b", "1.0.0")
+		Expect(err).NotTo(HaveOccurred())
+		dig, err := signing.GenerateDigest(ctx, stored, slog.New(slog.DiscardHandler),
+			signing.DefaultNormalisationAlgorithm, crypto.SHA256.String())
+		Expect(err).NotTo(HaveOccurred())
+		refB := ref("b", "ocm.software/b")
+		refB.Digest = *dig
+		a := newDesc("ocm.software/a", refB)
+
+		repoSpec := &runtime.Raw{}
+		Expect(runtime.NewScheme(runtime.WithAllowUnknown()).Decode(bytes.NewReader(specData), repoSpec)).To(Succeed())
+
+		pm, err := setup.NewPluginManager(ctx, nil, slog.New(slog.DiscardHandler), setup.WithTempDir(GinkgoT().TempDir()))
+		Expect(err).NotTo(HaveOccurred())
+		logger := logr.Discard()
+
+		desc, spec, err := ResolveReferencePath(ctx, resolution.NewResolver(&logger), a,
+			[]runtime.Identity{{"name": "b"}, {"name": "c"}},
+			&resolution.Options{RepositorySpec: repoSpec, PluginManager: pm}, policy)
+
+		if failure != "" {
+			Expect(err).To(MatchError(ContainSubstring(failure)))
+			Expect(desc).To(BeNil())
+			Expect(spec).To(BeNil())
+			return
+		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(desc.Component.Name).To(Equal("ocm.software/c"))
+		Expect(spec).To(Equal(repoSpec))
+	},
+		Entry("Never resolves it", v1alpha1.VerificationPolicyNever, ""),
+		Entry("Always fails at the reference without a digest", v1alpha1.VerificationPolicyAlways,
+			"reference path step 2: component reference c:1.0.0 has no complete digest to verify"),
+		// The API server defaults an empty policy, so only a unit test can cover it.
+		Entry("an empty policy counts as Always", v1alpha1.VerificationPolicy(""),
+			"reference path step 2: component reference c:1.0.0 has no complete digest to verify"),
+	)
+})
 
 var _ = Describe("ocm utility", func() {
 	Context("get effective config", func() {
@@ -754,4 +826,40 @@ var _ = Describe("ocm utility", func() {
 			Expect(err.Error()).To(ContainSubstring("failed to check reconciled version"))
 		})
 	})
+})
+
+var _ = Describe("requireReferenceDigest", func() {
+	reference := func(d descruntime.Digest) *descruntime.Reference {
+		return &descruntime.Reference{
+			ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "child", Version: "1.0.0"}},
+			Component:   "ocm.software/child",
+			Digest:      d,
+		}
+	}
+
+	It("returns a complete digest", func() {
+		got, err := requireReferenceDigest(reference(descruntime.Digest{
+			HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
+		}))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(&v2.Digest{
+			HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
+		}))
+	})
+
+	DescribeTable("rejects an incomplete digest",
+		func(d descruntime.Digest) {
+			got, err := requireReferenceDigest(reference(d))
+			Expect(err).To(MatchError(And(
+				ContainSubstring("component reference child:1.0.0 has no complete digest to verify"),
+				ContainSubstring("set verificationPolicy Never on the Resource to skip verification"),
+			)))
+			Expect(got).To(BeNil())
+		},
+		Entry("no digest", descruntime.Digest{}),
+		Entry("value only", descruntime.Digest{Value: "abcd"}),
+		Entry("no hash algorithm", descruntime.Digest{NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd"}),
+		Entry("no normalisation algorithm", descruntime.Digest{HashAlgorithm: "SHA-256", Value: "abcd"}),
+		Entry("no value", descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1"}),
+	)
 })
