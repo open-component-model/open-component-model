@@ -252,7 +252,7 @@ func (p *publisher) push(ctx context.Context, repo *oci.Repository, cv component
 		})
 	}
 
-	if err := p.sign(ctx, desc); err != nil {
+	if err := p.digestAndSign(ctx, desc); err != nil {
 		return err
 	}
 	if err := repo.AddComponentVersion(ctx, desc); err != nil {
@@ -261,8 +261,9 @@ func (p *publisher) push(ctx context.Context, repo *oci.Repository, cv component
 	return nil
 }
 
-// sign records the digest of desc for the component versions that reference it, and signs desc if the workload is signed.
-func (p *publisher) sign(ctx context.Context, desc *descriptor.Descriptor) error {
+// digestAndSign records the digest of desc for the component versions that reference it,
+// and signs desc if the workload is signed.
+func (p *publisher) digestAndSign(ctx context.Context, desc *descriptor.Descriptor) error {
 	// A missing digest leaves the content behind it outside the signature, so the signed run would not
 	// authenticate it. An unsigned run must differ from a signed one by the signature only.
 	if err := signing.IsSafelyDigestible(&desc.Component); err != nil {
