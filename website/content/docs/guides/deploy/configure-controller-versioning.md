@@ -16,7 +16,7 @@ Reconcile OCM components that use non-semver version schemes (such as calendar v
 
 ## Configure versioning via `ocmConfig`
 
-The Component controller reuses the same `versioning.config.ocm.software/v1alpha1` configuration type as the OCM CLI. Store it in a `ConfigMap` under the `.ocmconfig` key and reference it from a `Repository` with `policy: Propagate` so every `Component` using that repository inherits the schemes.
+The Component controller reuses the same `versioning.config.ocm.software/v1alpha1` configuration type as the OCM CLI. Store it in a `ConfigMap` under the `.ocmconfig` key and reference it from a `Repository` with `policy: Propagate` so every `Component` using that repository inherits the schemes, provided it does not specify its own `spec.ocmConfig`. A `Component` that sets its own `spec.ocmConfig` does not inherit the repository's configuration, so reference the versioning `ConfigMap` there as well (otherwise the controller falls back to `loose-semver` only).
 
 ```yaml
 apiVersion: v1
@@ -72,8 +72,9 @@ spec:
 ```
 
 - An exact version valid under the configured schemes (for example `constraint: "2024.03.15"`) takes the fast path without listing all repository versions.
-- Versions whose scheme cannot interpret `constraint` are excluded, so a semver constraint on a mixed-scheme repository will not select a CalVer version.
-- An invalid versioning configuration (for example an unknown `builtin` or invalid regex) marks the `Component` as `Ready=False` (`GetConfigurationFailed`) and retries until the `ConfigMap` is fixed.
+- Versions whose scheme cannot interpret `constraint` are excluded, so a semver constraint on a mixed-scheme repository will not select a CalVer version as long as the CalVer scheme is listed before `loose-semver`.
+- An invalid versioning configuration (for example an unknown `builtin` or invalid regex) marks the `Repository` as `Ready=False` (`GetRepositoryFailed`) when configured there with `policy: Propagate`, causing dependent `Component` resources to report `GetResourceFailed`. When referenced directly from a `Component`'s own `spec.ocmConfig`, the `Component` reports `Ready=False` (`GetConfigurationFailed`) and retries until the `ConfigMap` is fixed.
+- Version resolution errors (`CheckVersionFailed`, such as a missing scheme in the `ConfigMap` or a disallowed downgrade) are terminal and do not retry automatically after editing a `ConfigMap`; update the `Component` spec or its `Repository` to trigger a new reconciliation.
 
 ## Scheme ordering and live config changes
 
@@ -82,7 +83,7 @@ Scheme list order is part of version ordering: versions matching an earlier sche
 If you change the versioning configuration on a live `Component` so that its previously reconciled `status.component.version` is no longer valid under the new schemes:
 
 - With `spec.downgradePolicy: Deny` (the default), the controller refuses to skip the downgrade check and reports `Ready=False` (`CheckVersionFailed`).
-- To migrate a live `Component` to an incompatible scheme, either include the previous scheme in the `ConfigMap` during the transition or temporarily set `spec.downgradePolicy: Allow`.
+- To migrate a live `Component` to an incompatible scheme, either include the previous scheme **after** the new scheme in the `ConfigMap` during the transition (so the new scheme sorts ahead of the previous one) or temporarily set `spec.downgradePolicy: Allow`.
 
 ## Migrating from `spec.semver` to `spec.version`
 
@@ -102,6 +103,12 @@ spec:
 ```
 
 `spec.version` and `spec.semver` are mutually exclusive; setting both is rejected by the API server.
+
+Upgrade and rollback notes:
+
+- Existing `Component` objects with `spec.semver: ""` fail with `CheckVersionFailed` after upgrading and require a non-empty selector (they can still be deleted).
+- Combining an exact `spec.semver` with a `spec.semverFilter` that does not match it (or an invalid filter regex) now fails with `CheckVersionFailed` instead of ignoring the filter.
+- Before rolling back to a controller version that does not support `spec.version`, move selectors back to `spec.semver`. An older controller ignores `spec.version` and reads a migrated `Component` as `spec.semver: ""`, which it treats as selecting the latest version (and `spec.downgradePolicy: Deny` does not block upgrading to a newer version).
 
 ## Related documentation
 

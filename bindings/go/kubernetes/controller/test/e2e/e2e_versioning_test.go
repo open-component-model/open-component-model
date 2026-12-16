@@ -22,10 +22,10 @@ var _ = Describe("Versioning E2E Tests", func() {
 			utils.DumpLogs("default", "component")
 		})
 
-		It("reconciles a calver component through a propagated versioning ConfigMap", func(ctx SpecContext) {
+		It("reconciles a component with a custom pattern scheme through a propagated versioning ConfigMap", func(ctx SpecContext) {
 			const (
-				testName      = "e2e-calver-versioning"
-				componentName = "ocm.software/ocm-k8s-toolkit/e2e/calver-versioning"
+				testName      = "e2e-custom-versioning"
+				componentName = "ocm.software/ocm-k8s-toolkit/e2e/custom-versioning"
 			)
 
 			tmpDir := GinkgoT().TempDir()
@@ -36,22 +36,24 @@ var _ = Describe("Versioning E2E Tests", func() {
 configurations:
   - type: versioning.config.ocm.software/v1alpha1
     schemes:
-      - builtin: calver-full
+      - name: release
+        pattern: '^r(?P<num>\d+)$'
+        comparisonGroups: [num]
       - builtin: loose-semver
 `), 0o600)).To(Succeed())
 
 			constructorPath := filepath.Join(tmpDir, "component-constructor.yaml")
 			Expect(os.WriteFile(constructorPath, []byte(`components:
   - name: `+componentName+`
-    version: "2024.03.15"
+    version: "r10"
     provider:
       name: ocm.software
   - name: `+componentName+`
-    version: "2024.06.01"
+    version: "r42"
     provider:
       name: ocm.software
   - name: `+componentName+`
-    version: "2024.11.01"
+    version: "r100"
     provider:
       name: ocm.software
 `), 0o600)).To(Succeed())
@@ -61,7 +63,7 @@ configurations:
 
 			ocmBin := utils.OCMBinary()
 
-			By("creating CalVer component versions in a local CTF")
+			By("creating custom-versioned component versions in a local CTF")
 			cmd := exec.CommandContext(ctx, ocmBin,
 				"--config", versioningCfgPath,
 				"add", "cv",
@@ -71,8 +73,8 @@ configurations:
 			_, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred())
 
-			By("transferring CalVer component versions to the e2e registry")
-			for _, version := range []string{"2024.03.15", "2024.06.01", "2024.11.01"} {
+			By("transferring custom-versioned component versions to the e2e registry")
+			for _, version := range []string{"r10", "r42", "r100"} {
 				cmd = exec.CommandContext(ctx, ocmBin,
 					"--config", versioningCfgPath,
 					"--config", plainHTTPConfig,
@@ -96,7 +98,9 @@ data:
     configurations:
       - type: versioning.config.ocm.software/v1alpha1
         schemes:
-          - builtin: calver-full
+          - name: release
+            pattern: '^r(?P<num>\d+)$'
+            comparisonGroups: [num]
           - builtin: loose-semver
 ---
 apiVersion: delivery.ocm.software/v1alpha1
@@ -127,8 +131,8 @@ spec:
     name: `+testName+`-repo
   component: `+componentName+`
   version:
-    constraint: ">=2024.03.15 <2024.10.01"
-    filter: "^2024\\."
+    constraint: ">=r10 <r90"
+    filter: "^r"
   interval: 10m
 `), 0o600)).To(Succeed())
 
@@ -144,7 +148,7 @@ spec:
 			componentRes := "component.delivery.ocm.software/" + testName + "-component"
 			Expect(utils.WaitForResource(ctx, "condition=Ready=true", timeout, componentRes)).To(Succeed())
 
-			By("verifying the Component resolved to 2024.06.01")
+			By("verifying the Component resolved to r42")
 			Eventually(func() string {
 				get := exec.CommandContext(ctx, "kubectl", "get", componentRes, "-n", "default",
 					"-o", "jsonpath={.status.component.version}")
@@ -153,7 +157,7 @@ spec:
 					return ""
 				}
 				return strings.TrimSpace(string(out))
-			}, timeout).Should(Equal("2024.06.01"))
+			}, timeout).Should(Equal("r42"))
 		})
 	})
 })

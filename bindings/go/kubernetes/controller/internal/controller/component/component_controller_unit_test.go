@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"regexp"
 	"testing"
 	"time"
 
@@ -21,6 +22,8 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
+	"ocm.software/open-component-model/bindings/go/repository"
+	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 )
 
 func newComponentReconciler(fakeClient client.Client, scheme *runtime.Scheme) *Reconciler {
@@ -245,4 +248,40 @@ func TestReconcile_RepositoryNotReady_ComponentMarkedNotReady(t *testing.T) {
 	updated := &v1alpha1.Component{}
 	g.Expect(fakeClient.Get(ctx, types.NamespacedName{Name: "test-component", Namespace: "default"}, updated)).To(Succeed())
 	g.Expect(apimeta.IsStatusConditionTrue(updated.GetConditions(), v1alpha1.ReadyCondition)).To(BeFalse())
+}
+
+type stubComponentVersionRepo struct {
+	repository.ComponentVersionRepository
+	versions []string
+	listed   bool
+}
+
+func (s *stubComponentVersionRepo) ListComponentVersions(_ context.Context, _ string) ([]string, error) {
+	s.listed = true
+	return s.versions, nil
+}
+
+func TestDetermineEffectiveVersionFromRepo_VersionRangeCharsGuard(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	// Unanchored pattern matches substrings inside range constraints such as ">=5".
+	// The versionRangeChars guard must prevent the literal fast path from returning ">=5".
+	registry := versioning.NewRegistry(
+		versioning.NewRegexScheme("unanchored-num", regexp.MustCompile(`(?P<n>\d+)`), []string{"n"}),
+	)
+	r := &Reconciler{}
+
+	repo := &stubComponentVersionRepo{versions: []string{"3", "7", "9"}}
+	component := &v1alpha1.Component{
+		Spec: v1alpha1.ComponentSpec{
+			Component: "ocm.software/test",
+			Version:   &v1alpha1.VersionSelector{Constraint: ">=5"},
+		},
+	}
+
+	version, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, registry)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(version).To(Equal("9"))
+	g.Expect(repo.listed).To(BeTrue())
 }

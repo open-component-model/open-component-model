@@ -441,8 +441,9 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, component *v1alpha1.Co
 		return errors.New(msg)
 	}
 
+	patch := client.MergeFrom(component.DeepCopy())
 	if updated := controllerutil.RemoveFinalizer(component, v1alpha1.ComponentFinalizer); updated {
-		if err := r.Update(ctx, component); err != nil {
+		if err := r.Patch(ctx, component, patch); err != nil {
 			status.MarkNotReady(r.EventRecorder, component, v1alpha1.DeletionFailedReason, err.Error())
 
 			return fmt.Errorf("failed to remove finalizer: %w", err)

@@ -1781,13 +1781,13 @@ var _ = Describe("Component Controller", func() {
 			Expect(k8sClient.Delete(ctx, namespace)).To(Succeed())
 		})
 
-		It("reconciles a calver component through a propagated versioning ocmConfig", func(ctx SpecContext) {
-			By("populating a CTF repository with calver and semver versions")
+		It("reconciles a component with a custom pattern scheme through a propagated versioning ocmConfig", func(ctx SpecContext) {
+			By("populating a CTF repository with custom pattern and semver versions")
 			_, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
 				{
 					Component: descruntime.Component{
 						ComponentMeta: descruntime.ComponentMeta{
-							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.03.15"},
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "r10"},
 						},
 						Provider: descruntime.Provider{Name: "ocm.software"},
 					},
@@ -1795,7 +1795,7 @@ var _ = Describe("Component Controller", func() {
 				{
 					Component: descruntime.Component{
 						ComponentMeta: descruntime.ComponentMeta{
-							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.06.01"},
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "r42"},
 						},
 						Provider: descruntime.Provider{Name: "ocm.software"},
 					},
@@ -1803,7 +1803,7 @@ var _ = Describe("Component Controller", func() {
 				{
 					Component: descruntime.Component{
 						ComponentMeta: descruntime.ComponentMeta{
-							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.11.01"},
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "r100"},
 						},
 						Provider: descruntime.Provider{Name: "ocm.software"},
 					},
@@ -1818,11 +1818,11 @@ var _ = Describe("Component Controller", func() {
 				},
 			})
 
-			By("creating a ConfigMap with calver-full and loose-semver schemes")
+			By("creating a ConfigMap with a custom pattern scheme and loose-semver")
 			versioningCM := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Namespace: namespace.GetName(),
-					Name:      "calver-versioning",
+					Name:      "pattern-versioning",
 				},
 				Data: map[string]string{
 					v1alpha1.OCMConfigKey: `
@@ -1830,7 +1830,9 @@ type: generic.config.ocm.software/v1
 configurations:
 - type: versioning.config.ocm.software/v1alpha1
   schemes:
-  - builtin: calver-full
+  - name: release
+    pattern: '^r(?P<num>\d+)$'
+    comparisonGroups: [num]
   - builtin: loose-semver
 `,
 				},
@@ -1870,7 +1872,7 @@ configurations:
 			})
 			Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
 
-			By("creating a Component selecting a calver range via spec.version")
+			By("creating a Component selecting a custom pattern range via spec.version")
 			component := &v1alpha1.Component{
 				ObjectMeta: metav1.ObjectMeta{
 					Namespace: namespace.GetName(),
@@ -1880,17 +1882,17 @@ configurations:
 					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
 					Component:     componentName,
 					Version: &v1alpha1.VersionSelector{
-						Constraint: ">=2024.03.15 <2024.10.01",
-						Filter:     `^2024\.`,
+						Constraint: ">=r10 <r90",
+						Filter:     `^r`,
 					},
 					Interval: metav1.Duration{Duration: time.Minute * 10},
 				},
 			}
 			Expect(k8sClient.Create(ctx, component)).To(Succeed())
 
-			By("verifying the component resolves to 2024.06.01")
+			By("verifying the component resolves to r42")
 			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
-				"Status.Component.Version": "2024.06.01",
+				"Status.Component.Version": "r42",
 			})
 
 			test.DeleteObject(ctx, k8sClient, component)
