@@ -16,25 +16,39 @@ import (
 
 func TestPeek_ChecksumFileGuards(t *testing.T) {
 	t.Parallel()
+	withFile := append(checksum.BuiltinSources(), checksum.Source{
+		Type:       checksum.SourceChecksumFile,
+		Algorithms: []checksum.Algorithm{checksum.SHA256},
+	})
 	for _, tt := range []struct {
 		name       string
 		path       string
 		headStatus int
 		body       []byte
+		sources    []checksum.Source
 		prefer     []checksum.Algorithm
 		wantGETs   int32
 	}{
-		{name: "HEAD OK", headStatus: http.StatusOK, wantGETs: 1},
-		{name: "HEAD transport failure"},
-		{name: "trailing slash", path: "/resource/", headStatus: http.StatusOK},
-		{name: "HEAD unauthorized", headStatus: http.StatusUnauthorized},
-		{name: "HEAD forbidden", headStatus: http.StatusForbidden},
-		{name: "HEAD not found", headStatus: http.StatusNotFound},
-		{name: "HEAD gone", headStatus: http.StatusGone},
-		{name: "HEAD not supported", headStatus: http.StatusMethodNotAllowed, wantGETs: 1},
-		{name: "HEAD not implemented", headStatus: http.StatusNotImplemented, wantGETs: 1},
-		{name: "request body", headStatus: http.StatusOK, body: []byte("selector")},
-		{name: "SHA-256 excluded", headStatus: http.StatusOK, prefer: []checksum.Algorithm{checksum.SHA512}},
+		{name: "HEAD OK", headStatus: http.StatusOK, sources: withFile, wantGETs: 1},
+		{name: "checksum file disabled by default", headStatus: http.StatusOK, sources: checksum.BuiltinSources()},
+		{name: "stream source stops before checksum file", headStatus: http.StatusOK, sources: []checksum.Source{
+			{Type: checksum.SourceHTTPHeader},
+			{Type: checksum.SourceStream},
+			{Type: checksum.SourceChecksumFile},
+		}},
+		{name: "HEAD transport failure", sources: withFile},
+		{name: "trailing slash", path: "/resource/", headStatus: http.StatusOK, sources: withFile},
+		{name: "HEAD redirect refused", headStatus: http.StatusFound, sources: withFile},
+		{name: "HEAD bad request", headStatus: http.StatusBadRequest, sources: withFile},
+		{name: "HEAD unauthorized", headStatus: http.StatusUnauthorized, sources: withFile},
+		{name: "HEAD forbidden", headStatus: http.StatusForbidden, sources: withFile},
+		{name: "HEAD not found", headStatus: http.StatusNotFound, sources: withFile},
+		{name: "HEAD gone", headStatus: http.StatusGone, sources: withFile},
+		{name: "HEAD internal server error", headStatus: http.StatusInternalServerError, sources: withFile},
+		{name: "HEAD not supported", headStatus: http.StatusMethodNotAllowed, sources: withFile, wantGETs: 1},
+		{name: "HEAD not implemented", headStatus: http.StatusNotImplemented, sources: withFile, wantGETs: 1},
+		{name: "request body", headStatus: http.StatusOK, body: []byte("selector"), sources: withFile},
+		{name: "SHA-256 excluded", headStatus: http.StatusOK, sources: withFile, prefer: []checksum.Algorithm{checksum.SHA512}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,6 +64,10 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 						// Abort the response so HEAD fails at the transport layer.
 						panic(http.ErrAbortHandler)
 					}
+					if tt.headStatus == http.StatusFound {
+						http.Redirect(w, r, "/elsewhere", http.StatusFound)
+						return
+					}
 					w.WriteHeader(tt.headStatus)
 					return
 				}
@@ -60,11 +78,48 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			_, ok, err := Peek(t.Context(), srv.Client(), nil,
-				PeekRequest{URL: srv.URL + artifactPath, Body: tt.body},
-				checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail}, tt.prefer)
+				PeekRequest{URL: srv.URL + artifactPath, Body: tt.body, NoRedirect: tt.headStatus == http.StatusFound},
+				checksum.Policy{Sources: tt.sources, OnMissing: checksum.Fail}, tt.prefer)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantGETs == 1, ok)
 			assert.Equal(t, tt.wantGETs, fileGETs.Load())
 		})
 	}
+}
+
+func TestParseChecksumFile(t *testing.T) {
+	t.Parallel()
+	shaA := strings.Repeat("aa", 32)
+	shaB := strings.Repeat("bb", 32)
+	const limit = 4 << 10
+
+	for _, tt := range []struct {
+		name     string
+		body     string
+		artifact string
+		want     string
+		wantOK   bool
+	}{
+		{name: "bare hash", body: shaA + "\n", artifact: "app.tgz", want: shaA, wantOK: true},
+		{name: "single sha256sum line", body: strings.ToUpper(shaA) + "  app.tgz\n", artifact: "app.tgz", want: shaA, wantOK: true},
+		{name: "multi-line matches second entry", body: shaA + "  other.tgz\n" + shaB + "  app.tgz\n", artifact: "app.tgz", want: shaB, wantOK: true},
+		{name: "multi-line binary mode and path prefix", body: shaA + " *other.tgz\n" + shaB + " *./dist/app.tgz\n", artifact: "app.tgz", want: shaB, wantOK: true},
+		{name: "multi-line no matching entry", body: shaA + "  other.tgz\n" + shaB + "  third.tgz\n", artifact: "app.tgz"},
+		{name: "multi-line conflicting hashes for same artifact", body: shaA + "  app.tgz\n" + shaB + "  ./app.tgz\n", artifact: "app.tgz"},
+		{name: "multi-line truncated last line ignored", body: shaA + "  other.tgz\n" + strings.Repeat(" ", limit) + shaB + "  app.tgz", artifact: "app.tgz"},
+		{name: "BSD format rejected", body: "SHA256 (app.tgz) = " + shaA + "\n", artifact: "app.tgz"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := parseChecksumFile([]byte(tt.body), limit, tt.artifact)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestSanitizeURL(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "https://example.com/app.tgz", sanitizeURL("https://user:pass@example.com/app.tgz?token=secret#frag"))
+	assert.Equal(t, "<invalid-url>", sanitizeURL("://user:pass@bad"))
 }

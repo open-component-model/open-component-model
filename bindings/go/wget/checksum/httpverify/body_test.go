@@ -39,7 +39,13 @@ func TestBodyChecks_ResponseHeaders(t *testing.T) {
 	t.Cleanup(func() { assert.Equal(t, int32(1), fileGETs.Load()) })
 	check, verify := httpverify.BodyChecks(t.Context(), srv.Client(), nil,
 		download.Request{URL: srv.URL + "/resource"},
-		checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail})
+		checksum.Policy{
+			Sources: append(checksum.BuiltinSources(), checksum.Source{
+				Type:       checksum.SourceChecksumFile,
+				Algorithms: []checksum.Algorithm{checksum.SHA256},
+			}),
+			OnMissing: checksum.Fail,
+		})
 	for _, value := range []string{"", sha, strings.Repeat("0", 64)} {
 		t.Run("header="+value, func(t *testing.T) {
 			t.Parallel()
@@ -73,6 +79,7 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 		for _, tt := range []struct {
 			name         string
 			mode         checksumhttpv1alpha1.ChecksumMode
+			disableFile  bool
 			file         string
 			header       string
 			headerName   string
@@ -80,11 +87,17 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 			body         []byte
 			badPin       bool
 			redirect     bool
+			noRedirect   bool
+			noCreds      bool
 			wantErr      string
 			wantFileGETs int32
 		}{
 			{name: "Require checksum file", mode: requireMode, file: strings.ToUpper(sha) + "  resource\n", wantFileGETs: 1},
 			{name: "Prefer checksum file", mode: preferMode, file: sha, wantFileGETs: 1},
+			{name: "Require disabled by default", mode: requireMode, disableFile: true, file: sha, wantErr: "onMissing"},
+			{name: "Prefer disabled by default", mode: preferMode, disableFile: true, file: bad},
+			{name: "multi-line matching entry", mode: requireMode, file: bad + "  other\n" + sha + "  resource\n", wantFileGETs: 1},
+			{name: "multi-line no matching entry", mode: requireMode, file: sha + "  other\n" + bad + "  another\n", wantErr: "onMissing", wantFileGETs: 1},
 			{name: "Require truncated token", mode: requireMode, file: padding + sha + "Z", wantErr: "onMissing", wantFileGETs: 1},
 			{name: "Prefer truncated token", mode: preferMode, file: padding + bad + "Z", wantFileGETs: 1},
 			{name: "token ends at look-ahead limit", mode: requireMode, file: padding + " " + sha + "Z", wantErr: "onMissing", wantFileGETs: 1},
@@ -104,6 +117,7 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 			{name: "non-GET", mode: preferMode, file: bad, verb: http.MethodPost},
 			{name: "request body", mode: preferMode, file: bad, body: []byte("selector")},
 			{name: "credentialed redirect", mode: requireMode, redirect: true, wantErr: "onMissing", wantFileGETs: 1},
+			{name: "noRedirect without credentials", mode: requireMode, redirect: true, noRedirect: true, noCreds: true, wantErr: "onMissing", wantFileGETs: 1},
 		} {
 			t.Run(caller+"/"+tt.name, func(t *testing.T) {
 				t.Parallel()
@@ -111,7 +125,11 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "token=x", r.URL.RawQuery)
 					assert.Equal(t, "selected", r.Header.Get("X-Representation"))
-					assert.Equal(t, "Bearer secret", r.Header.Get("Authorization"))
+					if tt.noCreds {
+						assert.Empty(t, r.Header.Get("Authorization"))
+					} else {
+						assert.Equal(t, "Bearer secret", r.Header.Get("Authorization"))
+					}
 					switch r.URL.Path {
 					case "/resource":
 						if r.Method == http.MethodHead {
@@ -150,7 +168,14 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 				}))
 				t.Cleanup(srv.Close)
 				cfg := &checksumhttpv1alpha1.Config{Mode: tt.mode}
-				creds := &credv1.WgetCredentials{Type: credv1.WgetCredentialsVersionedType, IdentityToken: "secret"}
+				if !tt.disableFile {
+					enabled := true
+					cfg.ChecksumFile = &enabled
+				}
+				var creds runtime.Typed
+				if !tt.noCreds {
+					creds = &credv1.WgetCredentials{Type: credv1.WgetCredentialsVersionedType, IdentityToken: "secret"}
+				}
 				url := srv.URL + "/resource?token=x"
 				header := map[string][]string{"X-Representation": {"selected"}}
 				pin := &descriptor.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "genericBlobDigest/v1", Value: sha}
@@ -163,7 +188,7 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 					var err error
 					b, err = repo.DownloadResource(t.Context(), &descriptor.Resource{
 						Digest: pin, Access: &accessv1.Wget{
-							Type: runtime.NewVersionedType("Wget", "v1"), URL: url, Header: header, Verb: tt.verb, Body: tt.body,
+							Type: runtime.NewVersionedType("Wget", "v1"), URL: url, Header: header, Verb: tt.verb, Body: tt.body, NoRedirect: tt.noRedirect,
 						},
 					}, creds)
 					require.NoError(t, err)
@@ -172,7 +197,7 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 					result, err := method.ProcessResource(t.Context(), &constructorruntime.Resource{
 						Digest: &constructorruntime.Digest{HashAlgorithm: pin.HashAlgorithm, NormalisationAlgorithm: pin.NormalisationAlgorithm, Value: pin.Value},
 						Input: &inputv1.Wget{
-							Type: runtime.NewVersionedType("Wget", "v1"), URL: url, Header: header, Verb: tt.verb, Body: tt.body,
+							Type: runtime.NewVersionedType("Wget", "v1"), URL: url, Header: header, Verb: tt.verb, Body: tt.body, NoRedirect: tt.noRedirect,
 						},
 					}, creds)
 					require.NoError(t, err)

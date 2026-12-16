@@ -40,6 +40,7 @@ configurations:
     hosts:
       "repo.example.com":
         mode: Require
+        checksumFile: true
 ```
 
 By default the CLI looks for configuration in `$HOME/.ocmconfig`. Pass
@@ -68,32 +69,51 @@ Checksum verification starts with headers: OCM understands the IETF-standard
 the non-standard `x-checksum-sha256`/`x-checksum-sha1`/`x-checksum-md5` family
 (plus `x-goog-meta-*` and `x-amz-meta-*` variants).
 
-On the access side, when the response headers advertise no SHA-256 or
-SHA-512 checksum, OCM also requests the SHA-256 checksum file next to the
-artifact (`<artifact URL>.sha256`, the Maven convention) with the same
-headers and credentials. If the first field is a SHA-256 hex value, it
-satisfies both `Require` and `Prefer` without an artifact body download.
+On the access side, when `checksumFile: true` is enabled (opt-in, off by
+default) and response headers advertise no SHA-256 or SHA-512 checksum, OCM
+also requests the SHA-256 checksum file next to the artifact
+(`<artifact URL>.sha256`, the Maven convention) with the same headers and
+credentials. If it contains a usable SHA-256 hex value, it satisfies both
+`Require` and `Prefer` without an artifact body download.
 
-Input resources and by-value downloads also use the checksum file when their
-response headers advertise no accepted checksum. OCM verifies the streamed
-bytes against it. This check uses the actual download response, without an
-additional HEAD, and reads the checksum file at most once per blob.
+Input resources and by-value downloads also use the checksum file when
+`checksumFile: true` is enabled and response headers advertise no accepted
+checksum. OCM verifies the streamed bytes against it. This check uses the
+actual download response, without an additional HEAD, and reads the checksum
+file at most once per blob.
 
 During body verification, the artifact response stays open while the checksum
 file is fetched. A custom HTTP/1 client must leave connection capacity for
 that request while artifact responses are open.
 
 Checksum-file requests are limited to GET requests with no body and a URL
-path that does not end in `/`. On the access fast path, the request is
-skipped when HEAD fails or returns 401, 403, 404, or 410.
+path that does not end in `/`. On the access fast path, the request is only
+issued when HEAD returns 2xx, 405, or 501.
+
+Limitations of `checksumFile: true`:
+
+- On the access fast path, the recorded digest is the value the server
+  publishes — OCM does not compare it with the artifact bytes. If an artifact
+  and its `.sha256` file are replaced together, verification (including
+  `verificationPolicy: Always` in the Kubernetes controller) passes without
+  downloading the artifact. Conversely, a stale `.sha256` file causes
+  verification and download to fail.
+- Single-entry files must start with a 64-character hex SHA-256 (bare hash or
+  GNU `sha256sum` output). Multi-line files select the entry whose filename
+  matches the artifact's URL basename and are rejected if none matches or if
+  multiple entries disagree. BSD format (`SHA256 (app.tgz) = <hash>`) is not
+  recognized and counts as no checksum file.
+- A static `.sha256` file cannot describe content that varies by request
+  header (for example, a custom `Accept` header).
 
 ### `Require`
 
-- **Access side:** issues HEAD and pins the digest from a checksum header
-  or the SHA-256 checksum file. Aborts if neither supplies a usable checksum.
+- **Access side:** issues HEAD and pins the digest from a checksum header, or
+  from the SHA-256 checksum file when `checksumFile: true`. Aborts if neither
+  supplies a usable checksum.
 - **Input side:** downloads the body and verifies the bytes against a
-  checksum header or the SHA-256 checksum file. Fails if neither supplies
-  an accepted checksum.
+  checksum header, or against the SHA-256 checksum file when
+  `checksumFile: true`. Fails if neither supplies an accepted checksum.
 
 Use this mode when every mirror is expected to supply a checksum.
 
@@ -102,11 +122,11 @@ Use this mode when every mirror is expected to supply a checksum.
 This is the default when `mode` is not set.
 
 - **Access side:** checks response headers via HEAD, then the SHA-256
-  checksum file. If neither supplies a usable checksum, downloads the body
-  and hashes it as SHA-256.
-- **Input side:** downloads the body and verifies against a checksum header
-  or the SHA-256 checksum file when available. If neither supplies an
-  accepted checksum, records SHA-256 unverified.
+  checksum file when `checksumFile: true`. If neither supplies a usable
+  checksum, downloads the body and hashes it as SHA-256.
+- **Input side:** downloads the body and verifies against a checksum header,
+  or against the SHA-256 checksum file when `checksumFile: true`. If neither
+  supplies an accepted checksum, records SHA-256 unverified.
 
 ### `Skip`
 
@@ -119,13 +139,14 @@ digest headers.
 
 ## Precedence
 
-For a given wget URL, the effective mode is resolved as (tightest wins):
+For a given wget URL, the effective `mode` and `checksumFile` settings are
+each resolved independently as (tightest wins):
 
-1. A `hosts.<host>.mode` whose key matches the URL's host.
+1. A matching `hosts.<host>` entry where the field is set.
    Entries keyed `host:port` win over bare-hostname entries (case-insensitive
    host matching).
-2. The top-level `mode`.
-3. No configuration — the default mode `Prefer` applies.
+2. The top-level `mode` or `checksumFile`.
+3. Defaults: `mode: Prefer`, `checksumFile: false`.
 
 A pinned `digest` on the resource itself is checked against the same authority
 as the mode — the downloaded bytes on the input path, the source-advertised
@@ -198,10 +219,10 @@ this configuration — every local blob stays self-describing.
 
 ## Credential Scoping
 
-HEAD requests reuse the artifact's OCM credentials only when the resolved URL
-matches the artifact URL's exact origin (scheme + host + port) and uses HTTPS.
-Redirects on the credentialed client are hard-disabled: a 3xx cannot leak the
-header cross-origin.
+HEAD and `.sha256` checksum-file requests reuse the artifact's OCM credentials
+against the artifact URL's exact origin (scheme + host + port). Redirects on
+the credentialed client are hard-disabled: a 3xx cannot forward credentials
+across an origin change.
 
 ## Related Documentation
 

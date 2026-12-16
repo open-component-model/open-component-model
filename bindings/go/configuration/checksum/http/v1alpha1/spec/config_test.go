@@ -238,3 +238,70 @@ configurations:
 	r.NoError(err, "empty modes are valid and resolve to the default")
 	r.Equal(v1alpha1.ChecksumModePrefer, cfg.ModeForURL("https://repo.example.com/artifact"))
 }
+
+func TestChecksumFileForURL(t *testing.T) {
+	t.Run("nil config defaults to false", func(t *testing.T) {
+		r := require.New(t)
+		var cfg *v1alpha1.Config
+		r.False(cfg.ChecksumFileForURL("https://repo.example.com/artifact"))
+	})
+
+	t.Run("unset defaults to false and host override enables it", func(t *testing.T) {
+		r := require.New(t)
+		cfg, err := v1alpha1.LookupConfig(decodeGeneric(t, `
+type: generic.config.ocm.software/v1
+configurations:
+  - type: checksum.http.config.ocm.software/v1alpha1
+    hosts:
+      "nexus.example.com":
+        checksumFile: true
+`))
+		r.NoError(err)
+		r.True(cfg.ChecksumFileForURL("https://nexus.example.com/artifact.tgz"))
+		r.False(cfg.ChecksumFileForURL("https://other.example.com/artifact.tgz"))
+	})
+
+	t.Run("top-level true can be disabled per host and port wins over bare host", func(t *testing.T) {
+		r := require.New(t)
+		cfg, err := v1alpha1.LookupConfig(decodeGeneric(t, `
+type: generic.config.ocm.software/v1
+configurations:
+  - type: checksum.http.config.ocm.software/v1alpha1
+    checksumFile: true
+    hosts:
+      "repo.example.com":
+        mode: Require
+      "repo.example.com:8443":
+        checksumFile: false
+`))
+		r.NoError(err)
+		// Host entry without checksumFile inherits top-level true.
+		r.True(cfg.ChecksumFileForURL("https://repo.example.com/artifact.tgz"))
+		// Port-qualified false overrides top-level true and bare host.
+		r.False(cfg.ChecksumFileForURL("https://repo.example.com:8443/artifact.tgz"))
+		// Unlisted host inherits top-level true.
+		r.True(cfg.ChecksumFileForURL("https://other.example.com/artifact.tgz"))
+	})
+
+	t.Run("merge overrides top-level and composes per-host fields", func(t *testing.T) {
+		r := require.New(t)
+		cfg, err := v1alpha1.LookupConfig(decodeGeneric(t, `
+type: generic.config.ocm.software/v1
+configurations:
+  - type: checksum.http.config.ocm.software/v1alpha1
+    checksumFile: true
+    hosts:
+      "repo.example.com":
+        mode: Require
+  - type: checksum.http.config.ocm.software/v1alpha1
+    checksumFile: false
+    hosts:
+      "repo.example.com":
+        checksumFile: true
+`))
+		r.NoError(err)
+		r.False(cfg.ChecksumFileForURL("https://other.example.com/artifact.tgz"))
+		r.Equal(v1alpha1.ChecksumModeRequire, cfg.ModeForURL("https://repo.example.com/artifact.tgz"))
+		r.True(cfg.ChecksumFileForURL("https://repo.example.com/artifact.tgz"))
+	})
+}

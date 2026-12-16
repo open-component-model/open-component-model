@@ -27,13 +27,14 @@ func BodyChecks(ctx context.Context, client *http.Client, credentials runtime.Ty
 	file := sync.OnceValues(func() (string, bool) {
 		return checksumFile(ctx, newRequest, req.URL)
 	})
+	fileAllowed := (req.Verb == "" || req.Verb == http.MethodGet) && len(req.Body) == 0 && checksumFileAllowed(policy, nil)
 	expect := func(header http.Header) (checksum.Expected, bool, error) {
-		in := checksum.Input{URL: req.URL, Headers: header}
+		in := checksum.Input{URL: sanitizeURL(req.URL), Headers: header}
 		exp, ok, err := checksum.ResolveAdvertised(ctx, policy, in, nil)
 		if err != nil || ok {
 			return exp, ok, err
 		}
-		if (req.Verb == "" || req.Verb == http.MethodGet) && len(req.Body) == 0 {
+		if fileAllowed {
 			if value, found := file(); found {
 				return checksum.Expected{Algorithm: checksum.SHA256, Value: value}, true, nil
 			}

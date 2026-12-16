@@ -630,9 +630,24 @@ func TestProcessResourceDigest_AccessFastPath(t *testing.T) {
 		return s
 	}
 	checksumRepo := func(srv *httptest.Server, mode checksumhttpv1alpha1.ChecksumMode) *repository.ResourceRepository {
+		enabled := true
 		return repository.NewResourceRepository(repository.WithHTTPClient(srv.Client()),
-			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: mode}))
+			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: mode, ChecksumFile: &enabled}))
 	}
+
+	t.Run("checksum file is opt-in and ignored by default", func(t *testing.T) {
+		t.Parallel()
+		srv := newChecksumFileServer(t, strings.Repeat("0", 64))
+		repo := repository.NewResourceRepository(repository.WithHTTPClient(srv.Client()),
+			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: checksumhttpv1alpha1.ChecksumModePrefer}))
+		processed, err := repo.ProcessResourceDigest(t.Context(),
+			wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/resource"}), nil)
+		require.NoError(t, err)
+		require.NotNil(t, processed.Digest)
+		assert.Equal(t, sha256, processed.Digest.Value, "default config must hash the body instead of trusting .sha256")
+		assert.Equal(t, int32(1), srv.bodyGETs.Load())
+		assert.Nil(t, srv.sidecarAu.Load(), "the checksum file must not be requested when not opted in")
+	})
 
 	for _, mode := range []checksumhttpv1alpha1.ChecksumMode{checksumhttpv1alpha1.ChecksumModePrefer, checksumhttpv1alpha1.ChecksumModeRequire} {
 		t.Run("SHA-256 checksum file pins without a body download/"+string(mode), func(t *testing.T) {
@@ -959,8 +974,12 @@ func TestProcessResourceDigest_PeekRedirectSafety(t *testing.T) {
 		}))
 		defer origin.Close()
 
+		enabled := true
 		repo := repository.NewResourceRepository(repository.WithHTTPClient(downstream.Client()),
-			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: checksumhttpv1alpha1.ChecksumModeRequire}))
+			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{
+				Mode:         checksumhttpv1alpha1.ChecksumModeRequire,
+				ChecksumFile: &enabled,
+			}))
 		creds := &credv1.WgetCredentials{
 			Type:          runtime.NewVersionedType(credv1.WgetCredentialsType, credv1.Version),
 			IdentityToken: "secret-token",
@@ -975,7 +994,7 @@ func TestProcessResourceDigest_PeekRedirectSafety(t *testing.T) {
 		assert.Contains(t, err.Error(), "no advertised checksum")
 		assert.False(t, leaked, "Authorization must not be forwarded across an origin-changing redirect")
 		assert.False(t, downstreamHit, "a credentialed peek must refuse the redirect rather than follow it")
-		assert.Equal(t, int32(1), checksumFileGETs.Load(), "checksum-file redirects must also be refused")
+		assert.Zero(t, checksumFileGETs.Load(), "a refused HEAD redirect must skip the checksum-file request")
 	})
 
 	t.Run("HEAD mirrors representation-selecting headers from the access spec", func(t *testing.T) {

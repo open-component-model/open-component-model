@@ -118,7 +118,7 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 		return nil, fmt.Errorf("error converting resource access spec: %w", err)
 	}
 	url := wget.URL
-	policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(url))
+	policy, hasPolicy := httpverify.PolicyForURL(r.checksumConfig, url)
 
 	var extra []download.Option
 	if hasPolicy {
@@ -209,14 +209,7 @@ func (r *ResourceRepository) GetResourceDigestProcessorCredentialConsumerIdentit
 // with no usable checksum). A pinned Digest must agree with the source used.
 func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource *descriptor.Resource, credentials runtime.Typed) (*descriptor.Resource, error) {
 	url := policyURL(resource)
-	mode := r.checksumConfig.ModeForURL(url)
-
-	switch mode {
-	case checksumhttpv1alpha1.ChecksumModeRequire, checksumhttpv1alpha1.ChecksumModePrefer:
-		policy := checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Compute}
-		if mode == checksumhttpv1alpha1.ChecksumModeRequire {
-			policy.OnMissing = checksum.Fail
-		}
+	if policy, hasPolicy := httpverify.PolicyForURL(r.checksumConfig, url); hasPolicy {
 		result, done, err := r.processDigestViaPeek(ctx, resource, credentials, policy)
 		if err != nil {
 			return nil, err
@@ -225,8 +218,6 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 			return result, nil
 		}
 		slog.DebugContext(ctx, "wget: no source-advertised checksum; downloading and hashing SHA-256", "url", url)
-	case checksumhttpv1alpha1.ChecksumModeSkip:
-		// Never consult source checksums; always download and hash.
 	}
 
 	// Download-and-hash path (Skip, or Prefer that found nothing advertised).

@@ -51,6 +51,12 @@ type Config struct {
 	// +ocm:jsonschema-gen:enum=Require,Prefer,Skip
 	Mode ChecksumMode `json:"mode,omitempty"`
 
+	// ChecksumFile enables reading a SHA-256 checksum file next to the artifact
+	// (<artifact URL>.sha256, the Maven convention) when response headers
+	// advertise no accepted checksum. Defaults to false (opt-in) because a
+	// checksum file can be uploaded independently of the artifact bytes.
+	ChecksumFile *bool `json:"checksumFile,omitempty"`
+
 	// Hosts maps "host" or "host:port" to per-host overrides; port-qualified
 	// entries win over bare hostnames.
 	Hosts map[string]*ChecksumPolicy `json:"hosts,omitempty"`
@@ -109,8 +115,9 @@ func LookupConfig(cfg *genericv1.Config) (*Config, error) {
 	return Merge(cfgs...), nil
 }
 
-// Merge folds configs left-to-right; later entries win. A non-empty Mode
-// replaces earlier ones; Hosts maps union with later keys overriding.
+// Merge folds configs left-to-right; later entries win. A non-empty Mode or
+// non-nil ChecksumFile replaces earlier ones; Hosts maps union with later
+// per-host fields overriding earlier ones.
 func Merge(configs ...*Config) *Config {
 	var out *Config
 	for _, c := range configs {
@@ -123,11 +130,29 @@ func Merge(configs ...*Config) *Config {
 		if c.Mode != "" {
 			out.Mode = c.Mode
 		}
+		if c.ChecksumFile != nil {
+			v := *c.ChecksumFile
+			out.ChecksumFile = &v
+		}
 		for k, v := range c.Hosts {
 			if out.Hosts == nil {
 				out.Hosts = make(map[string]*ChecksumPolicy, len(c.Hosts))
 			}
-			out.Hosts[k] = v
+			if existing := out.Hosts[k]; existing != nil && v != nil {
+				merged := *existing
+				if v.Mode != "" {
+					merged.Mode = v.Mode
+				}
+				if v.ChecksumFile != nil {
+					b := *v.ChecksumFile
+					merged.ChecksumFile = &b
+				}
+				out.Hosts[k] = &merged
+			} else if v != nil {
+				out.Hosts[k] = v.DeepCopy()
+			} else {
+				out.Hosts[k] = nil
+			}
 		}
 	}
 	return out
@@ -153,6 +178,28 @@ func (c *Config) ModeForURL(rawURL string) ChecksumMode {
 		}
 	}
 	return c.Mode.Normalize()
+}
+
+// ChecksumFileForURL reports whether SHA-256 checksum file lookup is enabled
+// for rawURL: a host-scoped override wins over [Config.ChecksumFile], and an
+// unset value defaults to false.
+func (c *Config) ChecksumFileForURL(rawURL string) bool {
+	if c == nil {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err == nil && u.Host != "" && len(c.Hosts) > 0 {
+		lower := make(map[string]*ChecksumPolicy, len(c.Hosts))
+		for k, v := range c.Hosts {
+			lower[normalizeHostKey(k)] = v
+		}
+		for _, key := range hostKeys(u.Host) {
+			if hc := lower[key]; hc != nil && hc.ChecksumFile != nil {
+				return *hc.ChecksumFile
+			}
+		}
+	}
+	return c.ChecksumFile != nil && *c.ChecksumFile
 }
 
 // hostKeys returns candidate lookup keys for host, most specific first.

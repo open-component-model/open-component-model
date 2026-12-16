@@ -80,7 +80,7 @@ against what the content is addressed by, without downloading it:
 | `localBlob`, `relativeOciReference` | the digest the OCI repository or CTF archive stores it under | only for an OCI layout stored as one blob |
 | `OCIImage`, `OCIImageLayer` | the resolved manifest or layer descriptor | no |
 | `Helm` | the OCI manifest, or the digest in the Helm repository index | only if the index lists no digest |
-| `wget` | a checksum the server advertises | if the server advertises none |
+| `wget` | a checksum header (or opt-in `.sha256` file) the server advertises | if the server advertises none |
 | `Git`, `GitHub`, `s3` | the content | on every reconcile |
 
 The accesses in the last row are not optimized yet: their content is downloaded and hashed on every reconciliation,
