@@ -37,8 +37,10 @@ var (
 	_ registry.ReferenceFetcher = (*CachedStore)(nil)
 )
 
+// Fetch reads a miss through the RemoteStore, not its embedded repository, so
+// the URL of a failed fetch is redacted (see [remotestore.RemoteStore.Fetch]).
 func (r *CachedStore) Fetch(ctx context.Context, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
-	return r.BlobCache.Fetch(ctx, r.Repository, target)
+	return r.BlobCache.Fetch(ctx, r.RemoteStore, target)
 }
 
 // Resolve namespaces references through ParseReference before consulting

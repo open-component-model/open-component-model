@@ -134,7 +134,8 @@ func fetchLayer(ctx context.Context, repo *remote.Repository, desc ociImageSpecV
 	return writeFile(target, func(w io.Writer) (err error) {
 		rc, err := repo.Blobs().Fetch(ctx, desc)
 		if err != nil {
-			return err
+			// A registry may redirect the layer to a presigned URL.
+			return ocmhttp.RedactError(err)
 		}
 		defer func() {
 			err = errors.Join(err, rc.Close())
