@@ -81,14 +81,3 @@ path = "website/hack/generate-cli-docs/util.go"
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright 2015 Red Hat Inc."
 SPDX-License-Identifier = "Apache-2.0"
-
-# Thulite publishes this file under MIT, but it is based on search.js from
-# https://github.com/frjo/hugo-theme-zen, which is licensed under GPLv2.
-[[annotations]]
-path = "website/assets/js/flexsearch.js"
-precedence = "override"
-SPDX-FileCopyrightText = [
-    "Copyright 2021-2024 Thulite",
-    "Copyright Fredrik Jonsson",
-]
-SPDX-License-Identifier = "MIT AND GPL-2.0-only"

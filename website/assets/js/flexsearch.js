@@ -1,167 +1,97 @@
-/*!
- * FlexSearch for Bootstrap based Thulite sites
- * Copyright 2021-2024 Thulite
- * Licensed under the MIT License
- * Based on https://github.com/frjo/hugo-theme-zen/blob/main/assets/js/search.js
- */
+// Site search for the Doks search modal (layouts/_partials/header/search-modal.html).
+// Hugo renders this file as a template: `{{ .searchLimit }}` and the indexed field
+// below are filled in at build time.
 
-/* eslint-disable no-undef, guard-for-in */
+import Index from "flexsearch";
 
-/**
- * @file
- * A JavaScript file for flexsearch.
- */
+const $ = (selector) => document.querySelector(selector);
 
-// import * as FlexSearch from 'flexsearch';
-import Index from 'flexsearch';
-
-(function () {
-
-  'use strict';
-
-  // const index = new FlexSearch.Document({
-  const index = new Index.Document({
-    tokenize: 'forward',
+// Title and tag hits outrank plain content hits. FlexSearch returns one result
+// list per field, in the order the fields are declared here, without comparable
+// scores, so the declaration order is the ranking.
+const index = new Index.Document({
+    tokenize: "forward",
     document: {
-      id: 'id',
-      index: [
-        {
-          // Title/tag mentions outrank plain content hits. Without a weight,
-          // `index.search()` returns matches per field in index order and the
-          // merge in `doSearch()` shows content-only matches before pages that
-          // carry the term in the title (e.g. "sign" finding "Component Identity"
-          // before "Signing and Verification").
-          field: 'title',
-          weight: 5
-        },
-        {
-          field: 'tags',
-          weight: 3
-        },
-        {
-          field: '{{ if site.Params.doks.indexSummary }}summary{{ else }}content{{ end }}',
-          weight: 1
-        },
-        {
-          field:  'date',
-          tokenize: 'strict',
-          encode: false
+        id: "id",
+        index: [
+            { field: "title", weight: 5 },
+            { field: "tags", weight: 3 },
+            { field: "{{ if site.Params.doks.indexSummary }}summary{{ else }}content{{ end }}", weight: 1 },
+            { field: "date", tokenize: "strict", encode: false }
+        ],
+        store: ["title", "summary", "date", "permalink"]
+    }
+});
+
+const limit = Number("{{ .searchLimit }}");
+
+// Exactly one of the two status messages, or neither, is visible.
+function setStatus(docs, term) {
+    $(".search-no-recent").classList.toggle("d-none", docs.length > 0 || term !== "");
+    $(".search-no-results").classList.toggle("d-none", docs.length > 0 || term === "");
+    $(".query-no-results").textContent = term;
+}
+
+function render(docs, term) {
+    setStatus(docs, term);
+    const template = $("template").content;
+    const list = document.createDocumentFragment();
+    for (const doc of docs) {
+        const entry = template.cloneNode(true);
+        const link = entry.querySelector("a");
+        link.href = doc.permalink;
+        link.innerHTML = doc.title;
+        entry.querySelector("time").textContent = doc.date;
+        entry.querySelector(".content").innerHTML = doc.summary;
+        list.appendChild(entry);
+    }
+    $(".search-results").replaceChildren(list);
+}
+
+// Flatten the per-field result lists into one list of documents, keeping each
+// document at its first (best ranked) position.
+function search(term) {
+    const docs = new Map();
+    for (const field of index.search({ query: term, enrich: true, limit })) {
+        for (const hit of field.result) {
+            if (!docs.has(hit.id)) {
+                docs.set(hit.id, hit.doc);
+            }
         }
-      ],
-      store: ['title','summary','date','permalink']
     }
-  });
+    return [...docs.values()];
+}
 
-  function showResults(items) {
-    const template = document.querySelector('template').content;
-    const fragment = document.createDocumentFragment();
+function onQuery(event) {
+    event.preventDefault();
+    const term = $(".search-text").value.trim();
+    render(search(term), term);
+}
 
-    const results = document.querySelector('.search-results');
-    results.textContent = '';
+// The docs are built as one Hugo site per OCM version ("main", "0.19", ...)
+// mounted under a prefix: "/" for the default version, "/<version>/" for the
+// rest, and each has its own search-index.json. Hugo caches a rendered asset
+// once per build, so a template cannot inject the fetch URL server-side.
+// The custom header stamps the current version's home path into a
+// data-attribute; read it here. Fall back to "/" (default version) when the
+// attribute is missing, e.g. on pages that don't render the custom header.
+function indexURL() {
+    const home = $("header[data-version-home]")?.dataset.versionHome || "/";
+    return `${home  }search-index.json`;
+}
 
-    const itemsLength = Object.keys(items).length;
-
-    // Show/hide "No recent searches" and "No search results" messages
-    if ((itemsLength === 0) && (query.value === '')) {
-      // Hide "No search results" message
-      document.querySelector('.search-no-results').classList.add('d-none');
-      // Show "No recent searches" message
-      document.querySelector('.search-no-recent').classList.remove('d-none');
-    } else if ((itemsLength === 0) && (query.value !== '')) {
-      // Hide "No recent searches" message
-      document.querySelector('.search-no-recent').classList.add('d-none');
-      // Show "No search results" message
-      const queryNoResults = document.querySelector('.query-no-results');
-      queryNoResults.innerText = query.value;
-      document.querySelector('.search-no-results').classList.remove('d-none');
-    } else {
-      // Hide both "No recent searches" and "No search results" messages
-      document.querySelector('.search-no-recent').classList.add('d-none');
-      document.querySelector('.search-no-results').classList.add('d-none');
+async function loadIndex() {
+    $(".search-loading").classList.remove("d-none");
+    const pages = await (await fetch(indexURL())).json();
+    for (const page of pages) {
+        index.add(page);
     }
+}
 
-    for (const id in items) {
-      const item = items[id];
-      const result = template.cloneNode(true);
-      const a = result.querySelector('a');
-      const time = result.querySelector('time');
-      const content = result.querySelector('.content');
-      a.innerHTML = item.title;
-      a.href = item.permalink;
-      time.innerText = item.date;
-      content.innerHTML = item.summary;
-      fragment.appendChild(result);
-    }
-
-    results.appendChild(fragment);
-  }
-
-  function doSearch() {
-    const query = document.querySelector('.search-text').value.trim();
-    const limit = Number('{{ .searchLimit }}');
-    const results = index.search({
-      query: query,
-      enrich: true,
-      limit: limit,
-    });
-    // FlexSearch returns per-field result lists in index order (title first,
-    // then tags, then content) and does not attach comparable scores. Merge is
-    // therefore pure first-appearance: keep the earliest position per document
-    // so a title hit outranks a content-only hit.
-    const order = [];
-    const seen = new Set();
-
-    results.forEach(function (result) {
-      result.result.forEach(function (r) {
-        if (!seen.has(r.id)) {
-          seen.add(r.id);
-          order.push(r.doc);
-        }
-      });
-    });
-
-    showResults(order);
-  }
-
-  function enableUI() {
-    const searchform = document.querySelector('.search-form');
-    searchform.addEventListener('submit', function (e) {
-      e.preventDefault();
-      doSearch();
-    });
-    searchform.addEventListener('input', function () {
-      doSearch();
-    });
-    document.querySelector('.search-loading').classList.add('d-none');
-    document.querySelector('.search-input').classList.remove('d-none');
-    document.querySelector('.search-text').focus();
-  }
-
-  // The docs are built as one Hugo site per OCM version ("main", "0.19", ...)
-  // mounted under a prefix: "/" for the default version, "/<version>/" for the
-  // rest, and each has its own search-index.json. Hugo caches a rendered asset
-  // once per build, so a template cannot inject the fetch URL server-side.
-  // The custom header stamps the current version's home path into a
-  // data-attribute; read it here. Fall back to "/" (default version) when the
-  // attribute is missing, e.g. on pages that don't render the custom header.
-  function versionHome() {
-    const header = document.querySelector('header[data-version-home]');
-    return (header && header.dataset.versionHome) || '/';
-  }
-
-  function buildIndex() {
-    document.querySelector('.search-loading').classList.remove('d-none');
-    fetch(versionHome() + 'search-index.json')
-      .then(function (response) {
-        return response.json();
-      })
-      .then(function (data) {
-        data.forEach(function (item) {
-          index.add(item);
-        });
-      });
-  }
-
-  buildIndex();
-  enableUI();
-})();
+const form = $(".search-form");
+form.addEventListener("submit", onQuery);
+form.addEventListener("input", onQuery);
+loadIndex();
+$(".search-loading").classList.add("d-none");
+$(".search-input").classList.remove("d-none");
+$(".search-text").focus();
