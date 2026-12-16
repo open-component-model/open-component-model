@@ -17,6 +17,7 @@ import (
 
 	v1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
 	credsv1 "ocm.software/open-component-model/bindings/go/github/spec/credentials/v1"
+	urlredact "ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 func TestOwnerRepo(t *testing.T) {
@@ -24,9 +25,9 @@ func TestOwnerRepo(t *testing.T) {
 	// exercise the same path clientFor takes.
 	split := func(t *testing.T, repoURL string) (string, string, error) {
 		t.Helper()
-		u, err := parseRepoURL(repoURL)
+		u, err := parseRepoURL(urlredact.SecretURL(repoURL))
 		require.NoError(t, err)
-		return ownerRepo(u, repoURL)
+		return ownerRepo(u, urlredact.SecretURL(repoURL))
 	}
 
 	t.Run("parses host/owner/repo", func(t *testing.T) {
@@ -83,7 +84,7 @@ func TestResolveCommit(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := ResolveCommit(t.Context(), &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Ref: ref}, nil, server.Client())
+	got, err := ResolveCommit(t.Context(), &v1.GitHub{RepoURL: urlredact.SecretURL(server.URL + "/octocat/Hello-World"), Ref: ref}, nil, server.Client())
 	require.NoError(t, err)
 	assert.Equal(t, wantSHA, got)
 }
@@ -146,7 +147,7 @@ func TestResolveCommit_CrossOriginRedirectDropsToken(t *testing.T) {
 	}))
 	defer api.Close()
 
-	access := &v1.GitHub{RepoURL: api.URL + "/octocat/Hello-World", Ref: ref}
+	access := &v1.GitHub{RepoURL: urlredact.SecretURL(api.URL + "/octocat/Hello-World"), Ref: ref}
 	got, err := ResolveCommit(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, api.Client())
 	require.NoError(t, err)
 	assert.Equal(t, wantSHA, got)
@@ -160,7 +161,7 @@ func TestResolveCommit_UnresolvableRef(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := ResolveCommit(t.Context(), &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Ref: "gone"}, nil, server.Client())
+	_, err := ResolveCommit(t.Context(), &v1.GitHub{RepoURL: urlredact.SecretURL(server.URL + "/octocat/Hello-World"), Ref: "gone"}, nil, server.Client())
 	require.Error(t, err)
 	assert.ErrorContains(t, err, `error resolving github ref "gone" for octocat/Hello-World`)
 }
@@ -210,7 +211,7 @@ func TestFetch(t *testing.T) {
 			}))
 			defer server.Close()
 
-			access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Commit: commit}
+			access := &v1.GitHub{RepoURL: urlredact.SecretURL(server.URL + "/octocat/Hello-World"), Commit: commit}
 			rc, err := fetch(t.Context(), access, tc.credentials, server.Client())
 			require.NoError(t, err)
 			defer func() { require.NoError(t, rc.Close()) }()
@@ -246,7 +247,7 @@ func TestFetch_SharedClientDoesNotLeakToken(t *testing.T) {
 	}))
 	defer server.Close()
 
-	access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Commit: commit}
+	access := &v1.GitHub{RepoURL: urlredact.SecretURL(server.URL + "/octocat/Hello-World"), Commit: commit}
 	shared := server.Client()
 
 	rc, err := fetch(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, shared)
@@ -279,7 +280,7 @@ func TestFetch_ArchiveEndpointStatusError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Commit: commit}
+	access := &v1.GitHub{RepoURL: urlredact.SecretURL(server.URL + "/octocat/Hello-World"), Commit: commit}
 	_, err := fetch(t.Context(), access, nil, server.Client())
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "unexpected status downloading github archive octocat/Hello-World@"+commit+": 410 Gone")
@@ -309,7 +310,7 @@ func TestFetch_DownloadErrorDoesNotLeakTheSignedArchiveLink(t *testing.T) {
 	}))
 	defer server.Close()
 
-	access := &v1.GitHub{RepoURL: server.URL + "/octocat/Hello-World", Commit: commit}
+	access := &v1.GitHub{RepoURL: urlredact.SecretURL(server.URL + "/octocat/Hello-World"), Commit: commit}
 	_, err := fetch(t.Context(), access, &credsv1.GitHubCredentials{Token: "ghp_secret"}, server.Client())
 
 	require.Error(t, err)

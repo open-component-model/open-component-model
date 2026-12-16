@@ -20,6 +20,7 @@ import (
 	typesv1 "ocm.software/open-component-model/bindings/go/configuration/types/v1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -70,7 +71,7 @@ func githubResource(repoURL, commit string) *descriptor.Resource {
 		},
 		Access: &v1.GitHub{
 			Type:    runtime.NewVersionedType(v1.LegacyType, v1.Version),
-			RepoURL: repoURL,
+			RepoURL: redact.SecretURL(repoURL),
 			Commit:  commit,
 		},
 	}
@@ -119,7 +120,7 @@ func TestResourceRepository_DownloadResource(t *testing.T) {
 			},
 			Access: &v1.GitHub{
 				Type:    runtime.NewVersionedType(v1.LegacyType, v1.Version),
-				RepoURL: baseURL + "/octocat/Hello-World",
+				RepoURL: redact.SecretURL(baseURL + "/octocat/Hello-World"),
 				Ref:     "main",
 			},
 		}
@@ -156,7 +157,7 @@ func TestResourceRepository_DownloadResource(t *testing.T) {
 			},
 			Access: &v1.GitHub{
 				Type:    runtime.NewVersionedType(v1.LegacyType, v1.Version),
-				RepoURL: server.URL + "/octocat/Hello-World",
+				RepoURL: redact.SecretURL(server.URL + "/octocat/Hello-World"),
 				Ref:     "main",
 				Commit:  testCommit,
 			},
@@ -181,7 +182,7 @@ func TestResourceRepository_DownloadResource(t *testing.T) {
 			},
 			Access: &v1.GitHub{
 				Type:    runtime.NewVersionedType(v1.LegacyType, v1.Version),
-				RepoURL: server.URL + "/octocat/Hello-World",
+				RepoURL: redact.SecretURL(server.URL + "/octocat/Hello-World"),
 				Ref:     "main",
 				Commit:  "not-a-sha",
 			},

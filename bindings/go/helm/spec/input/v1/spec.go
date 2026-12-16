@@ -3,6 +3,7 @@ package v1
 import (
 	"errors"
 
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -37,7 +38,7 @@ type Helm struct {
 	Version string `json:"version,omitempty"`
 
 	// HelmRepository specifies the download location of the helm chart. It can either be a URL or an OCI reference.
-	HelmRepository string `json:"helmRepository,omitempty"`
+	HelmRepository redact.SecretURL `json:"helmRepository,omitempty"`
 
 	//nolint:gocritic // Deprecated field is okay
 	// CACert is used in combination with HelmRepository to specify a TLS root certificate to access the source helm repository.

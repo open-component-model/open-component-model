@@ -182,5 +182,5 @@ func Poll(ctx context.Context, interval time.Duration, try func() (done bool, er
 
 // FileAccess returns the Wget/v1 access of the file stored at url with mediaType.
 func FileAccess(url, mediaType string) runtime.Typed {
-	return &wgetaccessv1.Wget{Type: wgetaccess.V1VersionedType, URL: url, MediaType: mediaType}
+	return &wgetaccessv1.Wget{Type: wgetaccess.V1VersionedType, URL: redact.SecretURL(url), MediaType: mediaType}
 }

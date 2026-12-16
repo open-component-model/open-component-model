@@ -21,6 +21,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/descriptor/normalisation/json/v4alpha1"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
@@ -956,7 +957,7 @@ func TestTransferComponentVersion_BuffersInConfiguredTempFolder(t *testing.T) {
 	wgetAccess := &runtime.Raw{}
 	r.NoError(wgetaccess.Scheme.Convert(&wgetv1.Wget{
 		Type:      runtime.NewVersionedType(wgetaccess.WgetConsumerType, wgetv1.Version),
-		URL:       srv.URL + "/file.txt",
+		URL:       redact.SecretURL(srv.URL + "/file.txt"),
 		MediaType: "text/plain",
 	}, wgetAccess))
 

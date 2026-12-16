@@ -46,17 +46,17 @@ type httpGetter struct {
 	// username and password are sent as HTTP Basic Auth to the scheme and host of baseURL
 	// only, so that a chart the index places on another host is fetched without them.
 	username, password string
-	baseURL            string
+	baseURL            redact.SecretURL
 }
 
 // get writes the content at href to w.
-func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, href, nil)
+func (g *httpGetter) get(ctx context.Context, href redact.SecretURL, w io.Writer) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, string(href), nil)
 	if err != nil {
 		return redact.Error(err)
 	}
 	req.Header.Set("Accept", "application/gzip,application/octet-stream")
-	if g.username != "" && g.password != "" && sameHost(g.baseURL, href) {
+	if g.username != "" && g.password != "" && sameHost(string(g.baseURL), string(href)) {
 		req.SetBasicAuth(g.username, g.password)
 	}
 
@@ -66,7 +66,7 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to fetch %s : %s", redact.URL(href), resp.Status)
+		return fmt.Errorf("failed to fetch %s : %s", href, resp.Status)
 	}
 	_, err = io.Copy(w, resp.Body)
 	return err
@@ -74,14 +74,14 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 
 // download stores the chart at href in dir under the file name of the URL and returns its
 // path. With withProv, the provenance file is stored next to it if the repository has one.
-func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bool) (string, error) {
-	u, err := url.Parse(href)
+func (g *httpGetter) download(ctx context.Context, href redact.SecretURL, dir string, withProv bool) (string, error) {
+	u, err := url.Parse(string(href))
 	if err != nil {
 		return "", fmt.Errorf("invalid chart URL: %w", redact.Error(err))
 	}
 	name := path.Base(u.Path)
 	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return "", fmt.Errorf("chart URL %q does not name a chart file", redact.URL(href))
+		return "", fmt.Errorf("chart URL %q does not name a chart file", href)
 	}
 
 	target := filepath.Join(dir, name)
@@ -101,9 +101,9 @@ func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bo
 		})
 		switch {
 		case errors.Is(err, errNoRemoteProvenance):
-			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", redact.URL(href), "error", err)
+			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", href, "error", err)
 		case err != nil:
-			return "", fmt.Errorf("error storing provenance file of chart %q: %w", redact.URL(href), err)
+			return "", fmt.Errorf("error storing provenance file of chart %q: %w", href, err)
 		}
 	}
 	return target, nil

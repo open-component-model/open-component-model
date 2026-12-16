@@ -80,14 +80,14 @@ func (t *HTTPStreamingTransformer) Transform(ctx context.Context, step runtime.T
 	// published verbatim on success (only its digest is filled), so the published access
 	// never carries the upload-only request fields.
 	tw := *transformation.Spec.Request
-	parsedTarget, err := url.Parse(tw.URL)
+	parsedTarget, err := url.Parse(string(tw.URL))
 	if err != nil {
 		return nil, fmt.Errorf("invalid target url: %w", redact.Error(err))
 	}
 	if parsedTarget.Scheme != "http" && parsedTarget.Scheme != "https" {
 		return nil, fmt.Errorf("target url must use the http or https scheme, got %q", parsedTarget.Scheme)
 	}
-	safeURL := redact.URL(tw.URL)
+	safeURL := tw.URL.String()
 
 	srcCreds, err := t.resolveSourceCredentials(ctx, srcResource)
 	if err != nil {
@@ -117,7 +117,7 @@ func (t *HTTPStreamingTransformer) Transform(ctx context.Context, step runtime.T
 	if method == "" {
 		method = http.MethodPut
 	}
-	req, err := http.NewRequestWithContext(ctx, method, tw.URL, body)
+	req, err := http.NewRequestWithContext(ctx, method, string(tw.URL), body)
 	if err != nil {
 		return nil, fmt.Errorf("failed creating upload request: %w", err)
 	}
@@ -236,11 +236,11 @@ func (t *HTTPStreamingTransformer) resolveSourceCredentials(ctx context.Context,
 
 // resolveTargetCredentials resolves credentials for the target URL via its wget consumer
 // identity. A missing provider or ErrNotFound yields nil credentials.
-func (t *HTTPStreamingTransformer) resolveTargetCredentials(ctx context.Context, targetURL string) (runtime.Typed, error) {
+func (t *HTTPStreamingTransformer) resolveTargetCredentials(ctx context.Context, targetURL redact.SecretURL) (runtime.Typed, error) {
 	if t.CredentialProvider == nil {
 		return nil, nil
 	}
-	identity, err := identityv1.IdentityFromURL(targetURL)
+	identity, err := identityv1.IdentityFromURL(string(targetURL))
 	if err != nil {
 		return nil, fmt.Errorf("failed deriving target consumer identity: %w", redact.Error(err))
 	}

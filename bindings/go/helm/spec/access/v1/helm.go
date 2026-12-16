@@ -37,7 +37,7 @@ type Helm struct {
 	Type runtime.Type `json:"type"`
 
 	// HelmRepository is the URL of the helm repository to load the chart from.
-	HelmRepository string `json:"helmRepository"`
+	HelmRepository redact.SecretURL `json:"helmRepository"`
 
 	// HelmChart is the name of the helm chart, optionally followed by a colon and its
 	// version (for example mariadb:12.2.7).
@@ -60,14 +60,14 @@ func (h *Helm) Validate() error {
 	if h.HelmChart == "" {
 		return errors.New("helmChart is required")
 	}
-	if _, err := url.Parse(h.HelmRepository); err != nil {
+	if _, err := url.Parse(string(h.HelmRepository)); err != nil {
 		return fmt.Errorf("invalid helmRepository: %w", redact.Error(err))
 	}
 	return nil
 }
 
-func (h *Helm) ChartReference() (string, error) {
-	repo := h.HelmRepository
+func (h *Helm) ChartReference() (redact.SecretURL, error) {
+	repo := string(h.HelmRepository)
 	chartName := h.GetChartName()
 	version := h.GetVersion()
 
@@ -87,7 +87,7 @@ func (h *Helm) ChartReference() (string, error) {
 	if version != "" {
 		ref += ":" + version
 	}
-	return ref, nil
+	return redact.SecretURL(ref), nil
 }
 
 // OCIReference returns the OCI image reference of a chart in an oci:// repository: the
@@ -95,10 +95,11 @@ func (h *Helm) ChartReference() (string, error) {
 // with build metadata (1.0.0+build) under a tag with "_" in its place (1.0.0_build), and
 // this does the same.
 func (h *Helm) OCIReference() (string, error) {
-	ref, err := h.ChartReference()
+	chartRef, err := h.ChartReference()
 	if err != nil {
 		return "", err
 	}
+	ref := string(chartRef)
 	if version := h.GetVersion(); version != "" {
 		ref = strings.TrimSuffix(ref, version) + strings.ReplaceAll(version, "+", "_")
 	}

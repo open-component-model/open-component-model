@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/wget/internal/download"
 	credv1 "ocm.software/open-component-model/bindings/go/wget/spec/credentials/v1"
 )
@@ -80,7 +81,7 @@ func TestDownload_HappyPath(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithClient(srv.Client()))
+	b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithClient(srv.Client()))
 	require.NoError(t, err)
 	require.NotNil(t, b)
 	assert.Equal(t, content, readBlob(t, b))
@@ -115,7 +116,7 @@ func TestDownload_StoredGzipIsNotDecoded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := require.New(t)
-			b, err := download.Download(t.Context(), download.Request{URL: srv.URL + "/stored.gz"}, opts...)
+			b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL + "/stored.gz")}, opts...)
 			r.NoError(err)
 			r.Equal(stored, readBlob(t, b))
 		})
@@ -128,7 +129,7 @@ func TestDownload_Credentials(t *testing.T) {
 	t.Run("no credentials send no Authorization", func(t *testing.T) {
 		t.Parallel()
 		srv := echoAuthServer(t)
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithClient(srv.Client()))
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithClient(srv.Client()))
 		require.NoError(t, err)
 		assert.Equal(t, "none", string(readBlob(t, b)))
 	})
@@ -137,7 +138,7 @@ func TestDownload_Credentials(t *testing.T) {
 		t.Parallel()
 		srv := echoAuthServer(t)
 		creds := wgetCreds(credv1.WgetCredentials{Username: "user", Password: "pass"})
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL},
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)},
 			download.WithClient(srv.Client()), download.WithCredentials(creds))
 		require.NoError(t, err)
 		assert.Equal(t, "basic:user:pass", string(readBlob(t, b)))
@@ -147,7 +148,7 @@ func TestDownload_Credentials(t *testing.T) {
 		t.Parallel()
 		srv := echoAuthServer(t)
 		creds := wgetCreds(credv1.WgetCredentials{IdentityToken: "my-token"})
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL},
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)},
 			download.WithClient(srv.Client()), download.WithCredentials(creds))
 		require.NoError(t, err)
 		assert.Equal(t, "Bearer my-token", string(readBlob(t, b)))
@@ -157,7 +158,7 @@ func TestDownload_Credentials(t *testing.T) {
 		t.Parallel()
 		srv := echoAuthServer(t)
 		creds := wgetCreds(credv1.WgetCredentials{Username: "user", Password: "pass", IdentityToken: "my-token"})
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL},
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)},
 			download.WithClient(srv.Client()), download.WithCredentials(creds))
 		require.NoError(t, err)
 		assert.Equal(t, "Bearer my-token", string(readBlob(t, b)))
@@ -183,7 +184,7 @@ func TestDownload_Redirect(t *testing.T) {
 	t.Run("follows redirects by default", func(t *testing.T) {
 		t.Parallel()
 		srv := newRedirectServer(t)
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL + "/redirect"}, download.WithClient(srv.Client()))
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL + "/redirect")}, download.WithClient(srv.Client()))
 		require.NoError(t, err)
 		assert.Equal(t, "final", string(readBlob(t, b)))
 	})
@@ -191,7 +192,7 @@ func TestDownload_Redirect(t *testing.T) {
 	t.Run("NoRedirect surfaces the redirect status instead of following", func(t *testing.T) {
 		t.Parallel()
 		srv := newRedirectServer(t)
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL + "/redirect", NoRedirect: true},
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL + "/redirect"), NoRedirect: true},
 			download.WithClient(srv.Client()))
 		require.NoError(t, err)
 		rc, err := b.ReadCloser()
@@ -212,7 +213,7 @@ func TestDownload_ErrorsDoNotPrintURLSecrets(t *testing.T) {
 	}
 	readError := func(t *testing.T, target string) error {
 		t.Helper()
-		b, err := download.Download(t.Context(), download.Request{URL: target})
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(target)})
 		require.NoError(t, err)
 		rc, err := b.ReadCloser()
 		require.NoError(t, err)
@@ -328,7 +329,7 @@ func TestDownload_MTLS(t *testing.T) {
 			PrivateKey:           string(clientKeyPEM),
 			CertificateAuthority: string(serverCertPEM),
 		})
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithCredentials(creds))
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithCredentials(creds))
 		require.NoError(t, err)
 		assert.Equal(t, "mtls-ok:", string(readBlob(t, b)))
 	})
@@ -341,7 +342,7 @@ func TestDownload_MTLS(t *testing.T) {
 			PrivateKey:           string(clientKeyPEM),
 			CertificateAuthority: string(serverCertPEM),
 		})
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithCredentials(creds))
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithCredentials(creds))
 		require.NoError(t, err)
 		assert.Equal(t, "mtls-ok:Bearer my-token", string(readBlob(t, b)))
 	})
@@ -389,7 +390,7 @@ func TestDownload_StreamsBeforeBodyCompletes(t *testing.T) {
 	// Registered after srv.Close so it runs first: the handler must not block Close.
 	t.Cleanup(unblock)
 
-	b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithClient(srv.Client()))
+	b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithClient(srv.Client()))
 	r.NoError(err)
 	rc, err := b.ReadCloser()
 	r.NoError(err)
@@ -432,7 +433,7 @@ func TestDownload_ReRead(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			b, err := download.Download(t.Context(), download.Request{
-				URL: srv.URL, Verb: tt.verb, Header: map[string][]string{"X-Echo": {"echoed header"}},
+				URL: redact.SecretURL(srv.URL), Verb: tt.verb, Header: map[string][]string{"X-Echo": {"echoed header"}},
 			}, download.WithClient(srv.Client()))
 			r.NoError(err)
 			r.Equal(int32(0), hits.Load(), "Download must not send the request")
@@ -469,7 +470,7 @@ func TestDownload_UnreadReaderSendsNothing(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	b, err := download.Download(t.Context(), download.Request{URL: srv.URL, Verb: http.MethodPost},
+	b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL), Verb: http.MethodPost},
 		download.WithClient(srv.Client()))
 	r.NoError(err)
 
@@ -522,7 +523,7 @@ func TestDownload_Metadata(t *testing.T) {
 		var heads, gets atomic.Int32
 		srv := newServer(t, &heads, &gets)
 		var pinned string
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithClient(srv.Client()), advertised,
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithClient(srv.Client()), advertised,
 			download.WithVerifier(func(_ http.Header, c download.Computed) error {
 				pinned = c.Pinned
 				return nil
@@ -544,7 +545,7 @@ func TestDownload_Metadata(t *testing.T) {
 		r := require.New(t)
 		var heads, gets atomic.Int32
 		srv := newServer(t, &heads, &gets)
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithClient(srv.Client()), advertised)
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithClient(srv.Client()), advertised)
 		r.NoError(err)
 
 		r.Equal(content, readBlob(t, b))
@@ -557,7 +558,7 @@ func TestDownload_Metadata(t *testing.T) {
 		r := require.New(t)
 		var heads, gets atomic.Int32
 		srv := newServer(t, &heads, &gets)
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL, Verb: http.MethodPost}, download.WithClient(srv.Client()), advertised)
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL), Verb: http.MethodPost}, download.WithClient(srv.Client()), advertised)
 		r.NoError(err)
 
 		r.Equal(blob.SizeUnknown, b.Size())
@@ -582,7 +583,7 @@ func TestDownload_Metadata(t *testing.T) {
 			_, _ = w.Write(content)
 		}))
 		t.Cleanup(srv.Close)
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithClient(srv.Client()), advertised)
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithClient(srv.Client()), advertised)
 		r.NoError(err)
 
 		r.Equal(blob.SizeUnknown, b.Size())
@@ -606,7 +607,7 @@ func TestDownload_Metadata(t *testing.T) {
 			_, _ = w.Write(content)
 		}))
 		t.Cleanup(srv.Close)
-		b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithClient(srv.Client()))
+		b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithClient(srv.Client()))
 		r.NoError(err)
 
 		r.Equal(int64(3), b.Size())
@@ -625,7 +626,7 @@ func TestDownload_HeaderCheck(t *testing.T) {
 	r := require.New(t)
 
 	var verified bool
-	b, err := download.Download(t.Context(), download.Request{URL: serveBody(t, []byte("payload"), false).URL},
+	b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(serveBody(t, []byte("payload"), false).URL)},
 		download.WithHeaderCheck(func(http.Header) error { return errors.New("header rejected") }),
 		download.WithVerifier(func(http.Header, download.Computed) error {
 			verified = true
@@ -672,7 +673,7 @@ func TestDownload_RereadWithoutLengthIsCheckedAgainstKnownSize(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			b, err := download.Download(t.Context(), download.Request{URL: srv.URL}, download.WithClient(srv.Client()))
+			b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)}, download.WithClient(srv.Client()))
 			r.NoError(err)
 			r.Equal(int64(3), b.Size())
 			r.Equal("abc", string(readBlob(t, b)))
@@ -700,7 +701,7 @@ func TestDownload_EmptyContentIsVerifiedOnClose(t *testing.T) {
 	t.Parallel()
 	r := require.New(t)
 
-	b, err := download.Download(t.Context(), download.Request{URL: serveBody(t, nil, false).URL},
+	b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(serveBody(t, nil, false).URL)},
 		download.WithVerifier(func(http.Header, download.Computed) error { return errors.New("rejected") }))
 	r.NoError(err)
 	r.Equal(int64(0), b.Size())
@@ -721,7 +722,7 @@ func TestDownload_PartlyReadContentIsVerifiedOnClose(t *testing.T) {
 			t.Parallel()
 			r := require.New(t)
 			var computed download.Computed
-			b, err := download.Download(t.Context(), download.Request{URL: serveBody(t, content, chunked).URL},
+			b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(serveBody(t, content, chunked).URL)},
 				download.WithDigestAlgorithms(download.DigestAlgorithm{Name: "sha256", New: sha256.New}),
 				download.WithVerifier(func(_ http.Header, c download.Computed) error {
 					computed = c
@@ -752,7 +753,7 @@ func TestDownload_AbandonedLargeBodyIsNotDrainedOnClose(t *testing.T) {
 			t.Parallel()
 			r := require.New(t)
 			var verified bool
-			b, err := download.Download(t.Context(), download.Request{URL: serveBody(t, content, chunked).URL},
+			b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(serveBody(t, content, chunked).URL)},
 				download.WithVerifier(func(http.Header, download.Computed) error {
 					verified = true
 					return nil
@@ -785,7 +786,7 @@ func TestDownload_Size(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			r := require.New(t)
-			b, err := download.Download(t.Context(), download.Request{URL: serveBody(t, content, tt.chunked).URL})
+			b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(serveBody(t, content, tt.chunked).URL)})
 			r.NoError(err)
 			r.Equal(tt.want, b.Size())
 			r.Equal(content, readBlob(t, b))
@@ -842,7 +843,7 @@ func TestDownload_Verifier(t *testing.T) {
 				}
 				return nil
 			}
-			b, err := download.Download(t.Context(), download.Request{URL: srv.URL},
+			b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(srv.URL)},
 				download.WithClient(srv.Client()),
 				download.WithDigestAlgorithms(download.DigestAlgorithm{Name: "sha256", New: sha256.New}),
 				download.WithVerifier(verifier))
@@ -908,7 +909,7 @@ func TestDownload_MaxDownloadSize(t *testing.T) {
 				opts = append(opts, download.WithMaxDownloadSize(tt.maxSize))
 			}
 
-			b, err := download.Download(t.Context(), download.Request{URL: serveBody(t, content, tt.chunked).URL}, opts...)
+			b, err := download.Download(t.Context(), download.Request{URL: redact.SecretURL(serveBody(t, content, tt.chunked).URL)}, opts...)
 			r.NoError(err)
 
 			rc, err := b.ReadCloser()

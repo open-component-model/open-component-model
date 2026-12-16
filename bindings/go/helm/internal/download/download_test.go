@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 )
@@ -85,7 +86,7 @@ func TestGetVersion(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			version, err := getVersion(tt.versionOverride, tt.helmRepo)
+			version, err := getVersion(tt.versionOverride, redact.SecretURL(tt.helmRepo))
 			if tt.expectError {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.errorContains)
@@ -265,7 +266,7 @@ func TestNewReadOnlyChartFromRemote_BasicAuthAccessTokenFallback(t *testing.T) {
 				opts = append(opts, WithOCICredentials(tt.ociCreds))
 			}
 
-			chart, err := NewReadOnlyChartFromRemote(t.Context(), chartURL, t.TempDir(), opts...)
+			chart, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(chartURL), t.TempDir(), opts...)
 			if tt.wantErr {
 				require.Error(t, err)
 				return
@@ -332,7 +333,7 @@ func TestNewReadOnlyChartFromRemote_HTTPRepoResolvesViaIndexYAML(t *testing.T) {
 	//   url.JoinPath(repoURL, chartName) + ":" + version
 	helmRepoRef := srv.URL + "/mychart:0.1.0"
 
-	chart, err := NewReadOnlyChartFromRemote(t.Context(), helmRepoRef, t.TempDir(), WithHTTPConfig(plainHTTPConfig()))
+	chart, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(helmRepoRef), t.TempDir(), WithHTTPConfig(plainHTTPConfig()))
 	r.NoError(err)
 	r.NotNil(chart)
 	assert.Equal(t, "mychart", chart.Name)
@@ -372,7 +373,7 @@ func TestNewReadOnlyChartFromRemote_HTTPChartKeepsItsFileName(t *testing.T) {
 	t.Cleanup(srv.Close)
 	srvURL = srv.URL
 
-	chart, err := NewReadOnlyChartFromRemote(t.Context(), srv.URL+"/mychart:0.1.0", t.TempDir(), WithHTTPConfig(plainHTTPConfig()))
+	chart, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(srv.URL+"/mychart:0.1.0"), t.TempDir(), WithHTTPConfig(plainHTTPConfig()))
 	r.NoError(err)
 	r.Equal("mychart", chart.Name)
 	r.FileExists(filepath.Join(chart.ChartDir, "chart.tgz"))
@@ -423,7 +424,7 @@ func TestNewReadOnlyChartFromRemote_VersionOverrideTakesPrecedenceInIndexLookup(
 	// opt.Version = "0.1.0" must win so the index lookup succeeds.
 	helmRepoRef := srv.URL + "/mychart:wrong-tag"
 
-	chart, err := NewReadOnlyChartFromRemote(t.Context(), helmRepoRef, t.TempDir(), WithVersion("0.1.0"), WithHTTPConfig(plainHTTPConfig()))
+	chart, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(helmRepoRef), t.TempDir(), WithVersion("0.1.0"), WithHTTPConfig(plainHTTPConfig()))
 	r.NoError(err)
 	r.NotNil(chart)
 	assert.Equal(t, "mychart", chart.Name)
@@ -561,7 +562,7 @@ func TestResolveHTTPChartURL(t *testing.T) {
 				}
 			}
 
-			result, err := resolveHTTPChartURL(t.Context(), helmRepo, tt.requestedVersion, &httpGetter{client: http.DefaultClient})
+			result, err := resolveHTTPChartURL(t.Context(), redact.SecretURL(helmRepo), tt.requestedVersion, &httpGetter{client: http.DefaultClient})
 
 			if tt.wantErr != "" {
 				require.Error(t, err)
@@ -569,7 +570,7 @@ func TestResolveHTTPChartURL(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, wantResult, result)
+			assert.Equal(t, wantResult, string(result))
 		})
 	}
 }
@@ -629,7 +630,7 @@ func TestNewReadOnlyChartFromRemote_CredentialsStayOnRepositoryHost(t *testing.T
 
 			// httptest signs every TLS server with the same certificate.
 			opts := append([]Option{WithCredentials(&helmcredsv1.HelmHTTPCredentials{Username: "user", Password: "pw"})}, opts(certPEM(repo))...)
-			chart, err := NewReadOnlyChartFromRemote(t.Context(), repo.URL+"/mychart:0.1.0", t.TempDir(), opts...)
+			chart, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(repo.URL+"/mychart:0.1.0"), t.TempDir(), opts...)
 			r.NoError(err)
 			r.Equal("mychart", chart.Name)
 		})
@@ -679,7 +680,7 @@ func TestChartPlainHTTP(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := require.New(t)
-			plain, err := chartPlainHTTP(t.Context(), tt.url, hostCfg(tt.host, tt.plain))
+			plain, err := chartPlainHTTP(t.Context(), redact.SecretURL(tt.url), hostCfg(tt.host, tt.plain))
 			if tt.wantErr != "" {
 				r.ErrorContains(err, tt.wantErr)
 				r.ErrorContains(err, tt.url, "the error must name the URL")

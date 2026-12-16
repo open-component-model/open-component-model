@@ -9,6 +9,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
 	ctfrepospec "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	"ocm.software/open-component-model/bindings/go/repository"
@@ -52,7 +53,7 @@ func addWgetComponent(t *testing.T, component, version string, files ...wgetFile
 		access := &runtime.Raw{}
 		r.NoError(runtime.NewScheme(runtime.WithAllowUnknown()).Convert(&wgetaccessv1.Wget{
 			Type:      runtime.NewVersionedType(wgetaccess.WgetConsumerType, wgetaccessv1.Version),
-			URL:       srv.URL + "/" + f.name,
+			URL:       redact.SecretURL(srv.URL + "/" + f.name),
 			MediaType: f.mediaType,
 		}, access))
 		desc.Component.Resources = append(desc.Component.Resources, descriptor.Resource{

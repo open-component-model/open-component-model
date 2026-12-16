@@ -111,7 +111,7 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 		return nil, fmt.Errorf("error constructing chart reference: %w", err)
 	}
 
-	slog.DebugContext(ctx, "Resolved helm chart reference for download", "chartReference", redact.URL(helmURL))
+	slog.DebugContext(ctx, "Resolved helm chart reference for download", "chartReference", helmURL)
 
 	tempDir := ""
 	if r.filesystemConfig != nil && r.filesystemConfig.TempFolder != nil {
@@ -128,7 +128,7 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 
 	slog.DebugContext(ctx, "Created temporary download directory", "dir", downloadDir)
 
-	isOCI := strings.HasPrefix(helmURL, "oci://")
+	isOCI := strings.HasPrefix(string(helmURL), "oci://")
 	opts := []helmdownload.Option{helmdownload.WithAlwaysDownloadProv(true)}
 	var ociCreds *ocicredsv1.OCICredentials
 	if credentials != nil {
@@ -161,7 +161,7 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 
 	result, err := helmdownload.NewReadOnlyChartFromRemote(ctx, helmURL, downloadDir, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("error downloading helm chart %q: %w", redact.URL(helmURL), err)
+		return nil, fmt.Errorf("error downloading helm chart %q: %w", helmURL, err)
 	}
 
 	// Verification covers the chart .tgz as downloaded. A pinned chart is bound through its
@@ -173,11 +173,11 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 	if pin == "" {
 		if err := integrity.VerifyContent(ctx, resource.Digest, result.ChartBlob,
 			integrity.WithLogAttrs(slog.Any("resource", resource.ToIdentity()))); err != nil {
-			return nil, fmt.Errorf("helm chart %q does not match the digest of resource %q: %w", redact.URL(helmURL), resource.Name, err)
+			return nil, fmt.Errorf("helm chart %q does not match the digest of resource %q: %w", helmURL, resource.Name, err)
 		}
 	}
 
-	slog.DebugContext(ctx, "Helm chart downloaded successfully, creating tar archive", "chartReference", redact.URL(helmURL))
+	slog.DebugContext(ctx, "Helm chart downloaded successfully, creating tar archive", "chartReference", helmURL)
 
 	streamingBlob, err := filesystem.GetBlobFromPath(ctx, result.ChartDir, filesystem.DirOptions{
 		// Reproducible ensures that the tar header is not affected by times, uid or other meta infos and the digests stay stable
@@ -202,7 +202,7 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 
 // manifestPin returns the manifest digest an oci:// chart must be pulled by, or "" if the resource
 // digest does not name its manifest.
-func (r *ResourceRepository) manifestPin(ctx context.Context, resource *descriptor.Resource, helmURL string, creds *ocicredsv1.OCICredentials) (digest.Digest, error) {
+func (r *ResourceRepository) manifestPin(ctx context.Context, resource *descriptor.Resource, helmURL redact.SecretURL, creds *ocicredsv1.OCICredentials) (digest.Digest, error) {
 	want, err := integrity.ParseDigest(resource.Digest)
 	if err != nil {
 		return "", fmt.Errorf("resource %q: %w", resource.Name, err)

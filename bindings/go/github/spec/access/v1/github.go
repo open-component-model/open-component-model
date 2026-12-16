@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -48,7 +49,7 @@ type GitHub struct {
 
 	// RepoURL is the repository URL (e.g. https://github.com/open-component-model/ocm).
 	// The scheme is optional; https is assumed when it is missing.
-	RepoURL string `json:"repoUrl"`
+	RepoURL redact.SecretURL `json:"repoUrl"`
 
 	// APIHostname overrides the GitHub REST API hostname for GitHub Enterprise.
 	APIHostname string `json:"apiHostname,omitempty"`

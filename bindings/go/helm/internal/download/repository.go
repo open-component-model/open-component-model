@@ -18,14 +18,14 @@ import (
 // Repository reads a classic HTTP/S Helm chart repository: its index.yaml and the charts
 // the index lists.
 type Repository struct {
-	url           string
+	url           redact.SecretURL
 	charts, index *httpGetter
 }
 
 // NewRepository returns the repository at repoURL, accessed with httpConfig and credentials
 // as chart downloads are. An http:// repository is refused unless plainHTTP is enabled for
 // its host, so credentials do not go out in cleartext by accident.
-func NewRepository(ctx context.Context, repoURL string, credentials *helmcredsv1.HelmHTTPCredentials, httpConfig *httpv1alpha1.Config) (*Repository, error) {
+func NewRepository(ctx context.Context, repoURL redact.SecretURL, credentials *helmcredsv1.HelmHTTPCredentials, httpConfig *httpv1alpha1.Config) (*Repository, error) {
 	if _, err := chartPlainHTTP(ctx, repoURL, httpConfig); err != nil {
 		return nil, err
 	}
@@ -60,26 +60,26 @@ func (r *Repository) ChartDigest(ctx context.Context, cv *ChartVersion) (godiges
 	}
 	digester := godigest.SHA256.Digester()
 	if err := r.charts.get(ctx, chartURL, digester.Hash()); err != nil {
-		return "", fmt.Errorf("error downloading helm chart %q: %w", redact.URL(chartURL), err)
+		return "", fmt.Errorf("error downloading helm chart %q: %w", chartURL, err)
 	}
 	return digester.Digest(), nil
 }
 
 // fetchIndex downloads and parses the index.yaml of the repository at repoURL.
-func fetchIndex(ctx context.Context, g *httpGetter, repoURL string) (*Index, error) {
+func fetchIndex(ctx context.Context, g *httpGetter, repoURL redact.SecretURL) (*Index, error) {
 	indexURL, err := resolveReferenceURL(repoURL, "index.yaml")
 	if err != nil {
-		return nil, fmt.Errorf("error resolving the index.yaml of %q: %w", redact.URL(repoURL), err)
+		return nil, fmt.Errorf("error resolving the index.yaml of %q: %w", repoURL, err)
 	}
-	slog.DebugContext(ctx, "fetching Helm repository index", "url", redact.URL(indexURL))
+	slog.DebugContext(ctx, "fetching Helm repository index", "url", indexURL)
 
 	var data bytes.Buffer
 	if err := g.get(ctx, indexURL, &data); err != nil {
-		return nil, fmt.Errorf("error fetching index.yaml from %q: %w", redact.URL(repoURL), err)
+		return nil, fmt.Errorf("error fetching index.yaml from %q: %w", repoURL, err)
 	}
 	index, err := ParseIndex(data.Bytes())
 	if err != nil {
-		return nil, fmt.Errorf("error parsing index.yaml from %q: %w", redact.URL(repoURL), err)
+		return nil, fmt.Errorf("error parsing index.yaml from %q: %w", repoURL, err)
 	}
 	return index, nil
 }
@@ -87,21 +87,21 @@ func fetchIndex(ctx context.Context, g *httpGetter, repoURL string) (*Index, err
 // resolveReferenceURL resolves ref, as found in a repository index, against the repository
 // at baseURL. A relative ref is relative to the repository, whether or not baseURL ends in
 // a slash, and keeps the query of baseURL.
-func resolveReferenceURL(baseURL, ref string) (string, error) {
+func resolveReferenceURL(baseURL redact.SecretURL, ref string) (redact.SecretURL, error) {
 	refURL, err := url.Parse(ref)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse %q as URL: %w", redact.URL(ref), redact.Error(err))
 	}
 	if refURL.IsAbs() {
-		return ref, nil
+		return redact.SecretURL(ref), nil
 	}
-	base, err := url.Parse(baseURL)
+	base, err := url.Parse(string(baseURL))
 	if err != nil {
-		return "", fmt.Errorf("failed to parse %q as URL: %w", redact.URL(baseURL), redact.Error(err))
+		return "", fmt.Errorf("failed to parse %q as URL: %w", baseURL, redact.Error(err))
 	}
 	base.RawPath = strings.TrimSuffix(base.RawPath, "/") + "/"
 	base.Path = strings.TrimSuffix(base.Path, "/") + "/"
 	resolved := base.ResolveReference(refURL)
 	resolved.RawQuery = base.RawQuery
-	return resolved.String(), nil
+	return redact.SecretURL(resolved.String()), nil
 }

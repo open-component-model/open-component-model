@@ -63,7 +63,7 @@ func Test_Integration_NexusUploader(t *testing.T) {
 		for _, res := range desc.Component.Resources {
 			var access wgetaccessv1.Wget
 			r.NoError(wgetaccess.Scheme.Convert(res.Access, &access))
-			urls[res.Name] = access.URL
+			urls[res.Name] = string(access.URL)
 		}
 		return urls
 	}

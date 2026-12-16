@@ -16,7 +16,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
 	v1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
 	credsv1 "ocm.software/open-component-model/bindings/go/github/spec/credentials/v1"
-	urlredact "ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 // MediaTypeTGZ is the media type of the GitHub source archive. It matches the
@@ -41,7 +40,7 @@ func Download(ctx context.Context, gitHub *v1.GitHub, credentials *credsv1.GitHu
 		return nil, fmt.Errorf("GitHub access requires a pinned commit to download; ref %q has no resolved commit", gitHub.Ref)
 	}
 
-	slog.DebugContext(ctx, "Downloading GitHub commit archive", "repoUrl", urlredact.URL(gitHub.RepoURL), "commit", gitHub.Commit)
+	slog.DebugContext(ctx, "Downloading GitHub commit archive", "repoUrl", gitHub.RepoURL, "commit", gitHub.Commit)
 
 	stream, err := fetch(ctx, gitHub, credentials, httpClient)
 	if err != nil {
@@ -62,7 +61,7 @@ func Download(ctx context.Context, gitHub *v1.GitHub, credentials *credsv1.GitHu
 		return nil, fmt.Errorf("error buffering GitHub commit archive: %w", redact(err))
 	}
 
-	slog.DebugContext(ctx, "Downloaded GitHub commit archive", "repoUrl", urlredact.URL(gitHub.RepoURL), "commit", gitHub.Commit, "bytes", archive.Size())
+	slog.DebugContext(ctx, "Downloaded GitHub commit archive", "repoUrl", gitHub.RepoURL, "commit", gitHub.Commit, "bytes", archive.Size())
 
 	return archive, nil
 }

@@ -29,6 +29,7 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helmdigest "ocm.software/open-component-model/bindings/go/helm/digest"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredentialsspecv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -386,7 +387,7 @@ func TestManifestPin(t *testing.T) {
 			if tc.chartRef != "" {
 				ref = tc.chartRef
 			}
-			got, err := repo.manifestPin(t.Context(), res, ref, nil)
+			got, err := repo.manifestPin(t.Context(), res, redact.SecretURL(ref), nil)
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				return

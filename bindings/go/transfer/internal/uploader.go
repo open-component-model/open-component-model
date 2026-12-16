@@ -11,6 +11,7 @@ import (
 
 	celparser "ocm.software/open-component-model/bindings/go/cel/expression/parser"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload"
 	transferv1alpha1 "ocm.software/open-component-model/bindings/go/transfer/v1alpha1/spec"
@@ -200,7 +201,7 @@ func processHTTPUploader(resource descriptorv2.Resource, u *transferv1alpha1.HTT
 	// applied generically to the whole object below rather than to hand-picked fields.
 	requestAccess := &wgetaccessv1.Wget{
 		Type:       wgetaccess.V1VersionedType,
-		URL:        u.TargetURL,
+		URL:        redact.SecretURL(u.TargetURL),
 		Verb:       u.Method,
 		Header:     u.Header,
 		NoRedirect: u.NoRedirect,
@@ -212,7 +213,7 @@ func processHTTPUploader(resource descriptorv2.Resource, u *transferv1alpha1.HTT
 	// request and overwrite the uploaded object.
 	publishedAccess := &wgetaccessv1.Wget{
 		Type:      wgetaccess.V1VersionedType,
-		URL:       u.TargetURL,
+		URL:       redact.SecretURL(u.TargetURL),
 		MediaType: mediaType,
 	}
 

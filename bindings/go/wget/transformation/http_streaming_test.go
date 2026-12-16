@@ -20,6 +20,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	wgetaccess "ocm.software/open-component-model/bindings/go/wget/spec/access"
 	wgetaccessv1 "ocm.software/open-component-model/bindings/go/wget/spec/access/v1"
@@ -56,7 +57,7 @@ func newTransformerScheme() *runtime.Scheme {
 func wgetResourceV2(name, url, verb, mediaType string, header map[string][]string, digest *v2.Digest) *v2.Resource {
 	access := &wgetaccessv1.Wget{
 		Type:      wgetaccess.V1VersionedType,
-		URL:       url,
+		URL:       redact.SecretURL(url),
 		Verb:      verb,
 		Header:    header,
 		MediaType: mediaType,
@@ -77,7 +78,7 @@ func wgetResourceV2(name, url, verb, mediaType string, header map[string][]strin
 func wgetRequest(url, verb, mediaType string, header map[string][]string) *wgetaccessv1.Wget {
 	return &wgetaccessv1.Wget{
 		Type:      wgetaccess.V1VersionedType,
-		URL:       url,
+		URL:       redact.SecretURL(url),
 		Verb:      verb,
 		Header:    header,
 		MediaType: mediaType,

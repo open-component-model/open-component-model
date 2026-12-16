@@ -91,7 +91,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 
 	var credOpts []Option
 	if credentials != nil {
-		if strings.HasPrefix(helm.HelmRepository, "oci://") {
+		if strings.HasPrefix(string(helm.HelmRepository), "oci://") {
 			ociCreds, err := credsv1.ConvertToOCICredentials(credentials)
 			if err != nil {
 				return nil, fmt.Errorf("error converting credentials: %w", err)

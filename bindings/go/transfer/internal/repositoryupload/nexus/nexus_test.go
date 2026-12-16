@@ -488,12 +488,12 @@ func TestTransform(t *testing.T) {
 				case tc.wantAccess.helmChart != "":
 					var access helmaccessv1.Helm
 					r.NoError(helmaccess.Scheme.Convert(published.Access, &access))
-					r.Equal(srv.URL+repo.BasePath+"/repository/helm-hosted", access.HelmRepository)
+					r.Equal(srv.URL+repo.BasePath+"/repository/helm-hosted", string(access.HelmRepository))
 					r.Equal(tc.wantAccess.helmChart, access.HelmChart, "name and version come from nexus, not from the resource")
 				case tc.wantAccess.url != "":
 					var access wgetaccessv1.Wget
 					r.NoError(wgetaccess.Scheme.Convert(published.Access, &access))
-					r.Equal(srv.URL+tc.wantAccess.url, access.URL)
+					r.Equal(srv.URL+tc.wantAccess.url, string(access.URL))
 					if tc.wantAccess.mediaType != "" {
 						r.Equal(tc.wantAccess.mediaType, access.MediaType)
 					}

@@ -13,6 +13,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	filesystemaccess "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/wget/repository"
 	wgetaccess "ocm.software/open-component-model/bindings/go/wget/spec/access"
@@ -34,7 +35,7 @@ func wgetResource(t *testing.T, url string) *v2.Resource {
 	t.Helper()
 	access := &wgetv1.Wget{
 		Type: runtime.NewVersionedType(wgetaccess.WgetConsumerType, "v1"),
-		URL:  url,
+		URL:  redact.SecretURL(url),
 	}
 	raw := &runtime.Raw{}
 	require.NoError(t, wgetaccess.Scheme.Convert(access, raw))

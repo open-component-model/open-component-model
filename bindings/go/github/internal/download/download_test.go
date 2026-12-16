@@ -16,6 +16,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	v1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
+	urlredact "ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 const downloadTestCommit = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
@@ -44,7 +45,7 @@ func TestDownload(t *testing.T) {
 		server := archiveServer(t, payload)
 
 		downloaded, err := Download(t.Context(), &v1.GitHub{
-			RepoURL: server.URL + "/octocat/Hello-World",
+			RepoURL: urlredact.SecretURL(server.URL + "/octocat/Hello-World"),
 			Commit:  downloadTestCommit,
 		}, nil, nil)
 		require.NoError(t, err)
@@ -78,7 +79,7 @@ func TestDownload(t *testing.T) {
 		// the default client, unlike 5xx).
 		server := archiveServer(t, nil)
 		_, err := Download(t.Context(), &v1.GitHub{
-			RepoURL: server.URL + "/octocat/No-Such-Repo",
+			RepoURL: urlredact.SecretURL(server.URL + "/octocat/No-Such-Repo"),
 			Commit:  downloadTestCommit,
 		}, nil, nil)
 		require.Error(t, err)

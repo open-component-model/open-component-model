@@ -51,13 +51,13 @@ func newRegistryRepository(ref looseref.LooseReference, client *http.Client, use
 }
 
 // parseOCIReference parses an oci:// chart reference.
-func parseOCIReference(chartRef string) (looseref.LooseReference, error) {
-	if !strings.HasPrefix(chartRef, "oci://") {
-		return looseref.LooseReference{}, fmt.Errorf("%q is not an oci:// chart reference", redact.URL(chartRef))
+func parseOCIReference(chartRef redact.SecretURL) (looseref.LooseReference, error) {
+	if !strings.HasPrefix(string(chartRef), "oci://") {
+		return looseref.LooseReference{}, fmt.Errorf("%q is not an oci:// chart reference", chartRef)
 	}
-	ref, err := looseref.ParseReference(strings.TrimPrefix(chartRef, "oci://"))
+	ref, err := looseref.ParseReference(strings.TrimPrefix(string(chartRef), "oci://"))
 	if err != nil {
-		return looseref.LooseReference{}, fmt.Errorf("error parsing OCI chart reference %q: %w", redact.URL(chartRef), err)
+		return looseref.LooseReference{}, fmt.Errorf("error parsing OCI chart reference %q: %w", chartRef, err)
 	}
 	return ref, nil
 }
@@ -148,7 +148,7 @@ func fetchLayer(ctx context.Context, repo *remote.Repository, desc ociImageSpecV
 }
 
 // ResolveOCIManifestDigest resolves the manifest digest an oci:// chart reference points to.
-func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
+func ResolveOCIManifestDigest(ctx context.Context, chartReference redact.SecretURL, creds *ocicredsv1.OCICredentials, httpConfig *httpv1alpha1.Config) (godigest.Digest, error) {
 	ref, err := parseOCIReference(chartReference)
 	if err != nil {
 		return "", err
@@ -158,7 +158,7 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds 
 		reference = ref.Tag
 	}
 	if reference == "" {
-		return "", fmt.Errorf("OCI chart reference %q has neither a tag nor a digest", redact.URL(chartReference))
+		return "", fmt.Errorf("OCI chart reference %q has neither a tag nor a digest", chartReference)
 	}
 
 	var username, password string

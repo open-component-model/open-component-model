@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -32,7 +31,7 @@ import (
 // PeekRequest mirrors the artifact download's representation-selecting inputs
 // so the HEAD probes the same representation the body download would fetch.
 type PeekRequest struct {
-	URL        string
+	URL        redact.SecretURL
 	Header     map[string][]string
 	Body       []byte
 	NoRedirect bool
@@ -58,7 +57,6 @@ func Peek(
 	prefer []checksum.Algorithm,
 ) (checksum.Expected, bool, error) {
 	newRequest := newRequestBuilder(ctx, baseClient, credentials, req)
-	safeURL := sanitizeURL(req.URL)
 
 	// HEAD the artifact URL to harvest response headers. A failure (e.g. 405)
 	// is not fatal: fall through with empty headers so ResolveAdvertised can
@@ -75,11 +73,11 @@ func Peek(
 		_ = resp.Body.Close()
 	} else {
 		slog.DebugContext(ctx, "httpverify: HEAD failed; falling through with empty headers",
-			"url", safeURL, "err", sanitizeError(herr, safeURL))
+			"url", req.URL, "err", redact.Error(herr))
 	}
 
 	exp, ok, err := checksum.ResolveAdvertised(ctx, policy, checksum.Input{
-		URL:     safeURL,
+		URL:     req.URL,
 		Headers: headers,
 	}, prefer)
 	// A checksum file describes the file at a URL, not a response selected by a
@@ -89,7 +87,7 @@ func Peek(
 	}
 	if !headAllowsChecksumFile(headStatus) {
 		slog.DebugContext(ctx, "httpverify: skipping checksum file after artifact HEAD",
-			"url", safeURL, "status", headStatus)
+			"url", req.URL, "status", headStatus)
 		return exp, false, nil
 	}
 	if value, found := checksumFile(ctx, newRequest, req.URL); found {
@@ -121,43 +119,20 @@ func checksumFileAllowed(policy checksum.Policy, prefer []checksum.Algorithm) bo
 	return true
 }
 
-// sanitizeURL strips userinfo, query parameters and fragment so credentials
-// and presigned tokens are not written to logs or error messages.
-func sanitizeURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "<invalid-url>"
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
-}
-
-// sanitizeError redacts the URL carried by a *url.Error so query tokens and
-// userinfo are not written to logs.
-func sanitizeError(err error, safeURL string) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		urlErr.URL = safeURL
-	}
-	return err
-}
-
-type requestBuilder func(method, target string, body []byte) (*http.Client, *http.Request, error)
+type requestBuilder func(method string, target redact.SecretURL, body []byte) (*http.Client, *http.Request, error)
 
 func newRequestBuilder(ctx context.Context, baseClient *http.Client, credentials runtime.Typed, req PeekRequest) requestBuilder {
 	if baseClient == nil {
 		baseClient = http.DefaultClient
 	}
-	return func(method, target string, body []byte) (*http.Client, *http.Request, error) {
+	return func(method string, target redact.SecretURL, body []byte) (*http.Client, *http.Request, error) {
 		var r io.Reader
 		if len(body) > 0 {
 			r = bytes.NewReader(body)
 		}
-		httpReq, err := http.NewRequestWithContext(ctx, method, target, r)
+		httpReq, err := http.NewRequestWithContext(ctx, method, string(target), r)
 		if err != nil {
-			return nil, nil, fmt.Errorf("cannot build %s request for %q: %w", method, sanitizeURL(target), redact.Error(err))
+			return nil, nil, fmt.Errorf("cannot build %s request for %q: %w", method, target, redact.Error(err))
 		}
 		for k, vals := range req.Header {
 			for _, v := range vals {
@@ -191,10 +166,10 @@ func hasAuthHeader(h http.Header) bool {
 // the file cannot be read or holds no usable SHA-256 entry.
 func checksumFile(
 	ctx context.Context,
-	newRequest func(method, target string, body []byte) (*http.Client, *http.Request, error),
-	artifactURL string,
+	newRequest requestBuilder,
+	artifactURL redact.SecretURL,
 ) (string, bool) {
-	u, err := url.Parse(artifactURL)
+	u, err := url.Parse(string(artifactURL))
 	if err != nil || u.Path == "" || strings.HasSuffix(u.Path, "/") {
 		return "", false
 	}
@@ -203,23 +178,21 @@ func checksumFile(
 	if u.RawPath != "" {
 		u.RawPath += ".sha256"
 	}
-	checksumURL := u.String()
-	safeArtifactURL := sanitizeURL(artifactURL)
-	safeChecksumURL := sanitizeURL(checksumURL)
+	checksumURL := redact.SecretURL(u.String())
 	client, httpReq, err := newRequest(http.MethodGet, checksumURL, nil)
 	if err != nil {
-		slog.DebugContext(ctx, "httpverify: cannot build checksum file request", "url", safeChecksumURL, "err", err)
+		slog.DebugContext(ctx, "httpverify: cannot build checksum file request", "url", checksumURL, "err", err)
 		return "", false
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		slog.DebugContext(ctx, "httpverify: checksum file request failed", "url", safeChecksumURL,
-			"err", sanitizeError(err, safeChecksumURL))
+		slog.DebugContext(ctx, "httpverify: checksum file request failed", "url", checksumURL,
+			"err", redact.Error(err))
 		return "", false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		slog.DebugContext(ctx, "httpverify: checksum file unavailable", "url", safeChecksumURL,
+		slog.DebugContext(ctx, "httpverify: checksum file unavailable", "url", checksumURL,
 			"status", resp.StatusCode, "reason", "not-200")
 		return "", false
 	}
@@ -227,17 +200,17 @@ func checksumFile(
 	const limit = 4 << 10
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		slog.DebugContext(ctx, "httpverify: cannot read checksum file", "url", safeChecksumURL,
+		slog.DebugContext(ctx, "httpverify: cannot read checksum file", "url", checksumURL,
 			"status", resp.StatusCode, "reason", "read", "err", err)
 		return "", false
 	}
 	value, ok := parseChecksumFile(body, limit, artifactName)
 	if !ok {
-		slog.DebugContext(ctx, "httpverify: invalid checksum file", "url", safeChecksumURL,
+		slog.DebugContext(ctx, "httpverify: invalid checksum file", "url", checksumURL,
 			"status", resp.StatusCode, "reason", "malformed")
 		return "", false
 	}
-	slog.DebugContext(ctx, "httpverify: digest read from checksum file", "url", safeArtifactURL, "checksumURL", safeChecksumURL)
+	slog.DebugContext(ctx, "httpverify: digest read from checksum file", "url", artifactURL, "checksumURL", checksumURL)
 	return value, true
 }
 

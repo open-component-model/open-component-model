@@ -23,6 +23,7 @@ import (
 	accessv1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
 	credsv1 "ocm.software/open-component-model/bindings/go/github/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/github/transformation/spec/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -64,7 +65,7 @@ func githubV2Resource(t *testing.T, repoURL, commit string) *v2.Resource {
 	t.Helper()
 	gitHubAccess := &accessv1.GitHub{
 		Type:    runtime.NewVersionedType(accessv1.LegacyType, accessv1.Version),
-		RepoURL: repoURL,
+		RepoURL: redact.SecretURL(repoURL),
 		Commit:  commit,
 	}
 	raw := runtime.Raw{}

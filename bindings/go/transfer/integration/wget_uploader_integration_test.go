@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
 	urlresolver "ocm.software/open-component-model/bindings/go/oci/resolver/url"
@@ -84,7 +85,7 @@ func Test_Integration_TransferWgetResource_UploaderStreamsToHTTPTarget(t *testin
 
 	wgetAccess := &wgetaccessv1.Wget{
 		Type:      runtime.NewVersionedType(wgetaccess.WgetConsumerType, wgetaccessv1.Version),
-		URL:       sourceSrv.URL + "/artifacts/blob.tar",
+		URL:       redact.SecretURL(sourceSrv.URL + "/artifacts/blob.tar"),
 		MediaType: "application/octet-stream",
 	}
 	rawWgetAccess := &runtime.Raw{}

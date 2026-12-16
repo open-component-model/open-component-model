@@ -19,6 +19,7 @@ import (
 	githubresource "ocm.software/open-component-model/bindings/go/github/repository/resource"
 	githubaccess "ocm.software/open-component-model/bindings/go/github/spec/access"
 	githubv1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
 	urlresolver "ocm.software/open-component-model/bindings/go/oci/resolver/url"
@@ -105,7 +106,7 @@ func Test_Integration_TransferGitHub_CTFToOCI(t *testing.T) {
 		Relation: descriptor.ExternalRelation,
 		Access: &githubv1.GitHub{
 			Type:    runtime.NewVersionedType(githubv1.Type, githubv1.Version),
-			RepoURL: repoURL,
+			RepoURL: redact.SecretURL(repoURL),
 			Commit:  ocmCommit,
 		},
 	}

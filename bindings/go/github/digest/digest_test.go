@@ -13,6 +13,7 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/github/spec/access"
 	v1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -72,7 +73,7 @@ func githubResourceRef(repoURL, ref, commit string) *descriptor.Resource {
 		},
 		Access: &v1.GitHub{
 			Type:    runtime.NewVersionedType(v1.LegacyType, v1.Version),
-			RepoURL: repoURL,
+			RepoURL: redact.SecretURL(repoURL),
 			Ref:     ref,
 			Commit:  commit,
 		},

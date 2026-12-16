@@ -15,6 +15,7 @@ import (
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	helmcreds "ocm.software/open-component-model/bindings/go/helm/spec/credentials"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/digestprocessor"
@@ -102,7 +103,7 @@ func (p *DigestProcessor) ProcessResourceDigest(
 	normalisation := genericBlobDigestV1
 
 	var err error
-	if strings.HasPrefix(helm.HelmRepository, "oci://") {
+	if strings.HasPrefix(string(helm.HelmRepository), "oci://") {
 		normalisation = ociArtifactDigestV1
 		var ociCreds *ocicredsv1.OCICredentials
 		if credentials != nil {
@@ -110,7 +111,7 @@ func (p *DigestProcessor) ProcessResourceDigest(
 				return nil, fmt.Errorf("error converting credentials: %w", err)
 			}
 		}
-		var ref string
+		var ref redact.SecretURL
 		if ref, err = helm.ChartReference(); err != nil {
 			return nil, fmt.Errorf("error constructing chart reference: %w", err)
 		}

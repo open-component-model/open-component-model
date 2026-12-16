@@ -166,7 +166,7 @@ func imageReferenceFromHelmAccess(helmAccess v1.Helm) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed getting chart reference from Helm access: %w", err)
 	}
-	lref, err := looseref.ParseReference(reference)
+	lref, err := looseref.ParseReference(string(reference))
 	if err != nil {
 		return "", fmt.Errorf("failed parsing reference from Helm access: %w", err)
 	}

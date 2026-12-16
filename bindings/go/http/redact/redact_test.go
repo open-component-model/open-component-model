@@ -3,11 +3,13 @@ package redact_test
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -166,5 +168,63 @@ func TestReplaceAttr(t *testing.T) {
 		value := spec{URL: safe}
 		got := redact.ReplaceAttr(nil, slog.Any("struct", value))
 		assert.Equal(t, value, got.Value.Any())
+	})
+}
+
+func TestSecretURL(t *testing.T) {
+	const raw = "https://user:secret@example.com/file?token=secret"
+	const safe = "https://example.com/file"
+	u := redact.SecretURL(raw)
+	wrapped := struct{ URL redact.SecretURL }{u}
+
+	t.Run("fmt verbs", func(t *testing.T) {
+		for verb, want := range map[string]string{
+			"%s":  safe,
+			"%v":  safe,
+			"%+v": safe,
+			"%q":  strconv.Quote(safe),
+			"%#v": strconv.Quote(safe),
+		} {
+			assert.Equal(t, want, fmt.Sprintf(verb, u), verb)
+		}
+		assert.Equal(t, safe, fmt.Sprint(u))
+	})
+
+	t.Run("inside a struct", func(t *testing.T) {
+		for _, verb := range []string{"%v", "%+v", "%#v"} {
+			assert.NotContains(t, fmt.Sprintf(verb, wrapped), "secret", verb)
+			assert.NotContains(t, fmt.Sprintf(verb, &wrapped), "secret", verb)
+		}
+	})
+
+	t.Run("slog handlers", func(t *testing.T) {
+		for name, newHandler := range map[string]func(*bytes.Buffer) slog.Handler{
+			"text": func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+			"json": func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+		} {
+			var logs bytes.Buffer
+			slog.New(newHandler(&logs)).Info("msg", "url", u, "ptr", &u)
+
+			assert.NotContains(t, logs.String(), "secret", name)
+			assert.Contains(t, logs.String(), safe, name)
+		}
+	})
+
+	// The JSON handler marshals a struct, and marshalling keeps the raw value.
+	t.Run("slog json handler does not redact inside a struct", func(t *testing.T) {
+		var logs bytes.Buffer
+		slog.New(slog.NewJSONHandler(&logs, nil)).Info("msg", "nested", wrapped)
+
+		assert.Contains(t, logs.String(), "secret")
+	})
+
+	t.Run("json keeps the raw value", func(t *testing.T) {
+		data, err := json.Marshal(wrapped)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"URL":"`+raw+`"}`, string(data))
+
+		var decoded struct{ URL redact.SecretURL }
+		require.NoError(t, json.Unmarshal(data, &decoded))
+		assert.Equal(t, raw, string(decoded.URL))
 	})
 }

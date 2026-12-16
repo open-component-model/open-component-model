@@ -90,7 +90,7 @@ func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(ctx context.C
 		return nil, fmt.Errorf("url is required")
 	}
 
-	identity, err := identityv1.IdentityFromURL(wget.URL)
+	identity, err := identityv1.IdentityFromURL(string(wget.URL))
 	if err != nil {
 		return nil, fmt.Errorf("error parsing wget URL to identity: %w", redact.Error(err))
 	}
@@ -119,7 +119,7 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 		return nil, fmt.Errorf("error converting resource access spec: %w", err)
 	}
 	url := wget.URL
-	policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(url))
+	policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(string(url)))
 
 	var extra []download.Option
 	if hasPolicy {
@@ -129,14 +129,14 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 		extra = append(extra,
 			download.WithHeaderCheck(func(header http.Header) error {
 				if err := verifier.CheckHeader(ctx, header); err != nil {
-					return fmt.Errorf("checksum verification failed for wget access %q: %w", redact.URL(url), err)
+					return fmt.Errorf("checksum verification failed for wget access %q: %w", url, err)
 				}
 				return nil
 			}),
 			download.WithDigestAlgorithms(httpverify.DigestAlgorithms(policy)...),
 			download.WithVerifier(func(header http.Header, computed download.Computed) error {
 				if err := verifier.Verify(ctx, header, computed); err != nil {
-					return fmt.Errorf("checksum verification failed for wget access %q: %w", redact.URL(url), err)
+					return fmt.Errorf("checksum verification failed for wget access %q: %w", url, err)
 				}
 				return nil
 			}),
@@ -150,7 +150,7 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 	verified, err := integrity.Verify(ctx, resource.Digest, b,
 		integrity.WithLogAttrs(slog.Any("resource", resource.ToIdentity())))
 	if err != nil {
-		return nil, fmt.Errorf("resource %q from %q: %w", resource.Name, redact.URL(url), err)
+		return nil, fmt.Errorf("resource %q from %q: %w", resource.Name, url, err)
 	}
 	return verified, nil
 }
@@ -210,7 +210,7 @@ func (r *ResourceRepository) GetResourceDigestProcessorCredentialConsumerIdentit
 // with no usable checksum). A pinned Digest must agree with the source used.
 func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource *descriptor.Resource, credentials runtime.Typed) (*descriptor.Resource, error) {
 	url := policyURL(resource)
-	if policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(url)); hasPolicy {
+	if policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(string(url))); hasPolicy {
 		result, done, err := r.processDigestViaPeek(ctx, resource, credentials, policy)
 		if err != nil {
 			return nil, err
@@ -218,7 +218,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 		if done {
 			return result, nil
 		}
-		slog.DebugContext(ctx, "wget: no source-advertised checksum; downloading and hashing SHA-256", "url", redact.URL(url))
+		slog.DebugContext(ctx, "wget: no source-advertised checksum; downloading and hashing SHA-256", "url", url)
 	}
 
 	// Download-and-hash path (Skip, or Prefer that found nothing advertised).
@@ -245,7 +245,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 			NormalisationAlgorithm: genericBlobDigestV1,
 			Value:                  sha,
 		}
-		slog.DebugContext(ctx, "wget: digest recorded from downloaded bytes", "url", redact.URL(wget.URL), "value", sha)
+		slog.DebugContext(ctx, "wget: digest recorded from downloaded bytes", "url", wget.URL, "value", sha)
 		return resource, nil
 	}
 
@@ -259,7 +259,7 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 	if !strings.EqualFold(want, sha) {
 		return nil, fmt.Errorf("digest mismatch: expected %s, got %s", resource.Digest.Value, sha)
 	}
-	slog.DebugContext(ctx, "wget: pinned digest matches downloaded bytes", "url", redact.URL(wget.URL), "value", sha)
+	slog.DebugContext(ctx, "wget: pinned digest matches downloaded bytes", "url", wget.URL, "value", sha)
 
 	return resource, nil
 }
@@ -289,7 +289,7 @@ func (r *ResourceRepository) processDigestViaPeek(
 	// fails and Prefer falls through to download-and-hash SHA-256 — a weak
 	// algorithm never leaks into the descriptor. SHA-256 wins when both offered.
 	prefer := []checksum.Algorithm{checksum.SHA256, checksum.SHA512}
-	slog.DebugContext(ctx, "wget: peeking source-advertised checksum", "url", redact.URL(url), "prefer", []string{checksum.SHA256.OCMName, checksum.SHA512.OCMName})
+	slog.DebugContext(ctx, "wget: peeking source-advertised checksum", "url", url, "prefer", []string{checksum.SHA256.OCMName, checksum.SHA512.OCMName})
 
 	// HEAD must mirror the download's inputs and redirect policy so it probes
 	// the same bytes and never forwards credentials across a redirect.
@@ -311,16 +311,16 @@ func (r *ResourceRepository) processDigestViaPeek(
 		NoRedirect: wget.NoRedirect,
 	}, policy, prefer)
 	if err != nil {
-		return nil, false, fmt.Errorf("checksum peek failed for wget access %q: %w", redact.URL(url), err)
+		return nil, false, fmt.Errorf("checksum peek failed for wget access %q: %w", url, err)
 	}
 	if !ok {
 		if policy.OnMissing == checksum.Fail {
-			return nil, false, fmt.Errorf("no advertised checksum for wget access %q and onMissing is %q", redact.URL(url), policy.OnMissing)
+			return nil, false, fmt.Errorf("no advertised checksum for wget access %q and onMissing is %q", url, policy.OnMissing)
 		}
 		return nil, false, nil
 	}
 	slog.DebugContext(ctx, "wget: source advertised digest",
-		"url", redact.URL(url), "algorithm", exp.Algorithm.OCMName, "value", exp.Value)
+		"url", url, "algorithm", exp.Algorithm.OCMName, "value", exp.Value)
 
 	out := resource.DeepCopy()
 	if out.Digest != nil {
@@ -344,13 +344,13 @@ func (r *ResourceRepository) processDigestViaPeek(
 		NormalisationAlgorithm: genericBlobDigestV1,
 		Value:                  exp.Value,
 	}
-	slog.DebugContext(ctx, "wget: digest pinned from source-advertised checksum", "url", redact.URL(url), "algorithm", exp.Algorithm.OCMName, "value", exp.Value)
+	slog.DebugContext(ctx, "wget: digest pinned from source-advertised checksum", "url", url, "algorithm", exp.Algorithm.OCMName, "value", exp.Value)
 	return out, true, nil
 }
 
 // policyURL returns the URL used for wget-config host matching, or "" for a
 // missing or non-wget access.
-func policyURL(resource *descriptor.Resource) string {
+func policyURL(resource *descriptor.Resource) redact.SecretURL {
 	if resource == nil || resource.Access == nil {
 		return ""
 	}

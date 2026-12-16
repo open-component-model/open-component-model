@@ -16,6 +16,7 @@ import (
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
 	constructorruntime "ocm.software/open-component-model/bindings/go/constructor/runtime"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/wget/checksum"
 	"ocm.software/open-component-model/bindings/go/wget/checksum/httpverify"
@@ -38,7 +39,7 @@ func TestBodyVerifier_ResponseHeaders(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { assert.Equal(t, int32(1), fileGETs.Load()) })
 	verifier := httpverify.NewBodyVerifier(srv.Client(), nil,
-		download.Request{URL: srv.URL + "/resource"},
+		download.Request{URL: redact.SecretURL(srv.URL + "/resource")},
 		checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail})
 	for _, value := range []string{"", sha, strings.Repeat("0", 64)} {
 		t.Run("header="+value, func(t *testing.T) {
@@ -175,7 +176,7 @@ func TestBodyVerifier_DownloadCallers(t *testing.T) {
 					var err error
 					b, err = repo.DownloadResource(t.Context(), &descriptor.Resource{
 						Digest: pin, Access: &accessv1.Wget{
-							Type: runtime.NewVersionedType("Wget", "v1"), URL: url, Header: header, Verb: tt.verb, Body: tt.body, NoRedirect: tt.noRedirect,
+							Type: runtime.NewVersionedType("Wget", "v1"), URL: redact.SecretURL(url), Header: header, Verb: tt.verb, Body: tt.body, NoRedirect: tt.noRedirect,
 						},
 					}, creds)
 					require.NoError(t, err)
@@ -184,7 +185,7 @@ func TestBodyVerifier_DownloadCallers(t *testing.T) {
 					result, err := method.ProcessResource(t.Context(), &constructorruntime.Resource{
 						Digest: &constructorruntime.Digest{HashAlgorithm: pin.HashAlgorithm, NormalisationAlgorithm: pin.NormalisationAlgorithm, Value: pin.Value},
 						Input: &inputv1.Wget{
-							Type: runtime.NewVersionedType("Wget", "v1"), URL: url, Header: header, Verb: tt.verb, Body: tt.body, NoRedirect: tt.noRedirect,
+							Type: runtime.NewVersionedType("Wget", "v1"), URL: redact.SecretURL(url), Header: header, Verb: tt.verb, Body: tt.body, NoRedirect: tt.noRedirect,
 						},
 					}, creds)
 					require.NoError(t, err)
@@ -258,7 +259,7 @@ func TestBodyVerifier_HeaderAuthRedirectGuard(t *testing.T) {
 			t.Cleanup(tlsSrv.Close)
 
 			v := httpverify.NewBodyVerifier(tlsSrv.Client(), nil, download.Request{
-				URL:    tlsSrv.URL + "/resource",
+				URL:    redact.SecretURL(tlsSrv.URL + "/resource"),
 				Header: tt.header,
 			}, policy)
 			err := v.CheckHeader(t.Context(), http.Header{})
@@ -281,7 +282,7 @@ func TestBodyVerifier_HeaderAuthRedirectGuard(t *testing.T) {
 		t.Cleanup(tlsSrv.Close)
 
 		v := httpverify.NewBodyVerifier(tlsSrv.Client(), nil, download.Request{
-			URL:    tlsSrv.URL + "/resource",
+			URL:    redact.SecretURL(tlsSrv.URL + "/resource"),
 			Header: map[string][]string{"Authorization": {"Bearer secret"}},
 		}, policy)
 		require.NoError(t, v.CheckHeader(t.Context(), http.Header{}))

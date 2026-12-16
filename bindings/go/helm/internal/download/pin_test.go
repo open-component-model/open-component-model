@@ -19,6 +19,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/helm/internal"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -47,7 +48,7 @@ func TestPinnedChartName(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			ref, err := parseOCIReference(tc.ref)
+			ref, err := parseOCIReference(redact.SecretURL(tc.ref))
 			r.NoError(err)
 			got, err := pinnedChartName(ref, tc.version)
 			if tc.wantErr != "" {
@@ -118,7 +119,7 @@ func TestNewReadOnlyChartFromRemote_ManifestDigestPin(t *testing.T) {
 
 	t.Run("matching pin pulls by digest and names the file like a tag pull", func(t *testing.T) {
 		r := require.New(t)
-		result, err := NewReadOnlyChartFromRemote(t.Context(), chartRef, t.TempDir(),
+		result, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(chartRef), t.TempDir(),
 			WithCACert(caPEM), WithOCIManifestDigest(manifest))
 		r.NoError(err)
 		r.Equal("mychart", result.Name)
@@ -134,7 +135,7 @@ func TestNewReadOnlyChartFromRemote_ManifestDigestPin(t *testing.T) {
 
 	t.Run("wrong pin fails", func(t *testing.T) {
 		r := require.New(t)
-		_, err := NewReadOnlyChartFromRemote(t.Context(), chartRef, t.TempDir(),
+		_, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(chartRef), t.TempDir(),
 			WithCACert(caPEM), WithOCIManifestDigest(godigest.FromString("other")))
 		r.ErrorContains(err, `error downloading chart "`+chartRef+`" version ""`)
 		r.ErrorContains(err, "not found")
@@ -145,7 +146,7 @@ func TestNewReadOnlyChartFromRemote_ManifestDigestPin(t *testing.T) {
 		renamed, renamedManifest := newChartRegistry(t, "charts/renamed", "0.1.0", tgz, nil)
 		renamedCA := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: renamed.Certificate().Raw}))
 		ref := "oci://" + strings.TrimPrefix(renamed.URL, "https://") + "/charts/renamed:0.1.0"
-		result, err := NewReadOnlyChartFromRemote(t.Context(), ref, t.TempDir(),
+		result, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(ref), t.TempDir(),
 			WithCACert(renamedCA), WithOCIManifestDigest(renamedManifest))
 		r.NoError(err)
 		r.Equal("mychart", result.Name)
@@ -167,7 +168,7 @@ func TestNewReadOnlyChartFromRemote_ManifestDigestPinWithKeyring(t *testing.T) {
 
 	t.Run("provenance verifies against the renamed file", func(t *testing.T) {
 		r := require.New(t)
-		result, err := NewReadOnlyChartFromRemote(t.Context(), chartRef, t.TempDir(), WithCACert(caPEM),
+		result, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(chartRef), t.TempDir(), WithCACert(caPEM),
 			WithCredentials(&helmcredsv1.HelmHTTPCredentials{Keyring: keyring}), WithOCIManifestDigest(manifest))
 		r.NoError(err)
 		r.NotNil(result.ProvBlob)
@@ -181,7 +182,7 @@ func TestNewReadOnlyChartFromRemote_ManifestDigestPinWithKeyring(t *testing.T) {
 		other, otherManifest := newChartRegistry(t, "charts/mychart", "0.1.0", tgz, tampered)
 		otherCA := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: other.Certificate().Raw}))
 		ref := "oci://" + strings.TrimPrefix(other.URL, "https://") + "/charts/mychart:0.1.0"
-		_, err := NewReadOnlyChartFromRemote(t.Context(), ref, t.TempDir(), WithCACert(otherCA),
+		_, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(ref), t.TempDir(), WithCACert(otherCA),
 			WithCredentials(&helmcredsv1.HelmHTTPCredentials{Keyring: keyring}), WithOCIManifestDigest(otherManifest))
 		r.ErrorContains(err, `error verifying provenance of chart "`+ref+`"`)
 	})

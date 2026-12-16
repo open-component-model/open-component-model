@@ -107,7 +107,7 @@ func TestHelm_ChartReference(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result, err := tt.helm.ChartReference()
 			require.NoError(t, err)
-			assert.Equal(t, tt.expected, result)
+			assert.Equal(t, tt.expected, string(result))
 		})
 	}
 }

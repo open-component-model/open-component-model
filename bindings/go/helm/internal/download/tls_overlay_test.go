@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 )
@@ -63,7 +64,7 @@ func TestNewReadOnlyChartFromRemote_InputTLSOverridesHTTPConfig(t *testing.T) {
 				if ref.name == "oci pinned" {
 					opts = append(opts[:len(opts):len(opts)], WithOCIManifestDigest(manifest))
 				}
-				result, err := NewReadOnlyChartFromRemote(t.Context(), ref.ref, t.TempDir(), opts...)
+				result, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(ref.ref), t.TempDir(), opts...)
 				if tc.wantErr != "" {
 					r.ErrorContains(err, tc.wantErr)
 					return
@@ -111,7 +112,7 @@ func TestNewReadOnlyChartFromRemote_HTTPConfigKeepsOCICredentials(t *testing.T) 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			result, err := NewReadOnlyChartFromRemote(t.Context(), ociRef, t.TempDir(), httpConfig, WithOCICredentials(tc.creds))
+			result, err := NewReadOnlyChartFromRemote(t.Context(), redact.SecretURL(ociRef), t.TempDir(), httpConfig, WithOCICredentials(tc.creds))
 			if tc.wantErr != "" {
 				r.ErrorContains(err, tc.wantErr)
 				return

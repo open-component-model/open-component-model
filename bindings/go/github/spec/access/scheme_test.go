@@ -37,7 +37,7 @@ func TestScheme_DecodeLegacyType(t *testing.T) {
 	require.NoError(t, access.Scheme.Decode(strings.NewReader(data), gh))
 
 	assert.Equal(t, "github", gh.Type.String())
-	assert.Equal(t, "https://github.com/open-component-model/ocm", gh.RepoURL)
+	assert.Equal(t, "https://github.com/open-component-model/ocm", string(gh.RepoURL))
 	assert.Equal(t, "0123456789abcdef0123456789abcdef01234567", gh.Commit)
 	assert.Equal(t, "refs/heads/main", gh.Ref)
 	assert.NoError(t, gh.Validate())

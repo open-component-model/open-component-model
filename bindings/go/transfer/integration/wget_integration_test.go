@@ -11,6 +11,7 @@ import (
 
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/repository/provider"
 	urlresolver "ocm.software/open-component-model/bindings/go/oci/resolver/url"
@@ -55,7 +56,7 @@ func Test_Integration_TransferWgetResource_LocalBlobUploader(t *testing.T) {
 	// discovery decodes it via its own scheme, which registers the wget access type.
 	wgetAccess := &wgetaccessv1.Wget{
 		Type:      runtime.NewVersionedType(wgetaccess.WgetConsumerType, wgetaccessv1.Version),
-		URL:       srv.URL + "/artifact.txt",
+		URL:       redact.SecretURL(srv.URL + "/artifact.txt"),
 		MediaType: "text/plain",
 	}
 	rawWgetAccess := &runtime.Raw{}

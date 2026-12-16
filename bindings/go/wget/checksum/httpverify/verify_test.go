@@ -4,7 +4,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/wget/checksum"
 )
 
@@ -78,7 +78,7 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 			t.Cleanup(srv.Close)
 			_, ok, err := Peek(t.Context(), srv.Client(), nil,
 				PeekRequest{
-					URL:        srv.URL + artifactPath,
+					URL:        redact.SecretURL(srv.URL + artifactPath),
 					Body:       tt.body,
 					NoRedirect: tt.headStatus == http.StatusFound,
 				},
@@ -123,17 +123,6 @@ func TestParseChecksumFile(t *testing.T) {
 	}
 }
 
-func TestSanitizeURL(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, "https://example.com/app.tgz", sanitizeURL("https://user:pass@example.com/app.tgz?token=secret#frag"))
-	assert.Equal(t, "<invalid-url>", sanitizeURL("://user:pass@bad"))
-
-	err := sanitizeError(&url.Error{Op: "Get", URL: "https://user:pass@example.com/app.tgz.sha256?token=secret", Err: io.EOF}, "https://example.com/app.tgz.sha256")
-	assert.NotContains(t, err.Error(), "secret")
-	assert.NotContains(t, err.Error(), "user:pass")
-	assert.Contains(t, err.Error(), "https://example.com/app.tgz.sha256")
-}
-
 func TestPeek_HeaderAuthRedirectGuard(t *testing.T) {
 	t.Parallel()
 	sha := strings.Repeat("ab", 32)
@@ -170,7 +159,7 @@ func TestPeek_HeaderAuthRedirectGuard(t *testing.T) {
 			t.Cleanup(tlsSrv.Close)
 
 			_, ok, err := Peek(t.Context(), tlsSrv.Client(), nil, PeekRequest{
-				URL:    tlsSrv.URL + "/resource",
+				URL:    redact.SecretURL(tlsSrv.URL + "/resource"),
 				Header: tt.header,
 			}, policy, nil)
 			require.NoError(t, err)
@@ -196,7 +185,7 @@ func TestPeek_HeaderAuthRedirectGuard(t *testing.T) {
 		t.Cleanup(tlsSrv.Close)
 
 		got, ok, err := Peek(t.Context(), tlsSrv.Client(), nil, PeekRequest{
-			URL:    tlsSrv.URL + "/resource",
+			URL:    redact.SecretURL(tlsSrv.URL + "/resource"),
 			Header: map[string][]string{"Authorization": {"Bearer secret"}},
 		}, policy, nil)
 		require.NoError(t, err)

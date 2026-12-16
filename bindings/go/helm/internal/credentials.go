@@ -26,7 +26,8 @@ import (
 // with chartName, without tag or digest, i.e. the repository the chart is
 // pulled from (as in OCM v1). If chartName is empty, helmRepository is taken as
 // the full chart reference (as in the helm input).
-func CredentialConsumerIdentity(helmRepository, chartName string) (runtime.Identity, error) {
+func CredentialConsumerIdentity(secretURL redact.SecretURL, chartName string) (runtime.Identity, error) {
+	helmRepository := string(secretURL)
 	if helmRepository == "" {
 		return nil, fmt.Errorf("no helm repository specified")
 	}

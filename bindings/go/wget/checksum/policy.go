@@ -56,7 +56,7 @@ func BuiltinSources() []Source {
 // Input carries what a policy needs from a download.
 type Input struct {
 	// URL is the artifact URL, used only for log context.
-	URL string
+	URL redact.SecretURL
 	// Headers are the download response headers.
 	Headers map[string][]string
 	// Computed maps algorithm OCM names to the hex digest computed over the
@@ -149,7 +149,7 @@ func ResolveAdvertised(ctx context.Context, policy Policy, in Input, prefer []Al
 		switch src.Type {
 		case SourceStream:
 			slog.DebugContext(ctx, "checksum: advertised source is stream — no advertised digest",
-				"url", redact.URL(in.URL), "index", i)
+				"url", in.URL, "index", i)
 			return Expected{}, false, nil
 		case SourceHTTPHeader:
 			candidates := FromHeaders(in.Headers, src.Headers)
@@ -157,12 +157,12 @@ func ResolveAdvertised(ctx context.Context, policy Policy, in Input, prefer []Al
 				return exp, true, nil
 			}
 			slog.DebugContext(ctx, "checksum: advertised header source yielded nothing",
-				"url", redact.URL(in.URL), "index", i, "candidates", len(candidates))
+				"url", in.URL, "index", i, "candidates", len(candidates))
 		default:
 			return Expected{}, false, fmt.Errorf("unsupported checksum source type %q", src.Type)
 		}
 	}
-	slog.DebugContext(ctx, "checksum: no source advertised a digest", "url", redact.URL(in.URL))
+	slog.DebugContext(ctx, "checksum: no source advertised a digest", "url", in.URL)
 	return Expected{}, false, nil
 }
 

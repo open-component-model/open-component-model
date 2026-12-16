@@ -34,10 +34,10 @@ const archiveMaxRedirects = 1
 // URL, whose path must have the form <owner>/<repo> (with or without a .git
 // suffix). repoURL is the caller's original, un-normalized URL, used only so a
 // rejection quotes the string the caller actually supplied.
-func ownerRepo(u *url.URL, repoURL string) (owner, repo string, err error) {
+func ownerRepo(u *url.URL, repoURL urlredact.SecretURL) (owner, repo string, err error) {
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", fmt.Errorf("repository url %q must have the form <host>/<owner>/<repo>", urlredact.URL(repoURL))
+		return "", "", fmt.Errorf("repository url %q must have the form <host>/<owner>/<repo>", repoURL)
 	}
 	return parts[0], strings.TrimSuffix(parts[1], ".git"), nil
 }
@@ -79,7 +79,7 @@ func clientFor(gitHub *v1.GitHub, u *url.URL, credentials *credsv1.GitHubCredent
 
 	gh, err := github.NewClient(opts...)
 	if err != nil {
-		return nil, fmt.Errorf("error building github client for %q: %w", urlredact.URL(gitHub.RepoURL), err)
+		return nil, fmt.Errorf("error building github client for %q: %w", gitHub.RepoURL, err)
 	}
 	return gh, nil
 }
@@ -157,8 +157,8 @@ func fetch(ctx context.Context, gitHub *v1.GitHub, credentials *credsv1.GitHubCr
 }
 
 // parseRepoURL parses repoURL, defaulting the scheme to https when absent.
-func parseRepoURL(repoURL string) (*url.URL, error) {
-	unparsed := repoURL
+func parseRepoURL(repoURL urlredact.SecretURL) (*url.URL, error) {
+	unparsed := string(repoURL)
 	if !strings.HasPrefix(unparsed, "http://") && !strings.HasPrefix(unparsed, "https://") {
 		unparsed = "https://" + unparsed
 	}

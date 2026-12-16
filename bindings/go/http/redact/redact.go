@@ -100,10 +100,20 @@ func ReplaceAttr(_ []string, a slog.Attr) slog.Attr {
 	return a
 }
 
+// SecretURL is a URL that may carry credentials. fmt and slog print it as [URL] returns it,
+// so the raw value is only reachable through an explicit string conversion.
+type SecretURL string
+
 type redactedError struct {
 	msg   string
 	cause error
 }
+
+func (u SecretURL) String() string { return URL(string(u)) }
+
+func (u SecretURL) GoString() string { return strconv.Quote(u.String()) }
+
+func (u SecretURL) LogValue() slog.Value { return slog.StringValue(u.String()) }
 
 func (e *redactedError) Error() string { return e.msg }
 

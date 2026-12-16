@@ -61,7 +61,7 @@ func (v *BodyVerifier) Verify(ctx context.Context, header http.Header, computed 
 }
 
 func (v *BodyVerifier) expect(ctx context.Context, header http.Header) (checksum.Expected, bool, error) {
-	in := checksum.Input{URL: sanitizeURL(v.req.URL), Headers: header}
+	in := checksum.Input{URL: v.req.URL, Headers: header}
 	exp, ok, err := checksum.ResolveAdvertised(ctx, v.policy, in, nil)
 	if err != nil || ok {
 		return exp, ok, err

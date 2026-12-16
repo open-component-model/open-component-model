@@ -22,6 +22,7 @@ import (
 	githubv1alpha1 "ocm.software/open-component-model/bindings/go/github/transformation/spec/v1alpha1"
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	helmv1alpha1 "ocm.software/open-component-model/bindings/go/helm/transformation/spec/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	"ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
@@ -172,7 +173,7 @@ func helmResource(name, version, helmRepo, chart string) descriptor.Resource {
 		Relation: descriptor.ExternalRelation,
 		Access: &helmv1.Helm{
 			Type:           runtime.NewVersionedType(helmv1.LegacyType, helmv1.LegacyTypeVersion),
-			HelmRepository: helmRepo,
+			HelmRepository: redact.SecretURL(helmRepo),
 			HelmChart:      chart,
 			Version:        version,
 		},
@@ -188,7 +189,7 @@ func githubResource(name, version, repoURL, commit string) descriptor.Resource {
 		Relation: descriptor.ExternalRelation,
 		Access: &githubv1.GitHub{
 			Type:    runtime.NewVersionedType(githubv1.Type, githubv1.Version),
-			RepoURL: repoURL,
+			RepoURL: redact.SecretURL(repoURL),
 			Commit:  commit,
 		},
 	}

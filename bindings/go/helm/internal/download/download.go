@@ -42,7 +42,7 @@ const unnamedChart = "chart.tgz"
 // The helmRepo parameter accepts both OCI references (e.g. "oci://registry.example.com/charts/mychart:1.0.0")
 // and HTTP/S URLs (e.g. "https://example.com/charts/mychart-1.0.0.tgz").
 // The targetDir parameter specifies the directory where the chart will be downloaded and processed. The caller is responsible for cleaning up this directory after use.
-func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string, opts ...Option) (result *internal.ChartData, err error) {
+func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo redact.SecretURL, targetDir string, opts ...Option) (result *internal.ChartData, err error) {
 	if helmRepo == "" {
 		return nil, errors.New("helm repository must be specified")
 	}
@@ -115,7 +115,7 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	resolvedRepo, err := resolveHTTPChartURL(ctx, helmRepo, opt.Version,
 		&httpGetter{client: indexClient, username: username, password: password, baseURL: helmRepo})
 	if err != nil {
-		return nil, fmt.Errorf("error resolving chart URL %q via index.yaml: %w", redact.URL(helmRepo), err)
+		return nil, fmt.Errorf("error resolving chart URL %q via index.yaml: %w", helmRepo, err)
 	}
 
 	p := &puller{
@@ -159,7 +159,7 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	case statErr == nil:
 		if keyring != "" {
 			if err := verifyProvenance(savedPath, keyring); err != nil {
-				return nil, fmt.Errorf("error verifying provenance of chart %q: %w", redact.URL(helmRepo), err)
+				return nil, fmt.Errorf("error verifying provenance of chart %q: %w", helmRepo, err)
 			}
 		}
 		if result.ProvBlob, err = filesystem.GetBlobFromOSPath(provPath); err != nil {
@@ -168,7 +168,7 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	case keyring != "":
 		// As helm with --verify-if-possible and OCM v1: a chart without provenance is not verified.
 		slog.WarnContext(ctx, "helm chart has no provenance file, skipping its verification against the keyring",
-			"chart", redact.URL(helmRepo))
+			"chart", helmRepo)
 	}
 
 	return result, nil
@@ -190,14 +190,14 @@ type puller struct {
 // its file is named as a pull by version would name it. The second result reports that the
 // chart could not be named that way and was stored as [unnamedChart], so that the caller
 // renames it once it has read the chart itself.
-func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, chartDir string, pin godigest.Digest) (string, bool, error) {
-	if !strings.HasPrefix(resolvedRepo, "oci://") {
+func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo redact.SecretURL, wantVersion, chartDir string, pin godigest.Digest) (string, bool, error) {
+	if !strings.HasPrefix(string(resolvedRepo), "oci://") {
 		if pin != "" {
-			return "", false, fmt.Errorf("a manifest digest pins only oci:// chart references, got %q", redact.URL(resolvedRepo))
+			return "", false, fmt.Errorf("a manifest digest pins only oci:// chart references, got %q", resolvedRepo)
 		}
 		savedPath, err := p.charts.download(ctx, resolvedRepo, chartDir, p.withProv)
 		if err != nil {
-			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", redact.URL(helmRepo), wantVersion, err)
+			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, wantVersion, err)
 		}
 		return savedPath, false, nil
 	}
@@ -222,7 +222,7 @@ func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, 
 			return "", false, fmt.Errorf("error determining chart version: %w", err)
 		}
 		if reference, err = chartManifestReference(ctx, repo, ref, version); err != nil {
-			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", redact.URL(helmRepo), version, err)
+			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
 		}
 		if name, err = chartFileName(ref.Repository, version); err != nil {
 			return "", false, err
@@ -231,7 +231,7 @@ func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, 
 
 	savedPath := filepath.Join(chartDir, name)
 	if err := pullChartManifest(ctx, repo, reference, savedPath, p.withProv); err != nil {
-		return "", false, fmt.Errorf("error downloading chart %q version %q: %w", redact.URL(helmRepo), version, err)
+		return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
 	}
 	return savedPath, name == unnamedChart, nil
 }
@@ -304,8 +304,8 @@ func verifyProvenance(chartPath, keyring string) error {
 // reference, a classic repository URL carries its scheme as part of the
 // address, so https:// stays HTTPS whatever the configuration says, and no
 // prefix is deprecated.
-func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Config) (bool, error) {
-	u, err := url.Parse(helmRepo)
+func chartPlainHTTP(ctx context.Context, helmRepo redact.SecretURL, cfg *httpv1alpha1.Config) (bool, error) {
+	u, err := url.Parse(string(helmRepo))
 	if err != nil {
 		return false, fmt.Errorf("invalid helm repository URL: %w", redact.Error(err))
 	}
@@ -313,9 +313,9 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 	switch scheme {
 	case "http":
 	case "oci":
-		ref, err := looseref.ParseReference(strings.TrimPrefix(helmRepo, "oci://"))
+		ref, err := looseref.ParseReference(strings.TrimPrefix(string(helmRepo), "oci://"))
 		if err != nil {
-			return false, fmt.Errorf("invalid helm OCI reference %q: %w", redact.URL(helmRepo), err)
+			return false, fmt.Errorf("invalid helm OCI reference %q: %w", helmRepo, err)
 		}
 		scheme, host = "", ref.Host()
 	default:
@@ -323,7 +323,7 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 	}
 	plain, err := ocmhttp.PlainHTTPFor(ctx, cfg, host, scheme, false)
 	if err != nil {
-		return false, fmt.Errorf("helm repository %q: %w", redact.URL(helmRepo), err)
+		return false, fmt.Errorf("helm repository %q: %w", helmRepo, err)
 	}
 	return plain, nil
 }
@@ -331,12 +331,12 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 // getVersion determines the version of the chart to download based on the provided version override and the helm repository URL.
 // The version, either through the reference or through the spec.Version field, always MUST be defined for OCI repositories.
 // In the case of HTTP/S repositories, the version is taken from the URL.
-func getVersion(versionOverride, helmRepo string) (string, error) {
-	if versionOverride == "" && strings.HasPrefix(helmRepo, "oci://") {
-		stripped := strings.TrimPrefix(helmRepo, "oci://")
+func getVersion(versionOverride string, helmRepo redact.SecretURL) (string, error) {
+	if versionOverride == "" && strings.HasPrefix(string(helmRepo), "oci://") {
+		stripped := strings.TrimPrefix(string(helmRepo), "oci://")
 		ref, err := looseref.ParseReference(stripped)
 		if err != nil {
-			return "", fmt.Errorf("error parsing helm repository reference %q: %w", redact.URL(helmRepo), err)
+			return "", fmt.Errorf("error parsing helm repository reference %q: %w", helmRepo, err)
 		}
 
 		if ref.Tag == "" {
@@ -355,17 +355,17 @@ func getVersion(versionOverride, helmRepo string) (string, error) {
 // it looks up the chart entry and returns the absolute URL from urls[0].
 //
 // Returns helmRepo unchanged when no resolution was possible.
-func resolveHTTPChartURL(ctx context.Context, helmRepo, requestedVersion string, index *httpGetter) (string, error) {
+func resolveHTTPChartURL(ctx context.Context, helmRepo redact.SecretURL, requestedVersion string, index *httpGetter) (redact.SecretURL, error) {
 	// resolveHTTPChartURL is called speculatively: helmRepo may be a direct .tgz URL,
 	// an OCI reference, or any form not produced by ChartReference(). All of those are
 	// passed through unchanged and downloaded as they are.
-	if !strings.HasPrefix(helmRepo, "http://") && !strings.HasPrefix(helmRepo, "https://") {
+	if !strings.HasPrefix(string(helmRepo), "http://") && !strings.HasPrefix(string(helmRepo), "https://") {
 		return helmRepo, nil
 	}
 
 	// Split the reference as a URL, not with the OCI reference grammar: a chart version is
 	// SemVer and may carry build metadata ("1.0.0+abc"), which is not a valid OCI tag.
-	u, err := url.Parse(helmRepo)
+	u, err := url.Parse(string(helmRepo))
 	if err != nil {
 		return helmRepo, nil
 	}
@@ -382,7 +382,7 @@ func resolveHTTPChartURL(ctx context.Context, helmRepo, requestedVersion string,
 		Host:   u.Host,
 		Path:   strings.TrimSuffix(repoPath, "/"),
 	}
-	repoBase := base.String()
+	repoBase := redact.SecretURL(base.String())
 
 	if requestedVersion != "" {
 		chartVersion = requestedVersion
@@ -395,16 +395,16 @@ func resolveHTTPChartURL(ctx context.Context, helmRepo, requestedVersion string,
 
 	cv, err := ChartVersionFromIndex(idx, chartName, chartVersion)
 	if err != nil {
-		return "", fmt.Errorf("error resolving chart in index at %q: %w", redact.URL(repoBase), err)
+		return "", fmt.Errorf("error resolving chart in index at %q: %w", repoBase, err)
 	}
 
 	if len(cv.URLs) == 0 {
-		return "", fmt.Errorf("chart %q version %q has no download URLs in index at %q", chartName, chartVersion, redact.URL(repoBase))
+		return "", fmt.Errorf("chart %q version %q has no download URLs in index at %q", chartName, chartVersion, repoBase)
 	}
 
 	absURL, err := resolveReferenceURL(repoBase, cv.URLs[0])
 	if err != nil {
-		return "", fmt.Errorf("error resolving chart URL %q against base %q: %w", redact.URL(cv.URLs[0]), redact.URL(repoBase), err)
+		return "", fmt.Errorf("error resolving chart URL %q against base %q: %w", redact.URL(cv.URLs[0]), repoBase, err)
 	}
 
 	return absURL, nil

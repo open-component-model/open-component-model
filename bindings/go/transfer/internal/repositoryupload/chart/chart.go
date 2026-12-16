@@ -20,6 +20,7 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
 	helmaccessv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/oci/spec/layout"
 	ocitar "ocm.software/open-component-model/bindings/go/oci/tar"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -61,7 +62,7 @@ func FromOCIRegistry(src *descriptor.Resource) bool {
 		return false
 	}
 	ref, err := access.ChartReference()
-	return err == nil && strings.HasPrefix(ref, "oci://")
+	return err == nil && strings.HasPrefix(string(ref), "oci://")
 }
 
 // fromManifest resolves the chart layer of the helm chart OCI image manifest root in store.
@@ -234,7 +235,7 @@ func Access(server, helmRepo, name, version, url string) (runtime.Typed, error) 
 	}
 	return &helmaccessv1.Helm{
 		Type:           runtime.NewVersionedType(helmaccessv1.Type, helmaccessv1.Version),
-		HelmRepository: helmRepo,
+		HelmRepository: redact.SecretURL(helmRepo),
 		HelmChart:      name + ":" + version,
 	}, nil
 }

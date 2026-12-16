@@ -18,6 +18,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/helm/input"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	v1 "ocm.software/open-component-model/bindings/go/helm/spec/input/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/oci/tar"
@@ -237,7 +238,7 @@ func TestGetV1HelmBlob_OCICredentialsBasicAuthFallback(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	spec := v1.Helm{
-		HelmRepository: srv.URL + "/mychart-0.1.0.tgz",
+		HelmRepository: redact.SecretURL(srv.URL + "/mychart-0.1.0.tgz"),
 	}
 
 	b, chart, err := input.GetV1HelmBlob(t.Context(), spec, t.TempDir(),

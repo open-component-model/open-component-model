@@ -9,6 +9,7 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/helm/internal"
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	ociresource "ocm.software/open-component-model/bindings/go/oci/repository/resource"
 	ociaccessv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	ocicredentialsspecv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
@@ -157,7 +158,7 @@ func TestCredentialConsumerIdentity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			identity, err := internal.CredentialConsumerIdentity(tt.repository, tt.chart)
+			identity, err := internal.CredentialConsumerIdentity(redact.SecretURL(tt.repository), tt.chart)
 
 			if tt.expectedErr != "" {
 				require.ErrorContains(t, err, tt.expectedErr)
@@ -230,7 +231,7 @@ func TestCredentialConsumerIdentityEqualsOCIImageIdentity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			helmIdentity, err := internal.CredentialConsumerIdentity(tt.repository, tt.chart)
+			helmIdentity, err := internal.CredentialConsumerIdentity(redact.SecretURL(tt.repository), tt.chart)
 			require.NoError(t, err)
 
 			ociIdentity, err := ociRepo.GetResourceCredentialConsumerIdentity(t.Context(), &descriptor.Resource{

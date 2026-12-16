@@ -12,7 +12,8 @@ import (
 // CredentialConsumerIdentity resolves the credential consumer identity for the
 // given GitHub repository URL. The identity type is GitHubRepository and works
 // for github.com as well as GitHub Enterprise hosts.
-func CredentialConsumerIdentity(repoURL string) (runtime.Identity, error) {
+func CredentialConsumerIdentity(secretURL redact.SecretURL) (runtime.Identity, error) {
+	repoURL := string(secretURL)
 	if repoURL == "" {
 		return nil, fmt.Errorf("no github repository specified")
 	}

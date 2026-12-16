@@ -33,7 +33,7 @@ type Wget struct {
 
 	// URL is the HTTP or HTTPS endpoint to download the resource from.
 	// Other URL schemes are rejected.
-	URL string `json:"url,case:ignore"` // case:ignore still decodes the legacy upper-case "URL" member OCM v1 wrote.
+	URL redact.SecretURL `json:"url,case:ignore"` // case:ignore still decodes the legacy upper-case "URL" member OCM v1 wrote.
 
 	// MediaType is the media type of the resource with optional format qualifiers.
 	// If empty, the Content-Type response header is used, falling back to
@@ -54,7 +54,7 @@ type Wget struct {
 }
 
 func (t *Wget) String() string {
-	return t.URL
+	return t.URL.String()
 }
 
 // Validate verifies that the URL of the Wget input is set and uses a supported scheme.
@@ -62,7 +62,7 @@ func (t *Wget) Validate() error {
 	if t.URL == "" {
 		return errors.New("url is required")
 	}
-	parsed, err := url.Parse(t.URL)
+	parsed, err := url.Parse(string(t.URL))
 	if err != nil {
 		return fmt.Errorf("invalid url: %w", redact.Error(err))
 	}

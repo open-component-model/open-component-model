@@ -38,7 +38,7 @@ type Verifier func(header http.Header, computed Computed) error
 // of the request.
 type Request struct {
 	// URL is the http/https endpoint to download from.
-	URL string
+	URL redact.SecretURL
 	// MediaType overrides the media type of the resulting blob. When empty the
 	// response Content-Type is used, falling back to application/octet-stream.
 	MediaType string
@@ -104,7 +104,7 @@ func newFetcher(ctx context.Context, req Request, o *option, maxSize int64) (*fe
 		client = ocmhttp.New()
 	}
 
-	parsedURL, err := url.Parse(req.URL)
+	parsedURL, err := url.Parse(string(req.URL))
 	if err != nil {
 		return nil, fmt.Errorf("invalid url: %w", redact.Error(err))
 	}
@@ -123,7 +123,7 @@ func newFetcher(ctx context.Context, req Request, o *option, maxSize int64) (*fe
 		body = bytes.NewReader(req.Body)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, method, req.URL, body)
+	httpReq, err := http.NewRequestWithContext(ctx, method, string(req.URL), body)
 	if err != nil {
 		return nil, fmt.Errorf("error creating HTTP request: %w", redact.Error(err))
 	}
@@ -150,7 +150,7 @@ func newFetcher(ctx context.Context, req Request, o *option, maxSize int64) (*fe
 	return &fetcher{
 		client:  client,
 		request: httpReq,
-		safeURL: redact.URL(req.URL),
+		safeURL: req.URL.String(),
 		maxSize: maxSize,
 	}, nil
 }
