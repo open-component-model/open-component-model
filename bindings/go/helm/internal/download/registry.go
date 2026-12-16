@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	godigest "github.com/opencontainers/go-digest"
@@ -16,12 +17,12 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
+	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 
 	"ocm.software/open-component-model/bindings/go/helm/internal"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/oci/looseref"
-	"ocm.software/open-component-model/bindings/go/oci/redact"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 )
 
@@ -136,7 +137,7 @@ func fetchLayer(ctx context.Context, repo *remote.Repository, desc ociImageSpecV
 		rc, err := repo.Blobs().Fetch(ctx, desc)
 		if err != nil {
 			// A registry may redirect the layer to a presigned URL.
-			return redact.Error(err)
+			return redactError(err)
 		}
 		defer func() {
 			err = errors.Join(err, rc.Close())
@@ -185,4 +186,21 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds 
 		return "", fmt.Errorf("error resolving OCI chart reference %q: %w", ref, err)
 	}
 	return desc.Digest, nil
+}
+
+// redactError redacts the request URL of a failed registry request in place
+// and returns err: the *url.Error of a transport failure (see
+// [ocmhttp.RedactError]) and the URL of an oras *errcode.ErrorResponse. A
+// registry may redirect a blob to a presigned URL, and both carry the redirect
+// target. Call it on the error oras returns, before wrapping it.
+// Kept in sync with the copy in oci/internal/remotestore (remote_store.go).
+func redactError(err error) error {
+	err = ocmhttp.RedactError(err)
+	var resp *errcode.ErrorResponse
+	if errors.As(err, &resp) && resp.URL != nil {
+		if u, perr := url.Parse(ocmhttp.RedactURL(resp.URL.String())); perr == nil {
+			resp.URL = u
+		}
+	}
+	return err
 }

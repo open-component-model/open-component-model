@@ -2,13 +2,16 @@ package remotestore
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net/url"
 
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote"
+	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 
-	"ocm.software/open-component-model/bindings/go/oci/redact"
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	"ocm.software/open-component-model/bindings/go/oci/spec"
 )
 
@@ -42,7 +45,24 @@ var (
 func (r *RemoteStore) Fetch(ctx context.Context, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
 	rc, err := r.Repository.Fetch(ctx, target)
 	if err != nil {
-		return nil, redact.Error(err)
+		return nil, redactError(err)
 	}
 	return rc, nil
+}
+
+// redactError redacts the request URL of a failed registry request in place
+// and returns err: the *url.Error of a transport failure (see
+// [ocmhttp.RedactError]) and the URL of an oras *errcode.ErrorResponse. A
+// registry may redirect a blob to a presigned URL, and both carry the redirect
+// target. Call it on the error oras returns, before wrapping it.
+// Kept in sync with the copy in helm/internal/download (registry.go).
+func redactError(err error) error {
+	err = ocmhttp.RedactError(err)
+	var resp *errcode.ErrorResponse
+	if errors.As(err, &resp) && resp.URL != nil {
+		if u, perr := url.Parse(ocmhttp.RedactURL(resp.URL.String())); perr == nil {
+			resp.URL = u
+		}
+	}
+	return err
 }
