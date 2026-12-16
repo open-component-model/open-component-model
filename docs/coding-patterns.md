@@ -202,6 +202,11 @@ return fmt.Errorf("could not get consumer identity for credential of type %q: %w
 return fmt.Errorf("could not get consumer identity for %v: %w", credential, err)                            // leaks
 ```
 
+URLs can carry userinfo, tokens or presigned query parameters. Print them through `ocmhttp.RedactURL`, and pass the
+error of a failed HTTP or registry request through `ocmhttp.RedactError` before wrapping it: after a redirect it
+carries the redirect target. Errors from `url.Parse` and reference parsers are not redacted; they quote the
+malformed input, which goes back to whoever wrote it.
+
 ### Deferred Error Composition
 
 Combine multiple errors from cleanup paths with `errors.Join()`:
