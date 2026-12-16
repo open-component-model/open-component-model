@@ -102,28 +102,39 @@ func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(ctx context.C
 // transfer path (access → local blob), so it re-runs the source-side
 // verification rules: under Require the advertised checksum must verify (and
 // must exist), under Prefer it verifies when advertised, and Skip performs no
-// verification. No request is sent here: Require with nothing advertised fails
-// the blob's reader before the body is read, and a checksum mismatch fails it at
+// verification. A SHA-256 checksum file can satisfy Require or Prefer when no
+// checksum header is advertised. No request is sent here: Require with neither
+// source available fails before the body is read, and a mismatch fails it at
 // the end of the body (its last Read and its Close).
 func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *descriptor.Resource, credentials runtime.Typed) (blob.ReadOnlyBlob, error) {
 	if resource == nil {
 		return nil, fmt.Errorf("resource is required")
 	}
-	url := policyURL(resource)
+	if resource.Access == nil {
+		return nil, fmt.Errorf("resource access is required")
+	}
+	wget := v1.Wget{}
+	if err := accessspec.Scheme.Convert(resource.Access, &wget); err != nil {
+		return nil, fmt.Errorf("error converting resource access spec: %w", err)
+	}
+	url := wget.URL
 	policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(url))
 
 	var extra []download.Option
 	if hasPolicy {
+		verifier := httpverify.NewBodyVerifier(r.client, credentials, download.Request{
+			URL: url, Header: wget.Header, Verb: wget.Verb, Body: wget.Body, NoRedirect: wget.NoRedirect,
+		}, policy)
 		extra = append(extra,
 			download.WithHeaderCheck(func(header http.Header) error {
-				if _, _, err := checksum.Expect(ctx, policy, checksum.Input{URL: url, Headers: header}, nil); err != nil {
+				if err := verifier.CheckHeader(ctx, header); err != nil {
 					return fmt.Errorf("checksum verification failed for wget access %q: %w", url, err)
 				}
 				return nil
 			}),
 			download.WithDigestAlgorithms(httpverify.DigestAlgorithms(policy)...),
 			download.WithVerifier(func(header http.Header, computed download.Computed) error {
-				if err := httpverify.Verify(ctx, url, policy, header, computed); err != nil {
+				if err := verifier.Verify(ctx, header, computed); err != nil {
 					return fmt.Errorf("checksum verification failed for wget access %q: %w", url, err)
 				}
 				return nil
@@ -193,19 +204,12 @@ func (r *ResourceRepository) GetResourceDigestProcessorCredentialConsumerIdentit
 }
 
 // ProcessResourceDigest establishes a wget access resource's digest, either by
-// pinning from source-advertised response headers via a single HEAD (Require,
-// Prefer) or by downloading and hashing SHA-256 (Skip, or Prefer with nothing
-// advertised). A pinned Digest must agree with whichever authority was used.
+// pinning from source-advertised response headers via HEAD or a SHA-256 checksum
+// file (Require, Prefer), or by downloading and hashing SHA-256 (Skip, or Prefer
+// with no usable checksum). A pinned Digest must agree with the source used.
 func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource *descriptor.Resource, credentials runtime.Typed) (*descriptor.Resource, error) {
 	url := policyURL(resource)
-	mode := r.checksumConfig.ModeForURL(url)
-
-	switch mode {
-	case checksumhttpv1alpha1.ChecksumModeRequire, checksumhttpv1alpha1.ChecksumModePrefer:
-		policy := checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Compute}
-		if mode == checksumhttpv1alpha1.ChecksumModeRequire {
-			policy.OnMissing = checksum.Fail
-		}
+	if policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(url)); hasPolicy {
 		result, done, err := r.processDigestViaPeek(ctx, resource, credentials, policy)
 		if err != nil {
 			return nil, err
@@ -214,8 +218,6 @@ func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource
 			return result, nil
 		}
 		slog.DebugContext(ctx, "wget: no source-advertised checksum; downloading and hashing SHA-256", "url", url)
-	case checksumhttpv1alpha1.ChecksumModeSkip:
-		// Never consult source checksums; always download and hash.
 	}
 
 	// Download-and-hash path (Skip, or Prefer that found nothing advertised).
@@ -293,6 +295,13 @@ func (r *ResourceRepository) processDigestViaPeek(
 	wget := v1.Wget{}
 	if err := accessspec.Scheme.Convert(resource.Access, &wget); err != nil {
 		return nil, false, fmt.Errorf("error converting resource access spec: %w", err)
+	}
+	// HEAD and a static checksum file cannot describe a non-GET response.
+	if wget.Verb != "" && wget.Verb != http.MethodGet {
+		if policy.OnMissing == checksum.Fail {
+			return nil, false, fmt.Errorf("no advertised checksum for wget access %q: cannot peek HTTP method %q", url, wget.Verb)
+		}
+		return nil, false, nil
 	}
 	exp, ok, err := httpverify.Peek(ctx, r.client, credentials, httpverify.PeekRequest{
 		URL:        wget.URL,
