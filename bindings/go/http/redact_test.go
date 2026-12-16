@@ -15,7 +15,10 @@ func TestRedactURL(t *testing.T) {
 	tests := []struct {
 		name, in, want string
 	}{
-		{"query", "https://bucket.s3/obj?X-Amz-Signature=secret", "https://bucket.s3/obj"},
+		{"query values", "https://bucket.s3/obj?X-Amz-Signature=secret&X-Amz-Expires=300", "https://bucket.s3/obj?X-Amz-Signature=REDACTED&X-Amz-Expires=REDACTED"},
+		{"repeated and empty values", "https://host/p?a=1&a=2&b=", "https://host/p?a=REDACTED&a=REDACTED&b=REDACTED"},
+		{"bare parameter may be the token", "https://host/p?s3cr3t&x=1", "https://host/p?REDACTED&x=REDACTED"},
+		{"empty query", "https://host/p?", "https://host/p"},
 		{"userinfo", "https://user:pass@host/path", "https://host/path"},
 		{"fragment", "https://host/path#token=secret", "https://host/path"},
 		{"clean", "https://host/path", "https://host/path"},
@@ -41,7 +44,7 @@ func TestRedactError(t *testing.T) {
 
 		got := fmt.Errorf("download failed: %w", ocmhttp.RedactError(err))
 		r.NotContains(got.Error(), "secret")
-		r.Contains(got.Error(), `Get "https://bucket.s3/obj"`)
+		r.Contains(got.Error(), `Get "https://bucket.s3/obj?X-Amz-Signature=REDACTED"`)
 		r.ErrorIs(got, cause)
 	})
 

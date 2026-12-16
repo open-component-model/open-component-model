@@ -907,5 +907,5 @@ func TestDownload_RedirectTargetIsRedactedInErrors(t *testing.T) {
 	_ = rc.Close()
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), secret)
-	assert.Contains(t, err.Error(), deadURL+"/blob")
+	assert.Contains(t, err.Error(), deadURL+"/blob?X-Amz-Signature=REDACTED")
 }

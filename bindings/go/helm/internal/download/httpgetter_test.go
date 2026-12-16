@@ -134,5 +134,5 @@ func TestHTTPGetter_RedirectTargetIsRedactedInErrors(t *testing.T) {
 	err := g.get(t.Context(), repo.URL+"/chart.tgz", io.Discard)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), secret)
-	require.Contains(t, err.Error(), deadURL+"/chart.tgz")
+	require.Contains(t, err.Error(), deadURL+"/chart.tgz?X-Amz-Signature=REDACTED")
 }
