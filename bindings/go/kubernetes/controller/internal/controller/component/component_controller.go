@@ -322,10 +322,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	desc, err := r.Resolver.GetComponentVersion(ctx, resolveOpts,
 		resolution.Verification{Verifications: verifications},
 		component.Spec.Component, version)
+	var notSafelyDigestible error
 	switch {
 	case errors.Is(err, resolution.ErrNotSafelyDigestible):
-		// Ignore error, but log event
-		event.New(r.EventRecorder, component, nil, v1alpha1.EventSeverityError, "%s", err.Error())
+		// Not a failure: reported as a warning event once the component is Ready.
+		notSafelyDigestible = err
 	default:
 		if err != nil {
 			status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetComponentVersionFailedReason, err.Error())
@@ -359,6 +360,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	status.MarkReady(r.EventRecorder, component, "Applied version %s", version)
+
+	// After MarkReady, because the event takes its reason from the Ready condition.
+	if notSafelyDigestible != nil {
+		event.New(r.EventRecorder, component, nil, v1alpha1.EventSeverityError, "%s", notSafelyDigestible.Error())
+	}
 
 	return status.RequeueResult(component, component.GetRequeueAfter()), nil
 }

@@ -1353,6 +1353,101 @@ metadata:
 			Entry("never", v1alpha1.VerificationPolicyNever),
 		)
 
+		// A verified component version that is not safely digestible is only a warning. The event takes its reason
+		// from the Ready condition, so it must be emitted after the Deployer is marked Ready.
+		It("warns with reason Succeeded about a verified component version that is not safely digestible", func(ctx SpecContext) {
+			name := "deployer-not-safely-digestible"
+			componentName, referenceName := "ocm.software/"+name, name+"-child"
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+
+			By("storing a signed component version with a digested manifest and a reference without a digest")
+			repo, specData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), nil)
+			manifest, err := repo.AddLocalResource(ctx, componentName, "v1.0.0", &descruntime.Resource{
+				ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "manifest", Version: "v1.0.0"}},
+				Type:        "plainText",
+				Relation:    descruntime.LocalRelation,
+				Access: &v2.LocalBlob{
+					Type:      runtime.Type{Name: v2.LocalBlobAccessType, Version: v2.LocalBlobAccessTypeVersion},
+					MediaType: "application/x-yaml",
+				},
+			}, inmemory.New(bytes.NewReader(fmt.Appendf(nil, `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: deployed
+  namespace: %s
+`, name))))
+			Expect(err).NotTo(HaveOccurred())
+			desc := &descruntime.Descriptor{
+				Meta: descruntime.Meta{Version: "v2"},
+				Component: descruntime.Component{
+					ComponentMeta: descruntime.ComponentMeta{ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "v1.0.0"}},
+					Provider:      descruntime.Provider{Name: "ocm.software"},
+					Resources:     []descruntime.Resource{*manifest},
+					References: []descruntime.Reference{{
+						ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: referenceName, Version: "v1.0.0"}},
+						Component:   "ocm.software/" + referenceName,
+					}},
+				},
+			}
+			normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
+			Expect(err).NotTo(HaveOccurred())
+			signature, pubKey := test.SignComponent(ctx, "test-signature", signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+			desc.Signatures = append(desc.Signatures, signature)
+			Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
+
+			configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, name, "signature-verification",
+				test.SignatureVerification{
+					Signature: "test-signature",
+					Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+					PublicKey: pubKey,
+				})
+			componentInfo := v1alpha1.ComponentInfo{
+				Component:      componentName,
+				Version:        "v1.0.0",
+				RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
+			}
+			componentObj := test.MockComponent(ctx, "component", name, &test.MockComponentOptions{
+				Client:             k8sClient,
+				Recorder:           recorder,
+				Info:               componentInfo,
+				EffectiveOCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
+			})
+			DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, componentObj) })
+
+			resourceObj := test.MockResource(ctx, "manifest", name, &test.MockResourceOptions{
+				ComponentRef:  corev1.LocalObjectReference{Name: componentObj.GetName()},
+				ComponentInfo: &componentInfo,
+				ResourceInfo: &v1alpha1.ResourceInfo{
+					Name:    "manifest",
+					Type:    "plainText",
+					Version: "v1.0.0",
+					Access:  apiextensionsv1.JSON{Raw: []byte(`{"type":"localBlob/v1"}`)},
+					Digest:  descruntime.ConvertToV2Digest(manifest.Digest),
+				},
+				EffectiveOCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
+				Clnt:               k8sClient,
+				Recorder:           recorder,
+			})
+			DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, resourceObj) })
+
+			deployerObj := &v1alpha1.Deployer{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec:       v1alpha1.DeployerSpec{ResourceRef: v1alpha1.ObjectKey{Name: resourceObj.GetName(), Namespace: name}},
+			}
+			Expect(k8sClient.Create(ctx, deployerObj)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, deployerObj) })
+
+			test.WaitForReadyObject(ctx, k8sClient, deployerObj, nil)
+
+			warning := And(
+				HavePrefix("Warning "),
+				ContainSubstring("not safely digestible"),
+				ContainSubstring("missing digest in componentReference for "+referenceName+":v1.0.0"),
+			)
+			Expect(events.All()).To(ContainElement(And(warning, HavePrefix("Warning Succeeded "))))
+			Expect(events.All()).NotTo(ContainElement(And(warning, Not(HavePrefix("Warning Succeeded ")))))
+		})
+
 		It("does not deploy when verification fails with wrong public key", Serial, func(ctx SpecContext) {
 			parentComponentName := "ocm.software/deployer-bad-verify-parent"
 			childComponentName := "ocm.software/deployer-bad-verify-child"

@@ -961,11 +961,14 @@ var _ = Describe("Component Controller", func() {
 				test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
 					"Status.Component.Version": Version1,
 				})
-				Expect(events.All()).To(ContainElement(And(
+				// The event takes its reason from the Ready condition, so it must be emitted after MarkReady.
+				warning := And(
 					HavePrefix("Warning "),
 					ContainSubstring("not safely digestible"),
 					ContainSubstring("missing digest in componentReference for child:"+Version1),
-				)))
+				)
+				Expect(events.All()).To(ContainElement(And(warning, HavePrefix("Warning Succeeded "))))
+				Expect(events.All()).NotTo(ContainElement(And(warning, Not(HavePrefix("Warning Succeeded ")))))
 			},
 			Entry("signed with the configured key", true, false, ""),
 			Entry("lacking the configured signature", false, false, "signature test-signature not found"),
