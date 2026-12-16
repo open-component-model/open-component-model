@@ -322,6 +322,14 @@ func Test_ComponentReference(t *testing.T) {
 			},
 		},
 		{
+			// "archive" is no valid component name, so this is not an empty version either
+			input:    "ctf::/tmp//archive:",
+			expected: nil,
+			err: func(t assert.TestingT, err error, i ...interface{}) bool {
+				return assert.Error(t, err, i...) && assert.NotErrorIs(t, err, ErrEmptyVersion, i...)
+			},
+		},
+		{
 			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:",
 			expected: nil,
 			err:      errorIs(ErrEmptyVersion),

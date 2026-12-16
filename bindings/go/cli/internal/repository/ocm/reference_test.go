@@ -19,8 +19,10 @@ func TestParseComponentOrRepository(t *testing.T) {
 	}{
 		{input: "ghcr.io/org//ocm.software/cli:0.1.0", wantComp: true},
 		{input: "ghcr.io/org//ocm.software/cli", wantComp: true},
-		// A CTF path may end in ":" (a valid POSIX file name).
+		// A CTF path may end in ":" (a valid POSIX file name), also behind "//".
 		{input: "ctf::./archive:", wantRepo: true},
+		{input: "/tmp//archive:", wantRepo: true},
+		{input: "ctf::/tmp//archive:", wantRepo: true},
 		// An empty version is a mistake too (for example an unset $VERSION).
 		{input: "./archive//ocm.software/cli:", wantErr: "has no version after the separator"},
 		{input: "ghcr.io/org//ocm.software/cli:", wantErr: "has no version after the separator"},

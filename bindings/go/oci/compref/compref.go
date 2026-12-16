@@ -254,12 +254,6 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 		return nil, fmt.Errorf("no valid descriptor prefix found in %q (expected one of: %v)", originalInput, ValidPrefixes)
 	}
 
-	// Checked only once the input is a component reference: a repository path
-	// may itself end in ":" (for example the CTF directory "./archive:").
-	if hasVersionSeparator && ref.Version == "" {
-		return nil, fmt.Errorf("%w in %q", ErrEmptyVersion, originalInput)
-	}
-
 	// Step 5: Validate component name
 	if !componentRegex.MatchString(ref.Component) {
 		return nil, fmt.Errorf("invalid component name %q in %q, must match %q", ref.Component, originalInput, ComponentRegex)
@@ -269,6 +263,13 @@ func Parse(input string, opts ...Option) (*Ref, error) {
 	}
 	if reservedComponentSegmentRegex.MatchString(ref.Component) {
 		return nil, fmt.Errorf("invalid component name %q in %q, the %q segment is reserved for the storage mapping", ref.Component, originalInput, DefaultPrefix)
+	}
+
+	// Checked only once the input is a valid component reference: a repository
+	// path may itself end in ":", also behind "//" (for example
+	// "$TMPDIR/archive:" on macOS, where $TMPDIR ends in "/").
+	if hasVersionSeparator && ref.Version == "" {
+		return nil, fmt.Errorf("%w in %q", ErrEmptyVersion, originalInput)
 	}
 
 	// Step 6: Build repository object using ParseRepository
