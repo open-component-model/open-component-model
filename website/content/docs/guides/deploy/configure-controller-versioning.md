@@ -74,7 +74,7 @@ spec:
 - An exact version valid under the configured schemes (for example `constraint: "2024.03.15"`) takes the fast path without listing all repository versions.
 - Versions whose scheme cannot interpret `constraint` are excluded, so a semver constraint on a mixed-scheme repository will not select a CalVer version as long as the CalVer scheme is listed before `loose-semver`.
 - An invalid versioning configuration (for example an unknown `builtin` or invalid regex) marks the `Repository` as `Ready=False` (`GetRepositoryFailed`) when configured there with `policy: Propagate`, causing dependent `Component` resources to report `GetResourceFailed`. When referenced directly from a `Component`'s own `spec.ocmConfig`, the `Component` reports `Ready=False` (`GetConfigurationFailed`) and retries until the `ConfigMap` is fixed.
-- Version resolution errors (`CheckVersionFailed`, such as a missing scheme in the `ConfigMap` or a disallowed downgrade) are terminal and do not retry automatically after editing a `ConfigMap`; update the `Component` spec or its `Repository` to trigger a new reconciliation.
+- Version resolution and downgrade errors (`CheckVersionFailed`, such as a missing scheme or misordered scheme list in the `ConfigMap`) retry with backoff and recover automatically once the `ConfigMap` is fixed.
 
 ## Scheme ordering and live config changes
 

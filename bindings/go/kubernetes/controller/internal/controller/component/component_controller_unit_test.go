@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
@@ -284,4 +286,38 @@ func TestDetermineEffectiveVersionFromRepo_VersionRangeCharsGuard(t *testing.T) 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(version).To(Equal("9"))
 	g.Expect(repo.listed).To(BeTrue())
+
+	// Non-version strings containing a matching substring must not take the literal fast path either.
+	repoNonMatch := &stubComponentVersionRepo{versions: []string{"3", "7", "9"}}
+	componentNonMatch := &v1alpha1.Component{
+		Spec: v1alpha1.ComponentSpec{
+			Component: "ocm.software/test",
+			Version:   &v1alpha1.VersionSelector{Constraint: "release-7-final"},
+		},
+	}
+	_, err = r.DetermineEffectiveVersionFromRepo(ctx, componentNonMatch, repoNonMatch, registry)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(repoNonMatch.listed).To(BeTrue())
+}
+
+func TestDetermineEffectiveVersionFromRepo_NoMatchingVersionIsNonTerminal(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+	g.Expect(ok).To(BeTrue())
+	registry := versioning.NewRegistry(calver)
+	r := &Reconciler{}
+
+	repo := &stubComponentVersionRepo{versions: []string{"1.0.0", "1.2.0"}}
+	component := &v1alpha1.Component{
+		Spec: v1alpha1.ComponentSpec{
+			Component: "ocm.software/test",
+			Version:   &v1alpha1.VersionSelector{Constraint: ">=1.0.0"},
+		},
+	}
+
+	_, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, registry)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
 }

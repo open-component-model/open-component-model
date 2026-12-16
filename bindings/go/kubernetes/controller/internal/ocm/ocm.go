@@ -188,6 +188,6 @@ func ApplyDowngradePolicy(registry *versioning.Registry, component *v1alpha1.Com
 		return candidate, nil
 	}
 
-	return "", reconcile.TerminalError(fmt.Errorf("component version cannot be downgraded from version %s "+
-		"to version %s", current, candidate))
+	return "", fmt.Errorf("component version cannot be downgraded from version %s "+
+		"to version %s", current, candidate)
 }

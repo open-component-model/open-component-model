@@ -421,12 +421,15 @@ type regexScheme struct {
 	comparisonGroups []string
 }
 
-// NewRegexScheme builds a scheme that claims versions matching pattern and
-// orders them by the named capture groups in comparisonGroups (most significant
-// first). Numeric groups are compared as integers; non-numeric groups compare
-// lexically. When comparisonGroups is empty, whole matched strings compare
-// lexically.
+// NewRegexScheme builds a scheme that claims versions matching pattern in full
+// (anchored with \A(?:...)\z) and orders them by the named capture groups in
+// comparisonGroups (most significant first). Numeric groups are compared as
+// integers; non-numeric groups compare lexically. When comparisonGroups is
+// empty, whole matched strings compare lexically.
 func NewRegexScheme(name string, pattern *regexp.Regexp, comparisonGroups []string) Scheme {
+	if pattern != nil {
+		pattern = regexp.MustCompile(`\A(?:` + pattern.String() + `)\z`)
+	}
 	return &regexScheme{name: name, pattern: pattern, comparisonGroups: comparisonGroups}
 }
 
@@ -437,10 +440,10 @@ func (s *regexScheme) Matches(version string) bool { return s.pattern.MatchStrin
 func (s *regexScheme) Valid(version string) bool { return s.Matches(version) }
 
 func (s *regexScheme) Compare(a, b string) (int, error) {
-	if !s.pattern.MatchString(a) {
+	if !s.Matches(a) {
 		return 0, fmt.Errorf("version %q does not match scheme %q", a, s.name)
 	}
-	if !s.pattern.MatchString(b) {
+	if !s.Matches(b) {
 		return 0, fmt.Errorf("version %q does not match scheme %q", b, s.name)
 	}
 	if len(s.comparisonGroups) == 0 {
@@ -471,7 +474,7 @@ func (s *regexScheme) Satisfies(version, constraint string) (bool, error) {
 	if constraint == "" {
 		return true, nil
 	}
-	if !s.pattern.MatchString(version) {
+	if !s.Matches(version) {
 		return false, fmt.Errorf("version %q does not match scheme %q", version, s.name)
 	}
 	if err := s.ValidateConstraint(constraint); err != nil {
@@ -504,7 +507,7 @@ func (s *regexScheme) ValidateConstraint(constraint string) error {
 		return err
 	}
 	for _, t := range terms {
-		if !s.pattern.MatchString(t.operand) {
+		if !s.Matches(t.operand) {
 			// A regex scheme has no notion of a syntactically malformed constraint:
 			// any operand that is not one of its versions simply means the
 			// constraint belongs to a different grammar.

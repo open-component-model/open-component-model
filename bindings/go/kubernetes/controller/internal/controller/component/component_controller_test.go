@@ -380,7 +380,7 @@ var _ = Describe("Component Controller", func() {
 				}
 
 				cond := apimeta.FindStatusCondition(component.GetConditions(), v1alpha1.ReadyCondition)
-				expectedMessage := "terminal error: component version cannot be downgraded from version 0.0.3 to version 0.0.2"
+				expectedMessage := "component version cannot be downgraded from version 0.0.3 to version 0.0.2"
 				if cond.Message != expectedMessage {
 					return fmt.Errorf("expected ready-condition message to be '%s', but got '%s'", expectedMessage, cond.Message)
 				}

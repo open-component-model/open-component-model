@@ -413,3 +413,26 @@ func TestVersioning_ForeignConstraintHandlingIsSymmetric(t *testing.T) {
 	_, err = regMix.Filter([]string{"1.0.0"}, "not-a-constraint")
 	r.Error(err)
 }
+
+func TestRegexScheme_RequiresFullMatch(t *testing.T) {
+	r := require.New(t)
+	// Intentionally unanchored pattern; NewRegexScheme must still require a full match.
+	scheme := versioning.NewRegexScheme("num", regexp.MustCompile(`(?P<n>\d+)`), []string{"n"})
+
+	r.True(scheme.Matches("7"))
+	r.True(scheme.Valid("9"))
+
+	for _, nonVersion := range []string{">=5", "release-7-final", "7-final", "7\n", "\n7"} {
+		r.False(scheme.Matches(nonVersion), "expected %q not to match", nonVersion)
+		r.False(scheme.Valid(nonVersion), "expected %q not to be valid", nonVersion)
+	}
+
+	r.NoError(scheme.ValidateConstraint(">=5"))
+	ok, err := scheme.Satisfies("9", ">=5")
+	r.NoError(err)
+	r.True(ok)
+
+	cmp, err := scheme.Compare("3", "9")
+	r.NoError(err)
+	r.Equal(-1, cmp)
+}

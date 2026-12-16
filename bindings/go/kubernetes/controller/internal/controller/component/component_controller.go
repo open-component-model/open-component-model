@@ -498,7 +498,7 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 	}
 	latestVersion, err := ocm.GetLatestValidVersion(ctx, registry, versions, selector.Constraint, filter)
 	if err != nil {
-		return "", reconcile.TerminalError(fmt.Errorf("failed to get valid latest version: %w", err))
+		return "", fmt.Errorf("failed to get valid latest version: %w", err)
 	}
 
 	return ocm.ApplyDowngradePolicy(registry, component, latestVersion)
