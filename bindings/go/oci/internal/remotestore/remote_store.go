@@ -1,14 +1,19 @@
 package remotestore
 
 import (
+	"context"
+	"io"
+
+	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	"ocm.software/open-component-model/bindings/go/oci/spec"
 )
 
-// RemoteStore wraps *remote.Repository and overrides Push to optionally upload
-// large blobs in chunks and adds PushStreaming.
+// RemoteStore wraps *remote.Repository, overrides Push to optionally upload
+// large blobs in chunks, adds PushStreaming and redacts URLs in Fetch errors.
 type RemoteStore struct {
 	*remote.Repository
 
@@ -30,3 +35,14 @@ var (
 	_ spec.Store       = (*RemoteStore)(nil) // general store spec
 	_ content.Untagger = (*RemoteStore)(nil) // content.Untagger opt-in
 )
+
+// Fetch fetches target and redacts the URL of a failed request. A registry may
+// redirect a blob to a presigned URL, which net/http puts into the error with
+// its query. Copies, layer reads and descriptor fetches all read through here.
+func (r *RemoteStore) Fetch(ctx context.Context, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
+	rc, err := r.Repository.Fetch(ctx, target)
+	if err != nil {
+		return nil, ocmhttp.RedactError(err)
+	}
+	return rc, nil
+}
