@@ -75,7 +75,8 @@ func (r *Resolver) RepositoryResolver(ctx context.Context, opts *Options) (resol
 }
 
 // GetComponentVersion fetches a component version and verifies it as requested.
-// A component version that is not safely digestible is returned together with an ErrNotSafelyDigestible error.
+// A component version whose configured signatures verified, but which is not safely digestible, is returned
+// together with an ErrNotSafelyDigestible error.
 func (r *Resolver) GetComponentVersion(ctx context.Context, opts *Options, verify Verification, component, version string) (*descriptor.Descriptor, error) {
 	resolved, err := r.provider(ctx, opts)
 	if err != nil {

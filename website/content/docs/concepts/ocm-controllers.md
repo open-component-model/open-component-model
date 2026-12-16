@@ -84,9 +84,17 @@ against what the content is addressed by, without downloading it:
 | `Git`, `GitHub`, `s3` | the content | on every reconcile |
 
 The accesses in the last row are not optimized yet: their content is downloaded and hashed on every reconciliation,
-which costs time and bandwidth for large repositories or objects. If a downstream step verifies the content anyway, for
-example Flux fetching a pinned commit, set `verificationPolicy: Never` for such resources. A resource whose access type
-the controller cannot verify at all fails unless verification is set to `Never`.
+which costs time and bandwidth for large repositories or objects. To avoid the download, you can set
+`verificationPolicy: Never`, but then the controller no longer checks the content against the digest in the descriptor.
+Access information such as a Git commit is not signed, so a commit that Flux fetches is then only as trustworthy as the
+registry the component version comes from, even if the component version is signed. A resource whose access type the
+controller cannot verify at all fails unless verification is set to `Never`.
+
+If the resource is selected through a `referencePath`, `Always` also checks every component version on the path against
+the digest its parent records for it. A reference without a complete digest fails.
+
+`Never` skips both checks, and the controller emits a warning event. With a `referencePath`, the component version that
+names the resource is then not verified against its parent either, even if the root is signed.
 
 [API reference]({{< relref "/docs/reference/kubernetes-api/resource.md" >}})
 
