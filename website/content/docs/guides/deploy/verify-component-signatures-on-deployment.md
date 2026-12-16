@@ -263,17 +263,22 @@ resource digests are missing.
 ## Troubleshooting
 
 When verification fails, the Ready condition of the object that ran it is set to `False` with the
-error message. A signature error from inherited configuration appears on the `Component`; a
-`Resource`, `Deployer` or `NamespacedDeployer` that depends on it only reports reason
-`ResourceIsNotAvailable` with "object is not ready". A dependent reports a signature error itself
-only for verifications that its own `ocmConfig` adds. Reference digest errors appear on the
-`Resource` with reason `GetOCMResourceFailed`. A `Deployer` or `NamespacedDeployer` that uses
-that `Resource` only reports `ResourceIsNotAvailable` with "object is not ready", so check the
-`Resource` condition. Check the condition with:
+error message:
+
+- Signature errors normally appear on the `Component`, and reference digest errors on the `Resource`
+  with reason `GetOCMResourceFailed`. Objects that depend on it then report `ResourceIsNotAvailable`
+  with "object is not ready".
+- If the object it depends on is still Ready, a `Resource`, `Deployer` or `NamespacedDeployer`
+  reports the error itself with reason `GetComponentVersionFailed`. This happens, for example, if a
+  component version was re-published after the `Component` or `Resource` became Ready, or if the
+  `ocmConfig` of the dependent object adds a verification.
+
+Check the condition with:
 
 ```bash
 kubectl get component <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
 kubectl get resource <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
+kubectl get deployer <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
 ```
 
 ### Symptom: "signature verification failed for signature ..."
@@ -301,7 +306,7 @@ of your signing configuration entry matches:
 ocm get cv ghcr.io/<your-namespace>//github.com/acme.org/helloworld:1.0.0 -o yaml | grep -A 5 "signatures:"
 ```
 
-### Symptom: "digest mismatch ... for component version ...:..."
+### Symptom: "verifying digest ... of component version ... failed: digest mismatch"
 
 **Cause:** A parent component version includes a reference to another component version with a
 recorded digest. When the controller resolves that reference, the actual content does not match
@@ -320,8 +325,7 @@ symptom.
 
 ### Symptom: "component reference ... has no complete digest to verify"
 
-A `Resource` is not Ready with reason `GetOCMResourceFailed` and this message. A `Deployer` or
-`NamespacedDeployer` that uses that `Resource` is not Ready with reason `ResourceIsNotAvailable`.
+A `Resource` is not Ready with reason `GetOCMResourceFailed` and this message.
 
 **Cause:** With `verificationPolicy: Always` (the default), every component reference on the
 reference path must record a hash algorithm, a normalisation algorithm and a value. The message
@@ -342,7 +346,8 @@ If you rebuild existing versions instead, the order matters even more: a parent 
 its child is replaced records the digest of the old child, and later fails with "digest mismatch".
 
 You can instead set `verificationPolicy: Never` on the `Resource`. That switches off the checks of
-all reference digests on the path and of the resource content.
+all reference digests on the path, and the `Resource` no longer checks the content. A `Deployer`
+still checks a recorded resource digest when it downloads the content.
 
 ### Symptom: "has no digest to verify" or "has an invalid digest"
 
@@ -400,8 +405,8 @@ component version emits the same event.
 
 The configured signatures are still verified, and the `Component` only becomes Ready if they are
 valid. The signature does not cover content behind a missing digest, so that content is not
-authenticated. A `Resource` that selects such a resource, or whose `referencePath` uses such a
-reference, fails under `verificationPolicy: Always`.
+authenticated. A `Resource` that selects a resource without a digest, or whose `referencePath` uses a
+reference without a complete digest, fails under `verificationPolicy: Always`.
 
 **Fix:** Rebuild the component version with consistent digests, re-sign it, and then publish it.
 The `ocm sign cv` command warns when a component version is not safely digestible.

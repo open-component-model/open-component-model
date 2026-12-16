@@ -96,7 +96,7 @@ Signing does **not** add them: `ocm sign cv` only warns about a reference withou
 component versions that were built with OCM v1 and never signed, and there is no integrity guarantee for the components they point to.
 
 ```yaml
-references:
+componentReferences:
   - componentName: ocm.software/helper
     name: helper
     version: 1.0.0
