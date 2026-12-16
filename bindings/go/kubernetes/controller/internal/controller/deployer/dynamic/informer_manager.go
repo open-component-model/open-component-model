@@ -366,7 +366,7 @@ func (mgr *InformerManager) Register(ctx context.Context, parent, obj client.Obj
 		mgr.queueMu.RLock()
 		defer mgr.queueMu.RUnlock()
 		if mgr.queue == nil {
-			logger.Error(fmt.Errorf("queue is not set"), "cannot process event", "object", obj)
+			logger.Error(fmt.Errorf("queue is not set"), "cannot process event", "gvk", gvk, "object", client.ObjectKeyFromObject(obj))
 
 			return
 		}
