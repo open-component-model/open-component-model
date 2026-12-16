@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 // Blob is the blob returned by [Download]. It streams the HTTP response instead of
@@ -168,7 +169,7 @@ func (b *Blob) head() (http.Header, int64) {
 	r.Method = http.MethodHead
 	resp, err := b.fetch.client.Do(r)
 	if err != nil {
-		slog.DebugContext(ctx, "http: HEAD request for metadata failed", "url", b.fetch.safeURL, "err", err)
+		slog.DebugContext(ctx, "http: HEAD request for metadata failed", "url", b.fetch.safeURL, "err", redact.Error(err))
 		return nil, blob.SizeUnknown
 	}
 	_ = resp.Body.Close()

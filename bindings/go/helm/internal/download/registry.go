@@ -18,6 +18,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 
 	"ocm.software/open-component-model/bindings/go/helm/internal"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/oci/looseref"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
@@ -52,11 +53,11 @@ func newRegistryRepository(ref looseref.LooseReference, client *http.Client, use
 // parseOCIReference parses an oci:// chart reference.
 func parseOCIReference(chartRef string) (looseref.LooseReference, error) {
 	if !strings.HasPrefix(chartRef, "oci://") {
-		return looseref.LooseReference{}, fmt.Errorf("%q is not an oci:// chart reference", chartRef)
+		return looseref.LooseReference{}, fmt.Errorf("%q is not an oci:// chart reference", redact.URL(chartRef))
 	}
 	ref, err := looseref.ParseReference(strings.TrimPrefix(chartRef, "oci://"))
 	if err != nil {
-		return looseref.LooseReference{}, fmt.Errorf("error parsing OCI chart reference %q: %w", chartRef, err)
+		return looseref.LooseReference{}, fmt.Errorf("error parsing OCI chart reference %q: %w", redact.URL(chartRef), err)
 	}
 	return ref, nil
 }
@@ -157,7 +158,7 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds 
 		reference = ref.Tag
 	}
 	if reference == "" {
-		return "", fmt.Errorf("OCI chart reference %q has neither a tag nor a digest", chartReference)
+		return "", fmt.Errorf("OCI chart reference %q has neither a tag nor a digest", redact.URL(chartReference))
 	}
 
 	var username, password string

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +43,43 @@ func TestHTTPGetter_RespectsClientTimeout(t *testing.T) {
 
 	g := &httpGetter{client: &http.Client{Timeout: 10 * time.Millisecond}}
 	require.Error(t, g.get(t.Context(), srv.URL, io.Discard), "expected timeout error from the client")
+}
+
+func TestHTTPGetter_ErrorsDoNotPrintURLSecrets(t *testing.T) {
+	withSecrets := func(serverURL string) string {
+		return strings.Replace(serverURL, "http://", "http://user:s3cr3t@", 1) + "/charts/x-1.0.0.tgz?token=s3cr3t"
+	}
+	g := &httpGetter{client: http.DefaultClient}
+
+	t.Run("failed request", func(t *testing.T) {
+		r := require.New(t)
+		srv := httptest.NewServer(http.NotFoundHandler())
+		srv.Close()
+
+		err := g.get(t.Context(), withSecrets(srv.URL), io.Discard)
+		r.Error(err)
+		r.NotContains(err.Error(), "s3cr3t")
+		r.Contains(err.Error(), srv.URL+"/charts/x-1.0.0.tgz")
+	})
+
+	t.Run("error status", func(t *testing.T) {
+		r := require.New(t)
+		srv := httptest.NewServer(http.NotFoundHandler())
+		t.Cleanup(srv.Close)
+
+		_, err := g.download(t.Context(), withSecrets(srv.URL), t.TempDir(), true)
+		r.Error(err)
+		r.NotContains(err.Error(), "s3cr3t")
+		r.Contains(err.Error(), srv.URL+"/charts/x-1.0.0.tgz")
+	})
+
+	t.Run("invalid url", func(t *testing.T) {
+		r := require.New(t)
+
+		_, err := g.download(t.Context(), "http://user:s3cr3t@exa mple.com/x-1.0.0.tgz?token=s3cr3t", t.TempDir(), false)
+		r.Error(err)
+		r.NotContains(err.Error(), "s3cr3t")
+	})
 }
 
 func TestHTTPGetter_Download(t *testing.T) {

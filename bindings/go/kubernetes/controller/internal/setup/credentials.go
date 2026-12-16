@@ -39,7 +39,7 @@ func NewCredentialGraph(ctx context.Context, config *genericv1.Config, opts Cred
 		CredentialPluginProvider: credentials.GetCredentialPluginFn(
 			// TODO: Implement credential plugins when available
 			func(ctx context.Context, typed runtime.Typed) (credentials.CredentialPlugin, error) {
-				return nil, fmt.Errorf("no credential plugin found for type %s", typed)
+				return nil, fmt.Errorf("no credential plugin found for type %s", typed.GetType())
 			},
 		),
 		CredentialRepositoryTypeScheme: opts.PluginManager.CredentialRepositoryRegistry.RepositoryScheme(),

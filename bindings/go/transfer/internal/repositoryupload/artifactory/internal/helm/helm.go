@@ -6,11 +6,11 @@ import (
 
 	"github.com/opencontainers/go-digest"
 
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/artifactory/internal/api"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/chart"
-	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/client"
 )
 
 // Store deploys the chart to its file and publishes the chart name and version Artifactory
@@ -35,7 +35,7 @@ func (s *Store) Publish(ctx context.Context, _ digest.Digest, _ string) (runtime
 		return nil, err
 	}
 	if !found {
-		return nil, &repositoryupload.NotRecognizedError{Kind: "a helm chart", Reason: "artifactory recorded no chart name and version for " + client.RedactURL(s.URL())}
+		return nil, &repositoryupload.NotRecognizedError{Kind: "a helm chart", Reason: "artifactory recorded no chart name and version for " + redact.URL(s.URL())}
 	}
-	return chart.Access("artifactory", s.helmURL, name, version, client.RedactURL(s.URL()))
+	return chart.Access("artifactory", s.helmURL, name, version, redact.URL(s.URL()))
 }

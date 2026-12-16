@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"ocm.software/open-component-model/bindings/go/cli/internal/flags/enum"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 // Log format constants
@@ -119,11 +120,13 @@ func GetBaseLogger(cmd *cobra.Command) (*slog.Logger, error) {
 	switch format {
 	case FormatJSON:
 		handler = slog.NewJSONHandler(outputWriter, &slog.HandlerOptions{
-			Level: logLevel,
+			Level:       logLevel,
+			ReplaceAttr: redact.ReplaceAttr,
 		})
 	case FormatText:
 		handler = slog.NewTextHandler(outputWriter, &slog.HandlerOptions{
-			Level: logLevel,
+			Level:       logLevel,
+			ReplaceAttr: redact.ReplaceAttr,
 		})
 	default:
 		return nil, fmt.Errorf("invalid log format: %s", format)

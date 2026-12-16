@@ -12,6 +12,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/compression"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/chart"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/client"
@@ -116,7 +117,7 @@ func (u *Uploader) Upload(ctx context.Context, spec *uploadv1alpha1.RepositoryUp
 		return nil, err
 	}
 	logAttrs := func() []any {
-		return []any{"server", b.Name(), "resource", src.ToIdentity(), "url", client.RedactURL(st.URL())}
+		return []any{"server", b.Name(), "resource", src.ToIdentity(), "url", redact.URL(st.URL())}
 	}
 	dgst := known
 	switch {
@@ -156,7 +157,7 @@ func (u *Uploader) Upload(ctx context.Context, spec *uploadv1alpha1.RepositoryUp
 // discard removes uploaded content that must not be published, logging where it was left otherwise.
 func discard(ctx context.Context, st Store, uploaded digest.Digest) {
 	if err := st.Discard(ctx, uploaded); err != nil {
-		slog.WarnContext(ctx, "failed removing uploaded content that must not be published", "url", client.RedactURL(st.URL()), "error", err)
+		slog.WarnContext(ctx, "failed removing uploaded content that must not be published", "url", redact.URL(st.URL()), "error", err)
 	}
 }
 

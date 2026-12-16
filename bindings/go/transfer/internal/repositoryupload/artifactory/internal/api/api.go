@@ -15,6 +15,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/client"
 	uploadv1alpha1 "ocm.software/open-component-model/bindings/go/transfer/transformation/spec/v1alpha1"
@@ -226,7 +227,7 @@ func (f *File) reuse(ctx context.Context, sha256 digest.Digest) (bool, error) {
 	}
 	var deployed deployResponse
 	if err := client.DecodeJSON(resp.Body, &deployed); err != nil {
-		return false, fmt.Errorf("failed decoding response of PUT %s: %w", client.RedactURL(f.putURL), err)
+		return false, fmt.Errorf("failed decoding response of PUT %s: %w", redact.URL(f.putURL), err)
 	}
 	f.deployed = deployed
 	return true, nil
@@ -266,7 +267,7 @@ func (f *File) claim(ctx context.Context, known digest.Digest) (bool, error) {
 		got := props.Properties[key]
 		if value, ok := want[key]; ok && (len(got) != 1 || got[0] != value) || !ok && len(got) != 0 {
 			return false, fmt.Errorf("%s already stores a file that was not uploaded for this resource (recorded owner: %v); refusing to overwrite it, configure a different path",
-				client.RedactURL(f.putURL), props.Properties)
+				redact.URL(f.putURL), props.Properties)
 		}
 	}
 	return false, nil

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -203,6 +204,51 @@ func TestDownload_Redirect(t *testing.T) {
 // --- mTLS -------------------------------------------------------------------
 
 // newCA generates a self-signed CA certificate and its private key.
+func TestDownload_ErrorsDoNotPrintURLSecrets(t *testing.T) {
+	t.Parallel()
+
+	withSecrets := func(serverURL string) string {
+		return strings.Replace(serverURL, "http://", "http://user:s3cr3t@", 1) + "/file?X-Amz-Signature=s3cr3t&token=s3cr3t"
+	}
+	readError := func(t *testing.T, target string) error {
+		t.Helper()
+		b, err := download.Download(t.Context(), download.Request{URL: target})
+		require.NoError(t, err)
+		rc, err := b.ReadCloser()
+		require.NoError(t, err)
+		_, err = io.ReadAll(rc)
+		require.Error(t, err)
+		return err
+	}
+
+	t.Run("failed request", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.NotFoundHandler())
+		srv.Close()
+
+		err := readError(t, withSecrets(srv.URL))
+		assert.NotContains(t, err.Error(), "s3cr3t")
+		assert.Contains(t, err.Error(), srv.URL+"/file")
+	})
+
+	t.Run("error status", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.NotFoundHandler())
+		t.Cleanup(srv.Close)
+
+		err := readError(t, withSecrets(srv.URL))
+		assert.NotContains(t, err.Error(), "s3cr3t")
+		assert.Contains(t, err.Error(), "status 404")
+	})
+
+	t.Run("invalid url", func(t *testing.T) {
+		t.Parallel()
+		_, err := download.Download(t.Context(), download.Request{URL: "http://user:s3cr3t@exa mple.com/file?token=s3cr3t"})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "s3cr3t")
+	})
+}
+
 func newCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

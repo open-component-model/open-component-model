@@ -13,6 +13,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/constructor"
 	constructorruntime "ocm.software/open-component-model/bindings/go/constructor/runtime"
 	httpclient "ocm.software/open-component-model/bindings/go/http"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/wget/checksum"
@@ -66,7 +67,7 @@ func (i *InputMethod) GetResourceCredentialConsumerIdentity(_ context.Context, r
 
 	parsed, err := url.Parse(wget.URL)
 	if err != nil {
-		return nil, fmt.Errorf("wget url is not a valid url: %w", err)
+		return nil, fmt.Errorf("wget url is not a valid url: %w", redact.Error(err))
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return nil, fmt.Errorf("wget url must use http or https scheme, got %q", parsed.Scheme)
@@ -74,7 +75,7 @@ func (i *InputMethod) GetResourceCredentialConsumerIdentity(_ context.Context, r
 
 	identity, err := identityv1.IdentityFromURL(wget.URL)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing wget URL to identity: %w", err)
+		return nil, fmt.Errorf("error parsing wget URL to identity: %w", redact.Error(err))
 	}
 
 	return identity, nil
@@ -115,7 +116,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 	if resource.Digest != nil {
 		var err error
 		if providedHex, err = providedSHA256(resource.Digest); err != nil {
-			return nil, fmt.Errorf("provided digest verification failed for wget input from %q: %w", wget.URL, err)
+			return nil, fmt.Errorf("provided digest verification failed for wget input from %q: %w", redact.URL(wget.URL), err)
 		}
 	}
 
@@ -134,14 +135,14 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 			download.WithVerifier(func(header nethttp.Header, computed download.Computed) error {
 				if hasPolicy {
 					if err := verifier.Verify(ctx, header, computed); err != nil {
-						return fmt.Errorf("checksum verification failed for wget input from %q: %w", wget.URL, err)
+						return fmt.Errorf("checksum verification failed for wget input from %q: %w", redact.URL(wget.URL), err)
 					}
 				}
 				if computed.Pinned != "" {
 					want := strings.TrimPrefix(computed.Pinned, "sha256:")
 					got := computed.Content[checksum.StorageAlgorithm.OCMName]
 					if !strings.EqualFold(want, got) {
-						return fmt.Errorf("digest mismatch for wget input from %q: expected %s, computed %s", wget.URL, want, got)
+						return fmt.Errorf("digest mismatch for wget input from %q: expected %s, computed %s", redact.URL(wget.URL), want, got)
 					}
 				}
 				return nil
@@ -152,7 +153,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 		opts = append(opts,
 			download.WithHeaderCheck(func(header nethttp.Header) error {
 				if err := verifier.CheckHeader(ctx, header); err != nil {
-					return fmt.Errorf("checksum verification failed for wget input from %q: %w", wget.URL, err)
+					return fmt.Errorf("checksum verification failed for wget input from %q: %w", redact.URL(wget.URL), err)
 				}
 				return nil
 			}),
@@ -179,7 +180,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 		NoRedirect: wget.NoRedirect,
 	}, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("error downloading wget input from %q: %w", wget.URL, err)
+		return nil, fmt.Errorf("error downloading wget input from %q: %w", redact.URL(wget.URL), err)
 	}
 	// A provided digest takes precedence over an advertised one.
 	if providedHex != "" {

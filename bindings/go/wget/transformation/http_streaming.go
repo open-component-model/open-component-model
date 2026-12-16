@@ -17,6 +17,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -81,16 +82,12 @@ func (t *HTTPStreamingTransformer) Transform(ctx context.Context, step runtime.T
 	tw := *transformation.Spec.Request
 	parsedTarget, err := url.Parse(tw.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid target url %q: %w", tw.URL, err)
+		return nil, fmt.Errorf("invalid target url: %w", redact.Error(err))
 	}
 	if parsedTarget.Scheme != "http" && parsedTarget.Scheme != "https" {
 		return nil, fmt.Errorf("target url must use the http or https scheme, got %q", parsedTarget.Scheme)
 	}
-	// safeURL strips userinfo and query so credentials/presigned params never leak into logs or errors.
-	safeURL := *parsedTarget
-	safeURL.User = nil
-	safeURL.RawQuery = ""
-	safeURL.Fragment = ""
+	safeURL := redact.URL(tw.URL)
 
 	srcCreds, err := t.resolveSourceCredentials(ctx, srcResource)
 	if err != nil {
@@ -152,19 +149,12 @@ func (t *HTTPStreamingTransformer) Transform(ctx context.Context, step runtime.T
 
 	slog.InfoContext(ctx, "streaming resource to HTTP target",
 		"resource", srcResource.ToIdentity(),
-		"targetURL", safeURL.String(),
+		"targetURL", safeURL,
 		"method", method)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		// client.Do wraps errors in a *url.Error whose URL field carries the full
-		// request URL including any query token. Redact it so the token never reaches
-		// logs or the returned error.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			urlErr.URL = safeURL.String()
-		}
-		err = fmt.Errorf("failed uploading to %s: %w", safeURL.String(), err)
+		err = fmt.Errorf("failed uploading to %s: %w", safeURL, redact.Error(err))
 		if !isIdempotent(method) {
 			// The server may have processed the request before the connection
 			// failed; re-running the transformation could upload twice.
@@ -178,9 +168,9 @@ func (t *HTTPStreamingTransformer) Transform(ctx context.Context, step runtime.T
 		// risking unbounded memory use on a hostile or verbose server.
 		excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		if len(excerpt) > 0 {
-			return nil, fmt.Errorf("upload to %s returned status %d: %s", safeURL.String(), resp.StatusCode, strings.TrimSpace(string(excerpt)))
+			return nil, fmt.Errorf("upload to %s returned status %d: %s", safeURL, resp.StatusCode, strings.TrimSpace(string(excerpt)))
 		}
-		return nil, fmt.Errorf("upload to %s returned status %d", safeURL.String(), resp.StatusCode)
+		return nil, fmt.Errorf("upload to %s returned status %d", safeURL, resp.StatusCode)
 	}
 
 	// Finalize the digest only after the whole body has been streamed to the target.
@@ -252,7 +242,7 @@ func (t *HTTPStreamingTransformer) resolveTargetCredentials(ctx context.Context,
 	}
 	identity, err := identityv1.IdentityFromURL(targetURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed deriving target consumer identity: %w", err)
+		return nil, fmt.Errorf("failed deriving target consumer identity: %w", redact.Error(err))
 	}
 	creds, err := t.CredentialProvider.Resolve(ctx, identity)
 	if err != nil {

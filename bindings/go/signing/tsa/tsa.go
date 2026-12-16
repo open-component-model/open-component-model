@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -22,6 +21,7 @@ import (
 	"github.com/digitorus/pkcs7"
 	"github.com/digitorus/timestamp"
 
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/signing"
 )
 
@@ -77,15 +77,13 @@ func RequestTimestamp(ctx context.Context, client *http.Client, url string, hash
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqDER))
 	if err != nil {
-		// Do not wrap err: net/http URL errors embed the raw URL, which may
-		// carry userinfo or query credentials.
-		return nil, fmt.Errorf("creating HTTP request for %s failed", redacted)
+		return nil, fmt.Errorf("creating HTTP request for %s failed: %w", redacted, redact.Error(err))
 	}
 	httpReq.Header.Set("Content-Type", contentTypeTSQuery)
 
 	httpResp, err := client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("sending request to %s: %w", redacted, stripURLError(err))
+		return nil, fmt.Errorf("sending request to %s: %w", redacted, redact.Error(err))
 	}
 	defer httpResp.Body.Close()
 
@@ -115,17 +113,6 @@ func RequestTimestamp(ctx context.Context, client *http.Client, url string, hash
 	}
 
 	return &Token{Raw: ts.RawToken, Time: ts.Time}, nil
-}
-
-// stripURLError unwraps a *url.Error to its cause. net/http formats *url.Error
-// with the request URL, masking only the userinfo password, so the username and
-// query (which may carry an API key) would otherwise reach error output.
-func stripURLError(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Err
-	}
-	return err
 }
 
 // Verify parses a DER-encoded timestamp token and verifies that:
@@ -320,8 +307,5 @@ func SanitizeURL(raw string) (string, error) {
 	if u.Opaque != "" {
 		return "", fmt.Errorf("refusing opaque TSA URL that may embed credentials")
 	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String(), nil
+	return redact.URL(raw), nil
 }

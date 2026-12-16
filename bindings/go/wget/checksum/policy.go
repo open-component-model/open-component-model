@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	"ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 // SourceType mirrors the wget input spec's checksum source types without
@@ -147,7 +149,7 @@ func ResolveAdvertised(ctx context.Context, policy Policy, in Input, prefer []Al
 		switch src.Type {
 		case SourceStream:
 			slog.DebugContext(ctx, "checksum: advertised source is stream — no advertised digest",
-				"url", in.URL, "index", i)
+				"url", redact.URL(in.URL), "index", i)
 			return Expected{}, false, nil
 		case SourceHTTPHeader:
 			candidates := FromHeaders(in.Headers, src.Headers)
@@ -155,12 +157,12 @@ func ResolveAdvertised(ctx context.Context, policy Policy, in Input, prefer []Al
 				return exp, true, nil
 			}
 			slog.DebugContext(ctx, "checksum: advertised header source yielded nothing",
-				"url", in.URL, "index", i, "candidates", len(candidates))
+				"url", redact.URL(in.URL), "index", i, "candidates", len(candidates))
 		default:
 			return Expected{}, false, fmt.Errorf("unsupported checksum source type %q", src.Type)
 		}
 	}
-	slog.DebugContext(ctx, "checksum: no source advertised a digest", "url", in.URL)
+	slog.DebugContext(ctx, "checksum: no source advertised a digest", "url", redact.URL(in.URL))
 	return Expected{}, false, nil
 }
 

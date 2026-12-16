@@ -13,6 +13,7 @@ import (
 	v1 "ocm.software/open-component-model/bindings/go/github/spec/access/v1"
 	credsv1 "ocm.software/open-component-model/bindings/go/github/spec/credentials/v1"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
+	urlredact "ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 // defaultHTTPClient is the client used for both the GitHub REST calls and the
@@ -36,7 +37,7 @@ const archiveMaxRedirects = 1
 func ownerRepo(u *url.URL, repoURL string) (owner, repo string, err error) {
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", fmt.Errorf("repository url %q must have the form <host>/<owner>/<repo>", repoURL)
+		return "", "", fmt.Errorf("repository url %q must have the form <host>/<owner>/<repo>", urlredact.URL(repoURL))
 	}
 	return parts[0], strings.TrimSuffix(parts[1], ".git"), nil
 }
@@ -78,7 +79,7 @@ func clientFor(gitHub *v1.GitHub, u *url.URL, credentials *credsv1.GitHubCredent
 
 	gh, err := github.NewClient(opts...)
 	if err != nil {
-		return nil, fmt.Errorf("error building github client for %q: %w", gitHub.RepoURL, err)
+		return nil, fmt.Errorf("error building github client for %q: %w", urlredact.URL(gitHub.RepoURL), err)
 	}
 	return gh, nil
 }
@@ -163,7 +164,7 @@ func parseRepoURL(repoURL string) (*url.URL, error) {
 	}
 	u, err := url.Parse(unparsed)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing repository url %q: %w", repoURL, err)
+		return nil, fmt.Errorf("error parsing repository url: %w", urlredact.Error(err))
 	}
 	return u, nil
 }

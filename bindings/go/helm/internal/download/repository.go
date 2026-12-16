@@ -11,6 +11,7 @@ import (
 	godigest "github.com/opencontainers/go-digest"
 
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 )
 
@@ -59,7 +60,7 @@ func (r *Repository) ChartDigest(ctx context.Context, cv *ChartVersion) (godiges
 	}
 	digester := godigest.SHA256.Digester()
 	if err := r.charts.get(ctx, chartURL, digester.Hash()); err != nil {
-		return "", fmt.Errorf("error downloading helm chart %q: %w", chartURL, err)
+		return "", fmt.Errorf("error downloading helm chart %q: %w", redact.URL(chartURL), err)
 	}
 	return digester.Digest(), nil
 }
@@ -68,17 +69,17 @@ func (r *Repository) ChartDigest(ctx context.Context, cv *ChartVersion) (godiges
 func fetchIndex(ctx context.Context, g *httpGetter, repoURL string) (*Index, error) {
 	indexURL, err := resolveReferenceURL(repoURL, "index.yaml")
 	if err != nil {
-		return nil, fmt.Errorf("error resolving the index.yaml of %q: %w", repoURL, err)
+		return nil, fmt.Errorf("error resolving the index.yaml of %q: %w", redact.URL(repoURL), err)
 	}
-	slog.DebugContext(ctx, "fetching Helm repository index", "url", indexURL)
+	slog.DebugContext(ctx, "fetching Helm repository index", "url", redact.URL(indexURL))
 
 	var data bytes.Buffer
 	if err := g.get(ctx, indexURL, &data); err != nil {
-		return nil, fmt.Errorf("error fetching index.yaml from %q: %w", repoURL, err)
+		return nil, fmt.Errorf("error fetching index.yaml from %q: %w", redact.URL(repoURL), err)
 	}
 	index, err := ParseIndex(data.Bytes())
 	if err != nil {
-		return nil, fmt.Errorf("error parsing index.yaml from %q: %w", repoURL, err)
+		return nil, fmt.Errorf("error parsing index.yaml from %q: %w", redact.URL(repoURL), err)
 	}
 	return index, nil
 }
@@ -89,14 +90,14 @@ func fetchIndex(ctx context.Context, g *httpGetter, repoURL string) (*Index, err
 func resolveReferenceURL(baseURL, ref string) (string, error) {
 	refURL, err := url.Parse(ref)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse %q as URL: %w", ref, err)
+		return "", fmt.Errorf("failed to parse %q as URL: %w", redact.URL(ref), redact.Error(err))
 	}
 	if refURL.IsAbs() {
 		return ref, nil
 	}
 	base, err := url.Parse(baseURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse %q as URL: %w", baseURL, err)
+		return "", fmt.Errorf("failed to parse %q as URL: %w", redact.URL(baseURL), redact.Error(err))
 	}
 	base.RawPath = strings.TrimSuffix(base.RawPath, "/") + "/"
 	base.Path = strings.TrimSuffix(base.Path, "/") + "/"

@@ -16,6 +16,7 @@ import (
 	"net/url"
 
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/wget/httpauth"
 )
 
@@ -105,18 +106,11 @@ func newFetcher(ctx context.Context, req Request, o *option, maxSize int64) (*fe
 
 	parsedURL, err := url.Parse(req.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid url: %w", err)
+		return nil, fmt.Errorf("invalid url: %w", redact.Error(err))
 	}
 	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
 		return nil, fmt.Errorf("unsupported url scheme %q: only http and https are allowed", parsedURL.Scheme)
 	}
-
-	// safeURL strips userinfo and query params so presigned URLs and credentials
-	// are never leaked into error messages or logs.
-	safeURL := *parsedURL
-	safeURL.User = nil
-	safeURL.RawQuery = ""
-	safeURL.Fragment = ""
 
 	method := http.MethodGet
 	if req.Verb != "" {
@@ -131,7 +125,7 @@ func newFetcher(ctx context.Context, req Request, o *option, maxSize int64) (*fe
 
 	httpReq, err := http.NewRequestWithContext(ctx, method, req.URL, body)
 	if err != nil {
-		return nil, fmt.Errorf("error creating HTTP request: %w", err)
+		return nil, fmt.Errorf("error creating HTTP request: %w", redact.Error(err))
 	}
 
 	for k, vals := range req.Header {
@@ -156,7 +150,7 @@ func newFetcher(ctx context.Context, req Request, o *option, maxSize int64) (*fe
 	return &fetcher{
 		client:  client,
 		request: httpReq,
-		safeURL: safeURL.String(),
+		safeURL: redact.URL(req.URL),
 		maxSize: maxSize,
 	}, nil
 }
@@ -185,7 +179,7 @@ func (f *fetcher) clone() (*http.Request, error) {
 func (f *fetcher) send(r *http.Request) (representation, error) {
 	resp, err := f.client.Do(r)
 	if err != nil {
-		return representation{}, fmt.Errorf("error performing HTTP request to %s: %w", f.safeURL, err)
+		return representation{}, fmt.Errorf("error performing HTTP request to %s: %w", f.safeURL, redact.Error(err))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()

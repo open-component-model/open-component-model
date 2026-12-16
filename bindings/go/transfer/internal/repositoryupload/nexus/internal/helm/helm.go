@@ -11,10 +11,10 @@ import (
 	"github.com/opencontainers/go-digest"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/chart"
-	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/client"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/nexus/internal/api"
 )
 
@@ -69,7 +69,7 @@ func (s *Store) Put(ctx context.Context, content blob.ReadOnlyBlob, mediaType st
 	if _, _, found, chartErr := s.chart(ctx, computed); chartErr != nil || !found {
 		return computed, err
 	}
-	slog.InfoContext(ctx, "helm repository already stores the chart the upload was rejected for", "server", "nexus", "url", client.RedactURL(s.putURL))
+	slog.InfoContext(ctx, "helm repository already stores the chart the upload was rejected for", "server", "nexus", "url", redact.URL(s.putURL))
 	return computed, nil
 }
 
@@ -85,9 +85,9 @@ func (s *Store) Publish(ctx context.Context, stored digest.Digest, _ string) (ru
 		return nil, err
 	}
 	if !found {
-		return nil, &repositoryupload.NotRecognizedError{Kind: "a helm chart", Reason: "nexus recorded no chart name and version for " + client.RedactURL(s.putURL)}
+		return nil, &repositoryupload.NotRecognizedError{Kind: "a helm chart", Reason: "nexus recorded no chart name and version for " + redact.URL(s.putURL)}
 	}
-	return chart.Access("nexus", s.repo.URL, name, version, client.RedactURL(s.putURL))
+	return chart.Access("nexus", s.repo.URL, name, version, redact.URL(s.putURL))
 }
 
 // chart polls the component search until it finds the content and fails when the content is

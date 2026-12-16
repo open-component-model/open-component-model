@@ -16,6 +16,7 @@ import (
 	"github.com/opencontainers/go-digest"
 
 	"ocm.software/open-component-model/bindings/go/blob"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/client"
 )
@@ -150,10 +151,10 @@ func (r *Repository) StoredFile(ctx context.Context, format, path string, query 
 		return false, nil
 	case http.StatusOK:
 	default:
-		return false, fmt.Errorf("HEAD %s returned status %d", client.RedactURL(target), resp.StatusCode)
+		return false, fmt.Errorf("HEAD %s returned status %d", redact.URL(target), resp.StatusCode)
 	}
 	different := fmt.Errorf("nexus repository %q already stores a different file at %s; the uploader never overwrites files in %s repositories, configure a different path",
-		r.Name, client.RedactURL(target), format)
+		r.Name, redact.URL(target), format)
 	if known == "" {
 		return false, different
 	}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+
+	"ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 // SyncBuffer is a thread-safe bytes.Buffer.
@@ -54,7 +56,7 @@ type bufferedHandler struct {
 func newBufferedHandler(buf *SyncBuffer, previousHandler slog.Handler) *bufferedHandler {
 	level := resolveHandlerLevel(previousHandler)
 	return &bufferedHandler{
-		inner: slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level}),
+		inner: slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level, ReplaceAttr: redact.ReplaceAttr}),
 	}
 }
 

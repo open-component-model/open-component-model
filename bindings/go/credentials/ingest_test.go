@@ -1,7 +1,10 @@
 package credentials_test
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -271,4 +274,91 @@ func TestIngestConsumerIdentityAliasCanonicalization(t *testing.T) {
 		})
 		r.ErrorIs(err, credentials.ErrNotFound)
 	})
+}
+
+// identityPlugin is a credential plugin that answers every identity lookup with id and err.
+type identityPlugin struct {
+	id  runtime.Identity
+	err error
+}
+
+func (p identityPlugin) GetConsumerIdentity(context.Context, runtime.Typed) (runtime.Identity, error) {
+	return p.id, p.err
+}
+
+func (p identityPlugin) Resolve(context.Context, runtime.Identity, runtime.Typed) (runtime.Typed, error) {
+	return nil, errors.New("not resolvable")
+}
+
+func TestIngestPluginErrorsDoNotPrintCredential(t *testing.T) {
+	credential := &runtime.Raw{
+		Type: runtime.NewVersionedType("Vault", "v1"),
+		Data: []byte(`{"type":"Vault/v1","token":"s3cr3t"}`),
+	}
+
+	for _, tc := range []struct {
+		name   string
+		want   string
+		plugin identityPlugin
+	}{
+		{"identity lookup fails", `credential of type "Vault/v1"`, identityPlugin{err: errors.New("vault is unreachable")}},
+		{"identity closes a cycle", "would create a cycle", identityPlugin{id: runtime.Identity{
+			runtime.IdentityAttributeType: "Wget",
+			"hostname":                    "localhost",
+			"port":                        "8080",
+			"scheme":                      "http",
+			"path":                        "*",
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+
+			_, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{
+				Consumers: []credentialruntime.Consumer{consumerWithCredentials(credential)},
+			}, credentials.Options{
+				CredentialPluginProvider: credentials.GetCredentialPluginFn(func(context.Context, runtime.Typed) (credentials.CredentialPlugin, error) {
+					return tc.plugin, nil
+				}),
+			})
+
+			r.Error(err)
+			r.NotContains(err.Error(), "s3cr3t")
+			r.Contains(err.Error(), tc.want)
+		})
+	}
+}
+
+func TestResolveViaRepositoryDoesNotLogConfig(t *testing.T) {
+	r := require.New(t)
+
+	var logs bytes.Buffer
+	defaultLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(defaultLogger) })
+
+	graph, err := credentials.ToGraph(t.Context(), &credentialruntime.Config{
+		Repositories: []credentialruntime.RepositoryConfigEntry{{Repository: &runtime.Raw{
+			Type: runtime.NewVersionedType("Vault", "v1"),
+			Data: []byte(`{"type":"Vault/v1","token":"s3cr3t"}`),
+		}}},
+	}, credentials.Options{
+		CredentialRepositoryTypeScheme: runtime.NewScheme(runtime.WithAllowUnknown()),
+		RepositoryPluginProvider: credentials.GetRepositoryPluginFn(func(context.Context, runtime.Typed) (credentials.RepositoryPlugin, error) {
+			return RepositoryPlugin{
+				RepositoryIdentityFunc: func(runtime.Typed) (runtime.Identity, error) {
+					return nil, errors.New("no identity")
+				},
+				ResolveFunc: func(context.Context, runtime.Typed, runtime.Identity, runtime.Typed) (runtime.Typed, error) {
+					return nil, errors.New("not resolvable")
+				},
+			}, nil
+		}),
+	})
+	r.NoError(err)
+
+	_, err = graph.Resolve(t.Context(), runtime.Identity{runtime.IdentityAttributeType: "Wget", "hostname": "localhost"})
+	r.Error(err)
+	r.Contains(logs.String(), "Resolving credentials via repository")
+	r.Contains(logs.String(), "Vault/v1")
+	r.NotContains(logs.String(), "s3cr3t")
 }

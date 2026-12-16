@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
@@ -151,6 +152,33 @@ func TestIntegration_ErrorHandling(t *testing.T) {
 			Logger:        &logger,
 		})
 		assert.Error(t, err)
+	})
+
+	t.Run("unknown credential type does not print the credential", func(t *testing.T) {
+		pm := manager.NewPluginManager(ctx)
+		t.Cleanup(func() {
+			require.NoError(t, pm.Shutdown(t.Context()))
+		})
+
+		_, err := setup.NewCredentialGraph(ctx, &genericv1.Config{
+			Configurations: []*ocmruntime.Raw{{
+				Type: ocmruntime.NewVersionedType("credentials.config.ocm.software", "v1"),
+				Data: []byte(`{
+					"type": "credentials.config.ocm.software/v1",
+					"consumers": [{
+						"identity": {"type": "OCIRegistry", "hostname": "ghcr.io"},
+						"credentials": [{"type": "Credential/v1", "properties": {"username": "user", "password": "s3cr3t"}}]
+					}]
+				}`),
+			}},
+		}, setup.CredentialGraphOptions{
+			PluginManager: pm,
+			Logger:        &logger,
+		})
+
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "s3cr3t")
+		assert.Contains(t, err.Error(), "Credential/v1")
 	})
 }
 

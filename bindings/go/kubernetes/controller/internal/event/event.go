@@ -1,12 +1,15 @@
 package event
 
 import (
+	"fmt"
+
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kuberecorder "k8s.io/client-go/tools/record"
 
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 )
 
@@ -34,5 +37,5 @@ func New(recorder kuberecorder.EventRecorder, obj EventObject, metadata map[stri
 		eventType = corev1.EventTypeWarning
 	}
 
-	recorder.AnnotatedEventf(obj, metadata, eventType, reason, msg, args...)
+	recorder.AnnotatedEventf(obj, metadata, eventType, reason, "%s", redact.Text(fmt.Sprintf(msg, args...)))
 }

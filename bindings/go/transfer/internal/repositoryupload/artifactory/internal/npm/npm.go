@@ -7,10 +7,10 @@ import (
 
 	"github.com/opencontainers/go-digest"
 
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/artifactory/internal/api"
-	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/client"
 )
 
 // Store deploys the tarball to its file and publishes it once Artifactory recorded the package
@@ -34,8 +34,8 @@ func (s *Store) Publish(ctx context.Context, _ digest.Digest, mediaType string) 
 		return nil, err
 	}
 	if !found {
-		return nil, &repositoryupload.NotRecognizedError{Kind: "an npm package", Reason: "artifactory recorded no npm.name and npm.version for " + client.RedactURL(s.URL())}
+		return nil, &repositoryupload.NotRecognizedError{Kind: "an npm package", Reason: "artifactory recorded no npm.name and npm.version for " + redact.URL(s.URL())}
 	}
-	slog.InfoContext(ctx, "artifactory indexed the npm package", "url", client.RedactURL(s.URL()), "package", name+"@"+version)
+	slog.InfoContext(ctx, "artifactory indexed the npm package", "url", redact.URL(s.URL()), "package", name+"@"+version)
 	return repositoryupload.FileAccess(s.URL(), mediaType), nil
 }

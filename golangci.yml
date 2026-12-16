@@ -552,6 +552,8 @@ linters:
             - "ocm.software/open-component-model/bindings/go/credentials"
             - "ocm.software/open-component-model/bindings/go/descriptor/normalisation"
             - "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+            # Only the URL redaction of http: signing builds no HTTP clients from that binding.
+            - "ocm.software/open-component-model/bindings/go/http/redact"
             - "ocm.software/open-component-model/bindings/go/runtime"
             - "ocm.software/open-component-model/bindings/go/signing"
           deny:

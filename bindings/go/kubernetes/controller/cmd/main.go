@@ -37,6 +37,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/replication"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/repository"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/controller/resource"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/logging"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/serviceaccount"
@@ -188,7 +189,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	ctrl.SetLogger(logging.Redacted(zap.New(zap.UseFlagOptions(&opts))))
 
 	// A qps of 0 would stop a controller for good once its burst is used up.
 	parseRateLimit := func(controller, qps string, burst int) float64 {

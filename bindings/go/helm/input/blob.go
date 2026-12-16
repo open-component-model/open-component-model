@@ -14,6 +14,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/helm/internal/oci"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/helm/spec/input/v1"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 )
@@ -102,7 +103,7 @@ func GetV1HelmBlob(ctx context.Context, helmSpec v1.Helm, tmpDir string, opts ..
 	case helmSpec.HelmRepository != "":
 		chart, err = newReadOnlyChartFromRemote(ctx, helmSpec, tmpDir, options.Credentials, options.OCICredentials, options.HTTPConfig)
 		if err != nil {
-			return nil, nil, fmt.Errorf("error loading remote helm chart from %q: %w", helmSpec.HelmRepository, err)
+			return nil, nil, fmt.Errorf("error loading remote helm chart from %q: %w", redact.URL(helmSpec.HelmRepository), err)
 		}
 	default:
 		return nil, nil, fmt.Errorf("either path or helmRepository must be specified")
@@ -211,7 +212,7 @@ func newReadOnlyChartFromRemote(
 	}
 	resultChart, err := dlinternal.NewReadOnlyChartFromRemote(ctx, helmSpec.HelmRepository, tmpDirBase, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("error downloading helm chart from repository %q: %w", helmSpec.HelmRepository, err)
+		return nil, fmt.Errorf("error downloading helm chart from repository %q: %w", redact.URL(helmSpec.HelmRepository), err)
 	}
 
 	return &ReadOnlyChart{

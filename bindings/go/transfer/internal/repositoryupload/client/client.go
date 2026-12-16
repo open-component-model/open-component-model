@@ -1,5 +1,5 @@
 // Package client sends the authenticated HTTP requests of a repository upload to the target
-// server. Errors never carry userinfo, query or fragment of a request URL, see [RedactURL].
+// server. Errors never carry userinfo, query or fragment of a request URL, see [redact.URL].
 package client
 
 import (
@@ -10,13 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/opencontainers/go-digest"
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/wget/httpauth"
@@ -45,7 +45,7 @@ func New(httpConfig *httpv1alpha1.Config, creds runtime.Typed) *Client {
 // Do sends a single request. It does not follow redirects of requests other than GET and HEAD.
 // The caller closes the response body.
 func (c *Client) Do(ctx context.Context, method, target string, body io.Reader, size int64, header http.Header) (*http.Response, error) {
-	safe := RedactURL(target)
+	safe := redact.URL(target)
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, fmt.Errorf("failed creating %s request for %s: %w", method, safe, err)
@@ -67,12 +67,7 @@ func (c *Client) Do(ctx context.Context, method, target string, body io.Reader, 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		// client.Do wraps errors in a *url.Error carrying the full request URL.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			urlErr.URL = safe
-		}
-		return nil, fmt.Errorf("%s %s failed: %w", method, safe, err)
+		return nil, fmt.Errorf("%s %s failed: %w", method, safe, redact.Error(err))
 	}
 	return resp, nil
 }
@@ -85,7 +80,7 @@ func (c *Client) Send(ctx context.Context, method, target string, body io.Reader
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	safe := RedactURL(target)
+	safe := redact.URL(target)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		if msg := strings.TrimSpace(string(excerpt)); msg != "" {
@@ -114,10 +109,10 @@ func (c *Client) GetJSON(ctx context.Context, target string, out any) (found boo
 	case http.StatusNotFound:
 		return false, nil
 	default:
-		return false, fmt.Errorf("GET %s returned status %d", RedactURL(target), resp.StatusCode)
+		return false, fmt.Errorf("GET %s returned status %d", redact.URL(target), resp.StatusCode)
 	}
 	if err := DecodeJSON(resp.Body, out); err != nil {
-		return false, fmt.Errorf("failed decoding response of GET %s: %w", RedactURL(target), err)
+		return false, fmt.Errorf("failed decoding response of GET %s: %w", redact.URL(target), err)
 	}
 	return true, nil
 }
@@ -157,19 +152,6 @@ func DecodeJSON(body io.Reader, out any) error {
 		return err
 	}
 	return nil
-}
-
-// RedactURL strips userinfo, query and fragment so credentials or presigned parameters never
-// reach logs or errors.
-func RedactURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "<invalid url>"
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
 }
 
 // eofReader records whether its reader returned io.EOF, i.e. was read to its end.

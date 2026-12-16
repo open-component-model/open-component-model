@@ -12,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 // provSuffix is appended to the location of a chart to address its provenance file.
@@ -51,7 +53,7 @@ type httpGetter struct {
 func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, href, nil)
 	if err != nil {
-		return err
+		return redact.Error(err)
 	}
 	req.Header.Set("Accept", "application/gzip,application/octet-stream")
 	if g.username != "" && g.password != "" && sameHost(g.baseURL, href) {
@@ -60,11 +62,11 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return err
+		return redact.Error(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to fetch %s : %s", href, resp.Status)
+		return fmt.Errorf("failed to fetch %s : %s", redact.URL(href), resp.Status)
 	}
 	_, err = io.Copy(w, resp.Body)
 	return err
@@ -75,11 +77,11 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bool) (string, error) {
 	u, err := url.Parse(href)
 	if err != nil {
-		return "", fmt.Errorf("invalid chart URL %q: %w", href, err)
+		return "", fmt.Errorf("invalid chart URL: %w", redact.Error(err))
 	}
 	name := path.Base(u.Path)
 	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return "", fmt.Errorf("chart URL %q does not name a chart file", href)
+		return "", fmt.Errorf("chart URL %q does not name a chart file", redact.URL(href))
 	}
 
 	target := filepath.Join(dir, name)
@@ -99,9 +101,9 @@ func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bo
 		})
 		switch {
 		case errors.Is(err, errNoRemoteProvenance):
-			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", href, "error", err)
+			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", redact.URL(href), "error", err)
 		case err != nil:
-			return "", fmt.Errorf("error storing provenance file of chart %q: %w", href, err)
+			return "", fmt.Errorf("error storing provenance file of chart %q: %w", redact.URL(href), err)
 		}
 	}
 	return target, nil

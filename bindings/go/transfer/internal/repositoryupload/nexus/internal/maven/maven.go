@@ -17,9 +17,9 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
+	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload"
-	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/client"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/nexus/internal/api"
 	"ocm.software/open-component-model/bindings/go/transfer/internal/repositoryupload/uploadpath"
 )
@@ -106,7 +106,7 @@ func (s *Store) Put(ctx context.Context, content blob.ReadOnlyBlob, mediaType st
 }
 
 func (s *Store) Discard(context.Context, digest.Digest) error {
-	return fmt.Errorf("nexus keeps the uploaded file at %s", client.RedactURL(s.target))
+	return fmt.Errorf("nexus keeps the uploaded file at %s", redact.URL(s.target))
 }
 
 func (s *Store) Publish(_ context.Context, _ digest.Digest, mediaType string) (runtime.Typed, error) {
