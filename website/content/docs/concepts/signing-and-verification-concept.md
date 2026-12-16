@@ -106,7 +106,11 @@ references:
       value: 01c211f5c9cfd7c40e5b84d66a2fb7d19cb0...
 ```
 
-Once signed, this creates a **complete integrity chain** — verifying the root component automatically verifies all transitive dependencies.
+The signature of the root covers these digests. Through them, it protects every component version that is reached only through references with a digest, as soon as the digests are compared:
+
+- `ocm verify cv` checks only the component version it is given, not the ones it references.
+- `ocm transfer cv --recursive` compares the recorded digest of every reference it follows.
+- The OCM controllers compare the digests on a `referencePath`, unless `verificationPolicy` is `Never`. See [Verify Component Signatures on Deployment]({{< relref "docs/guides/deploy/verify-component-signatures-on-deployment.md" >}}).
 
 ### What Gets Signed?
 

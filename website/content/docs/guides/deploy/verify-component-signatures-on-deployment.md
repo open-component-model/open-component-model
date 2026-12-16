@@ -314,8 +314,9 @@ after the parent recorded its digest.
 ocm get cv ghcr.io/<your-namespace>//github.com/acme.org/parent-component:1.0.0 -o yaml
 ```
 
-Look at the `componentReferences:` section and their `digest` fields. To resolve, rebuild the
-parent component version with correct reference digests, re-sign it, and then publish it.
+Look at the `componentReferences:` section and their `digest` fields. If the referenced component
+version was replaced on purpose, build a new version of the parent as described under the next
+symptom.
 
 ### Symptom: "component reference ... has no complete digest to verify"
 
@@ -327,10 +328,18 @@ reference path must record a hash algorithm, a normalisation algorithm and a val
 shows which of them are empty. References without any digest typically come from component versions
 that were built with OCM v1 and never signed.
 
-**Fix:** Rebuild the component version that holds the reference with `ocm add cv`, which computes
-the reference digests. This changes its own digest, so the digest its parent records no longer
-matches: rebuild each component version above it on the path the same way, up to the root. Re-sign
-every one that is signed, and then publish all of them.
+**Fix:** Build a new version of the component that holds the reference with `ocm add cv`, which
+computes the digest of every reference that has none in the constructor. If the constructor contains
+an incomplete or outdated reference digest, remove it first, because `ocm add cv` fails on it.
+
+The parent of that component must then reference the new version, so continue with a new version of
+each component above it on the path, up to the root. Build from the bottom up: `ocm add cv` has to
+find the referenced component version in the same constructor, in the target repository or through a
+[resolver]({{< relref "docs/guides/pack/add-component-references.md" >}}). Sign the new versions if
+the old ones were signed.
+
+If you rebuild existing versions instead, the order matters even more: a parent that is built before
+its child is replaced records the digest of the old child, and later fails with "digest mismatch".
 
 You can instead set `verificationPolicy: Never` on the `Resource`. That switches off the checks of
 all reference digests on the path and of the resource content.
