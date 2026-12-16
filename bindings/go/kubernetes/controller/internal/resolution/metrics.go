@@ -79,7 +79,7 @@ func repositoryLabel(spec runtime.Typed) string {
 	}
 }
 
-// resultLabel treats a component version that is not safely digestible as resolved, because it is returned.
+// resultLabel treats ErrNotSafelyDigestible as success: it is only returned after the signatures verified.
 func resultLabel(err error) string {
 	if err == nil || errors.Is(err, ErrNotSafelyDigestible) {
 		return "success"
