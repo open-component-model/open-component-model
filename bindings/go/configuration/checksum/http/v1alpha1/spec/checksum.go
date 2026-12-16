@@ -19,16 +19,17 @@ type ChecksumMode string
 
 const (
 	// ChecksumModeRequire requires verification against a source-advertised
-	// checksum (RFC 9530 Content-Digest or x-checksum-*) and fails when none
-	// is advertised. The access side pins the digest from the advertised
-	// checksum without downloading the body; the input side verifies the
-	// downloaded bytes against it.
+	// checksum (RFC 9530 Content-Digest, x-checksum-*, or an adjacent .sha256
+	// checksum file) and fails when none is available. The access side pins
+	// the digest from the advertised checksum without downloading the body;
+	// the input side verifies the downloaded bytes against it.
 	ChecksumModeRequire ChecksumMode = "Require"
-	// ChecksumModePrefer verifies against a source-advertised checksum when one
-	// is available and otherwise falls back to computing SHA-256. This is the
-	// default when the mode is unset. On the access side the fallback downloads
-	// and hashes the body; on the input side the downloaded bytes are recorded
-	// as SHA-256 without verification.
+	// ChecksumModePrefer verifies against a source-advertised checksum (response
+	// headers or an adjacent .sha256 checksum file) when one is available and
+	// otherwise falls back to computing SHA-256. This is the default when the
+	// mode is unset. On the access side the fallback downloads and hashes the
+	// body; on the input side the downloaded bytes are recorded as SHA-256
+	// without verification.
 	ChecksumModePrefer ChecksumMode = "Prefer"
 	// ChecksumModeSkip never consults source-advertised checksums: the body is
 	// downloaded and hashed as SHA-256 without verification.
