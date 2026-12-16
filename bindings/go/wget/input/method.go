@@ -97,6 +97,9 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 	if wget.URL == "" {
 		return nil, fmt.Errorf("url is required in wget input spec")
 	}
+	// The input URL is not part of the component descriptor; keep it out of
+	// errors and logs.
+	safeURL := httpclient.RedactURL(wget.URL)
 
 	client := httpclient.New()
 	if i.HTTPConfig != nil {
@@ -115,7 +118,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 	if resource.Digest != nil {
 		var err error
 		if providedHex, err = providedSHA256(resource.Digest); err != nil {
-			return nil, fmt.Errorf("provided digest verification failed for wget input from %q: %w", wget.URL, err)
+			return nil, fmt.Errorf("provided digest verification failed for wget input from %q: %w", safeURL, err)
 		}
 	}
 
@@ -134,14 +137,14 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 			download.WithVerifier(func(header nethttp.Header, computed download.Computed) error {
 				if hasPolicy {
 					if err := verifier.Verify(ctx, header, computed); err != nil {
-						return fmt.Errorf("checksum verification failed for wget input from %q: %w", wget.URL, err)
+						return fmt.Errorf("checksum verification failed for wget input from %q: %w", safeURL, err)
 					}
 				}
 				if computed.Pinned != "" {
 					want := strings.TrimPrefix(computed.Pinned, "sha256:")
 					got := computed.Content[checksum.StorageAlgorithm.OCMName]
 					if !strings.EqualFold(want, got) {
-						return fmt.Errorf("digest mismatch for wget input from %q: expected %s, computed %s", wget.URL, want, got)
+						return fmt.Errorf("digest mismatch for wget input from %q: expected %s, computed %s", safeURL, want, got)
 					}
 				}
 				return nil
@@ -152,7 +155,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 		opts = append(opts,
 			download.WithHeaderCheck(func(header nethttp.Header) error {
 				if err := verifier.CheckHeader(ctx, header); err != nil {
-					return fmt.Errorf("checksum verification failed for wget input from %q: %w", wget.URL, err)
+					return fmt.Errorf("checksum verification failed for wget input from %q: %w", safeURL, err)
 				}
 				return nil
 			}),
@@ -179,7 +182,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 		NoRedirect: wget.NoRedirect,
 	}, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("error downloading wget input from %q: %w", wget.URL, err)
+		return nil, fmt.Errorf("error downloading wget input from %q: %w", safeURL, err)
 	}
 	// A provided digest takes precedence over an advertised one.
 	if providedHex != "" {

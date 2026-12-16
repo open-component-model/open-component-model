@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -882,4 +883,56 @@ func TestDownload_MaxDownloadSize(t *testing.T) {
 			r.Equal(content, data)
 		})
 	}
+}
+
+// A redirect target is often a presigned URL the descriptor never contained; a
+// failure to fetch it must not put its signature into the error.
+func TestDownload_RedirectTargetIsRedactedInErrors(t *testing.T) {
+	t.Parallel()
+	const secret = "S3CR3T-canary"
+
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, deadURL+"/blob?X-Amz-Signature="+secret, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	b, err := download.Download(t.Context(), download.Request{URL: srv.URL + "/asset"}, download.WithClient(srv.Client()))
+	require.NoError(t, err)
+	rc, err := b.ReadCloser()
+	require.NoError(t, err)
+	_, err = io.ReadAll(rc)
+	_ = rc.Close()
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), secret)
+	assert.Contains(t, err.Error(), deadURL+"/blob?X-Amz-Signature=REDACTED")
+}
+
+// Not parallel: it swaps the default slog logger.
+func TestDownload_URLSecretsStayOutOfErrorsAndLogs(t *testing.T) {
+	const secret = "S3CR3T-canary"
+
+	t.Run("failed HEAD for metadata", func(t *testing.T) {
+		var logs bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		dead := httptest.NewServer(http.NotFoundHandler())
+		deadURL := dead.URL
+		dead.Close()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, deadURL+"/blob?X-Amz-Signature="+secret, http.StatusFound)
+		}))
+		t.Cleanup(srv.Close)
+
+		b, err := download.Download(t.Context(), download.Request{URL: srv.URL + "/asset"}, download.WithClient(srv.Client()))
+		require.NoError(t, err)
+		_ = b.Size()
+		assert.Contains(t, logs.String(), "HEAD request for metadata failed")
+		assert.NotContains(t, logs.String(), secret)
+	})
 }
