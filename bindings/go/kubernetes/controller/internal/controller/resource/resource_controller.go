@@ -391,13 +391,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 
 			return ctrl.Result{}, fmt.Errorf("failed to verify resource: %w", err)
 		}
-	} else {
-		unverified := fmt.Sprintf("resource %s of component version %s:%s is not verified",
-			matchedResource.Name, resourceDescriptor.Component.Name, resourceDescriptor.Component.Version)
-		if len(resource.Spec.Resource.ByReference.ReferencePath) > 0 {
-			unverified += ", nor are the component references on the reference path to it"
-		}
-		event.New(r.EventRecorder, resource, nil, v1alpha1.EventSeverityError, "verificationPolicy is Never: %s", unverified)
 	}
 
 	logger.V(1).Info("retrieved resource", "component", fmt.Sprintf("%s:%s", resourceDescriptor.Component.Name, resourceDescriptor.Component.Version),
@@ -421,6 +414,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	status.MarkReady(r.EventRecorder, resource, "Applied version %s", matchedResource.Version)
+
+	// After MarkReady, because the event takes its reason from the Ready condition.
+	if resource.Spec.VerificationPolicy == v1alpha1.VerificationPolicyNever {
+		unverified := fmt.Sprintf("resource %s of component version %s:%s is not verified",
+			matchedResource.Name, resourceDescriptor.Component.Name, resourceDescriptor.Component.Version)
+		if len(resource.Spec.Resource.ByReference.ReferencePath) > 0 {
+			unverified += ", nor are the component references on the reference path to it"
+		}
+		event.New(r.EventRecorder, resource, nil, v1alpha1.EventSeverityError, "verificationPolicy is Never: %s", unverified)
+	}
 
 	return ctrl.Result{}, nil
 }

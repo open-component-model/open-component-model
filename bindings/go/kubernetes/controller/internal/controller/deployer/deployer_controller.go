@@ -433,11 +433,6 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 
 			return ctrl.Result{}, fmt.Errorf("failed to verify resource: %w", err)
 		}
-	} else if len(resource.Spec.Resource.ByReference.ReferencePath) > 0 {
-		// Only the references are unverified for certain: the download still checks a recorded resource digest.
-		event.New(r.EventRecorder, deployer, nil, deliveryv1alpha1.EventSeverityError,
-			"verificationPolicy of Resource %s is Never: the component references on the reference path to %s:%s are not verified",
-			resource.GetName(), componentDescriptor.Component.Name, componentDescriptor.Component.Version)
 	}
 
 	key := buildResourceCacheKey(matchedResource, componentDescriptor, cfg, resource.Spec.Resource.ByReference.Resource.String())
@@ -482,6 +477,15 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 
 	status.MarkReady(r.EventRecorder, deployer, "Applied %s:%s, resource %s",
 		componentDescriptor.Component.Name, componentDescriptor.Component.Version, matchedResource.Name)
+
+	// After MarkReady, because the event takes its reason from the Ready condition.
+	if resource.Spec.VerificationPolicy == deliveryv1alpha1.VerificationPolicyNever &&
+		len(resource.Spec.Resource.ByReference.ReferencePath) > 0 {
+		// Only the references are unverified for certain: the download still checks a recorded resource digest.
+		event.New(r.EventRecorder, deployer, nil, deliveryv1alpha1.EventSeverityError,
+			"verificationPolicy of Resource %s is Never: the component references on the reference path to %s:%s are not verified",
+			resource.GetName(), componentDescriptor.Component.Name, componentDescriptor.Component.Version)
+	}
 
 	return ctrl.Result{}, nil
 }

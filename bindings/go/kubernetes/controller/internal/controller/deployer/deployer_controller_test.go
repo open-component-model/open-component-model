@@ -1349,7 +1349,7 @@ metadata:
 					test.WaitForReadyObject(ctx, k8sClient, deployerObj, nil)
 					Expect(k8sClient.Get(ctx, deployed, &corev1.ConfigMap{})).To(Succeed())
 					Eventually(events.All).WithTimeout(10 * time.Second).WithContext(ctx).Should(ContainElement(And(
-						HavePrefix("Warning "),
+						HavePrefix("Warning Succeeded "),
 						ContainSubstring("is Never"),
 						ContainSubstring(childName+":v1.0.0"),
 						ContainSubstring("component references"),

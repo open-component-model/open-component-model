@@ -293,7 +293,7 @@ var _ = Describe("Resource Controller verification", func() {
 			test.WaitForReadyObject(ctx, k8sClient, resourceObj, map[string]any{"Status.Component.Component": childName})
 
 			warning := And(
-				HavePrefix("Warning "),
+				HavePrefix("Warning Succeeded "),
 				ContainSubstring("verificationPolicy is Never"),
 				ContainSubstring(childName+":v1.0.0"),
 				ContainSubstring("component references"),
