@@ -32,8 +32,12 @@ rules:
   - paths: [bindings/go/kubernetes/controller/chart/test-values.yaml] # e2e loads the image it just
     ignore: true # built into kind as `latest`; a digest makes the kubelet pull the released one (#4372)
   - datasources: [docker] # Garden Linux FIPS base image: only the multi-arch
-    names: [ghcr.io/gardenlinux/gardenlinux/fips] # <major>.<patch> tags, not amd64-*/arm64-*
-    allow: /^\d+\.\d+$/
+    names: [ghcr.io/gardenlinux/gardenlinux/fips] # <major>.<patch> tags, not amd64-*/arm64-*.
+    # The regex is /^\d+\.\d+$/ without 1877.31 (RE2 has no lookahead): that index lists child
+    # manifests that were never pushed (gardenlinux/python-gardenlinux-lib#410), which fails every
+    # deps run. Go back to /^\d+\.\d+$/ once the image is re-published or deps with
+    # open-component-model/deps#17 is pinned.
+    allow: '/^(?:(?:\d{1,3}|\d{5,}|[02-9]\d{3}|1[0-79]\d\d|18[0-689]\d|187[0-689])\.\d+|1877\.(?:\d|[0-24-9]\d|3[02-9]|\d{3,}))$/'
     versioning: loose
   - updateTypes: [minor, patch]
     automerge: true
