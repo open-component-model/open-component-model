@@ -3,10 +3,8 @@
 package redact
 
 import (
-	"fmt"
 	"log/slog"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,9 +12,6 @@ import (
 
 // invalidURL stands in for a URL that cannot be reduced to its safe parts.
 const invalidURL = "<invalid url>"
-
-// urlInText matches a URL with a scheme in free text. Whitespace, quotes and angle brackets end it.
-var urlInText = regexp.MustCompile("[a-zA-Z][a-zA-Z0-9+.\\-]*://[^\\s\"'`<>\\\\]+")
 
 // URL returns raw without userinfo, query and fragment, the parts that carry credentials,
 // tokens and presigned signatures.
@@ -63,43 +58,6 @@ func Error(err error) error {
 	return &redactedError{msg: redacted, cause: err}
 }
 
-// Text returns s with the userinfo and query of every URL in it removed, for output whose
-// origin is unknown. A fragment stays unless it holds a key=value pair, so links to a page section survive.
-func Text(s string) string {
-	if !strings.Contains(s, "://") {
-		return s
-	}
-
-	return urlInText.ReplaceAllStringFunc(s, urlInTextWithoutSecrets)
-}
-
-// ReplaceAttr applies [Text] to a log attribute. As ReplaceAttr of [slog.HandlerOptions] it
-// covers the message and every attribute of a record.
-func ReplaceAttr(_ []string, a slog.Attr) slog.Attr {
-	var text string
-	switch a.Value.Kind() {
-	case slog.KindString:
-		text = a.Value.String()
-	case slog.KindAny:
-		switch v := a.Value.Any().(type) {
-		case error:
-			text = v.Error()
-		case fmt.Stringer:
-			text = v.String()
-		default:
-			text = fmt.Sprintf("%+v", v)
-		}
-	default:
-		return a
-	}
-	// An unchanged value keeps its type, so a JSON handler still writes it structured.
-	if redacted := Text(text); redacted != text {
-		a.Value = slog.StringValue(redacted)
-	}
-
-	return a
-}
-
 // SecretURL is a URL that may carry credentials. fmt and slog print it as [URL] returns it,
 // so the raw value is only reachable through an explicit string conversion.
 type SecretURL string
@@ -134,44 +92,4 @@ func collect(err error, raws *[]string) {
 			collect(e, raws)
 		}
 	}
-}
-
-func urlInTextWithoutSecrets(match string) string {
-	// Punctuation after a URL belongs to the sentence around it.
-	raw := strings.TrimRight(match, ".,;:!)]}")
-	trailing := match[len(raw):]
-	if !strings.ContainsAny(raw, "@?#") {
-		return match
-	}
-
-	u, err := url.Parse(raw)
-	if err != nil {
-		scheme, rest, _ := strings.Cut(raw, "://")
-		if i := strings.IndexAny(rest, "?#"); i >= 0 {
-			rest = rest[:i]
-		}
-		authority, path, hasPath := strings.Cut(rest, "/")
-		if i := strings.LastIndex(authority, "@"); i >= 0 {
-			authority = authority[i+1:]
-		}
-		if hasPath {
-			authority += "/" + path
-		}
-
-		return scheme + "://" + authority + trailing
-	}
-
-	secretFragment := strings.Contains(u.Fragment, "=")
-	if u.User == nil && u.RawQuery == "" && !u.ForceQuery && !secretFragment {
-		return match
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.ForceQuery = false
-	if secretFragment {
-		u.Fragment = ""
-		u.RawFragment = ""
-	}
-
-	return u.String() + trailing
 }

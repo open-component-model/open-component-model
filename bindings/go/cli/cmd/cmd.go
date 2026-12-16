@@ -20,7 +20,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/cmd/verify"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/version"
 	"ocm.software/open-component-model/bindings/go/cli/internal/flags/log"
-	"ocm.software/open-component-model/bindings/go/http/redact"
 )
 
 var pluginDirectoryDefault = filepath.Join("$HOME", ".config", "ocm", "plugins")
@@ -28,7 +27,8 @@ var pluginDirectoryDefault = filepath.Join("$HOME", ".config", "ocm", "plugins")
 // Execute adds all child commands to the Cmd command and sets flags appropriately.
 // This is called by main.main(). It only needs to happen once to the Cmd.
 func Execute() {
-	if err := execute(New()); err != nil {
+	err := New().Execute()
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -92,16 +92,4 @@ func versionRequested(cmd *cobra.Command) bool {
 	}
 	v, _ := cmd.Flags().GetBool(versionFlag)
 	return v
-}
-
-// execute runs cmd and prints its error itself, so that no error leaves the CLI with the
-// credentials of a URL in it, whichever library the error comes from.
-func execute(cmd *cobra.Command) error {
-	cmd.SilenceErrors = true
-	err := cmd.Execute()
-	if err != nil {
-		cmd.PrintErrln(cmd.ErrPrefix(), redact.Text(err.Error()))
-	}
-
-	return err
 }

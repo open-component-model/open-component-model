@@ -51,32 +51,3 @@ func TestMarkNotReadyClearsStalled(t *testing.T) {
 	r.Equal(metav1.ConditionFalse, ready.Status)
 	r.Equal(v1alpha1.ResourceIsNotAvailable, ready.Reason)
 }
-
-func TestConditionsAndEventsOmitURLSecrets(t *testing.T) {
-	const msg = `failed to get repository: Get "https://user:s3cr3t@example.com/v2/?token=s3cr3t": refused`
-	const want = `failed to get repository: Get "https://example.com/v2/": refused`
-
-	for name, mark := range map[string]func(record.EventRecorder, *v1alpha1.Discovery){
-		"not ready": func(recorder record.EventRecorder, obj *v1alpha1.Discovery) {
-			status.MarkNotReady(recorder, obj, v1alpha1.GetRepositoryFailedReason, msg)
-		},
-		"stalled": func(recorder record.EventRecorder, obj *v1alpha1.Discovery) {
-			status.MarkAsStalled(recorder, obj, v1alpha1.GetRepositoryFailedReason, msg)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := require.New(t)
-			recorder := record.NewFakeRecorder(4)
-			obj := &v1alpha1.Discovery{}
-
-			mark(recorder, obj)
-
-			for _, condition := range obj.GetConditions() {
-				r.Equal(want, condition.Message)
-			}
-			event := <-recorder.Events
-			r.NotContains(event, "s3cr3t")
-			r.Contains(event, want)
-		})
-	}
-}

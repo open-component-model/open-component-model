@@ -4,7 +4,6 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"ocm.software/open-component-model/bindings/go/http/redact"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 )
 
@@ -17,8 +16,6 @@ type ConditionObject interface {
 // SetCondition sets the given condition on the object, updating an existing
 // condition of the same type or appending a new one.
 func SetCondition(obj ConditionObject, condition metav1.Condition) {
-	// Messages are mostly error texts, which can quote the URL of a failed request.
-	condition.Message = redact.Text(condition.Message)
 	conditions := obj.GetConditions()
 	apimeta.SetStatusCondition(&conditions, condition)
 	obj.SetConditions(conditions)

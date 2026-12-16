@@ -1,7 +1,6 @@
 package log
 
 import (
-	"bytes"
 	"log/slog"
 	"testing"
 
@@ -54,26 +53,6 @@ func TestGetBaseLogger(t *testing.T) {
 			logger, err := GetBaseLogger(cmd)
 			require.NoError(t, err)
 			assert.NotNil(t, logger)
-		})
-	}
-}
-
-func TestGetBaseLoggerRedactsURLSecrets(t *testing.T) {
-	for _, format := range []string{FormatJSON, FormatText} {
-		t.Run(format, func(t *testing.T) {
-			var out bytes.Buffer
-			cmd := &cobra.Command{}
-			cmd.SetErr(&out)
-			RegisterLoggingFlags(cmd.Flags())
-			require.NoError(t, cmd.Flags().Set(FormatFlagName, format))
-			require.NoError(t, cmd.Flags().Set(OutputFlagName, OutputStderr))
-
-			logger, err := GetBaseLogger(cmd)
-			require.NoError(t, err)
-			logger.Info("fetching https://example.com/index.yaml?token=s3cr3t", "url", "https://user:s3cr3t@example.com/charts")
-
-			assert.NotContains(t, out.String(), "s3cr3t")
-			assert.Contains(t, out.String(), "https://example.com/charts")
 		})
 	}
 }
