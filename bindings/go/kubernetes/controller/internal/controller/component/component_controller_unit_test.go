@@ -321,3 +321,36 @@ func TestDetermineEffectiveVersionFromRepo_NoMatchingVersionIsNonTerminal(t *tes
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
 }
+
+func TestDetermineEffectiveVersionFromRepo_ExactVersionChecksFilter(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+	g.Expect(ok).To(BeTrue())
+	registry := versioning.NewRegistry(calver)
+	r := &Reconciler{}
+
+	// Non-matching filter must reject the exact version without listing.
+	repo := &stubComponentVersionRepo{versions: []string{"2024.03.15"}}
+	component := &v1alpha1.Component{
+		Spec: v1alpha1.ComponentSpec{
+			Component: "ocm.software/test",
+			Version: &v1alpha1.VersionSelector{
+				Constraint: "2024.03.15",
+				Filter:     `^2025\.`,
+			},
+		},
+	}
+	_, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, registry)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("does not match filter"))
+	g.Expect(repo.listed).To(BeFalse())
+
+	// Matching filter takes the fast path without listing.
+	component.Spec.Version.Filter = `^2024\.`
+	got, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, registry)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(got).To(Equal("2024.03.15"))
+	g.Expect(repo.listed).To(BeFalse())
+}

@@ -422,7 +422,7 @@ func TestRegexScheme_RequiresFullMatch(t *testing.T) {
 	r.True(scheme.Matches("7"))
 	r.True(scheme.Valid("9"))
 
-	for _, nonVersion := range []string{">=5", "release-7-final", "7-final", "7\n", "\n7"} {
+	for _, nonVersion := range []string{">=5", "v7", "build-12", "7-rc", "release-7-final", "7-final", "7\n", "\n7"} {
 		r.False(scheme.Matches(nonVersion), "expected %q not to match", nonVersion)
 		r.False(scheme.Valid(nonVersion), "expected %q not to be valid", nonVersion)
 	}
@@ -435,4 +435,13 @@ func TestRegexScheme_RequiresFullMatch(t *testing.T) {
 	cmp, err := scheme.Compare("3", "9")
 	r.NoError(err)
 	r.Equal(-1, cmp)
+
+	reg := versioning.NewRegistry(scheme)
+	ok, err = reg.Satisfies("v9", ">=5")
+	r.NoError(err)
+	r.False(ok, "unmatched substring version must not satisfy constraint")
+
+	versions := []string{"7", "v9"}
+	r.NoError(reg.SortDescending(versions))
+	r.Equal([]string{"7", "v9"}, versions, "claimed version must sort ahead of unclaimed substring match")
 }
