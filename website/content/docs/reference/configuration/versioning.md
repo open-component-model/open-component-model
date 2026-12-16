@@ -269,6 +269,17 @@ An explicit empty list (`schemes: []`) behaves exactly like omitting the configu
 versioning for everything. The `builtin: loose-semver` fallback is required only once you list at least one custom
 scheme.
 
+### Where versions are validated
+
+- `ocm add component-version` rejects component, resource, source, and reference versions that match no configured
+  scheme. Versions are created there, so that is where enforcement happens.
+- Commands that address an existing version through a component reference (`get cv`, `transfer cv`,
+  `download resource`, `sign cv`, `verify cv`, `download plugin`, and the `--registry` of `plugin registry list` and
+  `plugin registry get`) check the version against the same schemes but only warn on a mismatch. The repository
+  answers whether the version exists.
+- The warning lists the configured schemes. A custom-only list without `builtin: loose-semver` makes semver references
+  warn.
+
 ## Related Documentation
 
 - [Guides: Configure a Versioning Scheme Tutorial]({{< relref "docs/guides/pack/configure-versioning.md" >}}) - Hands-on
