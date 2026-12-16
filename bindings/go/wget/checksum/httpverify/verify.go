@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -72,7 +73,7 @@ func Peek(
 		_ = resp.Body.Close()
 	} else {
 		slog.DebugContext(ctx, "httpverify: HEAD failed; falling through with empty headers",
-			"url", safeURL, "err", herr)
+			"url", safeURL, "err", sanitizeError(herr, safeURL))
 	}
 
 	exp, ok, err := checksum.ResolveAdvertised(ctx, policy, checksum.Input{
@@ -129,6 +130,16 @@ func sanitizeURL(raw string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+// sanitizeError redacts the URL carried by a *url.Error so query tokens and
+// userinfo are not written to logs.
+func sanitizeError(err error, safeURL string) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = safeURL
+	}
+	return err
 }
 
 type requestBuilder func(method, target string, body []byte) (*http.Client, *http.Request, error)
@@ -194,7 +205,8 @@ func checksumFile(
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		slog.DebugContext(ctx, "httpverify: checksum file request failed", "url", safeChecksumURL, "err", err)
+		slog.DebugContext(ctx, "httpverify: checksum file request failed", "url", safeChecksumURL,
+			"err", sanitizeError(err, safeChecksumURL))
 		return "", false
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -250,7 +262,11 @@ func parseChecksumFile(body []byte, limit int, artifactName string) (string, boo
 	if len(entries) == 0 {
 		return "", false
 	}
-	if len(entries) == 1 {
+	// Only treat a single entry as a single-entry file when the full file was
+	// read or it has no newline (e.g. a single line with a very long filename).
+	// A bounded prefix with a newline may be an oversized multi-line list, so
+	// require filename matching below instead of accepting an unrelated entry.
+	if len(entries) == 1 && (len(body) <= limit || len(rawLines) == 1) {
 		e := entries[0]
 		if e.truncated && len(e.fields) == 1 && strings.HasSuffix(e.raw, e.fields[0]) {
 			return "", false

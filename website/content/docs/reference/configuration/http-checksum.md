@@ -90,11 +90,12 @@ issued when HEAD returns 2xx, 405, or 501.
 Limitations of checksum files:
 
 - On the access fast path, the recorded digest is the value the server
-  publishes — OCM does not compare it with the artifact bytes. If an artifact
-  and its `.sha256` file are replaced together, verification (including
-  `verificationPolicy: Always` in the Kubernetes controller) passes without
-  downloading the artifact. Conversely, a stale `.sha256` file causes
-  verification and download to fail.
+  publishes — OCM does not compare it with the artifact bytes. With
+  `verificationPolicy: Always` in the Kubernetes controller, a checksum file
+  whose digest differs from the descriptor's pinned digest fails verification;
+  conversely, if the artifact is replaced while a stale `.sha256` file still
+  matches the descriptor's pinned digest, fast-path verification passes and
+  the mismatch is only detected when a full download hashes the bytes.
 - Single-entry files must start with a 64-character hex SHA-256 (bare hash or
   GNU `sha256sum` output). Multi-line files select the entry whose filename
   matches the artifact's URL basename and are rejected if none matches or if

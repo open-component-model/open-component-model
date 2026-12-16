@@ -84,9 +84,10 @@ func (i *InputMethod) GetResourceCredentialConsumerIdentity(_ context.Context, r
 // returns a blob streaming it as local blob data to be stored in the component version.
 //
 // The blob's digest is known up front when the resource pins a SHA-256 digest or
-// the source advertises one. The pinned digest and the checksum
-// policy are verified against the bytes as they are read: a mismatch fails the
-// blob's reader at the end of the body (its last Read and its Close).
+// the source advertises one in response headers. The pinned digest and the
+// checksum policy (response headers or the adjacent .sha256 checksum file) are
+// verified against the bytes as they are read: a mismatch fails the blob's
+// reader at the end of the body (its last Read and its Close).
 func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructorruntime.Resource, credentials runtime.Typed) (*constructor.ResourceInputMethodResult, error) {
 	wget := v1.Wget{}
 	if err := i.GetInputMethodScheme().Convert(resource.Input, &wget); err != nil {

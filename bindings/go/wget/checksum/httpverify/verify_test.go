@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -109,6 +110,8 @@ func TestParseChecksumFile(t *testing.T) {
 		{name: "multi-line no matching entry", body: shaA + "  other.tgz\n" + shaB + "  third.tgz\n", artifact: "app.tgz"},
 		{name: "multi-line conflicting hashes for same artifact", body: shaA + "  app.tgz\n" + shaB + "  ./app.tgz\n", artifact: "app.tgz"},
 		{name: "multi-line truncated last line ignored", body: shaA + "  other.tgz\n" + strings.Repeat(" ", limit) + shaB + "  app.tgz", artifact: "app.tgz"},
+		{name: "oversized prefix with unrelated first line rejected", body: shaA + "  other.tgz\n" + strings.Repeat(" ", limit), artifact: "app.tgz"},
+		{name: "oversized prefix with matching first line accepted", body: shaA + "  app.tgz\n" + strings.Repeat(" ", limit), artifact: "app.tgz", want: shaA, wantOK: true},
 		{name: "BSD format rejected", body: "SHA256 (app.tgz) = " + shaA + "\n", artifact: "app.tgz"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -124,4 +127,9 @@ func TestSanitizeURL(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "https://example.com/app.tgz", sanitizeURL("https://user:pass@example.com/app.tgz?token=secret#frag"))
 	assert.Equal(t, "<invalid-url>", sanitizeURL("://user:pass@bad"))
+
+	err := sanitizeError(&url.Error{Op: "Get", URL: "https://user:pass@example.com/app.tgz.sha256?token=secret", Err: io.EOF}, "https://example.com/app.tgz.sha256")
+	assert.NotContains(t, err.Error(), "secret")
+	assert.NotContains(t, err.Error(), "user:pass")
+	assert.Contains(t, err.Error(), "https://example.com/app.tgz.sha256")
 }
