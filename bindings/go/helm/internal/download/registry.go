@@ -21,6 +21,7 @@ import (
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/oci/looseref"
+	"ocm.software/open-component-model/bindings/go/oci/redact"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 )
 
@@ -135,7 +136,7 @@ func fetchLayer(ctx context.Context, repo *remote.Repository, desc ociImageSpecV
 		rc, err := repo.Blobs().Fetch(ctx, desc)
 		if err != nil {
 			// A registry may redirect the layer to a presigned URL.
-			return ocmhttp.RedactError(err)
+			return redact.Error(err)
 		}
 		defer func() {
 			err = errors.Join(err, rc.Close())

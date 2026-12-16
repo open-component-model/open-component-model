@@ -8,7 +8,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 
-	ocmhttp "ocm.software/open-component-model/bindings/go/http"
+	"ocm.software/open-component-model/bindings/go/oci/redact"
 	"ocm.software/open-component-model/bindings/go/oci/spec"
 )
 
@@ -37,12 +37,12 @@ var (
 )
 
 // Fetch fetches target and redacts the URL of a failed request. A registry may
-// redirect a blob to a presigned URL, which net/http puts into the error with
-// its query. Copies, layer reads and descriptor fetches all read through here.
+// redirect a blob to a presigned URL, which the transport error and the
+// registry error response both carry with its query. Copies, layer reads and descriptor fetches all read through here.
 func (r *RemoteStore) Fetch(ctx context.Context, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
 	rc, err := r.Repository.Fetch(ctx, target)
 	if err != nil {
-		return nil, ocmhttp.RedactError(err)
+		return nil, redact.Error(err)
 	}
 	return rc, nil
 }
