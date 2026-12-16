@@ -305,7 +305,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	// The verifications apply to the component version the resource belongs to, not to the component versions
-	// resolved through a reference path below, which are integrity-checked against their reference digest.
+	// resolved through a reference path below, which are integrity-checked against their reference digest unless
+	// the verification policy is Never.
 	verifications, err := verification.GetVerifications(cfg)
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetComponentVersionFailedReason, err.Error())
@@ -343,17 +344,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		referencedDescriptor,
 		resource.Spec.Resource.ByReference.ReferencePath,
 		resolveOpts,
+		resource.Spec.VerificationPolicy,
 	)
-	switch {
-	case errors.Is(err, resolution.ErrNotSafelyDigestible):
-		// Ignore error, but log event
-		event.New(r.EventRecorder, resource, nil, v1alpha1.EventSeverityError, "%s", err.Error())
-	default:
-		if err != nil {
-			status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetOCMResourceFailedReason, err.Error())
+	if err != nil {
+		status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetOCMResourceFailedReason, err.Error())
 
-			return ctrl.Result{}, fmt.Errorf("failed to resolve reference path: %w", err)
-		}
+		return ctrl.Result{}, fmt.Errorf("failed to resolve reference path: %w", err)
 	}
 
 	resourceIdentity := resource.Spec.Resource.ByReference.Resource
@@ -395,8 +391,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 
 			return ctrl.Result{}, fmt.Errorf("failed to verify resource: %w", err)
 		}
-	} else {
-		logger.V(1).Info("skip verifying resource: verification policy is Never")
 	}
 
 	logger.V(1).Info("retrieved resource", "component", fmt.Sprintf("%s:%s", resourceDescriptor.Component.Name, resourceDescriptor.Component.Version),
@@ -420,6 +414,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	status.MarkReady(r.EventRecorder, resource, "Applied version %s", matchedResource.Version)
+
+	// After MarkReady, because the event takes its reason from the Ready condition.
+	if resource.Spec.VerificationPolicy == v1alpha1.VerificationPolicyNever {
+		unverified := fmt.Sprintf("resource %s of component version %s:%s is not verified",
+			matchedResource.Name, resourceDescriptor.Component.Name, resourceDescriptor.Component.Version)
+		if len(resource.Spec.Resource.ByReference.ReferencePath) > 0 {
+			unverified += ", nor are the component references on the reference path to it"
+		}
+		event.New(r.EventRecorder, resource, nil, v1alpha1.EventSeverityError, "verificationPolicy is Never: %s", unverified)
+	}
 
 	return ctrl.Result{}, nil
 }

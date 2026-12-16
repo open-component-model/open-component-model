@@ -43,7 +43,7 @@ func TestLevels(t *testing.T) {
 	}, names)
 }
 
-func TestPublisherSign(t *testing.T) {
+func TestPublisherDigestAndSign(t *testing.T) {
 	r := require.New(t)
 	s, err := newSigner()
 	r.NoError(err)
@@ -59,7 +59,7 @@ func TestPublisherSign(t *testing.T) {
 		}
 	}
 	child := desc("child")
-	r.NoError(p.sign(t.Context(), child))
+	r.NoError(p.digestAndSign(t.Context(), child))
 
 	parent := desc("parent")
 	dig, err := p.componentDigest("child", "1.0.0")
@@ -69,7 +69,7 @@ func TestPublisherSign(t *testing.T) {
 		Component:   "child",
 		Digest:      dig,
 	}}
-	r.NoError(p.sign(t.Context(), parent))
+	r.NoError(p.digestAndSign(t.Context(), parent))
 
 	// The controller checks a child against its reference digest by digesting the child again.
 	again, err := signing.GenerateDigest(t.Context(), child, slog.Default(), dig.NormalisationAlgorithm, dig.HashAlgorithm)
@@ -85,7 +85,26 @@ func TestPublisherSign(t *testing.T) {
 	}))
 }
 
-func TestPublisherSignRefusesMissingDigest(t *testing.T) {
+func TestPublisherDigestAndSignWithoutSigner(t *testing.T) {
+	r := require.New(t)
+	p := &publisher{digests: map[string]descriptor.Digest{}}
+
+	desc := &descriptor.Descriptor{
+		Meta: descriptor.Meta{Version: "v2"},
+		Component: descriptor.Component{
+			Provider:      descriptor.Provider{Name: "ocm.software"},
+			ComponentMeta: descriptor.ComponentMeta{ObjectMeta: descriptor.ObjectMeta{Name: "child", Version: "1.0.0"}},
+		},
+	}
+	r.NoError(p.digestAndSign(t.Context(), desc))
+	r.Empty(desc.Signatures)
+
+	dig, err := p.componentDigest("child", "1.0.0")
+	r.NoError(err, "a parent needs the digest for its reference, signed or not")
+	r.NoError(signing.VerifyDigestMatchesDescriptor(t.Context(), desc, descriptor.Signature{Digest: dig}, slog.Default()))
+}
+
+func TestPublisherDigestAndSignRefusesMissingDigest(t *testing.T) {
 	r := require.New(t)
 	s, err := newSigner()
 	r.NoError(err)
@@ -102,7 +121,7 @@ func TestPublisherSignRefusesMissingDigest(t *testing.T) {
 			}},
 		},
 	}
-	r.ErrorContains(p.sign(t.Context(), desc), "missing digest in componentReference")
+	r.ErrorContains(p.digestAndSign(t.Context(), desc), "missing digest in componentReference")
 	r.Empty(desc.Signatures)
 
 	_, err = p.componentDigest("child", "1.0.0")
