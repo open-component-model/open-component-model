@@ -66,7 +66,7 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to fetch %s : %s", href, resp.Status)
+		return fmt.Errorf("failed to fetch %s : %s", ocmhttp.RedactURL(href), resp.Status)
 	}
 	_, err = io.Copy(w, resp.Body)
 	return err
@@ -77,11 +77,11 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bool) (string, error) {
 	u, err := url.Parse(href)
 	if err != nil {
-		return "", fmt.Errorf("invalid chart URL %q: %w", href, err)
+		return "", fmt.Errorf("invalid chart URL: %w", ocmhttp.RedactError(err))
 	}
 	name := path.Base(u.Path)
 	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return "", fmt.Errorf("chart URL %q does not name a chart file", href)
+		return "", fmt.Errorf("chart URL %q does not name a chart file", ocmhttp.RedactURL(href))
 	}
 
 	target := filepath.Join(dir, name)
@@ -101,9 +101,9 @@ func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bo
 		})
 		switch {
 		case errors.Is(err, errNoRemoteProvenance):
-			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", href, "error", err)
+			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", ocmhttp.RedactURL(href), "error", err)
 		case err != nil:
-			return "", fmt.Errorf("error storing provenance file of chart %q: %w", href, err)
+			return "", fmt.Errorf("error storing provenance file of chart %q: %w", ocmhttp.RedactURL(href), err)
 		}
 	}
 	return target, nil

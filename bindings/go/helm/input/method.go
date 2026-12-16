@@ -14,6 +14,7 @@ import (
 	credsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/helm/spec/input"
 	"ocm.software/open-component-model/bindings/go/helm/spec/input/v1"
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/oci/looseref"
 	access "ocm.software/open-component-model/bindings/go/oci/spec/access"
@@ -139,7 +140,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 func (i *InputMethod) createRemoteResourceAccess(resource *constructorruntime.Resource, helm v1.Helm, chart *ReadOnlyChart) (*constructorruntime.Resource, error) {
 	ref, err := looseref.ParseReference(helm.Repository)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse target access image reference %q: %w", helm.Repository, err)
+		return nil, fmt.Errorf("failed to parse target access image reference %q: %w", ocmhttp.RedactURL(helm.Repository), err)
 	}
 
 	if ref.Tag == "" {

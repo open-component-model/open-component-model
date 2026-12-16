@@ -114,7 +114,7 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	resolvedRepo, err := resolveHTTPChartURL(ctx, helmRepo, opt.Version,
 		&httpGetter{client: indexClient, username: username, password: password, baseURL: helmRepo})
 	if err != nil {
-		return nil, fmt.Errorf("error resolving chart URL %q via index.yaml: %w", helmRepo, err)
+		return nil, fmt.Errorf("error resolving chart URL %q via index.yaml: %w", ocmhttp.RedactURL(helmRepo), err)
 	}
 
 	p := &puller{
@@ -158,7 +158,7 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	case statErr == nil:
 		if keyring != "" {
 			if err := verifyProvenance(savedPath, keyring); err != nil {
-				return nil, fmt.Errorf("error verifying provenance of chart %q: %w", helmRepo, err)
+				return nil, fmt.Errorf("error verifying provenance of chart %q: %w", ocmhttp.RedactURL(helmRepo), err)
 			}
 		}
 		if result.ProvBlob, err = filesystem.GetBlobFromOSPath(provPath); err != nil {
@@ -192,11 +192,11 @@ type puller struct {
 func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, chartDir string, pin godigest.Digest) (string, bool, error) {
 	if !strings.HasPrefix(resolvedRepo, "oci://") {
 		if pin != "" {
-			return "", false, fmt.Errorf("a manifest digest pins only oci:// chart references, got %q", resolvedRepo)
+			return "", false, fmt.Errorf("a manifest digest pins only oci:// chart references, got %q", ocmhttp.RedactURL(resolvedRepo))
 		}
 		savedPath, err := p.charts.download(ctx, resolvedRepo, chartDir, p.withProv)
 		if err != nil {
-			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, wantVersion, err)
+			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", ocmhttp.RedactURL(helmRepo), wantVersion, err)
 		}
 		return savedPath, false, nil
 	}
@@ -221,7 +221,7 @@ func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, 
 			return "", false, fmt.Errorf("error determining chart version: %w", err)
 		}
 		if reference, err = chartManifestReference(ctx, repo, ref, version); err != nil {
-			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
+			return "", false, fmt.Errorf("error downloading chart %q version %q: %w", ocmhttp.RedactURL(helmRepo), version, err)
 		}
 		if name, err = chartFileName(ref.Repository, version); err != nil {
 			return "", false, err
@@ -230,7 +230,7 @@ func (p *puller) pull(ctx context.Context, helmRepo, resolvedRepo, wantVersion, 
 
 	savedPath := filepath.Join(chartDir, name)
 	if err := pullChartManifest(ctx, repo, reference, savedPath, p.withProv); err != nil {
-		return "", false, fmt.Errorf("error downloading chart %q version %q: %w", helmRepo, version, err)
+		return "", false, fmt.Errorf("error downloading chart %q version %q: %w", ocmhttp.RedactURL(helmRepo), version, err)
 	}
 	return savedPath, name == unnamedChart, nil
 }
@@ -306,7 +306,7 @@ func verifyProvenance(chartPath, keyring string) error {
 func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Config) (bool, error) {
 	u, err := url.Parse(helmRepo)
 	if err != nil {
-		return false, fmt.Errorf("invalid helm repository URL %q: %w", helmRepo, err)
+		return false, fmt.Errorf("invalid helm repository URL: %w", ocmhttp.RedactError(err))
 	}
 	scheme, host := u.Scheme, u.Host
 	switch scheme {
@@ -314,7 +314,7 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 	case "oci":
 		ref, err := looseref.ParseReference(strings.TrimPrefix(helmRepo, "oci://"))
 		if err != nil {
-			return false, fmt.Errorf("invalid helm OCI reference %q: %w", helmRepo, err)
+			return false, fmt.Errorf("invalid helm OCI reference %q: %w", ocmhttp.RedactURL(helmRepo), err)
 		}
 		scheme, host = "", ref.Host()
 	default:
@@ -322,7 +322,7 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 	}
 	plain, err := ocmhttp.PlainHTTPFor(ctx, cfg, host, scheme, false)
 	if err != nil {
-		return false, fmt.Errorf("helm repository %q: %w", helmRepo, err)
+		return false, fmt.Errorf("helm repository %q: %w", ocmhttp.RedactURL(helmRepo), err)
 	}
 	return plain, nil
 }
@@ -335,7 +335,7 @@ func getVersion(versionOverride, helmRepo string) (string, error) {
 		stripped := strings.TrimPrefix(helmRepo, "oci://")
 		ref, err := looseref.ParseReference(stripped)
 		if err != nil {
-			return "", fmt.Errorf("error parsing helm repository reference %q: %w", helmRepo, err)
+			return "", fmt.Errorf("error parsing helm repository reference %q: %w", ocmhttp.RedactURL(helmRepo), err)
 		}
 
 		if ref.Tag == "" {
@@ -394,16 +394,16 @@ func resolveHTTPChartURL(ctx context.Context, helmRepo, requestedVersion string,
 
 	cv, err := ChartVersionFromIndex(idx, chartName, chartVersion)
 	if err != nil {
-		return "", fmt.Errorf("error resolving chart in index at %q: %w", repoBase, err)
+		return "", fmt.Errorf("error resolving chart in index at %q: %w", ocmhttp.RedactURL(repoBase), err)
 	}
 
 	if len(cv.URLs) == 0 {
-		return "", fmt.Errorf("chart %q version %q has no download URLs in index at %q", chartName, chartVersion, repoBase)
+		return "", fmt.Errorf("chart %q version %q has no download URLs in index at %q", chartName, chartVersion, ocmhttp.RedactURL(repoBase))
 	}
 
 	absURL, err := resolveReferenceURL(repoBase, cv.URLs[0])
 	if err != nil {
-		return "", fmt.Errorf("error resolving chart URL %q against base %q: %w", cv.URLs[0], repoBase, err)
+		return "", fmt.Errorf("error resolving chart URL %q against base %q: %w", ocmhttp.RedactURL(cv.URLs[0]), ocmhttp.RedactURL(repoBase), err)
 	}
 
 	return absURL, nil
