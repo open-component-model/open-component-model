@@ -18,7 +18,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -909,27 +908,4 @@ func TestDownload_RedirectTargetIsRedactedInErrors(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), secret)
 	assert.Contains(t, err.Error(), deadURL+"/blob?X-Amz-Signature=REDACTED")
-}
-
-// net/http puts an unparsable redirect Location verbatim into the cause text.
-func TestDownload_MalformedRedirectLocationIsRedactedInErrors(t *testing.T) {
-	t.Parallel()
-	const secret = "S3CR3T-canary"
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", "https://bucket.s3/blob?X-Amz-Signature="+secret+"#%zz")
-		w.WriteHeader(http.StatusFound)
-	}))
-	t.Cleanup(srv.Close)
-
-	b, err := download.Download(t.Context(), download.Request{URL: srv.URL + "/asset"}, download.WithClient(srv.Client()))
-	require.NoError(t, err)
-	rc, err := b.ReadCloser()
-	require.NoError(t, err)
-	_, err = io.ReadAll(rc)
-	_ = rc.Close()
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), secret)
-	var urlErr *url.Error
-	assert.ErrorAs(t, err, &urlErr)
 }

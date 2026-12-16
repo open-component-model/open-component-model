@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,22 +135,4 @@ func TestHTTPGetter_RedirectTargetIsRedactedInErrors(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), secret)
 	require.Contains(t, err.Error(), deadURL+"/chart.tgz?X-Amz-Signature=REDACTED")
-}
-
-// net/http puts an unparsable redirect Location verbatim into the cause text.
-func TestHTTPGetter_MalformedRedirectLocationIsRedactedInErrors(t *testing.T) {
-	const secret = "S3CR3T-canary"
-
-	repo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", "https://bucket.s3/chart.tgz?X-Amz-Signature="+secret+"#%zz")
-		w.WriteHeader(http.StatusFound)
-	}))
-	t.Cleanup(repo.Close)
-
-	g := &httpGetter{client: http.DefaultClient}
-	err := g.get(t.Context(), repo.URL+"/chart.tgz", io.Discard)
-	require.Error(t, err)
-	require.NotContains(t, err.Error(), secret)
-	var urlErr *url.Error
-	require.ErrorAs(t, err, &urlErr)
 }

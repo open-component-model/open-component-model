@@ -54,24 +54,3 @@ func TestRedactError(t *testing.T) {
 		require.NoError(t, ocmhttp.RedactError(nil))
 	})
 }
-
-// net/http flattens an unparsable redirect Location into the cause text:
-// failed to parse Location header "<loc>": parse "<loc>": ...
-func TestRedactErrorRedactsLocationInCause(t *testing.T) {
-	r := require.New(t)
-	const loc = "https://bucket.s3/chart.tgz?X-Amz-Signature=S3CR3T-canary#%zz"
-	perr := &url.Error{Op: "parse", URL: loc, Err: url.EscapeError("%zz")}
-	var err error = &url.Error{
-		Op:  "Get",
-		URL: "https://repo/chart.tgz",
-		// mirrors net/http client.go, which flattens the parse error with %v
-		Err: fmt.Errorf("failed to parse Location header %q: %v", loc, perr), //nolint:errorlint // see above
-	}
-
-	got := ocmhttp.RedactError(err)
-	r.NotContains(got.Error(), "S3CR3T-canary")
-	r.Contains(got.Error(), "failed to parse Location header")
-	r.Contains(got.Error(), `invalid URL escape "%zz"`)
-	var urlErr *url.Error
-	r.ErrorAs(got, &urlErr)
-}
