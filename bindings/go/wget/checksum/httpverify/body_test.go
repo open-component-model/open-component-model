@@ -39,13 +39,7 @@ func TestBodyChecks_ResponseHeaders(t *testing.T) {
 	t.Cleanup(func() { assert.Equal(t, int32(1), fileGETs.Load()) })
 	check, verify := httpverify.BodyChecks(t.Context(), srv.Client(), nil,
 		download.Request{URL: srv.URL + "/resource"},
-		checksum.Policy{
-			Sources: append(checksum.BuiltinSources(), checksum.Source{
-				Type:       checksum.SourceChecksumFile,
-				Algorithms: []checksum.Algorithm{checksum.SHA256},
-			}),
-			OnMissing: checksum.Fail,
-		})
+		checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail}, true)
 	for _, value := range []string{"", sha, strings.Repeat("0", 64)} {
 		t.Run("header="+value, func(t *testing.T) {
 			t.Parallel()
@@ -94,8 +88,8 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 		}{
 			{name: "Require checksum file", mode: requireMode, file: strings.ToUpper(sha) + "  resource\n", wantFileGETs: 1},
 			{name: "Prefer checksum file", mode: preferMode, file: sha, wantFileGETs: 1},
-			{name: "Require disabled by default", mode: requireMode, disableFile: true, file: sha, wantErr: "onMissing"},
-			{name: "Prefer disabled by default", mode: preferMode, disableFile: true, file: bad},
+			{name: "Require opted out", mode: requireMode, disableFile: true, file: sha, wantErr: "onMissing"},
+			{name: "Prefer opted out", mode: preferMode, disableFile: true, file: bad},
 			{name: "multi-line matching entry", mode: requireMode, file: bad + "  other\n" + sha + "  resource\n", wantFileGETs: 1},
 			{name: "multi-line no matching entry", mode: requireMode, file: sha + "  other\n" + bad + "  another\n", wantErr: "onMissing", wantFileGETs: 1},
 			{name: "Require truncated token", mode: requireMode, file: padding + sha + "Z", wantErr: "onMissing", wantFileGETs: 1},
@@ -168,9 +162,9 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 				}))
 				t.Cleanup(srv.Close)
 				cfg := &checksumhttpv1alpha1.Config{Mode: tt.mode}
-				if !tt.disableFile {
-					enabled := true
-					cfg.ChecksumFile = &enabled
+				if tt.disableFile {
+					disabled := false
+					cfg.ChecksumFile = &disabled
 				}
 				var creds runtime.Typed
 				if !tt.noCreds {

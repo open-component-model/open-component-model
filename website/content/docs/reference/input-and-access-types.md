@@ -670,8 +670,8 @@ access there (see [Transfer Configuration]({{< relref "docs/reference/configurat
 {{< /callout >}}
 
 The `checksum.http.config.ocm.software/v1alpha1` configuration can pin the
-access digest from HEAD response headers, or from the SHA-256 checksum file
-next to the artifact when `checksumFile: true` is configured, with no body
+access digest from HEAD response headers or the SHA-256 checksum file next
+to the artifact (can be disabled via `checksumFile: false`), with no body
 download. See
 [HTTP Checksum Configuration]({{< relref "http-checksum.md" >}}).
 

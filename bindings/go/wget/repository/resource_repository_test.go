@@ -630,23 +630,26 @@ func TestProcessResourceDigest_AccessFastPath(t *testing.T) {
 		return s
 	}
 	checksumRepo := func(srv *httptest.Server, mode checksumhttpv1alpha1.ChecksumMode) *repository.ResourceRepository {
-		enabled := true
 		return repository.NewResourceRepository(repository.WithHTTPClient(srv.Client()),
-			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: mode, ChecksumFile: &enabled}))
+			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: mode}))
 	}
 
-	t.Run("checksum file is opt-in and ignored by default", func(t *testing.T) {
+	t.Run("checksum file can be opted out", func(t *testing.T) {
 		t.Parallel()
 		srv := newChecksumFileServer(t, strings.Repeat("0", 64))
+		disabled := false
 		repo := repository.NewResourceRepository(repository.WithHTTPClient(srv.Client()),
-			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{Mode: checksumhttpv1alpha1.ChecksumModePrefer}))
+			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{
+				Mode:         checksumhttpv1alpha1.ChecksumModePrefer,
+				ChecksumFile: &disabled,
+			}))
 		processed, err := repo.ProcessResourceDigest(t.Context(),
 			wgetResource(t, srv.URL, map[string]any{"url": srv.URL + "/resource"}), nil)
 		require.NoError(t, err)
 		require.NotNil(t, processed.Digest)
-		assert.Equal(t, sha256, processed.Digest.Value, "default config must hash the body instead of trusting .sha256")
+		assert.Equal(t, sha256, processed.Digest.Value, "opted-out config must hash the body instead of trusting .sha256")
 		assert.Equal(t, int32(1), srv.bodyGETs.Load())
-		assert.Nil(t, srv.sidecarAu.Load(), "the checksum file must not be requested when not opted in")
+		assert.Nil(t, srv.sidecarAu.Load(), "the checksum file must not be requested when opted out")
 	})
 
 	for _, mode := range []checksumhttpv1alpha1.ChecksumMode{checksumhttpv1alpha1.ChecksumModePrefer, checksumhttpv1alpha1.ChecksumModeRequire} {
@@ -974,11 +977,9 @@ func TestProcessResourceDigest_PeekRedirectSafety(t *testing.T) {
 		}))
 		defer origin.Close()
 
-		enabled := true
 		repo := repository.NewResourceRepository(repository.WithHTTPClient(downstream.Client()),
 			repository.WithChecksumConfig(&checksumhttpv1alpha1.Config{
-				Mode:         checksumhttpv1alpha1.ChecksumModeRequire,
-				ChecksumFile: &enabled,
+				Mode: checksumhttpv1alpha1.ChecksumModeRequire,
 			}))
 		creds := &credv1.WgetCredentials{
 			Type:          runtime.NewVersionedType(credv1.WgetCredentialsType, credv1.Version),

@@ -11,9 +11,8 @@ import (
 type SourceType string
 
 const (
-	SourceHTTPHeader   SourceType = "httpHeader"
-	SourceChecksumFile SourceType = "checksumFile"
-	SourceStream       SourceType = "stream"
+	SourceHTTPHeader SourceType = "httpHeader"
+	SourceStream     SourceType = "stream"
 )
 
 // Source is one resolved checksum strategy.
@@ -157,9 +156,6 @@ func ResolveAdvertised(ctx context.Context, policy Policy, in Input, prefer []Al
 			}
 			slog.DebugContext(ctx, "checksum: advertised header source yielded nothing",
 				"url", in.URL, "index", i, "candidates", len(candidates))
-		case SourceChecksumFile:
-			// Checksum files are fetched at the HTTP layer (httpverify), not from
-			// response headers.
 		default:
 			return Expected{}, false, fmt.Errorf("unsupported checksum source type %q", src.Type)
 		}

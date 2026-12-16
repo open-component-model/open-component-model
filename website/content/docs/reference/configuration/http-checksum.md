@@ -40,7 +40,8 @@ configurations:
     hosts:
       "repo.example.com":
         mode: Require
-        checksumFile: true
+      "untrusted.example.com":
+        checksumFile: false
 ```
 
 By default the CLI looks for configuration in `$HOME/.ocmconfig`. Pass
@@ -69,18 +70,18 @@ Checksum verification starts with headers: OCM understands the IETF-standard
 the non-standard `x-checksum-sha256`/`x-checksum-sha1`/`x-checksum-md5` family
 (plus `x-goog-meta-*` and `x-amz-meta-*` variants).
 
-On the access side, when `checksumFile: true` is enabled (opt-in, off by
-default) and response headers advertise no SHA-256 or SHA-512 checksum, OCM
-also requests the SHA-256 checksum file next to the artifact
-(`<artifact URL>.sha256`, the Maven convention) with the same headers and
-credentials. If it contains a usable SHA-256 hex value, it satisfies both
-`Require` and `Prefer` without an artifact body download.
+On the access side, when response headers advertise no SHA-256 or SHA-512
+checksum (and `checksumFile` is not set to `false`), OCM also requests the
+SHA-256 checksum file next to the artifact (`<artifact URL>.sha256`, the
+Maven convention) with the same headers and credentials. If it contains a
+usable SHA-256 hex value, it satisfies both `Require` and `Prefer` without
+an artifact body download.
 
-Input resources and by-value downloads also use the checksum file when
-`checksumFile: true` is enabled and response headers advertise no accepted
-checksum. OCM verifies the streamed bytes against it. This check uses the
-actual download response, without an additional HEAD, and reads the checksum
-file at most once per blob.
+Input resources and by-value downloads also use the checksum file (unless
+`checksumFile: false`) when response headers advertise no accepted checksum.
+OCM verifies the streamed bytes against it. This check uses the actual
+download response, without an additional HEAD, and reads the checksum file at
+most once per blob.
 
 During body verification, the artifact response stays open while the checksum
 file is fetched. A custom HTTP/1 client must leave connection capacity for
@@ -88,16 +89,18 @@ that request while artifact responses are open.
 
 Checksum-file requests are limited to GET requests with no body and a URL
 path that does not end in `/`. On the access fast path, the request is only
-issued when HEAD returns 2xx, 405, or 501.
+issued when HEAD returns 2xx, 405, or 501. Set `checksumFile: false`
+globally or per host to disable checksum-file lookup.
 
-Limitations of `checksumFile: true`:
+Limitations of checksum files:
 
 - On the access fast path, the recorded digest is the value the server
   publishes — OCM does not compare it with the artifact bytes. If an artifact
   and its `.sha256` file are replaced together, verification (including
   `verificationPolicy: Always` in the Kubernetes controller) passes without
   downloading the artifact. Conversely, a stale `.sha256` file causes
-  verification and download to fail.
+  verification and download to fail. Set `checksumFile: false` for hosts
+  where `.sha256` files should not be trusted.
 - Single-entry files must start with a 64-character hex SHA-256 (bare hash or
   GNU `sha256sum` output). Multi-line files select the entry whose filename
   matches the artifact's URL basename and are rejected if none matches or if
@@ -109,11 +112,11 @@ Limitations of `checksumFile: true`:
 ### `Require`
 
 - **Access side:** issues HEAD and pins the digest from a checksum header, or
-  from the SHA-256 checksum file when `checksumFile: true`. Aborts if neither
-  supplies a usable checksum.
+  from the SHA-256 checksum file unless `checksumFile: false`. Aborts if
+  neither supplies a usable checksum.
 - **Input side:** downloads the body and verifies the bytes against a
-  checksum header, or against the SHA-256 checksum file when
-  `checksumFile: true`. Fails if neither supplies an accepted checksum.
+  checksum header, or against the SHA-256 checksum file unless
+  `checksumFile: false`. Fails if neither supplies an accepted checksum.
 
 Use this mode when every mirror is expected to supply a checksum.
 
@@ -122,11 +125,11 @@ Use this mode when every mirror is expected to supply a checksum.
 This is the default when `mode` is not set.
 
 - **Access side:** checks response headers via HEAD, then the SHA-256
-  checksum file when `checksumFile: true`. If neither supplies a usable
+  checksum file unless `checksumFile: false`. If neither supplies a usable
   checksum, downloads the body and hashes it as SHA-256.
 - **Input side:** downloads the body and verifies against a checksum header,
-  or against the SHA-256 checksum file when `checksumFile: true`. If neither
-  supplies an accepted checksum, records SHA-256 unverified.
+  or against the SHA-256 checksum file unless `checksumFile: false`. If
+  neither supplies an accepted checksum, records SHA-256 unverified.
 
 ### `Skip`
 
@@ -146,7 +149,7 @@ each resolved independently as (tightest wins):
    Entries keyed `host:port` win over bare-hostname entries (case-insensitive
    host matching).
 2. The top-level `mode` or `checksumFile`.
-3. Defaults: `mode: Prefer`, `checksumFile: false`.
+3. Defaults: `mode: Prefer`, `checksumFile: true`.
 
 A pinned `digest` on the resource itself is checked against the same authority
 as the mode — the downloaded bytes on the input path, the source-advertised

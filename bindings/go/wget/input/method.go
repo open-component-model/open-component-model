@@ -102,7 +102,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 		client = httpclient.New(httpclient.WithConfig(i.HTTPConfig))
 	}
 
-	policy, hasPolicy := httpverify.PolicyForURL(i.ChecksumConfig, wget.URL)
+	policy, hasPolicy := httpverify.PolicyForMode(i.ChecksumConfig.ModeForURL(wget.URL))
 	var (
 		check  download.HeaderCheck
 		verify download.Verifier
@@ -110,7 +110,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 	if hasPolicy {
 		check, verify = httpverify.BodyChecks(ctx, client, credentials, download.Request{
 			URL: wget.URL, Header: wget.Header, Verb: wget.Verb, Body: wget.Body, NoRedirect: wget.NoRedirect,
-		}, policy)
+		}, policy, i.ChecksumConfig.ChecksumFileForURL(wget.URL))
 	}
 
 	var providedHex string

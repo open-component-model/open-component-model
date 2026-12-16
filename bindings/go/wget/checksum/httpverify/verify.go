@@ -1,10 +1,9 @@
 // Package httpverify runs a resolved [checksum.Policy] over a downloaded body
 // or a source's advertised response headers (RFC 9530 Content-Digest and the
 // x-checksum-* family). BodyChecks resolves a checksum before reading a
-// response and verifies its streamed bytes, optionally falling back to the
-// SHA-256 checksum file next to the artifact when the policy includes
-// [checksum.SourceChecksumFile]. Peek uses HEAD and the same opt-in checksum
-// file to pin an access digest without an artifact download.
+// response and verifies its streamed bytes, falling back to the SHA-256
+// checksum file next to the artifact unless disabled. Peek uses HEAD and the
+// same checksum file to pin an access digest without an artifact download.
 package httpverify
 
 import (
@@ -30,22 +29,24 @@ import (
 // PeekRequest mirrors the artifact download's representation-selecting inputs
 // so the HEAD probes the same representation the body download would fetch.
 type PeekRequest struct {
-	URL        string
-	Header     map[string][]string
-	Body       []byte
-	NoRedirect bool
+	URL                 string
+	Header              map[string][]string
+	Body                []byte
+	NoRedirect          bool
+	DisableChecksumFile bool
 }
 
 // Peek resolves policy against the source WITHOUT downloading the body: a
 // single credentialed HEAD harvests response headers and returns the first
 // advertised digest whose algorithm appears in prefer (empty means
-// [checksum.All]). When the headers advertise nothing, policy includes
-// [checksum.SourceChecksumFile] and prefer allows SHA-256, the SHA-256 checksum
-// file next to the artifact (<artifact URL>.sha256, the Maven convention) is
-// requested the same way, unless the request has a body or HEAD did not return
-// 2xx, 405, or 501. Callers must use this fast path only for artifacts fetched
-// with GET. Redirects are refused when NoRedirect is set or credentials are
-// attached, so a 3xx cannot forward Authorization across an origin change.
+// [checksum.All]). When the headers advertise nothing, checksum-file lookup is
+// enabled (DisableChecksumFile is false and policy has no stream source), and
+// prefer allows SHA-256, the SHA-256 checksum file next to the artifact
+// (<artifact URL>.sha256, the Maven convention) is requested the same way,
+// unless the request has a body or HEAD did not return 2xx, 405, or 501.
+// Callers must use this fast path only for artifacts fetched with GET.
+// Redirects are refused when NoRedirect is set or credentials are attached, so
+// a 3xx cannot forward Authorization across an origin change.
 func Peek(
 	ctx context.Context,
 	baseClient *http.Client,
@@ -81,7 +82,7 @@ func Peek(
 	}, prefer)
 	// A checksum file describes the file at a URL, not a response selected by a
 	// request body.
-	if err != nil || ok || len(req.Body) > 0 || !checksumFileAllowed(policy, prefer) {
+	if err != nil || ok || req.DisableChecksumFile || len(req.Body) > 0 || !checksumFileAllowed(policy, prefer) {
 		return exp, ok, err
 	}
 	if !headAllowsChecksumFile(headStatus) {
@@ -104,24 +105,18 @@ func headAllowsChecksumFile(status int) bool {
 		status == http.StatusNotImplemented
 }
 
-// checksumFileAllowed reports whether policy permits falling back to a SHA-256
-// checksum file and prefer allows SHA-256. A stream source appearing before
-// [checksum.SourceChecksumFile] stops resolution before the checksum file.
+// checksumFileAllowed reports whether policy and prefer permit falling back to
+// a SHA-256 checksum file. A stream source stops resolution before any fallback.
 func checksumFileAllowed(policy checksum.Policy, prefer []checksum.Algorithm) bool {
 	if len(prefer) > 0 && !slices.Contains(prefer, checksum.SHA256) {
 		return false
 	}
 	for _, src := range policy.Sources {
-		switch src.Type {
-		case checksum.SourceStream:
+		if src.Type == checksum.SourceStream {
 			return false
-		case checksum.SourceChecksumFile:
-			if len(src.Algorithms) == 0 || slices.Contains(src.Algorithms, checksum.SHA256) {
-				return true
-			}
 		}
 	}
-	return false
+	return true
 }
 
 // sanitizeURL strips userinfo, query parameters and fragment so credentials
@@ -299,24 +294,15 @@ func isValidSHA256Hex(s string) bool {
 	return err == nil
 }
 
-// PolicyForURL adapts a wire [checksumhttpv1alpha1.Config] for rawURL to a
+// PolicyForMode adapts a wire [checksumhttpv1alpha1.ChecksumMode] to a body-
 // verification Policy: Require fails when nothing is advertised, Prefer records
 // SHA-256 unverified, Skip performs no verification (ok=false). Empty is Prefer.
-// When ChecksumFileForURL is true, [checksum.SourceChecksumFile] is appended
-// after response headers.
-func PolicyForURL(cfg *checksumhttpv1alpha1.Config, rawURL string) (checksum.Policy, bool) {
-	sources := checksum.BuiltinSources()
-	if cfg.ChecksumFileForURL(rawURL) {
-		sources = append(sources, checksum.Source{
-			Type:       checksum.SourceChecksumFile,
-			Algorithms: []checksum.Algorithm{checksum.SHA256},
-		})
-	}
-	switch cfg.ModeForURL(rawURL).Normalize() {
+func PolicyForMode(mode checksumhttpv1alpha1.ChecksumMode) (checksum.Policy, bool) {
+	switch mode.Normalize() {
 	case checksumhttpv1alpha1.ChecksumModeRequire:
-		return checksum.Policy{Sources: sources, OnMissing: checksum.Fail}, true
+		return checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail}, true
 	case checksumhttpv1alpha1.ChecksumModePrefer:
-		return checksum.Policy{Sources: sources, OnMissing: checksum.Compute}, true
+		return checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Compute}, true
 	default: // Skip
 		return checksum.Policy{}, false
 	}

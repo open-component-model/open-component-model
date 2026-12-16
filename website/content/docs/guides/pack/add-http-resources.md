@@ -496,7 +496,7 @@ A pinned resource `digest` protects consumers after the build, but the first
 `ocm add cv` still trusts whatever the server sends. A **source-side checksum**
 closes that gap: OCM compares the downloaded bytes against a digest the source
 advertises in response headers (RFC 9530 `Content-Digest`, `x-checksum-*`) or
-an opt-in `.sha256` checksum file, and fails on a mismatch. It is configured
+an adjacent `.sha256` checksum file, and fails on a mismatch. It is configured
 centrally via
 `checksum.http.config.ocm.software/v1alpha1`, not in the constructor. See
 [HTTP Checksum Configuration]({{< relref "docs/reference/configuration/http-checksum.md" >}})

@@ -118,13 +118,13 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 		return nil, fmt.Errorf("error converting resource access spec: %w", err)
 	}
 	url := wget.URL
-	policy, hasPolicy := httpverify.PolicyForURL(r.checksumConfig, url)
+	policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(url))
 
 	var extra []download.Option
 	if hasPolicy {
 		check, verify := httpverify.BodyChecks(ctx, r.client, credentials, download.Request{
 			URL: url, Header: wget.Header, Verb: wget.Verb, Body: wget.Body, NoRedirect: wget.NoRedirect,
-		}, policy)
+		}, policy, r.checksumConfig.ChecksumFileForURL(url))
 		extra = append(extra,
 			download.WithHeaderCheck(func(header http.Header) error {
 				if err := check(header); err != nil {
@@ -209,7 +209,7 @@ func (r *ResourceRepository) GetResourceDigestProcessorCredentialConsumerIdentit
 // with no usable checksum). A pinned Digest must agree with the source used.
 func (r *ResourceRepository) ProcessResourceDigest(ctx context.Context, resource *descriptor.Resource, credentials runtime.Typed) (*descriptor.Resource, error) {
 	url := policyURL(resource)
-	if policy, hasPolicy := httpverify.PolicyForURL(r.checksumConfig, url); hasPolicy {
+	if policy, hasPolicy := httpverify.PolicyForMode(r.checksumConfig.ModeForURL(url)); hasPolicy {
 		result, done, err := r.processDigestViaPeek(ctx, resource, credentials, policy)
 		if err != nil {
 			return nil, err
@@ -304,10 +304,11 @@ func (r *ResourceRepository) processDigestViaPeek(
 		return nil, false, nil
 	}
 	exp, ok, err := httpverify.Peek(ctx, r.client, credentials, httpverify.PeekRequest{
-		URL:        wget.URL,
-		Header:     wget.Header,
-		Body:       wget.Body,
-		NoRedirect: wget.NoRedirect,
+		URL:                 wget.URL,
+		Header:              wget.Header,
+		Body:                wget.Body,
+		NoRedirect:          wget.NoRedirect,
+		DisableChecksumFile: !r.checksumConfig.ChecksumFileForURL(wget.URL),
 	}, policy, prefer)
 	if err != nil {
 		return nil, false, fmt.Errorf("checksum peek failed for wget access %q: %w", url, err)

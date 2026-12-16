@@ -13,11 +13,12 @@ import (
 
 // BodyChecks resolves a checksum before reading a response and verifies its
 // streamed bytes. Headers take precedence over the SHA-256 checksum file, which
-// is fetched lazily at most once per blob, only for GET requests without a body.
-// Each response's headers are resolved independently, so concurrent readers
-// cannot overwrite each other's expected checksum. The client must permit a
-// checksum-file request while the artifact response is still open.
-func BodyChecks(ctx context.Context, client *http.Client, credentials runtime.Typed, req download.Request, policy checksum.Policy) (download.HeaderCheck, download.Verifier) {
+// is fetched lazily at most once per blob when checksumFile is true, only for
+// GET requests without a body. Each response's headers are resolved
+// independently, so concurrent readers cannot overwrite each other's expected
+// checksum. The client must permit a checksum-file request while the artifact
+// response is still open.
+func BodyChecks(ctx context.Context, client *http.Client, credentials runtime.Typed, req download.Request, policy checksum.Policy, allowChecksumFile bool) (download.HeaderCheck, download.Verifier) {
 	if client == nil {
 		client = ocmhttp.New()
 	}
@@ -27,7 +28,7 @@ func BodyChecks(ctx context.Context, client *http.Client, credentials runtime.Ty
 	file := sync.OnceValues(func() (string, bool) {
 		return checksumFile(ctx, newRequest, req.URL)
 	})
-	fileAllowed := (req.Verb == "" || req.Verb == http.MethodGet) && len(req.Body) == 0 && checksumFileAllowed(policy, nil)
+	fileAllowed := allowChecksumFile && (req.Verb == "" || req.Verb == http.MethodGet) && len(req.Body) == 0 && checksumFileAllowed(policy, nil)
 	expect := func(header http.Header) (checksum.Expected, bool, error) {
 		in := checksum.Input{URL: sanitizeURL(req.URL), Headers: header}
 		exp, ok, err := checksum.ResolveAdvertised(ctx, policy, in, nil)

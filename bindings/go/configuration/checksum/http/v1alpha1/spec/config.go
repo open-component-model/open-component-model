@@ -51,10 +51,10 @@ type Config struct {
 	// +ocm:jsonschema-gen:enum=Require,Prefer,Skip
 	Mode ChecksumMode `json:"mode,omitempty"`
 
-	// ChecksumFile enables reading a SHA-256 checksum file next to the artifact
+	// ChecksumFile controls reading a SHA-256 checksum file next to the artifact
 	// (<artifact URL>.sha256, the Maven convention) when response headers
-	// advertise no accepted checksum. Defaults to false (opt-in) because a
-	// checksum file can be uploaded independently of the artifact bytes.
+	// advertise no accepted checksum. Defaults to true when unset; set to false
+	// to opt out globally or per host.
 	ChecksumFile *bool `json:"checksumFile,omitempty"`
 
 	// Hosts maps "host" or "host:port" to per-host overrides; port-qualified
@@ -182,10 +182,10 @@ func (c *Config) ModeForURL(rawURL string) ChecksumMode {
 
 // ChecksumFileForURL reports whether SHA-256 checksum file lookup is enabled
 // for rawURL: a host-scoped override wins over [Config.ChecksumFile], and an
-// unset value defaults to false.
+// unset value defaults to true.
 func (c *Config) ChecksumFileForURL(rawURL string) bool {
 	if c == nil {
-		return false
+		return true
 	}
 	u, err := url.Parse(rawURL)
 	if err == nil && u.Host != "" && len(c.Hosts) > 0 {
@@ -199,7 +199,7 @@ func (c *Config) ChecksumFileForURL(rawURL string) bool {
 			}
 		}
 	}
-	return c.ChecksumFile != nil && *c.ChecksumFile
+	return c.ChecksumFile == nil || *c.ChecksumFile
 }
 
 // hostKeys returns candidate lookup keys for host, most specific first.

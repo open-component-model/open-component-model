@@ -16,39 +16,35 @@ import (
 
 func TestPeek_ChecksumFileGuards(t *testing.T) {
 	t.Parallel()
-	withFile := append(checksum.BuiltinSources(), checksum.Source{
-		Type:       checksum.SourceChecksumFile,
-		Algorithms: []checksum.Algorithm{checksum.SHA256},
-	})
 	for _, tt := range []struct {
-		name       string
-		path       string
-		headStatus int
-		body       []byte
-		sources    []checksum.Source
-		prefer     []checksum.Algorithm
-		wantGETs   int32
+		name        string
+		path        string
+		headStatus  int
+		body        []byte
+		disableFile bool
+		sources     []checksum.Source
+		prefer      []checksum.Algorithm
+		wantGETs    int32
 	}{
-		{name: "HEAD OK", headStatus: http.StatusOK, sources: withFile, wantGETs: 1},
-		{name: "checksum file disabled by default", headStatus: http.StatusOK, sources: checksum.BuiltinSources()},
+		{name: "HEAD OK", headStatus: http.StatusOK, wantGETs: 1},
+		{name: "checksum file opted out", headStatus: http.StatusOK, disableFile: true},
 		{name: "stream source stops before checksum file", headStatus: http.StatusOK, sources: []checksum.Source{
 			{Type: checksum.SourceHTTPHeader},
 			{Type: checksum.SourceStream},
-			{Type: checksum.SourceChecksumFile},
 		}},
-		{name: "HEAD transport failure", sources: withFile},
-		{name: "trailing slash", path: "/resource/", headStatus: http.StatusOK, sources: withFile},
-		{name: "HEAD redirect refused", headStatus: http.StatusFound, sources: withFile},
-		{name: "HEAD bad request", headStatus: http.StatusBadRequest, sources: withFile},
-		{name: "HEAD unauthorized", headStatus: http.StatusUnauthorized, sources: withFile},
-		{name: "HEAD forbidden", headStatus: http.StatusForbidden, sources: withFile},
-		{name: "HEAD not found", headStatus: http.StatusNotFound, sources: withFile},
-		{name: "HEAD gone", headStatus: http.StatusGone, sources: withFile},
-		{name: "HEAD internal server error", headStatus: http.StatusInternalServerError, sources: withFile},
-		{name: "HEAD not supported", headStatus: http.StatusMethodNotAllowed, sources: withFile, wantGETs: 1},
-		{name: "HEAD not implemented", headStatus: http.StatusNotImplemented, sources: withFile, wantGETs: 1},
-		{name: "request body", headStatus: http.StatusOK, body: []byte("selector"), sources: withFile},
-		{name: "SHA-256 excluded", headStatus: http.StatusOK, sources: withFile, prefer: []checksum.Algorithm{checksum.SHA512}},
+		{name: "HEAD transport failure"},
+		{name: "trailing slash", path: "/resource/", headStatus: http.StatusOK},
+		{name: "HEAD redirect refused", headStatus: http.StatusFound},
+		{name: "HEAD bad request", headStatus: http.StatusBadRequest},
+		{name: "HEAD unauthorized", headStatus: http.StatusUnauthorized},
+		{name: "HEAD forbidden", headStatus: http.StatusForbidden},
+		{name: "HEAD not found", headStatus: http.StatusNotFound},
+		{name: "HEAD gone", headStatus: http.StatusGone},
+		{name: "HEAD internal server error", headStatus: http.StatusInternalServerError},
+		{name: "HEAD not supported", headStatus: http.StatusMethodNotAllowed, wantGETs: 1},
+		{name: "HEAD not implemented", headStatus: http.StatusNotImplemented, wantGETs: 1},
+		{name: "request body", headStatus: http.StatusOK, body: []byte("selector")},
+		{name: "SHA-256 excluded", headStatus: http.StatusOK, prefer: []checksum.Algorithm{checksum.SHA512}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -56,6 +52,10 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 			artifactPath := tt.path
 			if artifactPath == "" {
 				artifactPath = "/resource"
+			}
+			sources := tt.sources
+			if sources == nil {
+				sources = checksum.BuiltinSources()
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == artifactPath {
@@ -78,8 +78,13 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			_, ok, err := Peek(t.Context(), srv.Client(), nil,
-				PeekRequest{URL: srv.URL + artifactPath, Body: tt.body, NoRedirect: tt.headStatus == http.StatusFound},
-				checksum.Policy{Sources: tt.sources, OnMissing: checksum.Fail}, tt.prefer)
+				PeekRequest{
+					URL:                 srv.URL + artifactPath,
+					Body:                tt.body,
+					NoRedirect:          tt.headStatus == http.StatusFound,
+					DisableChecksumFile: tt.disableFile,
+				},
+				checksum.Policy{Sources: sources, OnMissing: checksum.Fail}, tt.prefer)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantGETs == 1, ok)
 			assert.Equal(t, tt.wantGETs, fileGETs.Load())

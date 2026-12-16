@@ -8,7 +8,7 @@
   "properties": {
     "checksumFile": {
       "type": "boolean",
-      "description": "ChecksumFile enables reading a SHA-256 checksum file next to the artifact\n(\u003cartifact URL\u003e.sha256, the Maven convention) when response headers\nadvertise no accepted checksum. Inherits from [Config.ChecksumFile]\n(defaulting to false) when unset."
+      "description": "ChecksumFile controls reading a SHA-256 checksum file next to the artifact\n(\u003cartifact URL\u003e.sha256, the Maven convention) when response headers\nadvertise no accepted checksum. Inherits from [Config.ChecksumFile]\n(defaulting to true) when unset; set to false to disable."
     },
     "mode": {
       "$ref": "#/$defs/ocm.software.open-component-model.bindings.go.configuration.checksum.http.v1alpha1.spec.ChecksumMode",
@@ -36,11 +36,11 @@
       "description": "ChecksumMode selects the checksum-verification posture for a wget resource.\nIt is the sole verification knob: the initial configuration surface is\ndeliberately reduced to a single mode, with room to grow (e.g. early\ntransfer abort on descriptor digest mismatch) without another wire type.\n\nThe zero value means [ChecksumModePrefer].\n\nStorage semantics differ per side. The input method always downloads and\nrecords SHA-256, regardless of which algorithm verified the transfer. The\naccess-side digest processor records whichever algorithm the source\nadvertises: this is safe because an access references remote bytes and any\nconsumer re-fetches and re-verifies against the same source.\n\nVerification posture is a deployment concern, not a descriptor concern, so\nthis type lives here rather than on the Wget/v1 input spec.",
       "oneOf": [
         {
-          "description": "ChecksumModeRequire requires verification against a source-advertised\nchecksum (RFC 9530 Content-Digest, x-checksum-*, or an opt-in .sha256\nchecksum file) and fails when none is available. The access side pins\nthe digest from the advertised checksum without downloading the body;\nthe input side verifies the downloaded bytes against it.",
+          "description": "ChecksumModeRequire requires verification against a source-advertised\nchecksum (RFC 9530 Content-Digest, x-checksum-*, or an adjacent .sha256\nchecksum file unless disabled via ChecksumFile) and fails when none is\navailable. The access side pins the digest from the advertised checksum\nwithout downloading the body; the input side verifies the downloaded\nbytes against it.",
           "const": "Require"
         },
         {
-          "description": "ChecksumModePrefer verifies against a source-advertised checksum (response\nheaders, or an opt-in .sha256 checksum file) when one is available and\notherwise falls back to computing SHA-256. This is the default when the\nmode is unset. On the access side the fallback downloads and hashes the\nbody; on the input side the downloaded bytes are recorded as SHA-256\nwithout verification.",
+          "description": "ChecksumModePrefer verifies against a source-advertised checksum (response\nheaders, or an adjacent .sha256 checksum file unless disabled via\nChecksumFile) when one is available and otherwise falls back to computing\nSHA-256. This is the default when the mode is unset. On the access side\nthe fallback downloads and hashes the body; on the input side the\ndownloaded bytes are recorded as SHA-256 without verification.",
           "const": "Prefer"
         },
         {
