@@ -233,9 +233,28 @@ helloworld-component   github.com/acme.org/helloworld             False   7s    
 
 ## How verification protects component references
 
-Component references can carry digests. When the controller resolves a reference that includes a
-digest, it computes a fresh digest of the referenced component and compares it against the
-recorded value. If they do not match, reconciliation fails.
+A component reference records the digest of the component version it points to. When a `Resource`
+selects its resource through a `referencePath`, the controller computes a fresh digest of each
+referenced component version and compares it against the recorded value. The signature on the root
+covers the recorded digests, so this extends its protection to every component version on the path.
+
+The `verificationPolicy` of the `Resource` controls this check together with the check of the
+resource content:
+
+- `Always` (the default): every reference on the path must record a complete digest (hash algorithm,
+  normalisation algorithm and value), and the digest must match. Otherwise the `Resource` fails. This
+  applies with and without signature verification.
+- `Never`: the controller resolves the path without looking at the reference digests, even if they
+  are recorded, and emits a `Warning` event. The referenced component versions are then not
+  authenticated, even if the root is signed.
+
+A `Deployer` or `NamespacedDeployer` resolves the path again and applies the policy of its
+`Resource`.
+
+When signature verification is configured, the `Component` reports missing and incomplete reference
+digests as the "not safely digestible" warning described below, but only for the references of its
+own component version. References further down the path are only checked when a `Resource`,
+`Deployer` or `NamespacedDeployer` resolves them.
 
 Reference digests are computed and added automatically by `ocm add cv`. The `ocm sign cv`
 command checks that the component version is safely digestible and warns if any reference or
@@ -243,11 +262,23 @@ resource digests are missing.
 
 ## Troubleshooting
 
-When verification fails, the `Component` resource's Ready condition is set to `False` with the
-error message. Check it with:
+When verification fails, the Ready condition of the object that ran it is set to `False` with the
+error message:
+
+- Signature errors normally appear on the `Component`, and reference digest errors on the `Resource`
+  with reason `GetOCMResourceFailed`. Objects that depend on it then report `ResourceIsNotAvailable`
+  with "object is not ready".
+- If the object it depends on is still Ready, a `Resource`, `Deployer` or `NamespacedDeployer`
+  reports the error itself with reason `GetComponentVersionFailed`. This happens, for example, if a
+  component version was re-published after the `Component` or `Resource` became Ready, or if the
+  `ocmConfig` of the dependent object adds a verification.
+
+Check the condition with:
 
 ```bash
 kubectl get component <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
+kubectl get resource <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
+kubectl get deployer <name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
 ```
 
 ### Symptom: "signature verification failed for signature ..."
@@ -275,7 +306,7 @@ of your signing configuration entry matches:
 ocm get cv ghcr.io/<your-namespace>//github.com/acme.org/helloworld:1.0.0 -o yaml | grep -A 5 "signatures:"
 ```
 
-### Symptom: "digest mismatch ... for component version ...:..."
+### Symptom: "verifying digest ... of component version ... failed: digest mismatch"
 
 **Cause:** A parent component version includes a reference to another component version with a
 recorded digest. When the controller resolves that reference, the actual content does not match
@@ -288,8 +319,36 @@ after the parent recorded its digest.
 ocm get cv ghcr.io/<your-namespace>//github.com/acme.org/parent-component:1.0.0 -o yaml
 ```
 
-Look at the `componentReferences:` section and their `digest` fields. To resolve, rebuild the
-parent component version with correct reference digests, re-sign it, and then publish it.
+Look at the `componentReferences:` section and their `digest` fields. If the referenced component
+version was replaced on purpose, build a new version of the parent as described under the next
+symptom.
+
+### Symptom: "component reference ... has no complete digest to verify"
+
+A `Resource` is not Ready with reason `GetOCMResourceFailed` and this message.
+
+**Cause:** With `verificationPolicy: Always` (the default), every component reference on the
+reference path must record a hash algorithm, a normalisation algorithm and a value. The message
+shows which of them are empty. References without any digest typically come from component versions
+that were built with OCM v1 and never signed.
+
+**Fix:** Build a new version of the component that holds the reference with `ocm add cv`, which
+computes the digest of every reference that has none in the constructor. If the constructor contains
+an incomplete or outdated reference digest, remove it first, because `ocm add cv` fails on it.
+
+The parent of that component must then reference the new version, so continue with a new version of
+each component above it on the path, up to the root. Build from the bottom up: `ocm add cv` has to
+find the referenced component version in the same constructor, in the target repository or through a
+[resolver]({{< relref "docs/guides/pack/add-component-references.md" >}}). Sign the new versions if
+the old ones were signed. Publish them to the repository the controller uses, and update `semver` in
+the `Component` and any `version` in the `referencePath` if they pin the old versions.
+
+If you rebuild existing versions instead, the order matters even more: a parent that is built before
+its child is replaced records the digest of the old child, and later fails with "digest mismatch".
+
+You can instead set `verificationPolicy: Never` on the `Resource`. That switches off the checks of
+all reference digests on the path, and the `Resource` no longer checks the content. A `Deployer`
+still checks a recorded resource digest when it downloads the content.
 
 ### Symptom: "has no digest to verify" or "has an invalid digest"
 
@@ -317,14 +376,27 @@ to use the resource without checking its content. An invalid digest has to be co
 component version: `Never` lets the `Resource` become Ready, but a `Deployer` can still fail on
 the recorded digest when it downloads the content.
 
-`verificationPolicy` covers the content of the selected resource only. Whether the component
-version that records the digest is authentic depends on the signature verification and the
-reference digests described on this page.
+`verificationPolicy` does not affect signature verification: the signatures of the component version
+that the `Component` selects are verified under both policies.
+
+### Symptom: "verificationPolicy is Never" event
+
+A `Resource` is Ready, but emits a `Warning` event that the resource and, with a `referencePath`, the
+component references on the path to it are not verified. A `Deployer` or `NamespacedDeployer` that
+uses a `Resource` with a `referencePath` emits a similar event for the references.
+
+**Cause:** The `Resource` sets `verificationPolicy: Never`, so the controller does not compare them
+against the recorded digests.
+
+**Fix:** Remove `verificationPolicy` or set it to `Always`. If you need `Never`, for example for a
+resource whose access type the controller cannot verify, make sure that a later step verifies the
+content.
 
 ### Symptom: "not safely digestible" event
 
-The `Component` becomes Ready, but a Kubernetes event with severity error is emitted containing
-"not safely digestible".
+The `Component` becomes Ready, but a Kubernetes event of type `Warning` is emitted containing
+"not safely digestible". A `Resource`, `Deployer` or `NamespacedDeployer` that verifies the same
+component version emits the same event.
 
 **Cause:** The component version does not satisfy OCM's digest consistency rules:
 
@@ -332,8 +404,10 @@ The `Component` becomes Ready, but a Kubernetes event with severity error is emi
 - Resources with access must have complete digests
 - Resources without access must not carry a digest
 
-Without consistent digests, signature verification is skipped because the normalised form cannot
-be reliably computed.
+The configured signatures are still verified, and the `Component` only becomes Ready if they are
+valid. The signature does not cover content behind a missing digest, so that content is not
+authenticated. A `Resource` that selects a resource without a digest, or whose `referencePath` uses a
+reference without a complete digest, fails under `verificationPolicy: Always`.
 
 **Fix:** Rebuild the component version with consistent digests, re-sign it, and then publish it.
 The `ocm sign cv` command warns when a component version is not safely digestible.
