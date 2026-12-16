@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"strings"
 
@@ -428,9 +429,22 @@ type regexScheme struct {
 // empty, whole matched strings compare lexically.
 func NewRegexScheme(name string, pattern *regexp.Regexp, comparisonGroups []string) Scheme {
 	if pattern != nil {
-		pattern = regexp.MustCompile(`\A(?:` + pattern.String() + `)\z`)
+		pattern = anchorPattern(pattern)
 	}
 	return &regexScheme{name: name, pattern: pattern, comparisonGroups: comparisonGroups}
+}
+
+// anchorPattern wraps pattern in \A(?:...)\z so matching always covers the full
+// version string. Normalizing through regexp/syntax first ensures patterns with
+// unterminated quotes (such as \Q without \E) cannot swallow the closing )\z.
+func anchorPattern(pattern *regexp.Regexp) *regexp.Regexp {
+	expr := pattern.String()
+	if parsed, err := syntax.Parse(expr, syntax.Perl); err == nil {
+		expr = parsed.String()
+	} else if parsed, err := syntax.Parse(expr, syntax.POSIX); err == nil {
+		expr = parsed.String()
+	}
+	return regexp.MustCompile(`\A(?:` + expr + `)\z`)
 }
 
 func (s *regexScheme) Name() string { return s.name }

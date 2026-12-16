@@ -445,3 +445,18 @@ func TestRegexScheme_RequiresFullMatch(t *testing.T) {
 	r.NoError(reg.SortDescending(versions))
 	r.Equal([]string{"7", "v9"}, versions, "claimed version must sort ahead of unclaimed substring match")
 }
+
+func TestRegexScheme_AnchorsUnterminatedQuote(t *testing.T) {
+	r := require.New(t)
+	// Go allows \Q without a closing \E; anchoring must normalize the pattern
+	// rather than panicking when appending )\z.
+	scheme := versioning.NewRegexScheme("quoted", regexp.MustCompile(`(?P<n>\d+)\Q-release`), []string{"n"})
+
+	r.True(scheme.Matches("7-release"))
+	r.False(scheme.Matches("x7-release"))
+	r.False(scheme.Matches("7-release-extra"))
+
+	cmp, err := scheme.Compare("2-release", "10-release")
+	r.NoError(err)
+	r.Equal(-1, cmp)
+}
