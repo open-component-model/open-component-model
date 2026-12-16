@@ -1,25 +1,47 @@
 version = 1
-SPDX-PackageName = "ocm"
-SPDX-PackageSupplier = "ospo@sap.com"
-SPDX-PackageDownloadLocation = "https://ocm.software/ocm"
-SPDX-PackageComment = "The code in this project may include calls to APIs (\"API Calls\") of\n SAP or third-party products or services developed outside of this project\n (\"External Products\").\n \"APIs\" means application programming interfaces, as well as their respective\n specifications and implementing code that allows software to communicate with\n other software.\n API Calls to External Products are not licensed under the open source license\n that governs this project. The use of such API Calls and related External\n Products are subject to applicable additional agreements with the relevant\n provider of the External Products. In no event shall the open source license\n that governs this project grant any rights in or to any External Products, or\n alter, expand or supersede any terms of the applicable additional agreements.\n If you have a valid license agreement with SAP for the use of a particular SAP\n External Product, then you may make use of any API Calls included in this\n project's code for that SAP External Product, subject to the terms of such\n license agreement. If you do not have a valid license agreement for the use of\n a particular SAP External Product, then you may only make use of any API Calls\n in this project for that SAP External Product for your internal, non-productive\n and non-commercial test and evaluation of such API Calls. Nothing herein grants\n you any rights to use or access any SAP External Product, or provide any third\n parties the right to use of access any SAP External Product, through API Calls."
+SPDX-PackageName = "open-component-model"
+SPDX-PackageSupplier = "open-component-model-tsc@lists.neonephos.org"
+SPDX-PackageDownloadLocation = "https://github.com/open-component-model/open-component-model"
+SPDX-PackageComment = "The code in this project may include calls to APIs (\"API Calls\") of\n third-party products or services developed outside of this project\n (\"External Products\").\n \"APIs\" means application programming interfaces, as well as their respective\n specifications and implementing code that allows software to communicate with\n other software.\n API Calls to External Products are not licensed under the open source license\n that governs this project. The use of such API Calls and related External\n Products are subject to applicable additional agreements with the relevant\n provider of the External Products. In no event shall the open source license\n that governs this project grant any rights in or to any External Products, or\n alter, expand or supersede any terms of the applicable additional agreements."
 
 [[annotations]]
 path = "**"
 precedence = "aggregate"
-SPDX-FileCopyrightText = "2025 SAP SE or an SAP affiliate company and Open Component Model contributors"
+SPDX-FileCopyrightText = "Copyright Open Component Model contributors."
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = "bindings/go/runtime/deep_copy_json*.go"
+path = "bindings/go/runtime/deep_copy_json.go"
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright 2017 The Kubernetes Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "bindings/go/runtime/deep_copy_json_test.go"
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright 2015 The Kubernetes Authors"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
 path = "bindings/go/descriptor/v2/time*.go"
 precedence = "override"
-SPDX-FileCopyrightText = "Copyright 2017 The Kubernetes Authors"
+SPDX-FileCopyrightText = "Copyright 2014 The Kubernetes Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = [
+    "bindings/go/cel/expression/inspector/inspector.go",
+    "bindings/go/kubernetes/controller/internal/cel/conversion/conversions.go",
+    "bindings/go/transform/graph/runtime/resolver/resolver.go",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright 2025 The Kubernetes Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "bindings/go/cel/jsonschema/decl/value.go"
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright 2022 The Kubernetes Authors"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
@@ -34,8 +56,39 @@ precedence = "override"
 SPDX-FileCopyrightText = "The ORAS Authors"
 SPDX-License-Identifier = "Apache-2.0"
 
+# buildReferrersTag, generateIndex and filterReferrers are copied from oras-go.
+[[annotations]]
+path = "bindings/go/oci/ctf/referrers.go"
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "Copyright Open Component Model contributors.",
+    "Copyright The ORAS Authors",
+]
+SPDX-License-Identifier = "Apache-2.0"
+
 [[annotations]]
 path = "bindings/go/helm/internal/chartmodel/**"
 precedence = "override"
 SPDX-FileCopyrightText = "The Helm Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "bindings/go/helm/internal/chartmodel/yamlreader.go"
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright 2014 The Kubernetes Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "bindings/go/helm/internal/chartmodel/sympath.go"
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "The Helm Authors",
+    "Copyright (c) 2009 The Go Authors",
+]
+SPDX-License-Identifier = "Apache-2.0 AND BSD-3-Clause"
+
+[[annotations]]
+path = "website/hack/generate-cli-docs/util.go"
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright 2015 Red Hat Inc."
 SPDX-License-Identifier = "Apache-2.0"
