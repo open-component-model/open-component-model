@@ -77,7 +77,7 @@ function onQuery(event) {
 // attribute is missing, e.g. on pages that don't render the custom header.
 function indexURL() {
     const home = $("header[data-version-home]")?.dataset.versionHome || "/";
-    return `${home  }search-index.json`;
+    return `${home}search-index.json`;
 }
 
 async function loadIndex() {
