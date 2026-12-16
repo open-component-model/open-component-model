@@ -2,10 +2,14 @@ package dynamic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -119,9 +123,13 @@ type fakeCache struct {
 	types     map[schema.GroupVersionKind]reflect.Type
 	gets      map[schema.GroupVersionKind]int
 	removes   map[schema.GroupVersionKind]int
+	getErr    error
 }
 
 func (c *fakeCache) GetInformer(_ context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
 	gvk := obj.GetObjectKind().GroupVersionKind()
 	if c.gets == nil {
 		c.gets = map[schema.GroupVersionKind]int{}
@@ -187,3 +195,36 @@ type fakeRegistration struct {
 }
 
 func (fakeRegistration) HasSynced() bool { return true }
+
+// A deployed object can be a Secret: a failed register must log its GVK and key,
+// never its content.
+func TestInformerManagerRegisterFailureDoesNotLogTheObject(t *testing.T) {
+	r := require.New(t)
+	const secret = "S3CR3T-canary"
+
+	logs := make(chan string, 1)
+	logger := funcr.New(func(prefix, args string) { logs <- args }, funcr.Options{})
+	ctx, cancel := context.WithCancel(logr.NewContext(t.Context(), logger))
+	t.Cleanup(cancel)
+
+	mgr := &InformerManager{
+		cache:    &fakeCache{informers: map[schema.GroupVersionKind]*fakeInformer{}, getErr: errors.New("informer unavailable")},
+		tasks:    map[schema.GroupVersionKind]*watchTask{},
+		register: make(chan Event, 1),
+	}
+	go func() { _ = mgr.work(ctx) }()
+
+	deployed := child(secretGVK, "ns")
+	r.NoError(unstructured.SetNestedField(deployed.(*unstructured.Unstructured).Object, secret, "stringData", "password"))
+	mgr.register <- Event{Parent: parent("ns", "deployer"), Child: deployed}
+
+	var line string
+	select {
+	case line = <-logs:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no log line for the failed register")
+	}
+	r.Contains(line, "register failed")
+	r.Contains(line, "ns/child")
+	r.NotContains(line, secret)
+}
