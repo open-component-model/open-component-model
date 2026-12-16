@@ -21,6 +21,12 @@ type Raw struct {
 	Data jsontext.Value `json:"-"`
 }
 
+// String returns the full JSON payload, so fmt verbs (%v, %s, %q, %+v) and
+// slog print every field. Raw often carries sensitive values (credentials,
+// credential repository configs such as inline docker auths, URLs with tokens).
+// Where the value may be sensitive, print GetType() instead, especially in error
+// messages: they end up in logs, controller status conditions and events, and
+// can't be redacted once formatted.
 func (u *Raw) String() string {
 	return string(u.Data)
 }
