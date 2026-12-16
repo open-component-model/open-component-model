@@ -883,3 +883,29 @@ func TestDownload_MaxDownloadSize(t *testing.T) {
 		})
 	}
 }
+
+// A redirect target is often a presigned URL the descriptor never contained; a
+// failure to fetch it must not put its signature into the error.
+func TestDownload_RedirectTargetIsRedactedInErrors(t *testing.T) {
+	t.Parallel()
+	const secret = "S3CR3T-canary"
+
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, deadURL+"/blob?X-Amz-Signature="+secret, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	b, err := download.Download(t.Context(), download.Request{URL: srv.URL + "/asset"}, download.WithClient(srv.Client()))
+	require.NoError(t, err)
+	rc, err := b.ReadCloser()
+	require.NoError(t, err)
+	_, err = io.ReadAll(rc)
+	_ = rc.Close()
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), secret)
+	assert.Contains(t, err.Error(), deadURL+"/blob")
+}

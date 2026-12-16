@@ -12,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 )
 
 // provSuffix is appended to the location of a chart to address its provenance file.
@@ -60,7 +62,7 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return err
+		return ocmhttp.RedactError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

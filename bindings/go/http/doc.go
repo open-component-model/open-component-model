@@ -59,4 +59,15 @@
 //
 //	client    := ocmhttp.NewClient(cfg)
 //	transport := ocmhttp.NewTransport(&cfg.TimeoutConfig)
+//
+// # Redacting URLs
+//
+// The error http.Client.Do returns carries the full request URL, after a
+// redirect the redirect target. Redact it before wrapping, and redact URLs
+// before logging them:
+//
+//	resp, err := client.Do(req)
+//	if err != nil {
+//		return fmt.Errorf("fetching %s: %w", ocmhttp.RedactURL(href), ocmhttp.RedactError(err))
+//	}
 package http
