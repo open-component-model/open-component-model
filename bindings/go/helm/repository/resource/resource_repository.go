@@ -224,7 +224,7 @@ func (r *ResourceRepository) manifestPin(ctx context.Context, resource *descript
 		if err != nil {
 			// Not knowing the manifest only means the .tgz content check decides instead.
 			slog.WarnContext(ctx, "could not resolve the manifest digest of the helm chart, verifying the chart archive instead",
-				"chartReference", helmURL, "resource", resource.Name, "error", err)
+				"chartReference", ocmhttp.RedactURL(helmURL), "resource", resource.Name, "error", err)
 			return "", nil
 		}
 		if m == want {
