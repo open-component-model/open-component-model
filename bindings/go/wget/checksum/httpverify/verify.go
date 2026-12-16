@@ -45,8 +45,9 @@ type PeekRequest struct {
 // artifact (<artifact URL>.sha256, the Maven convention) is requested the same
 // way, unless the request has a body or HEAD did not return 2xx, 405, or 501.
 // Callers must use this fast path only for artifacts fetched with GET.
-// Redirects are refused when NoRedirect is set or credentials are attached, so
-// a 3xx cannot forward Authorization across an origin change.
+// Redirects are refused when NoRedirect is set, credentials are attached, or
+// auth headers (Authorization, Proxy-Authorization, Cookie) are present, so a
+// 3xx cannot forward credentials across an origin change or scheme downgrade.
 func Peek(
 	ctx context.Context,
 	baseClient *http.Client,
@@ -168,7 +169,7 @@ func newRequestBuilder(ctx context.Context, baseClient *http.Client, credentials
 				return nil, nil, fmt.Errorf("cannot apply credentials for checksum request: %w", err)
 			}
 		}
-		if req.NoRedirect || credentials != nil {
+		if req.NoRedirect || credentials != nil || hasAuthHeader(httpReq.Header) {
 			clone := *client
 			clone.CheckRedirect = func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -177,6 +178,12 @@ func newRequestBuilder(ctx context.Context, baseClient *http.Client, credentials
 		}
 		return client, httpReq, nil
 	}
+}
+
+func hasAuthHeader(h http.Header) bool {
+	return h.Get("Authorization") != "" ||
+		h.Get("Proxy-Authorization") != "" ||
+		h.Get("Cookie") != ""
 }
 
 // checksumFile returns the SHA-256 in <artifactURL>.sha256. found is false when

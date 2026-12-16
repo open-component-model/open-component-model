@@ -224,3 +224,70 @@ func TestBodyVerifier_DownloadCallers(t *testing.T) {
 		}
 	}
 }
+
+func TestBodyVerifier_HeaderAuthRedirectGuard(t *testing.T) {
+	t.Parallel()
+	sha := strings.Repeat("ab", 32)
+	policy := checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail}
+
+	for _, tt := range []struct {
+		name   string
+		header map[string][]string
+	}{
+		{name: "Authorization", header: map[string][]string{"Authorization": {"Bearer secret"}}},
+		{name: "lowercase authorization", header: map[string][]string{"authorization": {"Bearer secret"}}},
+		{name: "Proxy-Authorization", header: map[string][]string{"Proxy-Authorization": {"Basic c2VjcmV0"}}},
+		{name: "Cookie", header: map[string][]string{"Cookie": {"session=secret"}}},
+	} {
+		t.Run("refuses downgrade redirect/"+tt.name, func(t *testing.T) {
+			t.Parallel()
+			var plainHits atomic.Int32
+			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				plainHits.Add(1)
+				_, _ = io.WriteString(w, sha)
+			}))
+			t.Cleanup(plain.Close)
+
+			tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/resource.sha256" {
+					http.Redirect(w, r, plain.URL+"/downgraded.sha256", http.StatusFound)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(tlsSrv.Close)
+
+			v := httpverify.NewBodyVerifier(tlsSrv.Client(), nil, download.Request{
+				URL:    tlsSrv.URL + "/resource",
+				Header: tt.header,
+			}, policy)
+			err := v.CheckHeader(t.Context(), http.Header{})
+			require.ErrorContains(t, err, "onMissing")
+			assert.Zero(t, plainHits.Load(), "redirect target must not be contacted")
+		})
+	}
+
+	t.Run("direct authenticated checksum file succeeds", func(t *testing.T) {
+		t.Parallel()
+		var gotAuth atomic.Value
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/resource.sha256" {
+				gotAuth.Store(r.Header.Get("Authorization"))
+				_, _ = io.WriteString(w, sha)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(tlsSrv.Close)
+
+		v := httpverify.NewBodyVerifier(tlsSrv.Client(), nil, download.Request{
+			URL:    tlsSrv.URL + "/resource",
+			Header: map[string][]string{"Authorization": {"Bearer secret"}},
+		}, policy)
+		require.NoError(t, v.CheckHeader(t.Context(), http.Header{}))
+		require.NoError(t, v.Verify(t.Context(), http.Header{}, download.Computed{
+			Content: map[string]string{"SHA-256": sha},
+		}))
+		assert.Equal(t, "Bearer secret", gotAuth.Load())
+	})
+}

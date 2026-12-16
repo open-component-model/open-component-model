@@ -133,3 +133,75 @@ func TestSanitizeURL(t *testing.T) {
 	assert.NotContains(t, err.Error(), "user:pass")
 	assert.Contains(t, err.Error(), "https://example.com/app.tgz.sha256")
 }
+
+func TestPeek_HeaderAuthRedirectGuard(t *testing.T) {
+	t.Parallel()
+	sha := strings.Repeat("ab", 32)
+	policy := checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail}
+
+	for _, tt := range []struct {
+		name   string
+		header map[string][]string
+	}{
+		{name: "Authorization", header: map[string][]string{"Authorization": {"Bearer secret"}}},
+		{name: "lowercase authorization", header: map[string][]string{"authorization": {"Bearer secret"}}},
+		{name: "Proxy-Authorization", header: map[string][]string{"Proxy-Authorization": {"Basic c2VjcmV0"}}},
+		{name: "Cookie", header: map[string][]string{"Cookie": {"session=secret"}}},
+	} {
+		t.Run("refuses downgrade redirect/"+tt.name, func(t *testing.T) {
+			t.Parallel()
+			var plainHits atomic.Int32
+			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				plainHits.Add(1)
+				_, _ = io.WriteString(w, sha)
+			}))
+			t.Cleanup(plain.Close)
+
+			tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/resource":
+					w.WriteHeader(http.StatusOK)
+				case "/resource.sha256":
+					http.Redirect(w, r, plain.URL+"/downgraded.sha256", http.StatusFound)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(tlsSrv.Close)
+
+			_, ok, err := Peek(t.Context(), tlsSrv.Client(), nil, PeekRequest{
+				URL:    tlsSrv.URL + "/resource",
+				Header: tt.header,
+			}, policy, nil)
+			require.NoError(t, err)
+			assert.False(t, ok, "checksum file redirect must be refused when auth headers are present")
+			assert.Zero(t, plainHits.Load(), "redirect target must not be contacted")
+		})
+	}
+
+	t.Run("direct authenticated checksum file succeeds", func(t *testing.T) {
+		t.Parallel()
+		var gotAuth atomic.Value
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/resource":
+				w.WriteHeader(http.StatusOK)
+			case "/resource.sha256":
+				gotAuth.Store(r.Header.Get("Authorization"))
+				_, _ = io.WriteString(w, sha)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(tlsSrv.Close)
+
+		got, ok, err := Peek(t.Context(), tlsSrv.Client(), nil, PeekRequest{
+			URL:    tlsSrv.URL + "/resource",
+			Header: map[string][]string{"Authorization": {"Bearer secret"}},
+		}, policy, nil)
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, sha, got.Value)
+		assert.Equal(t, "Bearer secret", gotAuth.Load())
+	})
+}
