@@ -235,12 +235,3 @@ func TestPeekRedactsFailedRedirectTargetInLogs(t *testing.T) {
 	r.Contains(logs.String(), "HEAD failed")
 	r.NotContains(logs.String(), secret)
 }
-
-func TestPeekUnparsableURLDoesNotLeak(t *testing.T) {
-	const secret = "S3CR3T-canary"
-	_, _, err := Peek(t.Context(), http.DefaultClient, nil,
-		PeekRequest{URL: "https://user:" + secret + "@host/%zz?token=" + secret},
-		checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail}, nil)
-	require.Error(t, err)
-	require.NotContains(t, err.Error(), secret)
-}

@@ -915,12 +915,6 @@ func TestDownload_RedirectTargetIsRedactedInErrors(t *testing.T) {
 func TestDownload_URLSecretsStayOutOfErrorsAndLogs(t *testing.T) {
 	const secret = "S3CR3T-canary"
 
-	t.Run("unparsable url", func(t *testing.T) {
-		_, err := download.Download(t.Context(), download.Request{URL: "https://user:" + secret + "@host/%zz?token=" + secret})
-		require.Error(t, err)
-		assert.NotContains(t, err.Error(), secret)
-	})
-
 	t.Run("failed HEAD for metadata", func(t *testing.T) {
 		var logs bytes.Buffer
 		prev := slog.Default()

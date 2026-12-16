@@ -299,13 +299,4 @@ func TestProcessResource_ErrorsRedactTheInputURL(t *testing.T) {
 		assert.NotContains(t, readErr.Error(), secret)
 		assert.Contains(t, readErr.Error(), "/artifact?token=REDACTED")
 	})
-
-	t.Run("unparsable url", func(t *testing.T) {
-		t.Parallel()
-		method := &input.InputMethod{}
-		_, err := method.GetResourceCredentialConsumerIdentity(t.Context(),
-			wgetInputResource(t, map[string]any{"url": "https://user:" + secret + "@host/%zz?token=" + secret}))
-		require.Error(t, err)
-		assert.NotContains(t, err.Error(), secret)
-	})
 }

@@ -91,7 +91,7 @@ func (r *ResourceRepository) GetResourceCredentialConsumerIdentity(ctx context.C
 
 	identity, err := identityv1.IdentityFromURL(wget.URL)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing wget URL to identity: %w", ocmhttp.RedactError(err))
+		return nil, fmt.Errorf("error parsing wget URL to identity: %w", err)
 	}
 
 	return identity, nil

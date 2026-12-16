@@ -90,14 +90,14 @@ func fetchIndex(ctx context.Context, g *httpGetter, repoURL string) (*Index, err
 func resolveReferenceURL(baseURL, ref string) (string, error) {
 	refURL, err := url.Parse(ref)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse index URL reference: %w", ocmhttp.RedactError(err))
+		return "", fmt.Errorf("failed to parse %q as URL: %w", ref, err)
 	}
 	if refURL.IsAbs() {
 		return ref, nil
 	}
 	base, err := url.Parse(baseURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse repository URL: %w", ocmhttp.RedactError(err))
+		return "", fmt.Errorf("failed to parse %q as URL: %w", baseURL, err)
 	}
 	base.RawPath = strings.TrimSuffix(base.RawPath, "/") + "/"
 	base.Path = strings.TrimSuffix(base.Path, "/") + "/"

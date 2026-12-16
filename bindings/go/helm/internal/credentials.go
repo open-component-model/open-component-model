@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	helmaccess "ocm.software/open-component-model/bindings/go/helm/spec/access"
-	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	"ocm.software/open-component-model/bindings/go/oci/looseref"
 	ocicredentialsspecv1 "ocm.software/open-component-model/bindings/go/oci/spec/identity/v1"
 	ocirepositoryv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
@@ -33,7 +32,7 @@ func CredentialConsumerIdentity(helmRepository, chartName string) (runtime.Ident
 
 	u, err := runtime.ParseURLAndAllowNoScheme(helmRepository)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing helm repository URL to identity: %w", ocmhttp.RedactError(err))
+		return nil, fmt.Errorf("error parsing helm repository URL to identity: %w", err)
 	}
 
 	if u.Scheme == "oci" {
@@ -42,7 +41,7 @@ func CredentialConsumerIdentity(helmRepository, chartName string) (runtime.Ident
 
 	identity, err := runtime.ParseURLToIdentity(helmRepository)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing helm repository URL to identity: %w", ocmhttp.RedactError(err))
+		return nil, fmt.Errorf("error parsing helm repository URL to identity: %w", err)
 	}
 	identity.SetType(runtime.NewUnversionedType(helmaccess.LegacyHelmChartConsumerType))
 	return identity, nil

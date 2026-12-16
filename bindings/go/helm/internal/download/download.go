@@ -306,7 +306,7 @@ func verifyProvenance(chartPath, keyring string) error {
 func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Config) (bool, error) {
 	u, err := url.Parse(helmRepo)
 	if err != nil {
-		return false, fmt.Errorf("invalid helm repository URL: %w", ocmhttp.RedactError(err))
+		return false, fmt.Errorf("invalid helm repository URL %q: %w", helmRepo, err)
 	}
 	scheme, host := u.Scheme, u.Host
 	switch scheme {
@@ -314,7 +314,7 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 	case "oci":
 		ref, err := looseref.ParseReference(strings.TrimPrefix(helmRepo, "oci://"))
 		if err != nil {
-			return false, internal.ReferenceError("invalid helm OCI reference", helmRepo, err)
+			return false, fmt.Errorf("invalid helm OCI reference %q: %w", helmRepo, err)
 		}
 		scheme, host = "", ref.Host()
 	default:
@@ -335,7 +335,7 @@ func getVersion(versionOverride, helmRepo string) (string, error) {
 		stripped := strings.TrimPrefix(helmRepo, "oci://")
 		ref, err := looseref.ParseReference(stripped)
 		if err != nil {
-			return "", internal.ReferenceError("error parsing helm repository reference", helmRepo, err)
+			return "", fmt.Errorf("error parsing helm repository reference %q: %w", helmRepo, err)
 		}
 
 		if ref.Tag == "" {

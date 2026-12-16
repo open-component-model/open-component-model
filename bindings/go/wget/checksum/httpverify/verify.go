@@ -22,7 +22,6 @@ import (
 	"strings"
 
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
-	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/wget/checksum"
 	"ocm.software/open-component-model/bindings/go/wget/httpauth"
@@ -157,7 +156,7 @@ func newRequestBuilder(ctx context.Context, baseClient *http.Client, credentials
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, method, target, r)
 		if err != nil {
-			return nil, nil, fmt.Errorf("cannot build %s request for %q: %w", method, sanitizeURL(target), ocmhttp.RedactError(err))
+			return nil, nil, fmt.Errorf("cannot build %s request for %q: %w", method, sanitizeURL(target), err)
 		}
 		for k, vals := range req.Header {
 			for _, v := range vals {

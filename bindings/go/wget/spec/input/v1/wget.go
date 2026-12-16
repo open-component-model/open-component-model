@@ -63,13 +63,7 @@ func (t *Wget) Validate() error {
 	}
 	parsed, err := url.Parse(t.URL)
 	if err != nil {
-		// The parse error quotes the URL, which may carry credentials or a
-		// presigned query; report only the reason.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		return fmt.Errorf("invalid url: %w", err)
+		return fmt.Errorf("invalid url %q: %w", t.URL, err)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return fmt.Errorf("url must use the http or https scheme, got %q", parsed.Scheme)

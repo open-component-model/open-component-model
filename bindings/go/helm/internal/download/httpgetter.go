@@ -77,7 +77,7 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bool) (string, error) {
 	u, err := url.Parse(href)
 	if err != nil {
-		return "", fmt.Errorf("invalid chart URL: %w", ocmhttp.RedactError(err))
+		return "", fmt.Errorf("invalid chart URL %q: %w", href, err)
 	}
 	name := path.Base(u.Path)
 	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {

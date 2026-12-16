@@ -60,7 +60,7 @@ func (h *Helm) Validate() error {
 		return errors.New("helmChart is required")
 	}
 	if _, err := url.Parse(h.HelmRepository); err != nil {
-		return fmt.Errorf("invalid helmRepository: %w", parseReason(err))
+		return fmt.Errorf("invalid helmRepository %q: %w", h.HelmRepository, err)
 	}
 	return nil
 }
@@ -76,11 +76,11 @@ func (h *Helm) ChartReference() (string, error) {
 
 	u, err := url.Parse(repo)
 	if err != nil {
-		return "", fmt.Errorf("error parsing helm repository URL: %w", parseReason(err))
+		return "", fmt.Errorf("error parsing helm repository URL: %w", err)
 	}
 	u.Path, err = url.JoinPath(u.Path, chartName) //nolint:gosec // G125: chartName is a path relative to the helm repository by design; ChartReference tests pin the resolution
 	if err != nil {
-		return "", fmt.Errorf("error joining chart name to helm repository URL: %w", parseReason(err))
+		return "", fmt.Errorf("error joining chart name to helm repository URL: %w", err)
 	}
 	ref := u.String()
 	if version != "" {
@@ -121,14 +121,4 @@ func (h *Helm) GetVersion() string {
 	}
 
 	return ""
-}
-
-// parseReason drops the URL from a url.Parse error: it may carry credentials or a
-// presigned query.
-func parseReason(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Err
-	}
-	return err
 }

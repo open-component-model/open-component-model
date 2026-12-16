@@ -81,7 +81,7 @@ func (t *HTTPStreamingTransformer) Transform(ctx context.Context, step runtime.T
 	tw := *transformation.Spec.Request
 	parsedTarget, err := url.Parse(tw.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid target url: %w", ocmhttp.RedactError(err))
+		return nil, fmt.Errorf("invalid target url %q: %w", tw.URL, err)
 	}
 	if parsedTarget.Scheme != "http" && parsedTarget.Scheme != "https" {
 		return nil, fmt.Errorf("target url must use the http or https scheme, got %q", parsedTarget.Scheme)

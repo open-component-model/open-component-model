@@ -105,7 +105,7 @@ func newFetcher(ctx context.Context, req Request, o *option, maxSize int64) (*fe
 
 	parsedURL, err := url.Parse(req.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid url: %w", ocmhttp.RedactError(err))
+		return nil, fmt.Errorf("invalid url: %w", err)
 	}
 	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
 		return nil, fmt.Errorf("unsupported url scheme %q: only http and https are allowed", parsedURL.Scheme)

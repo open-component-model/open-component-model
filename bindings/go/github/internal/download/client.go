@@ -163,7 +163,7 @@ func parseRepoURL(repoURL string) (*url.URL, error) {
 	}
 	u, err := url.Parse(unparsed)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing repository url: %w", ocmhttp.RedactError(err))
+		return nil, fmt.Errorf("error parsing repository url %q: %w", repoURL, err)
 	}
 	return u, nil
 }

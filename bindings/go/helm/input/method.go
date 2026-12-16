@@ -139,7 +139,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 func (i *InputMethod) createRemoteResourceAccess(resource *constructorruntime.Resource, helm v1.Helm, chart *ReadOnlyChart) (*constructorruntime.Resource, error) {
 	ref, err := looseref.ParseReference(helm.Repository)
 	if err != nil {
-		return nil, helminternal.ReferenceError("failed to parse target access image reference", helm.Repository, err)
+		return nil, fmt.Errorf("failed to parse target access image reference %q: %w", helm.Repository, err)
 	}
 
 	if ref.Tag == "" {
