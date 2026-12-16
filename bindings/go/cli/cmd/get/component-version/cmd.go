@@ -165,8 +165,13 @@ func GetComponentVersion(cmd *cobra.Command, args []string) error {
 	}
 
 	config := ocmctx.FromContext(cmd.Context()).Configuration()
+	registry, err := versioningspec.RegistryFromConfig(config)
+	if err != nil {
+		return fmt.Errorf("could not build versioning registry: %w", err)
+	}
 
 	params := Params{
+		registry:    registry,
 		output:      output,
 		displayMode: displayMode,
 		constraint:  constraint,
@@ -176,7 +181,7 @@ func GetComponentVersion(cmd *cobra.Command, args []string) error {
 
 	reference := args[0]
 
-	parsed, err := ocm.ParseComponentOrRepository(reference)
+	parsed, err := ocm.ParseComponentOrRepository(cmd.Context(), reference, registry)
 	if err != nil {
 		return fmt.Errorf("invalid reference: %w", err)
 	}
@@ -228,15 +233,11 @@ func processComponentReference(cmd *cobra.Command,
 		}
 		descs = []*descruntime.Descriptor{desc}
 	} else {
-		registry, err := versioningspec.RegistryFromConfig(config)
-		if err != nil {
-			return fmt.Errorf("could not build versioning registry: %w", err)
-		}
 		if descs, err = ocm.GetComponentVersions(ctx, ocm.GetComponentVersionsOptions{
 			VersionOptions: ocm.VersionOptions{
 				SemverConstraint: constraint,
 				LatestOnly:       latestOnly,
-				Registry:         registry,
+				Registry:         params.registry,
 			},
 		}, ref.Component, ref.Version, repo); err != nil {
 			return fmt.Errorf("getting component reference and versions failed: %w", err)
@@ -501,6 +502,7 @@ type Params struct {
 	constraint  string
 	latestOnly  bool
 	recursive   int
+	registry    *versioning.Registry
 }
 
 // processRepositoryReference implements the logic for the `get cv <ref>` command, where <ref> is a repository reference.
@@ -529,11 +531,7 @@ func processRepositoryReference(cmd *cobra.Command,
 		return fmt.Errorf("no components found in repository %v", repository)
 	}
 
-	registry, err := versioningspec.RegistryFromConfig(config)
-	if err != nil {
-		return fmt.Errorf("could not build versioning registry: %w", err)
-	}
-	roots, err := getIDsForComponentsFromRepository(ctx, pluginManager, repository, componentNames, params, registry, credentialGraph)
+	roots, err := getIDsForComponentsFromRepository(ctx, pluginManager, repository, componentNames, params, params.registry, credentialGraph)
 	if err != nil {
 		return fmt.Errorf("failed to get identities for components %v in repository %v: %w", componentNames, repository, err)
 	}
