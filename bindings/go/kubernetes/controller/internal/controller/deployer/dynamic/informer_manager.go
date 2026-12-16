@@ -292,26 +292,23 @@ func (mgr *InformerManager) work(ctx context.Context) error {
 			err := mgr.Register(ctx, obj.Parent, obj.Child)
 			timer.ObserveDuration()
 			if err != nil {
-				logger.Error(err, "register failed", "parent", objectRef(obj.Parent), "child", objectRef(obj.Child))
+				// The child is a deployed object, possibly a Secret: log GVK and key only.
+				logger.Error(err, "register failed",
+					"parentGVK", obj.Parent.GetObjectKind().GroupVersionKind(), "parent", client.ObjectKeyFromObject(obj.Parent),
+					"childGVK", obj.Child.GetObjectKind().GroupVersionKind(), "child", client.ObjectKeyFromObject(obj.Child))
 			}
 		case obj := <-mgr.unregister:
 			timer := prometheus.NewTimer(workerOperationDuration.WithLabelValues(mgr.metricsLabel, "unregister"))
 			err := mgr.Unregister(ctx, obj.Parent, obj.Child)
 			timer.ObserveDuration()
 			if err != nil {
-				logger.Error(err, "unregister failed", "parent", objectRef(obj.Parent), "child", objectRef(obj.Child))
+				// The child is a deployed object, possibly a Secret: log GVK and key only.
+				logger.Error(err, "unregister failed",
+					"parentGVK", obj.Parent.GetObjectKind().GroupVersionKind(), "parent", client.ObjectKeyFromObject(obj.Parent),
+					"childGVK", obj.Child.GetObjectKind().GroupVersionKind(), "child", client.ObjectKeyFromObject(obj.Child))
 			}
 		}
 	}
-}
-
-// objectRef identifies obj by GVK and key for logs. Deployed objects include
-// Secrets, so the object itself is never logged.
-func objectRef(obj client.Object) string {
-	if obj == nil {
-		return "<nil>"
-	}
-	return obj.GetObjectKind().GroupVersionKind().String() + " " + client.ObjectKeyFromObject(obj).String()
 }
 
 func (mgr *InformerManager) RegisterChannel() chan Event {
@@ -375,7 +372,7 @@ func (mgr *InformerManager) Register(ctx context.Context, parent, obj client.Obj
 		mgr.queueMu.RLock()
 		defer mgr.queueMu.RUnlock()
 		if mgr.queue == nil {
-			logger.Error(fmt.Errorf("queue is not set"), "cannot process event", "object", objectRef(obj))
+			logger.Error(fmt.Errorf("queue is not set"), "cannot process event", "gvk", gvk, "object", client.ObjectKeyFromObject(obj))
 
 			return
 		}

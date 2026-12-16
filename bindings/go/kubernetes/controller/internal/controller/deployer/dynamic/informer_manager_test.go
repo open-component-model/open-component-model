@@ -225,6 +225,7 @@ func TestInformerManagerRegisterFailureDoesNotLogTheObject(t *testing.T) {
 		t.Fatal("no log line for the failed register")
 	}
 	r.Contains(line, "register failed")
-	r.Contains(line, "ns/child")
+	r.Contains(line, `"childGVK"`)
+	r.Contains(line, `"name"="child"`)
 	r.NotContains(line, secret)
 }
