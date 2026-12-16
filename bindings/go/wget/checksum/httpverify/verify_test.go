@@ -1,7 +1,9 @@
 package httpverify
 
 import (
+	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -204,4 +206,32 @@ func TestPeek_HeaderAuthRedirectGuard(t *testing.T) {
 		assert.Equal(t, sha, got.Value)
 		assert.Equal(t, "Bearer secret", gotAuth.Load())
 	})
+}
+
+// A HEAD that fails on a presigned redirect target must not log its signature.
+// Not parallel: it swaps the default slog logger.
+func TestPeekRedactsFailedRedirectTargetInLogs(t *testing.T) {
+	r := require.New(t)
+	const secret = "S3CR3T-canary"
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, deadURL+"/blob?X-Amz-Signature="+secret, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, _, err := Peek(t.Context(), srv.Client(), nil,
+		PeekRequest{URL: srv.URL + "/asset"},
+		checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Compute}, nil)
+	r.NoError(err)
+	r.Contains(logs.String(), "HEAD failed")
+	r.NotContains(logs.String(), secret)
 }

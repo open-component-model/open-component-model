@@ -185,7 +185,7 @@ func (f *fetcher) clone() (*http.Request, error) {
 func (f *fetcher) send(r *http.Request) (representation, error) {
 	resp, err := f.client.Do(r)
 	if err != nil {
-		return representation{}, fmt.Errorf("error performing HTTP request to %s: %w", f.safeURL, err)
+		return representation{}, fmt.Errorf("error performing HTTP request to %s: %w", f.safeURL, ocmhttp.RedactError(err))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()

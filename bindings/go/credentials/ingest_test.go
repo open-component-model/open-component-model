@@ -1,6 +1,7 @@
 package credentials_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -271,4 +272,42 @@ func TestIngestConsumerIdentityAliasCanonicalization(t *testing.T) {
 		})
 		r.ErrorIs(err, credentials.ErrNotFound)
 	})
+}
+
+type failingIdentityCredentialPlugin struct{}
+
+func (failingIdentityCredentialPlugin) GetConsumerIdentity(context.Context, runtime.Typed) (runtime.Identity, error) {
+	return nil, errors.New("identity lookup failed")
+}
+
+func (failingIdentityCredentialPlugin) Resolve(context.Context, runtime.Identity, runtime.Typed) (runtime.Typed, error) {
+	return nil, errors.New("not implemented")
+}
+
+// Credentials are *runtime.Raw whose String() returns the full payload; ingestion
+// errors must name the credential type only.
+func TestIngestPluginCredentialErrorDoesNotLeakCredential(t *testing.T) {
+	r := require.New(t)
+
+	const secret = "S3CR3T-canary"
+	pluginType := runtime.NewVersionedType("HashiCorpVault", "v1")
+	config := &credentialruntime.Config{
+		Consumers: []credentialruntime.Consumer{
+			consumerWithCredentials(&runtime.Raw{
+				Type: pluginType,
+				Data: []byte(`{"type":"HashiCorpVault/v1","secretId":"` + secret + `"}`),
+			}),
+		},
+	}
+
+	_, err := credentials.ToGraph(t.Context(), config, credentials.Options{
+		CredentialPluginProvider: credentials.GetCredentialPluginFn(
+			func(context.Context, runtime.Typed) (credentials.CredentialPlugin, error) {
+				return failingIdentityCredentialPlugin{}, nil
+			},
+		),
+	})
+	r.Error(err)
+	r.Contains(err.Error(), pluginType.String())
+	r.NotContains(err.Error(), secret)
 }

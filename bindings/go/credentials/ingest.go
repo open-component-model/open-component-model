@@ -174,10 +174,10 @@ func processConsumerCredential(ctx context.Context, g *Graph, credential runtime
 	}
 	credentialIdentity, err := plugin.GetConsumerIdentity(ctx, credential)
 	if err != nil {
-		return fmt.Errorf("could not get consumer identity for %v: %w", credential, err)
+		return fmt.Errorf("could not get consumer identity for credential of type %q: %w", credential.GetType(), err)
 	}
 	if err := g.addIdentity(credentialIdentity); err != nil {
-		return fmt.Errorf("could not add identity %q to graph: %w", credential, err)
+		return fmt.Errorf("could not add identity for credential of type %q to graph: %w", credential.GetType(), err)
 	}
 
 	credentialNode := credentialIdentity.String()

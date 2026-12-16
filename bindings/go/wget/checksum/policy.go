@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 )
 
 // SourceType mirrors the wget input spec's checksum source types without
@@ -143,11 +145,12 @@ func ResolveAdvertised(ctx context.Context, policy Policy, in Input, prefer []Al
 	if len(prefer) == 0 {
 		prefer = All
 	}
+	logURL := ocmhttp.RedactURL(in.URL)
 	for i, src := range policy.Sources {
 		switch src.Type {
 		case SourceStream:
 			slog.DebugContext(ctx, "checksum: advertised source is stream — no advertised digest",
-				"url", in.URL, "index", i)
+				"url", logURL, "index", i)
 			return Expected{}, false, nil
 		case SourceHTTPHeader:
 			candidates := FromHeaders(in.Headers, src.Headers)
@@ -155,12 +158,12 @@ func ResolveAdvertised(ctx context.Context, policy Policy, in Input, prefer []Al
 				return exp, true, nil
 			}
 			slog.DebugContext(ctx, "checksum: advertised header source yielded nothing",
-				"url", in.URL, "index", i, "candidates", len(candidates))
+				"url", logURL, "index", i, "candidates", len(candidates))
 		default:
 			return Expected{}, false, fmt.Errorf("unsupported checksum source type %q", src.Type)
 		}
 	}
-	slog.DebugContext(ctx, "checksum: no source advertised a digest", "url", in.URL)
+	slog.DebugContext(ctx, "checksum: no source advertised a digest", "url", logURL)
 	return Expected{}, false, nil
 }
 

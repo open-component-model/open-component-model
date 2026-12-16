@@ -48,13 +48,13 @@ func ValidatePlugin(typ runtime.Typed, jsonSchema []byte) (bool, error) {
 		return false, nil
 	}
 
-	// finally, validate map[string]any against the loaded schema
+	// finally, validate map[string]any against the loaded schema. The payload is
+	// left out of the error: validated objects include credentials and signing
+	// configuration.
 	if err := sch.Validate(unmarshalledType); err != nil {
-		typRaw := jsontext.Value(content).Clone()
-		err = errors.Join(err, typRaw.Indent(jsontext.WithIndent("  ")))
 		schemaRaw := jsontext.Value(jsonSchema).Clone()
 		err = errors.Join(err, schemaRaw.Indent(jsontext.WithIndent("  ")))
-		return false, fmt.Errorf("failed to validate schema for\n%s\n---SCHEMA---\n%s\n: %w", typRaw.String(), schemaRaw.String(), err)
+		return false, fmt.Errorf("failed to validate %q against schema\n---SCHEMA---\n%s\n: %w", typ.GetType(), schemaRaw.String(), err)
 	}
 
 	return true, nil

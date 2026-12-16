@@ -1,10 +1,12 @@
 package download
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -142,4 +144,29 @@ func TestRedact(t *testing.T) {
 		err := &url.Error{Op: "Get", URL: "https://codeload.github.com/octocat/Hello-World/legacy.tar.gz/7fd1a60", Err: context.Canceled}
 		assert.Equal(t, err.Error(), redact(err).Error())
 	})
+}
+
+// A repoUrl may carry a token as userinfo or query; neither may reach the logs
+// or the error. Not parallel: it swaps the default slog logger.
+func TestDownload_RedactsTheRepoURL(t *testing.T) {
+	const secret = "S3CR3T-canary"
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	payload := gzippedTar(t, "octocat-Hello-World-"+downloadTestCommit+"/README", "hello world")
+	server := archiveServer(t, payload)
+	withSecret := func(path string) string {
+		return strings.Replace(server.URL, "://", "://"+secret+"@", 1) + path + "?token=" + secret
+	}
+
+	_, err := Download(t.Context(), &v1.GitHub{RepoURL: withSecret("/octocat/Hello-World"), Commit: downloadTestCommit}, nil, nil)
+	require.NoError(t, err)
+	_, err = Download(t.Context(), &v1.GitHub{RepoURL: withSecret("/octocat/No-Such-Repo"), Commit: downloadTestCommit}, nil, nil)
+	require.Error(t, err)
+
+	assert.NotContains(t, err.Error(), secret)
+	assert.Contains(t, logs.String(), "Downloaded GitHub commit archive")
+	assert.NotContains(t, logs.String(), secret)
 }
