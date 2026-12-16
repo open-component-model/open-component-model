@@ -339,6 +339,5 @@ OCM v2, see [Install the OCM CLI]({{< docref "docs/getting-started/ocm-cli-insta
 ## Go Library
 
 The v2 library is a new API in the module `ocm.software/open-component-model/bindings/go`. Code written against
-`ocm.software/ocm` has to be rewritten. The library is still evolving and its API is not yet stable. Start with the
-package list in the
+`ocm.software/ocm` has to be rewritten. Start with the package list in the
 [bindings README](https://github.com/open-component-model/open-component-model/tree/main/bindings/go).
