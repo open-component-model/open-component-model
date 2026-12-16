@@ -106,7 +106,7 @@ var _ = BeforeSuite(func() {
 
 	ctx, cancel = context.WithCancel(context.Background())
 
-	recorder, events = test.RecordEvents(ctx)
+	recorder, events = test.RecordEvents()
 
 	// The plugins the controller registers in production, so downloads cover the same
 	// access types.

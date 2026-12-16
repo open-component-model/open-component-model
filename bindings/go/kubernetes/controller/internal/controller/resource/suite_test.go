@@ -86,7 +86,7 @@ var _ = BeforeSuite(func() {
 
 	ctx, cancel = context.WithCancel(GinkgoT().Context())
 
-	recorder, events = test.RecordEvents(ctx)
+	recorder, events = test.RecordEvents()
 
 	// The plugins the controller registers in production, so verification covers the same
 	// access types.
