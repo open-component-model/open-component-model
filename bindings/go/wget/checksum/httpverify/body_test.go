@@ -27,7 +27,7 @@ import (
 	inputv1 "ocm.software/open-component-model/bindings/go/wget/spec/input/v1"
 )
 
-func TestBodyChecks_ResponseHeaders(t *testing.T) {
+func TestBodyVerifier_ResponseHeaders(t *testing.T) {
 	t.Parallel()
 	sha := strings.Repeat("ab", 32)
 	var fileGETs atomic.Int32
@@ -37,9 +37,9 @@ func TestBodyChecks_ResponseHeaders(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { assert.Equal(t, int32(1), fileGETs.Load()) })
-	check, verify := httpverify.BodyChecks(t.Context(), srv.Client(), nil,
+	verifier := httpverify.NewBodyVerifier(srv.Client(), nil,
 		download.Request{URL: srv.URL + "/resource"},
-		checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail}, true)
+		checksum.Policy{Sources: checksum.BuiltinSources(), OnMissing: checksum.Fail})
 	for _, value := range []string{"", sha, strings.Repeat("0", 64)} {
 		t.Run("header="+value, func(t *testing.T) {
 			t.Parallel()
@@ -47,8 +47,8 @@ func TestBodyChecks_ResponseHeaders(t *testing.T) {
 			if value != "" {
 				header.Set("X-Checksum-Sha256", value)
 			}
-			require.NoError(t, check(header))
-			err := verify(header, download.Computed{Content: map[string]string{"SHA-256": sha}})
+			require.NoError(t, verifier.CheckHeader(t.Context(), header))
+			err := verifier.Verify(t.Context(), header, download.Computed{Content: map[string]string{"SHA-256": sha}})
 			if value == "" || value == sha {
 				require.NoError(t, err)
 			} else {
@@ -58,7 +58,7 @@ func TestBodyChecks_ResponseHeaders(t *testing.T) {
 	}
 }
 
-func TestBodyChecks_DownloadCallers(t *testing.T) {
+func TestBodyVerifier_DownloadCallers(t *testing.T) {
 	t.Parallel()
 	content := []byte("hello world")
 	sha := godigest.FromBytes(content).Encoded()
@@ -73,7 +73,6 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 		for _, tt := range []struct {
 			name         string
 			mode         checksumhttpv1alpha1.ChecksumMode
-			disableFile  bool
 			file         string
 			header       string
 			headerName   string
@@ -88,8 +87,6 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 		}{
 			{name: "Require checksum file", mode: requireMode, file: strings.ToUpper(sha) + "  resource\n", wantFileGETs: 1},
 			{name: "Prefer checksum file", mode: preferMode, file: sha, wantFileGETs: 1},
-			{name: "Require opted out", mode: requireMode, disableFile: true, file: sha, wantErr: "onMissing"},
-			{name: "Prefer opted out", mode: preferMode, disableFile: true, file: bad},
 			{name: "multi-line matching entry", mode: requireMode, file: bad + "  other\n" + sha + "  resource\n", wantFileGETs: 1},
 			{name: "multi-line no matching entry", mode: requireMode, file: sha + "  other\n" + bad + "  another\n", wantErr: "onMissing", wantFileGETs: 1},
 			{name: "Require truncated token", mode: requireMode, file: padding + sha + "Z", wantErr: "onMissing", wantFileGETs: 1},
@@ -162,10 +159,6 @@ func TestBodyChecks_DownloadCallers(t *testing.T) {
 				}))
 				t.Cleanup(srv.Close)
 				cfg := &checksumhttpv1alpha1.Config{Mode: tt.mode}
-				if tt.disableFile {
-					disabled := false
-					cfg.ChecksumFile = &disabled
-				}
 				var creds runtime.Typed
 				if !tt.noCreds {
 					creds = &credv1.WgetCredentials{Type: credv1.WgetCredentialsVersionedType, IdentityToken: "secret"}

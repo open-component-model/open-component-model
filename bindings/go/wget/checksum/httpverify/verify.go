@@ -1,9 +1,10 @@
 // Package httpverify runs a resolved [checksum.Policy] over a downloaded body
 // or a source's advertised response headers (RFC 9530 Content-Digest and the
-// x-checksum-* family). BodyChecks resolves a checksum before reading a
+// x-checksum-* family). BodyVerifier resolves a checksum before reading a
 // response and verifies its streamed bytes, falling back to the SHA-256
-// checksum file next to the artifact unless disabled. Peek uses HEAD and the
-// same checksum file to pin an access digest without an artifact download.
+// checksum file next to the artifact when headers advertise nothing. Peek uses
+// HEAD and the same checksum file to pin an access digest without an artifact
+// download.
 package httpverify
 
 import (
@@ -29,21 +30,19 @@ import (
 // PeekRequest mirrors the artifact download's representation-selecting inputs
 // so the HEAD probes the same representation the body download would fetch.
 type PeekRequest struct {
-	URL                 string
-	Header              map[string][]string
-	Body                []byte
-	NoRedirect          bool
-	DisableChecksumFile bool
+	URL        string
+	Header     map[string][]string
+	Body       []byte
+	NoRedirect bool
 }
 
 // Peek resolves policy against the source WITHOUT downloading the body: a
 // single credentialed HEAD harvests response headers and returns the first
 // advertised digest whose algorithm appears in prefer (empty means
-// [checksum.All]). When the headers advertise nothing, checksum-file lookup is
-// enabled (DisableChecksumFile is false and policy has no stream source), and
-// prefer allows SHA-256, the SHA-256 checksum file next to the artifact
-// (<artifact URL>.sha256, the Maven convention) is requested the same way,
-// unless the request has a body or HEAD did not return 2xx, 405, or 501.
+// [checksum.All]). When the headers advertise nothing, policy has no stream
+// source, and prefer allows SHA-256, the SHA-256 checksum file next to the
+// artifact (<artifact URL>.sha256, the Maven convention) is requested the same
+// way, unless the request has a body or HEAD did not return 2xx, 405, or 501.
 // Callers must use this fast path only for artifacts fetched with GET.
 // Redirects are refused when NoRedirect is set or credentials are attached, so
 // a 3xx cannot forward Authorization across an origin change.
@@ -82,7 +81,7 @@ func Peek(
 	}, prefer)
 	// A checksum file describes the file at a URL, not a response selected by a
 	// request body.
-	if err != nil || ok || req.DisableChecksumFile || len(req.Body) > 0 || !checksumFileAllowed(policy, prefer) {
+	if err != nil || ok || len(req.Body) > 0 || !checksumFileAllowed(policy, prefer) {
 		return exp, ok, err
 	}
 	if !headAllowsChecksumFile(headStatus) {

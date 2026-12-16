@@ -122,19 +122,19 @@ func (r *ResourceRepository) DownloadResource(ctx context.Context, resource *des
 
 	var extra []download.Option
 	if hasPolicy {
-		check, verify := httpverify.BodyChecks(ctx, r.client, credentials, download.Request{
+		verifier := httpverify.NewBodyVerifier(r.client, credentials, download.Request{
 			URL: url, Header: wget.Header, Verb: wget.Verb, Body: wget.Body, NoRedirect: wget.NoRedirect,
-		}, policy, r.checksumConfig.ChecksumFileForURL(url))
+		}, policy)
 		extra = append(extra,
 			download.WithHeaderCheck(func(header http.Header) error {
-				if err := check(header); err != nil {
+				if err := verifier.CheckHeader(ctx, header); err != nil {
 					return fmt.Errorf("checksum verification failed for wget access %q: %w", url, err)
 				}
 				return nil
 			}),
 			download.WithDigestAlgorithms(httpverify.DigestAlgorithms(policy)...),
 			download.WithVerifier(func(header http.Header, computed download.Computed) error {
-				if err := verify(header, computed); err != nil {
+				if err := verifier.Verify(ctx, header, computed); err != nil {
 					return fmt.Errorf("checksum verification failed for wget access %q: %w", url, err)
 				}
 				return nil
@@ -304,11 +304,10 @@ func (r *ResourceRepository) processDigestViaPeek(
 		return nil, false, nil
 	}
 	exp, ok, err := httpverify.Peek(ctx, r.client, credentials, httpverify.PeekRequest{
-		URL:                 wget.URL,
-		Header:              wget.Header,
-		Body:                wget.Body,
-		NoRedirect:          wget.NoRedirect,
-		DisableChecksumFile: !r.checksumConfig.ChecksumFileForURL(wget.URL),
+		URL:        wget.URL,
+		Header:     wget.Header,
+		Body:       wget.Body,
+		NoRedirect: wget.NoRedirect,
 	}, policy, prefer)
 	if err != nil {
 		return nil, false, fmt.Errorf("checksum peek failed for wget access %q: %w", url, err)

@@ -17,17 +17,15 @@ import (
 func TestPeek_ChecksumFileGuards(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name        string
-		path        string
-		headStatus  int
-		body        []byte
-		disableFile bool
-		sources     []checksum.Source
-		prefer      []checksum.Algorithm
-		wantGETs    int32
+		name       string
+		path       string
+		headStatus int
+		body       []byte
+		sources    []checksum.Source
+		prefer     []checksum.Algorithm
+		wantGETs   int32
 	}{
 		{name: "HEAD OK", headStatus: http.StatusOK, wantGETs: 1},
-		{name: "checksum file opted out", headStatus: http.StatusOK, disableFile: true},
 		{name: "stream source stops before checksum file", headStatus: http.StatusOK, sources: []checksum.Source{
 			{Type: checksum.SourceHTTPHeader},
 			{Type: checksum.SourceStream},
@@ -79,10 +77,9 @@ func TestPeek_ChecksumFileGuards(t *testing.T) {
 			t.Cleanup(srv.Close)
 			_, ok, err := Peek(t.Context(), srv.Client(), nil,
 				PeekRequest{
-					URL:                 srv.URL + artifactPath,
-					Body:                tt.body,
-					NoRedirect:          tt.headStatus == http.StatusFound,
-					DisableChecksumFile: tt.disableFile,
+					URL:        srv.URL + artifactPath,
+					Body:       tt.body,
+					NoRedirect: tt.headStatus == http.StatusFound,
 				},
 				checksum.Policy{Sources: sources, OnMissing: checksum.Fail}, tt.prefer)
 			require.NoError(t, err)

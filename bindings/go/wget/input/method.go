@@ -103,14 +103,11 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 	}
 
 	policy, hasPolicy := httpverify.PolicyForMode(i.ChecksumConfig.ModeForURL(wget.URL))
-	var (
-		check  download.HeaderCheck
-		verify download.Verifier
-	)
+	var verifier *httpverify.BodyVerifier
 	if hasPolicy {
-		check, verify = httpverify.BodyChecks(ctx, client, credentials, download.Request{
+		verifier = httpverify.NewBodyVerifier(client, credentials, download.Request{
 			URL: wget.URL, Header: wget.Header, Verb: wget.Verb, Body: wget.Body, NoRedirect: wget.NoRedirect,
-		}, policy, i.ChecksumConfig.ChecksumFileForURL(wget.URL))
+		}, policy)
 	}
 
 	var providedHex string
@@ -135,7 +132,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 			download.WithDigestAlgorithms(httpverify.DigestAlgorithms(policy)...),
 			download.WithVerifier(func(header nethttp.Header, computed download.Computed) error {
 				if hasPolicy {
-					if err := verify(header, computed); err != nil {
+					if err := verifier.Verify(ctx, header, computed); err != nil {
 						return fmt.Errorf("checksum verification failed for wget input from %q: %w", wget.URL, err)
 					}
 				}
@@ -153,7 +150,7 @@ func (i *InputMethod) ProcessResource(ctx context.Context, resource *constructor
 	if hasPolicy {
 		opts = append(opts,
 			download.WithHeaderCheck(func(header nethttp.Header) error {
-				if err := check(header); err != nil {
+				if err := verifier.CheckHeader(ctx, header); err != nil {
 					return fmt.Errorf("checksum verification failed for wget input from %q: %w", wget.URL, err)
 				}
 				return nil
