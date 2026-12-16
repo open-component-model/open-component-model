@@ -19,26 +19,12 @@ type EventLog struct {
 
 var _ record.EventRecorder = (*EventLog)(nil)
 
-func (l *EventLog) record(fn func(r *record.FakeRecorder)) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	fn(l.recorder)
-	event := <-l.recorder.Events
-	GinkgoLogr.Info("Event received", "event", event)
-	l.events = append(l.events, event)
-}
-
 func (l *EventLog) Event(object k8sruntime.Object, eventtype, reason, message string) {
-	l.record(func(r *record.FakeRecorder) {
-		r.Event(object, eventtype, reason, message)
-	})
+	l.AnnotatedEventf(object, nil, eventtype, reason, "%s", message)
 }
 
 func (l *EventLog) Eventf(object k8sruntime.Object, eventtype, reason, messageFmt string, args ...any) {
-	l.record(func(r *record.FakeRecorder) {
-		r.Eventf(object, eventtype, reason, messageFmt, args...)
-	})
+	l.AnnotatedEventf(object, nil, eventtype, reason, messageFmt, args...)
 }
 
 func (l *EventLog) AnnotatedEventf(
@@ -47,9 +33,13 @@ func (l *EventLog) AnnotatedEventf(
 	eventtype, reason, messageFmt string,
 	args ...any,
 ) {
-	l.record(func(r *record.FakeRecorder) {
-		r.AnnotatedEventf(object, annotations, eventtype, reason, messageFmt, args...)
-	})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.recorder.AnnotatedEventf(object, annotations, eventtype, reason, messageFmt, args...)
+	event := <-l.recorder.Events
+	GinkgoLogr.Info("Event received", "event", event)
+	l.events = append(l.events, event)
 }
 
 // All returns the events emitted so far as "<type> <reason> <message> involvedObject{...}".
