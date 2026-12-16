@@ -193,6 +193,13 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds 
 // [ocmhttp.RedactError]) and the URL of an oras *errcode.ErrorResponse. A
 // registry may redirect a blob to a presigned URL, and both carry the redirect
 // target. Call it on the error oras returns, before wrapping it.
+//
+// go-containerregistry covers the same two cases: redact.Error on the
+// *url.Error right after client.Do, and its own transport.Error, which redacts
+// the URL when it renders the message. oras redacts URLs only in its
+// LoggingTransport; ErrorResponse.Error() prints the URL as is. We can't change
+// that type, so the URL field is rewritten after the fact. If oras redacts
+// ErrorResponse itself, this reduces to ocmhttp.RedactError.
 // Kept in sync with the copy in oci/internal/remotestore (remote_store.go).
 func redactError(err error) error {
 	err = ocmhttp.RedactError(err)
