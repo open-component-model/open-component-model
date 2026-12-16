@@ -20,6 +20,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/internal/render"
 	"ocm.software/open-component-model/bindings/go/cli/internal/repository/ocm"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	ocmhttp "ocm.software/open-component-model/bindings/go/http"
@@ -70,7 +71,7 @@ func New() *cobra.Command {
 		Aliases:    []string{"cv", "component-versions", "cvs", "componentversion", "componentversions", "component", "components", "comp", "comps", "c"},
 		SuggestFor: []string{"version", "versions"},
 		Short:      "Sign component version(s) inside an OCM repository",
-		Args:       cobra.MatchAll(cobra.ExactArgs(1), ComponentReferenceAsFirstPositional),
+		Args:       cobra.ExactArgs(1),
 		Long: fmt.Sprintf(`Creates or update cryptographic signatures on component descriptors.
 
 ## Reference Format
@@ -286,14 +287,18 @@ sign component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0 --s
 	return cmd
 }
 
-func ComponentReferenceAsFirstPositional(_ *cobra.Command, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("missing component reference as first positional argument")
+// parseReference parses the component reference to sign, opened read-write,
+// with its version checked against the configured versioning schemes.
+func parseReference(ctx context.Context, config *genericv1.Config, reference string) (*compref.Ref, error) {
+	registry, err := versioningspec.RegistryFromConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("could not build versioning registry: %w", err)
 	}
-	if _, err := compref.Parse(args[0]); err != nil {
-		return fmt.Errorf("parsing component reference from first position argument %q failed: %w", args[0], err)
+	ref, err := ocm.ParseComponentReference(ctx, reference, registry, compref.WithCTFAccessMode(ctfv1.AccessModeReadWrite))
+	if err != nil {
+		return nil, fmt.Errorf("parsing component reference %q failed: %w", reference, err)
 	}
-	return nil
+	return ref, nil
 }
 
 func SignComponentVersion(cmd *cobra.Command, args []string) error {
@@ -335,11 +340,11 @@ func SignComponentVersion(cmd *cobra.Command, args []string) error {
 	tsaURL := effectiveTSAURL(useDefaultTSA, customTSAURL)
 
 	reference := args[0]
-	ref, err := compref.Parse(reference, compref.WithCTFAccessMode(ctfv1.AccessModeReadWrite))
-	if err != nil {
-		return fmt.Errorf("parsing component reference %q failed: %w", reference, err)
-	}
 	config := ocmContext.Configuration()
+	ref, err := parseReference(ctx, config, reference)
+	if err != nil {
+		return err
+	}
 	repoProvider, err := ocm.NewComponentVersionRepositoryForComponentProvider(cmd.Context(), pluginManager.ComponentVersionRepositoryRegistry, credentialGraph, config, ref)
 	if err != nil {
 		return fmt.Errorf("could not initialize ocm repository: %w", err)

@@ -1247,6 +1247,112 @@ data:
 			Expect(gotCM.Data).To(HaveKeyWithValue("chain", "valid"))
 		})
 
+		// The Deployer resolves the reference path itself, so it must apply the policy of the Resource even though
+		// the Resource is Ready.
+		DescribeTable("applies the verificationPolicy of the Resource to a reference without a digest",
+			func(ctx SpecContext, policy v1alpha1.VerificationPolicy) {
+				name := "deployer-reference-" + test.SanitizeNameForK8s(ctx.SpecReport().LeafNodeText)
+				parentName, childName := "ocm.software/"+name+"-parent", "ocm.software/"+name+"-child"
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+
+				By("storing a child component version with a digested manifest and a parent without a reference digest")
+				repo, specData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), nil)
+				manifest, err := repo.AddLocalResource(ctx, childName, "v1.0.0", &descruntime.Resource{
+					ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "manifest", Version: "v1.0.0"}},
+					Type:        "plainText",
+					Relation:    descruntime.LocalRelation,
+					Access: &v2.LocalBlob{
+						Type:      runtime.Type{Name: v2.LocalBlobAccessType, Version: v2.LocalBlobAccessTypeVersion},
+						MediaType: "application/x-yaml",
+					},
+				}, inmemory.New(bytes.NewReader(fmt.Appendf(nil, `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: deployed
+  namespace: %s
+`, name))))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(manifest.Digest).NotTo(BeNil())
+				Expect(repo.AddComponentVersion(ctx, &descruntime.Descriptor{
+					Meta: descruntime.Meta{Version: "v2"},
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{ObjectMeta: descruntime.ObjectMeta{Name: childName, Version: "v1.0.0"}},
+						Provider:      descruntime.Provider{Name: "ocm.software"},
+						Resources:     []descruntime.Resource{*manifest},
+					},
+				})).To(Succeed())
+				Expect(repo.AddComponentVersion(ctx, &descruntime.Descriptor{
+					Meta: descruntime.Meta{Version: "v2"},
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{ObjectMeta: descruntime.ObjectMeta{Name: parentName, Version: "v1.0.0"}},
+						Provider:      descruntime.Provider{Name: "ocm.software"},
+						References: []descruntime.Reference{{
+							ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "child", Version: "v1.0.0"}},
+							Component:   childName,
+						}},
+					},
+				})).To(Succeed())
+
+				componentObj := test.MockComponent(ctx, "component", name, &test.MockComponentOptions{
+					Client:   k8sClient,
+					Recorder: recorder,
+					Info: v1alpha1.ComponentInfo{
+						Component:      parentName,
+						Version:        "v1.0.0",
+						RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
+					},
+				})
+				DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, componentObj) })
+
+				By("mocking a Ready resource that selects the manifest through the reference")
+				resourceObj := test.MockResource(ctx, "manifest", name, &test.MockResourceOptions{
+					ComponentRef:       corev1.LocalObjectReference{Name: componentObj.GetName()},
+					VerificationPolicy: policy,
+					ReferencePath:      []runtime.Identity{{"name": "child"}},
+					ComponentInfo: &v1alpha1.ComponentInfo{
+						Component:      childName,
+						Version:        "v1.0.0",
+						RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
+					},
+					ResourceInfo: &v1alpha1.ResourceInfo{
+						Name:    "manifest",
+						Type:    "plainText",
+						Version: "v1.0.0",
+						Access:  apiextensionsv1.JSON{Raw: []byte(`{"type":"localBlob/v1"}`)},
+						Digest:  descruntime.ConvertToV2Digest(manifest.Digest),
+					},
+					Clnt:     k8sClient,
+					Recorder: recorder,
+				})
+				DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, resourceObj) })
+
+				deployerObj := &v1alpha1.Deployer{
+					ObjectMeta: metav1.ObjectMeta{Name: name},
+					Spec:       v1alpha1.DeployerSpec{ResourceRef: v1alpha1.ObjectKey{Name: resourceObj.GetName(), Namespace: name}},
+				}
+				Expect(k8sClient.Create(ctx, deployerObj)).To(Succeed())
+				DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, deployerObj) })
+
+				deployed := client.ObjectKey{Namespace: name, Name: "deployed"}
+				if policy == v1alpha1.VerificationPolicyNever {
+					test.WaitForReadyObject(ctx, k8sClient, deployerObj, nil)
+					Expect(k8sClient.Get(ctx, deployed, &corev1.ConfigMap{})).To(Succeed())
+					Eventually(events.All).WithTimeout(10 * time.Second).WithContext(ctx).Should(ContainElement(And(
+						HavePrefix("Warning Succeeded "),
+						ContainSubstring("is Never"),
+						ContainSubstring(childName+":v1.0.0"),
+						ContainSubstring("component references"),
+					)))
+					return
+				}
+				test.WaitForNotReadyObjectWithMessage(ctx, k8sClient, deployerObj, v1alpha1.GetComponentVersionFailedReason,
+					"component reference child:v1.0.0 has no complete digest to verify")
+				Expect(k8sClient.Get(ctx, deployed, &corev1.ConfigMap{})).To(MatchError(errors.IsNotFound, "must not be deployed"))
+			},
+			Entry("always", v1alpha1.VerificationPolicyAlways),
+			Entry("never", v1alpha1.VerificationPolicyNever),
+		)
+
 		It("does not deploy when verification fails with wrong public key", Serial, func(ctx SpecContext) {
 			parentComponentName := "ocm.software/deployer-bad-verify-parent"
 			childComponentName := "ocm.software/deployer-bad-verify-child"
