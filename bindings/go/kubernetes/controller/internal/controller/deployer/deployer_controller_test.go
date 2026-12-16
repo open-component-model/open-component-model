@@ -1305,37 +1305,26 @@ metadata:
 				DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, componentObj) })
 
 				By("mocking a Ready resource that selects the manifest through the reference")
-				resourceObj := &v1alpha1.Resource{
-					ObjectMeta: metav1.ObjectMeta{Name: "resource", Namespace: name},
-					Spec: v1alpha1.ResourceSpec{
-						ComponentRef:       corev1.LocalObjectReference{Name: componentObj.GetName()},
-						VerificationPolicy: policy,
-						Resource: v1alpha1.ResourceID{
-							ByReference: v1alpha1.ResourceReference{
-								Resource:      runtime.Identity{"name": "manifest"},
-								ReferencePath: []runtime.Identity{{"name": "child"}},
-							},
-						},
+				resourceObj := test.MockResource(ctx, "manifest", name, &test.MockResourceOptions{
+					ComponentRef:       corev1.LocalObjectReference{Name: componentObj.GetName()},
+					VerificationPolicy: policy,
+					ReferencePath:      []runtime.Identity{{"name": "child"}},
+					ComponentInfo: &v1alpha1.ComponentInfo{
+						Component:      childName,
+						Version:        "v1.0.0",
+						RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
 					},
-				}
-				Expect(k8sClient.Create(ctx, resourceObj)).To(Succeed())
+					ResourceInfo: &v1alpha1.ResourceInfo{
+						Name:    "manifest",
+						Type:    "plainText",
+						Version: "v1.0.0",
+						Access:  apiextensionsv1.JSON{Raw: []byte(`{"type":"localBlob/v1"}`)},
+						Digest:  descruntime.ConvertToV2Digest(manifest.Digest),
+					},
+					Clnt:     k8sClient,
+					Recorder: recorder,
+				})
 				DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, resourceObj) })
-				old := resourceObj.DeepCopy()
-				resourceObj.Status.Component = &v1alpha1.ComponentInfo{
-					Component:      childName,
-					Version:        "v1.0.0",
-					RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
-				}
-				resourceObj.Status.Resource = &v1alpha1.ResourceInfo{
-					Name:    "manifest",
-					Type:    "plainText",
-					Version: "v1.0.0",
-					Access:  apiextensionsv1.JSON{Raw: []byte(`{"type":"localBlob/v1"}`)},
-					Digest:  descruntime.ConvertToV2Digest(manifest.Digest),
-				}
-				status.MarkReady(recorder, resourceObj, "applied mock resource")
-				resourceObj.SetObservedGeneration(resourceObj.GetGeneration())
-				Expect(k8sClient.Status().Patch(ctx, resourceObj, client.MergeFrom(old))).To(Succeed())
 
 				deployerObj := &v1alpha1.Deployer{
 					ObjectMeta: metav1.ObjectMeta{Name: name},
