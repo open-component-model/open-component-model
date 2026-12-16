@@ -57,7 +57,7 @@ func parseOCIReference(chartRef string) (looseref.LooseReference, error) {
 	}
 	ref, err := looseref.ParseReference(strings.TrimPrefix(chartRef, "oci://"))
 	if err != nil {
-		return looseref.LooseReference{}, fmt.Errorf("error parsing OCI chart reference %q: %w", ocmhttp.RedactURL(chartRef), err)
+		return looseref.LooseReference{}, internal.ReferenceError("error parsing OCI chart reference", chartRef, err)
 	}
 	return ref, nil
 }

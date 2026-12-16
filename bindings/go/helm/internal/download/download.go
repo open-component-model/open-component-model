@@ -167,7 +167,7 @@ func NewReadOnlyChartFromRemote(ctx context.Context, helmRepo, targetDir string,
 	case keyring != "":
 		// As helm with --verify-if-possible and OCM v1: a chart without provenance is not verified.
 		slog.WarnContext(ctx, "helm chart has no provenance file, skipping its verification against the keyring",
-			"chart", helmRepo)
+			"chart", ocmhttp.RedactURL(helmRepo))
 	}
 
 	return result, nil
@@ -314,7 +314,7 @@ func chartPlainHTTP(ctx context.Context, helmRepo string, cfg *httpv1alpha1.Conf
 	case "oci":
 		ref, err := looseref.ParseReference(strings.TrimPrefix(helmRepo, "oci://"))
 		if err != nil {
-			return false, fmt.Errorf("invalid helm OCI reference %q: %w", ocmhttp.RedactURL(helmRepo), err)
+			return false, internal.ReferenceError("invalid helm OCI reference", helmRepo, err)
 		}
 		scheme, host = "", ref.Host()
 	default:
@@ -335,7 +335,7 @@ func getVersion(versionOverride, helmRepo string) (string, error) {
 		stripped := strings.TrimPrefix(helmRepo, "oci://")
 		ref, err := looseref.ParseReference(stripped)
 		if err != nil {
-			return "", fmt.Errorf("error parsing helm repository reference %q: %w", ocmhttp.RedactURL(helmRepo), err)
+			return "", internal.ReferenceError("error parsing helm repository reference", helmRepo, err)
 		}
 
 		if ref.Tag == "" {
