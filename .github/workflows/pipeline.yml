@@ -253,12 +253,22 @@ jobs:
         run: echo "TARGET_REPO=${REGISTRY}/${OWNER,,}/cli" >> "$GITHUB_ENV"
 
       - name: Push OCI images
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ needs.build_cli.outputs.version }}
-        run: |
-          set -euo pipefail
-          node "${{ github.workspace }}/.github/scripts/push-oci.js" --source "${LAYOUT}:${VERSION}" --target "${TARGET_REPO}:${VERSION}"
-          node "${{ github.workspace }}/.github/scripts/push-oci.js" --source "${SLIM_LAYOUT}:${VERSION}-slim" --target "${TARGET_REPO}:${VERSION}-slim"
+        with:
+          script: |
+            const { pushImage } = await import('${{ github.workspace }}/.github/scripts/push-oci.js');
+            await pushImage({
+              source: `${process.env.LAYOUT}:${process.env.VERSION}`,
+              target: `${process.env.TARGET_REPO}:${process.env.VERSION}`,
+              core,
+            });
+            await pushImage({
+              source: `${process.env.SLIM_LAYOUT}:${process.env.VERSION}-slim`,
+              target: `${process.env.TARGET_REPO}:${process.env.VERSION}-slim`,
+              core,
+            });
 
       - name: Tag images with main floating tag
         if: ${{ needs.decide_publish.outputs.ref == 'main' }}
@@ -553,10 +563,18 @@ jobs:
         run: task oci/extract TAR_PATH=tmp/oci/controller.tar OUTPUT_DIR=tmp/oci-dir
 
       - name: Push image from OCI layout
-        working-directory: ${{ env.CONTROLLER_DIR }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-        run: node "${{ github.workspace }}/.github/scripts/push-oci.js" --source "tmp/oci-dir:${VERSION}" --target "${IMAGE_NAME}:${VERSION}"
+        with:
+          script: |
+            const { pushImage } = await import('${{ github.workspace }}/.github/scripts/push-oci.js');
+            await pushImage({
+              source: `tmp/oci-dir:${process.env.VERSION}`,
+              target: `${process.env.IMAGE_NAME}:${process.env.VERSION}`,
+              cwd: process.env.CONTROLLER_DIR,
+              core,
+            });
 
       - name: Tag image with main floating tag
         if: ${{ env.REF == 'main' }}
@@ -697,15 +715,26 @@ jobs:
           predicate-path: tmp/vex/arm64/ocm.openvex.json
           push-to-registry: true
 
-      - name: Package and push chart with digest
+      - name: Package chart with digest
         working-directory: ${{ env.CONTROLLER_DIR }}
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
           IMAGE_DIGEST: ${{ steps.image-digest.outputs.digest }}
-        run: |
-          set -euo pipefail
-          task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
-          node "${{ github.workspace }}/.github/scripts/push-oci.js" --chart-version "${VERSION}" --registry "${IMAGE_NAME}"
+        run: task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
+
+      - name: Push chart
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VERSION: ${{ needs.build_controller.outputs.version }}
+        with:
+          script: |
+            const { pushChart } = await import('${{ github.workspace }}/.github/scripts/push-oci.js');
+            await pushChart({
+              version: process.env.VERSION,
+              registry: process.env.IMAGE_NAME,
+              cwd: process.env.CONTROLLER_DIR,
+              core,
+            });
 
       - name: Tag chart with main floating tag
         if: ${{ env.REF == 'main' }}
