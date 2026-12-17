@@ -723,8 +723,19 @@ jobs:
           VERSION: ${{ needs.build_controller.outputs.version }}
           IMAGE_DIGEST: ${{ steps.image-digest.outputs.digest }}
         run: |
+          set -euo pipefail
           task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
-          task helm/push VERSION="${VERSION}" REGISTRY="${IMAGE_NAME}"
+          # Helm pushes charts via oras-go and hits the same transient GHCR "not found" error.
+          for attempt in 1 2 3 4 5; do
+            if task helm/push VERSION="${VERSION}" REGISTRY="${IMAGE_NAME}"; then
+              exit 0
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              exit 1
+            fi
+            echo "::warning::helm/push failed (attempt ${attempt}/5), retrying in $((attempt * 5))s..."
+            sleep $((attempt * 5))
+          done
 
       - name: Tag chart with main floating tag
         if: ${{ env.REF == 'main' }}
