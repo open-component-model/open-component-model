@@ -19,6 +19,8 @@ import (
 
 type MockResourceOptions struct {
 	ComponentRef       corev1.LocalObjectReference
+	VerificationPolicy v1alpha1.VerificationPolicy
+	ReferencePath      []runtime.Identity
 	ComponentInfo      *v1alpha1.ComponentInfo
 	ResourceInfo       *v1alpha1.ResourceInfo
 	EffectiveOCMConfig []v1alpha1.OCMConfiguration
@@ -38,9 +40,11 @@ func MockResource(
 			Name:      name,
 		},
 		Spec: v1alpha1.ResourceSpec{
+			VerificationPolicy: options.VerificationPolicy,
 			Resource: v1alpha1.ResourceID{
 				ByReference: v1alpha1.ResourceReference{
-					Resource: runtime.Identity{"name": name},
+					Resource:      runtime.Identity{"name": name},
+					ReferencePath: options.ReferencePath,
 				},
 			},
 			ComponentRef: options.ComponentRef,

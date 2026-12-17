@@ -275,3 +275,28 @@ func TestProcessResource_ChecksumPolicy_ConfigDriven(t *testing.T) {
 		require.ErrorContains(t, closeErr, "checksum mismatch")
 	})
 }
+
+// The input URL lives in the constructor file, not in the descriptor: errors
+// must not repeat its userinfo or query.
+func TestProcessResource_ErrorsRedactTheInputURL(t *testing.T) {
+	t.Parallel()
+	const secret = "S3CR3T-canary"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("hello world"))
+	}))
+	t.Cleanup(server.Close)
+	secretURL := strings.Replace(server.URL, "://", "://user:"+secret+"@", 1) + "/artifact?token=" + secret
+
+	t.Run("digest mismatch", func(t *testing.T) {
+		t.Parallel()
+		method := &input.InputMethod{ChecksumConfig: &checksumhttpv1alpha1.Config{Mode: checksumhttpv1alpha1.ChecksumModeSkip}}
+		result, err := method.ProcessResource(t.Context(),
+			wgetResourceWithDigest(t, secretURL, strings.Repeat("0", 64)), nil)
+		require.NoError(t, err)
+		readErr, _ := readErrs(t, result.ProcessedBlobData)
+		require.ErrorContains(t, readErr, "digest mismatch")
+		assert.NotContains(t, readErr.Error(), secret)
+		assert.Contains(t, readErr.Error(), "/artifact?token=REDACTED")
+	})
+}
