@@ -314,8 +314,8 @@ Two further channels are unchanged by the transport choice:
 Outward capabilities are delivered to the guest as **host-provided filesystems**, mounted
 alongside the ABI descriptor directory. The guest uses ordinary file I/O; the host does the real
 work. This keeps everything stream-shaped (no shared linear memory) and places a privilege check
-at the point the guest opens the capability. A proof-of-concept has demonstrated both mechanisms
-end to end with a Go-compiled `wasip1` guest.
+at the point the guest opens the capability. Both mechanisms are implemented in the portable
+runner and exercised end to end with a Go-compiled `wasip1` guest.
 
 **Credentials (only when a contract needs them).** Most contracts do not need the guest to see
 credentials at all: the guest computes or transforms, and when an authenticated outward operation
@@ -332,10 +332,10 @@ call, and the host supplies an `input` credential only when the contract and the
 `ocm:resolve-credential` privilege call for it — a plugin that needs no credential is given none.
 
 **Outbound TLS/TCP connections.** When a `portable` plugin must reach the network, the host
-mounts a **networking filesystem** (for example `/net/tcp/<host:port>`, and `/net/tls/<host:port>`
-for TLS). Opening such a path makes the **host** dial the target and returns a file whose reads
-and writes are relayed to and from the host-side connection; a Go guest can wrap it with
-`net.FileConn` and use `net/http` normally. Two properties are guaranteed:
+mounts **both** networking filesystems: `/net/tcp/<host:port>` for plain TCP and
+`/net/tls/<host:port>` for TLS. Opening such a path makes the **host** dial the target and returns
+a file whose reads and writes are relayed to and from the host-side connection; a Go guest can
+wrap it with `net.FileConn` and use `net/http` normally. Two properties are guaranteed:
 
 - **(a) The guest can only open connections it is privileged to make.** The `open` is refused
   unless the plugin holds the corresponding `net:fetch` grant for the target (deny-by-default,
@@ -346,14 +346,45 @@ and writes are relayed to and from the host-side connection; a Go guest can wrap
   TLS client certificates are supplied from host configuration, not by the guest. Guests use
   HTTP/1.1.
 
+**Connection semantics and lifecycle.** The networking filesystems are deliberately simple and
+are scoped to a single invocation. The following behaviours are decided and load-bearing:
+
+- **Open is dial.** Each `open` of a `/net/tcp/<host:port>` or `/net/tls/<host:port>` path dials a
+  fresh host connection. There is no connection pooling or reuse at this layer; any pooling is the
+  guest's own concern (its `net/http` transport).
+- **Repeated opens create independent connections.** Opening the same `<host:port>` again — with
+  no intervening close — dials a second, independent host connection. This matches ordinary socket
+  semantics (an HTTP connection pool legitimately opens several connections to one host); the host
+  does not deduplicate, and the second open is not an error.
+- **The connection namespace is not enumerable.** The guest cannot list open connections: a
+  directory read of the networking filesystem returns empty. This is a deliberate decision, not an
+  omission — enumeration would hand the guest a capability it does not need and would expose other
+  concurrent activity, cutting against isolation; it also has no analogue the guest's `net` stack
+  expects. Observability of outbound connections, if needed, is provided host-side (logs/metrics),
+  never through the guest filesystem.
+- **Eager close.** When the guest closes its connection file, the host closes the underlying host
+  connection immediately (idempotently) and removes it from the host's per-invocation connection
+  registry.
+- **Guaranteed cleanup on return (leak backstop).** The host keeps a per-invocation registry of
+  every connection it dialed on the guest's behalf. When the guest call returns — whether the
+  guest closed its files or not, and whether it returned normally, errored, hit the idle timeout,
+  or trapped — the host closes every still-open connection and clears the registry. No host
+  connection outlives the invocation that created it. Closing connections the guest left open is
+  reported as an **informational** host log message in neutral wording (it is a legitimate choice,
+  especially for short-lived CLI workflows, to let the host clean up on exit rather than close
+  every resource explicitly); it is not a warning or an error.
+
 **Required Go-wasip1 workaround (as of this ADR).** A current Go `wasip1` runtime bug means
 `net.FileConn(f)` on a file obtained from `os.Open` dereferences a nil pointer in
 `internal/poll` (the `poll.SysFile` the opened file carries is left uninitialized). Until that is
 fixed upstream, a guest must re-wrap the descriptor as `net.FileConn(os.NewFile(f.Fd(),
 f.Name()))`, which takes an initialization path that does not clear the `SysFile`. Tracked as
-[golang/go#84146](https://github.com/golang/go/issues/84146); a minimal reproducer is kept with the
-project. This affects only Go-compiled guests and is invisible to the capability model; it is
-noted here so implementers know to apply it.
+[golang/go#84146](https://github.com/golang/go/issues/84146) (which carries a minimal reproducer).
+This affects only Go-compiled guests and is invisible to the capability model; it is
+noted here so implementers know to apply it. OCM deliberately does **not** ship a portable-guest
+SDK to hide this workaround: the workaround is the only thing such an SDK would currently
+centralize, and a three-line idiom documented here is a better maintenance/benefit tradeoff than a
+library to maintain. A broader portable-guest SDK remains a deferred open item (see below).
 
 #### Execution duration, parallelism, and resource limits
 
@@ -876,9 +907,11 @@ keep the owned surface small, explicit, and library-local.
   exercised the `fs:temp` privilege, the automatic per-call input/output blob confinement, and
   the `ocm:see-content` provenance gate end to end. *POC
   needed.*
-- **Networking.** The intended model is host-brokered network access through host functions (the
-  guest never opens sockets), which also answers open-ended, runtime-determined endpoints. This
-  has not yet been demonstrated. *POC needed.*
+- **Networking.** *Resolved and implemented.* Host-brokered outbound connections are delivered as
+  the `/net/tcp` and `/net/tls` host filesystems: the guest never opens a real socket, the `open`
+  is gated by `net:fetch`, TLS terminates at the host, and the host owns connection lifecycle
+  (eager close on the guest closing its file, plus a guaranteed per-invocation cleanup sweep so no
+  connection outlives the call). See *Credentials and outbound connections*.
 - **Concurrency.** The intended model is one short-lived module instance per invocation (no
   shared mutable guest state), with the host deciding serial vs. parallel execution. Isolation of
   concurrent invocations has not yet been demonstrated. *POC needed.*
@@ -893,7 +926,14 @@ keep the owned surface small, explicit, and library-local.
   *POC of the idle-timeout termination needed; the limit model itself is decided.*
 - **"When to build" / build model.** The author compiles the plugin to `wasm32`/`wasip1` ahead
   of time and ships the `.wasm`; the host does not build plugins. The end-to-end authoring and
-  build/release workflow (including the guest SDK) is not yet specified. *Design work needed.*
+  build/release workflow is not yet specified. A dedicated **portable-guest SDK** (the portable
+  analogue of the existing native-plugin SDK at `bindings/go/plugin/client/sdk`, which manages a
+  native plugin's lifecycle, handler registration, and idle behaviour) is a **deliberately
+  deferred open item**: native plugins have such an SDK and portable plugins currently do not, and
+  that asymmetry is recorded here as a conscious decision rather than an oversight. The only guest
+  idiom that currently *requires* documentation — the Go-wasip1 `net.FileConn` workaround — is
+  documented inline (see *Credentials and outbound connections*) rather than wrapped in a library.
+  *Design work needed.*
 - **"General missing functionality."** The intended answer is that any capability the guest
   lacks is supplied on demand by a host function, so missing WASI/guest functionality is not a
   hard ceiling. Confirming this across the full contract surface (especially the repository
