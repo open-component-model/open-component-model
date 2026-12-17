@@ -946,7 +946,7 @@ var _ = Describe("Component Controller", func() {
 					Spec: v1alpha1.ComponentSpec{
 						RepositoryRef: corev1.LocalObjectReference{Name: repositoryObj.GetName()},
 						Component:     componentName,
-						Semver:        Version1,
+						Version:       &v1alpha1.VersionSelector{Constraint: Version1},
 						Interval:      metav1.Duration{Duration: time.Minute * 10},
 						OCMConfig:     []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
 					},
