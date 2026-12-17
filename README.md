@@ -30,10 +30,6 @@ It defines a set of semantic, formatting, and other specifications, all of which
 
 ## OCM Library
 
-> **Work In Progress**: This OCM Library is a completely new take on interacting and working with OCM. As such, expect
-> heavy changes, especially in the Library API. We are working on a stable API and will release it as soon as possible.
-> Until then, please use the library at your own risk.
-
 This project provides a Go library containing an API for interacting with the
 [Open Component Model (OCM)](https://github.com/open-component-model/ocm-spec) elements and mechanisms.
 
@@ -50,10 +46,6 @@ Additionally, OCM provides a generic solution for how to:
 - Transport component versions, per reference or as values to any of the repository implementations.
 
 ### [OCM CLI](bindings/go/cli)
-
-> **Work In Progress**: This OCM CLI is a completely new take on interacting and working with OCM. As such, expect
-> heavy changes, especially in the commands available. We are working on a stable API and will release it as soon as
-> possible. Until then, please use the CLI at your own risk.
 
 The [`ocm` CLI](bindings/go/cli/docs/reference/ocm.md) makes it easy to create, sign, verify, and transfer component versions as
 well as embed them in build processes. To install the CLI, run:
