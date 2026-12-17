@@ -257,8 +257,8 @@ jobs:
           VERSION: ${{ needs.build_cli.outputs.version }}
         run: |
           set -euo pipefail
-          node "${{ github.workspace }}/.github/scripts/push-oci.js" image "${LAYOUT}:${VERSION}" "${TARGET_REPO}:${VERSION}"
-          node "${{ github.workspace }}/.github/scripts/push-oci.js" image "${SLIM_LAYOUT}:${VERSION}-slim" "${TARGET_REPO}:${VERSION}-slim"
+          node "${{ github.workspace }}/.github/scripts/push-oci.js" --source "${LAYOUT}:${VERSION}" --target "${TARGET_REPO}:${VERSION}"
+          node "${{ github.workspace }}/.github/scripts/push-oci.js" --source "${SLIM_LAYOUT}:${VERSION}-slim" --target "${TARGET_REPO}:${VERSION}-slim"
 
       - name: Tag images with main floating tag
         if: ${{ needs.decide_publish.outputs.ref == 'main' }}
@@ -556,7 +556,7 @@ jobs:
         working-directory: ${{ env.CONTROLLER_DIR }}
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-        run: node "${{ github.workspace }}/.github/scripts/push-oci.js" image "tmp/oci-dir:${VERSION}" "${IMAGE_NAME}:${VERSION}"
+        run: node "${{ github.workspace }}/.github/scripts/push-oci.js" --source "tmp/oci-dir:${VERSION}" --target "${IMAGE_NAME}:${VERSION}"
 
       - name: Tag image with main floating tag
         if: ${{ env.REF == 'main' }}
@@ -705,7 +705,7 @@ jobs:
         run: |
           set -euo pipefail
           task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
-          node "${{ github.workspace }}/.github/scripts/push-oci.js" chart "${VERSION}" "${IMAGE_NAME}"
+          node "${{ github.workspace }}/.github/scripts/push-oci.js" --chart-version "${VERSION}" --registry "${IMAGE_NAME}"
 
       - name: Tag chart with main floating tag
         if: ${{ env.REF == 'main' }}
