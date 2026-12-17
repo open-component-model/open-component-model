@@ -299,13 +299,61 @@ Two further channels are unchanged by the transport choice:
   (a WASI preopen); the guest writes outputs to a granted path. This preserves the existing
   `Location` convention and keeps large payloads off the request/response descriptors.
 - **Outward capabilities** (network, credentials, repositories): never performed by the guest
-  directly. The guest calls a host function with a runtime-supplied argument (for example a URL
-  or a component reference), and the host performs the operation using OCM's own HTTP client,
-  TLS, and credential graph. This is what lets a `portable` plugin reach a dynamic, open-ended
-  set of endpoints (for example a component-lister crawling nested component versions across
-  registries not known in advance) without the host having to pre-open connections. The
-  input/output/error/log descriptors carry the structured contract call; host functions carry
-  the granted, casbin-checked capability calls — the two coexist.
+  directly, and never exposed as linear-memory host functions. They are delivered as additional
+  **host-provided filesystems** the guest opens with ordinary file I/O (see "Credentials and
+  outbound connections" below). The host performs the actual operation using OCM's own HTTP
+  client, TLS, and credential graph. This is what lets a `portable` plugin reach a dynamic,
+  open-ended set of endpoints (for example a component-lister crawling nested component versions
+  across registries not known in advance) without the host pre-opening connections, while every
+  such capability is gated at `open` time by the relevant casbin-checked privilege. The
+  input/output/error/log descriptors carry the structured contract call; the capability
+  filesystems carry the granted, policy-checked outward operations — the two coexist.
+
+#### Credentials and outbound connections
+
+Outward capabilities are delivered to the guest as **host-provided filesystems**, mounted
+alongside the ABI descriptor directory. The guest uses ordinary file I/O; the host does the real
+work. This keeps everything stream-shaped (no shared linear memory) and places a privilege check
+at the point the guest opens the capability. A proof-of-concept has demonstrated both mechanisms
+end to end with a Go-compiled `wasip1` guest.
+
+**Credentials (only when a contract needs them).** Most contracts do not need the guest to see
+credentials at all: the guest computes or transforms, and when an authenticated outward operation
+is required the **host** applies the credential itself (see outbound connections below), so no
+secret ever crosses into the guest. Credentials cross the boundary only for the cases that
+inherently require it — chiefly the credential-provider contracts, where a plugin *is* the source
+of a credential (for example a Vault plugin that must itself be given its own access credential to
+reach the secret store, and that returns the resolved credential). For those cases the host mounts
+a small **credentials filesystem** (for example at `/credentials`) with two synthetic,
+**memory-only** files: the guest reads the host-resolved credential it was given from an `input`
+stream, and writes any credential it produces to an `output` stream that the host folds back into
+its credential graph. Nothing is written to disk, the files exist only for the duration of the
+call, and the host supplies an `input` credential only when the contract and the granted
+`ocm:resolve-credential` privilege call for it — a plugin that needs no credential is given none.
+
+**Outbound TLS/TCP connections.** When a `portable` plugin must reach the network, the host
+mounts a **networking filesystem** (for example `/net/tcp/<host:port>`, and `/net/tls/<host:port>`
+for TLS). Opening such a path makes the **host** dial the target and returns a file whose reads
+and writes are relayed to and from the host-side connection; a Go guest can wrap it with
+`net.FileConn` and use `net/http` normally. Two properties are guaranteed:
+
+- **(a) The guest can only open connections it is privileged to make.** The `open` is refused
+  unless the plugin holds the corresponding `net:fetch` grant for the target (deny-by-default,
+  checked via casbin at open time); the guest never opens a real host socket itself.
+- **(b) TLS terminates at the host.** For a TLS connection the host performs the TLS handshake and
+  encryption; the guest sees only the decrypted byte stream. Consequently the guest is not a
+  participant in the TLS session: ALPN is not available (so negotiated HTTP/2 is not), and mutual
+  TLS client certificates are supplied from host configuration, not by the guest. Guests use
+  HTTP/1.1.
+
+**Required Go-wasip1 workaround (as of this ADR).** A current Go `wasip1` runtime bug means
+`net.FileConn(f)` on a file obtained from `os.Open` dereferences a nil pointer in
+`internal/poll` (the `poll.SysFile` the opened file carries is left uninitialized). Until that is
+fixed upstream, a guest must re-wrap the descriptor as `net.FileConn(os.NewFile(f.Fd(),
+f.Name()))`, which takes an initialization path that does not clear the `SysFile`. Tracked as
+[golang/go#TBD](https://github.com/golang/go/issues/TBD); a minimal reproducer is kept with the
+project. This affects only Go-compiled guests and is invisible to the capability model; it is
+noted here so implementers know to apply it.
 
 #### Execution duration, parallelism, and resource limits
 
@@ -394,7 +442,7 @@ for the existing contracts and the TOI config-transform contract:
 | `fs:temp` | Create, read, and write files in a framework-provided temporary directory scoped to the plugin invocation (cleaned up afterwards). | Any plugin that must stage intermediate files (for example the TOI transform writing `/toi/inputs/parameters`, input methods buffering a download). |
 | `net:fetch` | Ask the host to fetch a runtime-supplied URL and return its bytes; the host performs the request with OCM's HTTP client, TLS, and (if granted) credentials. | input (artifact download), digest (remote bytes), component-lister and repository access. |
 | `ocm:see-content` | Permit the plugin to *see* (be fed) content that originated from a given source repository URI (globbing allowed). The plugin never fetches it — the host does all I/O — so this gates whose data may flow into the plugin's view, not where it may cause reads. Checked at call time against the resolved provenance of the content handed to the plugin. | transform, input, digest, resource, component-lister. |
-| `ocm:resolve-credential` | Ask the host to resolve a credential for a given consumer identity through the OCM credential graph; the host returns the resolved value. | any contract that authenticates to a remote source. |
+| `ocm:resolve-credential` | Have the host resolve a credential for a given consumer identity through the OCM credential graph. For a consumer plugin the host simply applies it when performing the outward operation (the guest never sees it); for a credential-provider plugin the resolved value is delivered via the credentials filesystem (see "Credentials and outbound connections"). | credential-provider contracts; any contract that authenticates to a remote source. |
 | `ocm:repository-read` | Ask the host to perform read OCM/OCI repository operations (list component versions, get a component version, get a local resource or source) against a runtime-supplied reference. | component-lister, the read component-version repository contract. |
 | `ocm:repository-write` | Ask the host to perform write OCM/OCI repository operations (add a component version, add a local resource or source) against a runtime-supplied reference. | the write component-version repository contract. |
 
