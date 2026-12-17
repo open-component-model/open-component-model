@@ -1,6 +1,22 @@
 // @ts-check
 
+/**
+ * Run a command with retries and linear backoff (`attempt * delayMs`).
+ *
+ * Used by release/publish workflows to recover from transient registry errors
+ * (e.g. GHCR returning "not found" immediately after uploading a child layer
+ * or manifest) when running idempotent push commands like `oras cp` or
+ * `helm push`.
+ *
+ * Run:
+ *   node .github/scripts/retry.js [--attempts 5] [--delay-ms 5000] -- <command> [args...]
+ *
+ * Exits 0 on success, 2 on invalid CLI arguments, or the last attempt's exit
+ * code after exhausting retries.
+ */
+
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -142,7 +158,7 @@ export async function retryCommand({
   return exitCode;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const parsed = parseCliArgs(process.argv.slice(2));
     process.exitCode = await retryCommand(parsed);
