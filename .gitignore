@@ -50,3 +50,4 @@ go.work.sum
 
 # gitguardian
 .cache_ggshield
+temp/
