@@ -35,19 +35,9 @@ function spawnInherited(command, args) {
   });
 }
 
-/**
- * @param {{ source?: string, target?: string, chartVersion?: string, registry?: string }} opts
- * @param {{
- *   attempts?: number,
- *   delayMs?: number,
- *   run?: (command: string, args: string[]) => Promise<number>,
- *   sleep?: (ms: number) => Promise<void>,
- *   warn?: (message: string) => void,
- * }} [deps]
- * @returns {Promise<number>}
- */
-export async function pushOci(
-  { source, target, chartVersion, registry },
+async function runWithRetry(
+  command,
+  args,
   {
     attempts = 5,
     delayMs = 5000,
@@ -56,18 +46,6 @@ export async function pushOci(
     warn = (message) => console.log(`::warning::${message}`),
   } = {},
 ) {
-  let command;
-  let args;
-  if (source && target && !chartVersion && !registry) {
-    command = "oras";
-    args = ["cp", "--from-oci-layout", source, target];
-  } else if (chartVersion && registry && !source && !target) {
-    command = "task";
-    args = ["helm/push", `VERSION=${chartVersion}`, `REGISTRY=${registry}`];
-  } else {
-    throw new Error("Pass either --source and --target, or --chart-version and --registry");
-  }
-
   let exitCode = 1;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     exitCode = await run(command, args);
@@ -85,6 +63,42 @@ export async function pushOci(
   return exitCode;
 }
 
+/**
+ * Push an OCI image from a local OCI layout via `oras cp --from-oci-layout`.
+ *
+ * @param {string} source
+ * @param {string} target
+ * @param {{
+ *   attempts?: number,
+ *   delayMs?: number,
+ *   run?: (command: string, args: string[]) => Promise<number>,
+ *   sleep?: (ms: number) => Promise<void>,
+ *   warn?: (message: string) => void,
+ * }} [deps]
+ * @returns {Promise<number>}
+ */
+export function pushImage(source, target, deps) {
+  return runWithRetry("oras", ["cp", "--from-oci-layout", source, target], deps);
+}
+
+/**
+ * Push a packaged Helm chart via `task helm/push`.
+ *
+ * @param {string} version
+ * @param {string} registry
+ * @param {{
+ *   attempts?: number,
+ *   delayMs?: number,
+ *   run?: (command: string, args: string[]) => Promise<number>,
+ *   sleep?: (ms: number) => Promise<void>,
+ *   warn?: (message: string) => void,
+ * }} [deps]
+ * @returns {Promise<number>}
+ */
+export function pushChart(version, registry, deps) {
+  return runWithRetry("task", ["helm/push", `VERSION=${version}`, `REGISTRY=${registry}`], deps);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const { values } = parseArgs({
@@ -97,12 +111,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       strict: true,
       allowPositionals: false,
     });
-    process.exitCode = await pushOci({
-      source: values.source,
-      target: values.target,
-      chartVersion: values["chart-version"],
-      registry: values.registry,
-    });
+    if (values.source && values.target && !values["chart-version"] && !values.registry) {
+      process.exitCode = await pushImage(values.source, values.target);
+    } else if (values["chart-version"] && values.registry && !values.source && !values.target) {
+      process.exitCode = await pushChart(values["chart-version"], values.registry);
+    } else {
+      throw new Error("Pass either --source and --target, or --chart-version and --registry");
+    }
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 2;
