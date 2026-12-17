@@ -41,6 +41,7 @@ on:
       - '!.github/trivy-checks/*_test.rego'
       - '.github/scripts/bsi-report.js'
       - '.github/scripts/image-metadata.js'
+      - '.github/scripts/retry.js'
   workflow_call:
     inputs:
       ref:
@@ -213,6 +214,14 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref_name }}
+          sparse-checkout: |
+            .github/scripts
+          persist-credentials: false
+
       - name: Download CLI artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -248,24 +257,10 @@ jobs:
           VERSION: ${{ needs.build_cli.outputs.version }}
         run: |
           set -euo pipefail
-          # GHCR occasionally returns a transient "not found" right after
-          # uploading a child layer/manifest; oras cp is idempotent and skips
-          # descriptors that already exist.
-          push_oci() {
-            local src="$1" dst="$2"
-            for attempt in 1 2 3 4 5; do
-              if oras cp --from-oci-layout "${src}" "${dst}"; then
-                return 0
-              fi
-              if [ "${attempt}" -eq 5 ]; then
-                return 1
-              fi
-              echo "::warning::oras cp failed (attempt ${attempt}/5), retrying in $((attempt * 5))s..."
-              sleep $((attempt * 5))
-            done
-          }
-          push_oci "${LAYOUT}:${VERSION}" "${TARGET_REPO}:${VERSION}"
-          push_oci "${SLIM_LAYOUT}:${VERSION}-slim" "${TARGET_REPO}:${VERSION}-slim"
+          node "${{ github.workspace }}/.github/scripts/retry.js" -- \
+            oras cp --from-oci-layout "${LAYOUT}:${VERSION}" "${TARGET_REPO}:${VERSION}"
+          node "${{ github.workspace }}/.github/scripts/retry.js" -- \
+            oras cp --from-oci-layout "${SLIM_LAYOUT}:${VERSION}-slim" "${TARGET_REPO}:${VERSION}-slim"
 
       - name: Tag images with main floating tag
         if: ${{ needs.decide_publish.outputs.ref == 'main' }}
@@ -522,6 +517,7 @@ jobs:
           sparse-checkout: |
             ${{ env.CONTROLLER_DIR }}
             bindings/go/sigstore/signing/handler/internal
+            .github/scripts
             Taskfile.yml
             .env
           persist-credentials: false
@@ -563,20 +559,8 @@ jobs:
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
         run: |
-          set -euo pipefail
-          # GHCR occasionally returns a transient "not found" right after
-          # uploading a child layer/manifest; oras cp is idempotent and skips
-          # descriptors that already exist.
-          for attempt in 1 2 3 4 5; do
-            if oras cp --from-oci-layout "tmp/oci-dir:${VERSION}" "${IMAGE_NAME}:${VERSION}"; then
-              exit 0
-            fi
-            if [ "${attempt}" -eq 5 ]; then
-              exit 1
-            fi
-            echo "::warning::oras cp failed (attempt ${attempt}/5), retrying in $((attempt * 5))s..."
-            sleep $((attempt * 5))
-          done
+          node "${{ github.workspace }}/.github/scripts/retry.js" -- \
+            oras cp --from-oci-layout "tmp/oci-dir:${VERSION}" "${IMAGE_NAME}:${VERSION}"
 
       - name: Tag image with main floating tag
         if: ${{ env.REF == 'main' }}
@@ -725,17 +709,8 @@ jobs:
         run: |
           set -euo pipefail
           task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
-          # Helm pushes charts via oras-go and hits the same transient GHCR "not found" error.
-          for attempt in 1 2 3 4 5; do
-            if task helm/push VERSION="${VERSION}" REGISTRY="${IMAGE_NAME}"; then
-              exit 0
-            fi
-            if [ "${attempt}" -eq 5 ]; then
-              exit 1
-            fi
-            echo "::warning::helm/push failed (attempt ${attempt}/5), retrying in $((attempt * 5))s..."
-            sleep $((attempt * 5))
-          done
+          node "${{ github.workspace }}/.github/scripts/retry.js" -- \
+            task helm/push VERSION="${VERSION}" REGISTRY="${IMAGE_NAME}"
 
       - name: Tag chart with main floating tag
         if: ${{ env.REF == 'main' }}
