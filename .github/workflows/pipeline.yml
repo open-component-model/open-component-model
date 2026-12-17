@@ -217,10 +217,10 @@ jobs:
       - name: Checkout scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.ref_name }}
+          ref: ${{ inputs.ref || github.sha }}
           sparse-checkout: |
-            .github/scripts/push-oci.js
-            .github/scripts/package.json
+            /.github/scripts/push-oci.js
+            /.github/scripts/package.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -523,14 +523,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.ref_name }}
+          ref: ${{ inputs.ref || github.sha }}
           sparse-checkout: |
-            ${{ env.CONTROLLER_DIR }}
-            bindings/go/sigstore/signing/handler/internal
-            .github/scripts/push-oci.js
-            .github/scripts/package.json
-            Taskfile.yml
-            .env
+            /${{ env.CONTROLLER_DIR }}
+            /bindings/go/sigstore/signing/handler/internal
+            /.github/scripts/push-oci.js
+            /.github/scripts/package.json
+            /Taskfile.yml
+            /.env
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
