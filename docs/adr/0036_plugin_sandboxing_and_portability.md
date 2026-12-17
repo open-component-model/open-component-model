@@ -351,7 +351,7 @@ and writes are relayed to and from the host-side connection; a Go guest can wrap
 `internal/poll` (the `poll.SysFile` the opened file carries is left uninitialized). Until that is
 fixed upstream, a guest must re-wrap the descriptor as `net.FileConn(os.NewFile(f.Fd(),
 f.Name()))`, which takes an initialization path that does not clear the `SysFile`. Tracked as
-[golang/go#TBD](https://github.com/golang/go/issues/TBD); a minimal reproducer is kept with the
+[golang/go#84146](https://github.com/golang/go/issues/84146); a minimal reproducer is kept with the
 project. This affects only Go-compiled guests and is invisible to the capability model; it is
 noted here so implementers know to apply it.
 
