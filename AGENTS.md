@@ -13,7 +13,7 @@ Go version: `bindings/go/go.mod`. Build system is **Task**, not Make: <https://t
 
 The formal specification OCM implements lives in a separate repo: <https://github.com/open-component-model/ocm-spec>. Treat it as the authoritative source for model semantics (descriptors, signing normalization, CTF/OCI storage).
 
-The library and CLI are **work in progress** — APIs are not yet stable; expect and make breaking changes where warranted rather than preserving a signature for its own sake.
+The CLI and the Go bindings follow semantic versioning from 1.0.0 on: a breaking change to CLI commands and flags, to non-alpha types or to the exported Go API needs a new major version. Alpha types, features marked experimental, `internal/` packages and the controller API (`v1alpha1`) may still change.
 
 ## Commands
 
