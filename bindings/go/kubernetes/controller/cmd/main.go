@@ -171,9 +171,7 @@ func main() {
 	flag.BoolVar(&enableNamespacedDeployer, "enable-namespaced-deployer", true,
 		"Run the controller for the NamespacedDeployer.")
 
-	opts := zap.Options{
-		Development: true,
-	}
+	opts := setup.ZapOptions()
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -188,7 +186,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	logger := zap.New(zap.UseFlagOptions(&opts))
+	ctrl.SetLogger(logger)
+	slog.SetDefault(setup.NewSlogLogger(logger))
 
 	// A qps of 0 would stop a controller for good once its burst is used up.
 	parseRateLimit := func(controller, qps string, burst int) float64 {

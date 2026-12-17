@@ -5,6 +5,8 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+
+	"ocm.software/open-component-model/bindings/go/internal/logdedup"
 )
 
 // SyncBuffer is a thread-safe bytes.Buffer.
@@ -47,6 +49,8 @@ type LogBufferAware interface {
 // bufferedHandler wraps a slog.Handler to redirect output to a buffer.
 // It preserves the log level from the previous handler so that level
 // filtering (e.g. --loglevel error) is respected during progress tracking.
+// It replaces the previous handler and does not wrap it, so it drops
+// repeated warnings itself.
 type bufferedHandler struct {
 	inner slog.Handler
 }
@@ -54,7 +58,7 @@ type bufferedHandler struct {
 func newBufferedHandler(buf *SyncBuffer, previousHandler slog.Handler) *bufferedHandler {
 	level := resolveHandlerLevel(previousHandler)
 	return &bufferedHandler{
-		inner: slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level}),
+		inner: logdedup.NewHandler(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level})),
 	}
 }
 
