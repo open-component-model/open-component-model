@@ -1,6 +1,6 @@
 ---
 title: "Create Component Versions"
-description: "Learn how to create and store component versions using the OCM CLI: write a constructor file, push to a registry, and inspect the result."
+description: "Create component versions with the OCM CLI: write a constructor file, build a local archive, and inspect component versions in archives and registries."
 icon: "📦"
 weight: 30
 toc: true
@@ -367,6 +367,16 @@ OCM uses a double-slash (`//`) notation to separate the repository from the comp
 - Local Archive (CTF): `./transport-archive//github.com/acme.org/helloworld:1.0.0`
 - Remote Registry (OCI): `ghcr.io/open-component-model//ocm.software/cli:0.12.0`
 
+{{< callout context="note" title="Listing your own component in a remote registry" icon="outline/info-circle" >}}
+The component version you just built only exists in the local archive. To list it in a remote registry, transfer it there first:
+
+```shell
+ocm transfer cv ./transport-archive//github.com/acme.org/helloworld:1.0.0 ghcr.io/<your-namespace>
+```
+
+See [Transfer Component Versions]({{< relref "docs/guides/transfer/transfer-component-versions.md" >}}) for credentials, self-contained copies, and recursive transfer.
+{{< /callout >}}
+
 {{< tabs "explore-repos" >}}
 
 {{< tab "Local Archive (CTF)" >}}
@@ -477,6 +487,7 @@ ocm get cv ghcr.io/open-component-model//ocm.software/cli:0.12.0 --recursive -o 
 
 ## Next Steps
 
+- [Guides: Transfer Component Versions]({{< relref "docs/guides/transfer/transfer-component-versions.md" >}}) - How to move your component version from the local archive into a remote registry
 - [Guides: Download Resources from OCM Components]({{< relref "docs/guides/transfer/download-resources.md" >}}) - How to extract resources from component versions
 
 ## Related Documentation
