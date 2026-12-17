@@ -371,7 +371,9 @@ OCM uses a double-slash (`//`) notation to separate the repository from the comp
 The component version you just built only exists in the local archive. To list it in a remote registry, transfer it there first:
 
 ```shell
-ocm transfer cv ./transport-archive//github.com/acme.org/helloworld:1.0.0 ghcr.io/<your-namespace>
+# Replace my-org with a registry namespace you can write to
+export OCM_REPO=ghcr.io/my-org/ocm-tutorial
+ocm transfer cv ./transport-archive//github.com/acme.org/helloworld:1.0.0 $OCM_REPO
 ```
 
 See [Transfer Component Versions]({{< relref "docs/guides/transfer/transfer-component-versions.md" >}}) for credentials, self-contained copies, and recursive transfer.
