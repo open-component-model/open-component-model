@@ -2,8 +2,6 @@
 
 The `ocm` command-line interface for the Open Component Model: create, sign, verify, transfer, and download component versions.
 
-For the legacy v1 CLI, see [ocm v1](https://github.com/open-component-model/ocm).
-
 ## Installation
 
 ### Install script (Linux/macOS)
