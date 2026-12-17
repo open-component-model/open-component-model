@@ -248,8 +248,24 @@ jobs:
           VERSION: ${{ needs.build_cli.outputs.version }}
         run: |
           set -euo pipefail
-          oras cp --from-oci-layout "${LAYOUT}:${VERSION}" "${TARGET_REPO}:${VERSION}"
-          oras cp --from-oci-layout "${SLIM_LAYOUT}:${VERSION}-slim" "${TARGET_REPO}:${VERSION}-slim"
+          # GHCR occasionally returns a transient "not found" right after
+          # uploading a child layer/manifest; oras cp is idempotent and skips
+          # descriptors that already exist.
+          push_oci() {
+            local src="$1" dst="$2"
+            for attempt in 1 2 3 4 5; do
+              if oras cp --from-oci-layout "${src}" "${dst}"; then
+                return 0
+              fi
+              if [ "${attempt}" -eq 5 ]; then
+                return 1
+              fi
+              echo "::warning::oras cp failed (attempt ${attempt}/5), retrying in $((attempt * 5))s..."
+              sleep $((attempt * 5))
+            done
+          }
+          push_oci "${LAYOUT}:${VERSION}" "${TARGET_REPO}:${VERSION}"
+          push_oci "${SLIM_LAYOUT}:${VERSION}-slim" "${TARGET_REPO}:${VERSION}-slim"
 
       - name: Tag images with main floating tag
         if: ${{ needs.decide_publish.outputs.ref == 'main' }}
@@ -546,7 +562,21 @@ jobs:
         working-directory: ${{ env.CONTROLLER_DIR }}
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-        run: oras cp --from-oci-layout tmp/oci-dir:${VERSION} ${IMAGE_NAME}:${VERSION}
+        run: |
+          set -euo pipefail
+          # GHCR occasionally returns a transient "not found" right after
+          # uploading a child layer/manifest; oras cp is idempotent and skips
+          # descriptors that already exist.
+          for attempt in 1 2 3 4 5; do
+            if oras cp --from-oci-layout "tmp/oci-dir:${VERSION}" "${IMAGE_NAME}:${VERSION}"; then
+              exit 0
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              exit 1
+            fi
+            echo "::warning::oras cp failed (attempt ${attempt}/5), retrying in $((attempt * 5))s..."
+            sleep $((attempt * 5))
+          done
 
       - name: Tag image with main floating tag
         if: ${{ env.REF == 'main' }}
