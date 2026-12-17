@@ -5,71 +5,58 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import {
-  DEFAULT_ATTEMPTS,
-  DEFAULT_DELAY_MS,
-  parseCliArgs,
-  retryCommand,
-  runSpawn,
-} from "./retry.js";
+import { buildPushCommand, pushWithRetry, runSpawn } from "./push-oci.js";
 
-test("parseCliArgs uses defaults and passes command flags verbatim", () => {
-  const parsed = parseCliArgs([
-    "--",
-    "oras",
-    "cp",
-    "--from-oci-layout",
+test("buildPushCommand builds oras cp for OCI image layouts", () => {
+  const cmd = buildPushCommand([
+    "image",
     "tmp/oci-dir:0.0.0-main",
-    "ghcr.io/org/img:0.0.0-main",
+    "ghcr.io/open-component-model/kubernetes/controller:0.0.0-main",
   ]);
-  assert.deepStrictEqual(parsed, {
-    attempts: DEFAULT_ATTEMPTS,
-    delayMs: DEFAULT_DELAY_MS,
+  assert.deepStrictEqual(cmd, {
     command: "oras",
-    args: ["cp", "--from-oci-layout", "tmp/oci-dir:0.0.0-main", "ghcr.io/org/img:0.0.0-main"],
+    args: [
+      "cp",
+      "--from-oci-layout",
+      "tmp/oci-dir:0.0.0-main",
+      "ghcr.io/open-component-model/kubernetes/controller:0.0.0-main",
+    ],
   });
 });
 
-test("parseCliArgs accepts custom --attempts and --delay-ms", () => {
-  const parsed = parseCliArgs([
-    "--attempts",
-    "3",
-    "--delay-ms",
-    "250",
-    "--",
-    "task",
-    "helm/push",
-    "VERSION=0.0.0-main",
+test("buildPushCommand builds task helm/push for charts", () => {
+  const cmd = buildPushCommand([
+    "chart",
+    "0.0.0-main",
+    "ghcr.io/open-component-model/kubernetes/controller",
   ]);
-  assert.deepStrictEqual(parsed, {
-    attempts: 3,
-    delayMs: 250,
+  assert.deepStrictEqual(cmd, {
     command: "task",
-    args: ["helm/push", "VERSION=0.0.0-main"],
+    args: [
+      "helm/push",
+      "VERSION=0.0.0-main",
+      "REGISTRY=ghcr.io/open-component-model/kubernetes/controller",
+    ],
   });
 });
 
-test("parseCliArgs rejects missing separator or command", () => {
-  assert.throws(() => parseCliArgs(["oras", "cp"]), /Missing '--' separator/);
-  assert.throws(() => parseCliArgs(["--"]), /Missing command/);
+test("buildPushCommand rejects unknown subcommands and wrong argument counts", () => {
+  assert.throws(() => buildPushCommand([]), /Unknown push target/);
+  assert.throws(() => buildPushCommand(["blob", "a", "b"]), /Unknown push target/);
+  assert.throws(() => buildPushCommand(["image", "only-src"]), /Usage: push-oci\.js image/);
+  assert.throws(() => buildPushCommand(["image", "", "dst"]), /Usage: push-oci\.js image/);
+  assert.throws(() => buildPushCommand(["chart", "0.0.0-main"]), /Usage: push-oci\.js chart/);
+  assert.throws(() => buildPushCommand(["chart", "0.0.0-main", ""]), /Usage: push-oci\.js chart/);
 });
 
-test("parseCliArgs rejects invalid --attempts or --delay-ms", () => {
-  assert.throws(() => parseCliArgs(["--attempts", "0", "--", "true"]), /Invalid --attempts/);
-  assert.throws(() => parseCliArgs(["--attempts=-2", "--", "true"]), /Invalid --attempts/);
-  assert.throws(() => parseCliArgs(["--attempts", "abc", "--", "true"]), /Invalid --attempts/);
-  assert.throws(() => parseCliArgs(["--delay-ms=-1", "--", "true"]), /Invalid --delay-ms/);
-  assert.throws(() => parseCliArgs(["--delay-ms", "1.5", "--", "true"]), /Invalid --delay-ms/);
-});
-
-test("retryCommand returns 0 immediately on first-attempt success", async () => {
+test("pushWithRetry returns 0 immediately on first-attempt success", async () => {
   const calls = [];
   const sleeps = [];
   const warnings = [];
 
-  const code = await retryCommand({
+  const code = await pushWithRetry({
     command: "oras",
-    args: ["cp", "src", "dst"],
+    args: ["cp", "--from-oci-layout", "src", "dst"],
     attempts: 5,
     delayMs: 5000,
     run: async (cmd, args) => {
@@ -88,14 +75,14 @@ test("retryCommand returns 0 immediately on first-attempt success", async () => 
   assert.deepStrictEqual(warnings, []);
 });
 
-test("retryCommand retries with linear backoff and succeeds on later attempt", async () => {
+test("pushWithRetry retries with linear backoff and succeeds on later attempt", async () => {
   const results = [1, 201, 0];
   const sleeps = [];
   const warnings = [];
 
-  const code = await retryCommand({
+  const code = await pushWithRetry({
     command: "oras",
-    args: ["cp", "src", "dst"],
+    args: ["cp", "--from-oci-layout", "src", "dst"],
     attempts: 5,
     delayMs: 5000,
     run: async () => results.shift() ?? 0,
@@ -112,14 +99,14 @@ test("retryCommand retries with linear backoff and succeeds on later attempt", a
   assert.match(warnings[1], /exit code 201.*attempt 2\/5.*10s/);
 });
 
-test("retryCommand returns last non-zero exit code after exhausting attempts", async () => {
+test("pushWithRetry returns last non-zero exit code after exhausting attempts", async () => {
   const results = [1, 2, 42];
   const sleeps = [];
   const warnings = [];
 
-  const code = await retryCommand({
+  const code = await pushWithRetry({
     command: "task",
-    args: ["helm/push"],
+    args: ["helm/push", "VERSION=0.0.0-main", "REGISTRY=ghcr.io/org/repo"],
     attempts: 3,
     delayMs: 1000,
     run: async () => results.shift() ?? 99,
@@ -134,8 +121,8 @@ test("retryCommand returns last non-zero exit code after exhausting attempts", a
   assert.strictEqual(warnings.length, 2);
 });
 
-test("retryCommand works end-to-end with real child process", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "retry-test-"));
+test("pushWithRetry works end-to-end with real child process", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "push-oci-test-"));
   const marker = join(dir, "attempt");
   try {
     // Fails on first run (creates marker), succeeds on second run (marker exists).
@@ -146,7 +133,7 @@ test("retryCommand works end-to-end with real child process", async () => {
     ].join(" ");
 
     const warnings = [];
-    const code = await retryCommand({
+    const code = await pushWithRetry({
       command: process.execPath,
       args: ["-e", script],
       attempts: 3,
