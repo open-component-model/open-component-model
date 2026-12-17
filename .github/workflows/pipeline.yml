@@ -219,7 +219,9 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref_name }}
           sparse-checkout: |
-            .github/scripts
+            .github/scripts/push-oci.js
+            .github/scripts/package.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Download CLI artifact
@@ -525,9 +527,11 @@ jobs:
           sparse-checkout: |
             ${{ env.CONTROLLER_DIR }}
             bindings/go/sigstore/signing/handler/internal
-            .github/scripts
+            .github/scripts/push-oci.js
+            .github/scripts/package.json
             Taskfile.yml
             .env
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Install Task
