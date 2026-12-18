@@ -131,8 +131,8 @@ func (r *run) driftConfigMaps(ctx context.Context) error {
 }
 
 // patchComponents sets the version constraint of every Component.
-func (r *run) patchComponents(ctx context.Context, semver string) error {
-	patch := client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"semver":%q}}`, semver))
+func (r *run) patchComponents(ctx context.Context, constraint string) error {
+	patch := client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"version":{"constraint":%q}}}`, constraint))
 	components := make([]*v1alpha1.Component, r.workload.objects)
 	for i := range components {
 		components[i] = r.workload.component(i)

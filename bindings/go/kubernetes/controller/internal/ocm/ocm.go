@@ -97,10 +97,11 @@ func RegexpFilter(regex string) (func(string) bool, error) {
 	}, nil
 }
 
-// GetLatestValidVersion returns the newest version satisfying the given semver
+// GetLatestValidVersion returns the newest version satisfying the given version
 // constraint, ordered by the supplied versioning registry. An optional filter
-// pre-selects candidate versions.
-func GetLatestValidVersion(ctx context.Context, registry *versioning.Registry, versions []string, semvers string, filter ...func(string) bool) (string, error) {
+// pre-selects candidate versions. Versions whose scheme cannot interpret the
+// constraint are excluded rather than retained.
+func GetLatestValidVersion(ctx context.Context, registry *versioning.Registry, versions []string, constraint string, filter ...func(string) bool) (string, error) {
 	logger := log.FromContext(ctx)
 
 	candidates := versions
@@ -114,26 +115,37 @@ func GetLatestValidVersion(ctx context.Context, registry *versioning.Registry, v
 		}
 	}
 
+	if constraint != "" {
+		if err := registry.ValidateConstraint(constraint); err != nil {
+			return "", fmt.Errorf("invalid version constraint %q: %w", constraint, err)
+		}
+	}
+
 	// Drop versions no configured scheme considers well-formed before applying
 	// the constraint and sorting. Otherwise an unparseable version (e.g. "zzz")
 	// survives an empty constraint and can sort above valid versions through the
 	// lexical fallback, causing ApplyDowngradePolicy to pick a bogus candidate.
-	valid := make([]string, 0, len(candidates))
+	validCount := 0
+	matched := make([]string, 0, len(candidates))
 	for _, version := range candidates {
-		if registry.Valid(version) {
-			valid = append(valid, version)
+		if !registry.Valid(version) {
+			continue
+		}
+		validCount++
+		ok, err := registry.Satisfies(version, constraint)
+		if err != nil {
+			return "", fmt.Errorf("failed to evaluate constraint %q against version %q: %w", constraint, version, err)
+		}
+		if ok {
+			matched = append(matched, version)
 		}
 	}
 
-	matched, err := registry.Filter(valid, semvers)
-	if err != nil {
-		return "", err
-	}
 	if len(matched) == 0 {
-		return "", fmt.Errorf("no valid versions found for constraint %s", semvers)
+		return "", fmt.Errorf("no valid versions found for constraint %s", constraint)
 	}
-	if len(matched) < len(valid) {
-		logger.Info(fmt.Sprintf("filtered %d version(s) not satisfying constraint %s", len(valid)-len(matched), semvers))
+	if len(matched) < validCount {
+		logger.Info(fmt.Sprintf("filtered %d version(s) not satisfying constraint %s", validCount-len(matched), constraint))
 	}
 
 	if err := registry.SortDescending(matched); err != nil {
@@ -151,8 +163,22 @@ func ApplyDowngradePolicy(registry *versioning.Registry, component *v1alpha1.Com
 		return candidate, nil
 	}
 
+	switch component.Spec.DowngradePolicy {
+	case v1alpha1.DowngradePolicyAllow:
+		// Explicit opt-out of downgrade protection; this also allows migrating a
+		// live Component across incompatible versioning schemes in one step.
+		return candidate, nil
+	case "", v1alpha1.DowngradePolicyDeny:
+		// proceed with downgrade check below (empty defaults to Deny)
+	default:
+		return "", reconcile.TerminalError(errors.New("unknown downgrade policy: " + string(component.Spec.DowngradePolicy)))
+	}
+
 	if !registry.Valid(current) {
-		return "", reconcile.TerminalError(fmt.Errorf("failed to check reconciled version: %q is not a valid version", current))
+		return "", fmt.Errorf(
+			"failed to check reconciled version: previously reconciled version %q is not valid under the configured versioning schemes (include its scheme in the versioning config or set spec.downgradePolicy=Allow to migrate)",
+			current,
+		)
 	}
 	c, err := registry.Compare(candidate, current)
 	if err != nil {
@@ -162,13 +188,6 @@ func ApplyDowngradePolicy(registry *versioning.Registry, component *v1alpha1.Com
 		return candidate, nil
 	}
 
-	switch component.Spec.DowngradePolicy {
-	case v1alpha1.DowngradePolicyDeny:
-		return "", reconcile.TerminalError(fmt.Errorf("component version cannot be downgraded from version %s "+
-			"to version %s", current, candidate))
-	case v1alpha1.DowngradePolicyAllow:
-		return candidate, nil
-	default:
-		return "", reconcile.TerminalError(errors.New("unknown downgrade policy: " + string(component.Spec.DowngradePolicy)))
-	}
+	return "", fmt.Errorf("component version cannot be downgraded from version %s "+
+		"to version %s", current, candidate)
 }

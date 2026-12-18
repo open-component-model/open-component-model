@@ -2,6 +2,8 @@ package component
 
 import (
 	"context"
+	"errors"
+	"regexp"
 	"testing"
 	"time"
 
@@ -16,11 +18,14 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
+	"ocm.software/open-component-model/bindings/go/repository"
+	"ocm.software/open-component-model/bindings/go/runtime/versioning"
 )
 
 func newComponentReconciler(fakeClient client.Client, scheme *runtime.Scheme) *Reconciler {
@@ -63,7 +68,7 @@ func TestReconcile_RepositoryNotReady_RequeuesWithBackoff(t *testing.T) {
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "test-repo"},
 			Component:     "ocm.software/test",
-			Semver:        "1.0.0",
+			Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			Interval:      metav1.Duration{Duration: time.Minute},
 		},
 	}
@@ -120,7 +125,7 @@ func TestReconcile_RepositoryBeingDeleted_RequeuesWithBackoff(t *testing.T) {
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "test-repo"},
 			Component:     "ocm.software/test",
-			Semver:        "1.0.0",
+			Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			Interval:      metav1.Duration{Duration: time.Minute},
 		},
 	}
@@ -158,7 +163,7 @@ func TestReconcile_RepositoryNotFound_ReturnsError(t *testing.T) {
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "nonexistent-repo"},
 			Component:     "ocm.software/test",
-			Semver:        "1.0.0",
+			Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			Interval:      metav1.Duration{Duration: time.Minute},
 		},
 	}
@@ -224,7 +229,7 @@ func TestReconcile_RepositoryNotReady_ComponentMarkedNotReady(t *testing.T) {
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "test-repo"},
 			Component:     "ocm.software/test",
-			Semver:        "1.0.0",
+			Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			Interval:      metav1.Duration{Duration: time.Minute},
 		},
 	}
@@ -245,4 +250,95 @@ func TestReconcile_RepositoryNotReady_ComponentMarkedNotReady(t *testing.T) {
 	updated := &v1alpha1.Component{}
 	g.Expect(fakeClient.Get(ctx, types.NamespacedName{Name: "test-component", Namespace: "default"}, updated)).To(Succeed())
 	g.Expect(apimeta.IsStatusConditionTrue(updated.GetConditions(), v1alpha1.ReadyCondition)).To(BeFalse())
+}
+
+type stubComponentVersionRepo struct {
+	repository.ComponentVersionRepository
+	versions []string
+	listed   bool
+}
+
+func (s *stubComponentVersionRepo) ListComponentVersions(_ context.Context, _ string) ([]string, error) {
+	s.listed = true
+	return s.versions, nil
+}
+
+func TestDetermineEffectiveVersionFromRepo_VersionRangeCharsGuard(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	// Unanchored pattern matches substrings inside range constraints such as ">=5".
+	// The versionRangeChars guard must prevent the literal fast path from returning ">=5".
+	registry := versioning.NewRegistry(
+		versioning.NewRegexScheme("unanchored-num", regexp.MustCompile(`(?P<n>\d+)`), []string{"n"}),
+	)
+	r := &Reconciler{}
+
+	repo := &stubComponentVersionRepo{versions: []string{"3", "7", "9"}}
+	component := &v1alpha1.Component{
+		Spec: v1alpha1.ComponentSpec{
+			Component: "ocm.software/test",
+			Version:   &v1alpha1.VersionSelector{Constraint: ">=5"},
+		},
+	}
+
+	version, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, registry)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(version).To(Equal("9"))
+	g.Expect(repo.listed).To(BeTrue())
+}
+
+func TestDetermineEffectiveVersionFromRepo_NoMatchingVersionIsNonTerminal(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+	g.Expect(ok).To(BeTrue())
+	registry := versioning.NewRegistry(calver)
+	r := &Reconciler{}
+
+	repo := &stubComponentVersionRepo{versions: []string{"1.0.0", "1.2.0"}}
+	component := &v1alpha1.Component{
+		Spec: v1alpha1.ComponentSpec{
+			Component: "ocm.software/test",
+			Version:   &v1alpha1.VersionSelector{Constraint: ">=1.0.0"},
+		},
+	}
+
+	_, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, registry)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
+}
+
+func TestDetermineEffectiveVersionFromRepo_ExactVersionChecksFilter(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+	g.Expect(ok).To(BeTrue())
+	registry := versioning.NewRegistry(calver)
+	r := &Reconciler{}
+
+	// Non-matching filter must reject the exact version without listing.
+	repo := &stubComponentVersionRepo{versions: []string{"2024.03.15"}}
+	component := &v1alpha1.Component{
+		Spec: v1alpha1.ComponentSpec{
+			Component: "ocm.software/test",
+			Version: &v1alpha1.VersionSelector{
+				Constraint: "2024.03.15",
+				Filter:     `^2025\.`,
+			},
+		},
+	}
+	_, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, registry)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("does not match filter"))
+	g.Expect(repo.listed).To(BeFalse())
+
+	// Matching filter takes the fast path without listing.
+	component.Spec.Version.Filter = `^2024\.`
+	got, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, registry)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(got).To(Equal("2024.03.15"))
+	g.Expect(repo.listed).To(BeFalse())
 }

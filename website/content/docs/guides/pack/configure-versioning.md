@@ -158,6 +158,7 @@ but that rewrite is not reversed on read, so the version you list differs from t
 
 ## Related documentation
 
+- [Guide: Configure Custom Versioning Schemes in OCM Controllers]({{< relref "docs/guides/deploy/configure-controller-versioning.md" >}}) - Use custom versioning schemes in the Kubernetes Component controller.
 - [Reference: Versioning Configuration]({{< relref "docs/reference/configuration/versioning.md" >}}) - Full schema, scheme catalog,
   and OCI tag constraints.
 - [Reference: Resolver Configuration]({{< relref "docs/reference/configuration/resolver.md" >}}) - How `versionConstraint`
