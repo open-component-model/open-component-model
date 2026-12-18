@@ -525,3 +525,13 @@ func (h *Handler) GetCredentialTypeScheme() *runtime.Scheme {
 	trustedroot.MustRegisterCredentialType(scheme)
 	return scheme
 }
+
+// GetConsumerIdentityTypeScheme returns the consumer identity types this handler
+// resolves credentials for (SigstoreSigner/v1alpha1, SigstoreVerifier/v1alpha1 and
+// their unversioned aliases).
+func (h *Handler) GetConsumerIdentityTypeScheme() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	signerv1.MustRegisterIdentityType(scheme)
+	verifierv1.MustRegisterIdentityType(scheme)
+	return scheme
+}

@@ -104,8 +104,7 @@ func (r *CredentialTypeRegistry) GetCredentialTypeScheme() *runtime.Scheme {
 }
 
 // GetConsumerIdentityTypeScheme returns the runtime scheme containing the consumer
-// identity types declared by built-in plugins via ConsumerIdentityTypeSchemeProvider
-// (currently only Wget/v1 with its HTTP aliases).
+// identity types declared by built-in plugins via ConsumerIdentityTypeSchemeProvider.
 func (r *CredentialTypeRegistry) GetConsumerIdentityTypeScheme() *runtime.Scheme {
 	return r.consumerIdentityTypeScheme
 }
