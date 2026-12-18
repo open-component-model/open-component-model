@@ -41,6 +41,7 @@ on:
       - '!.github/trivy-checks/*_test.rego'
       - '.github/scripts/bsi-report.js'
       - '.github/scripts/image-metadata.js'
+      - '.github/scripts/push-oci.js'
   workflow_call:
     inputs:
       ref:
@@ -213,6 +214,16 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          sparse-checkout: |
+            /.github/scripts/push-oci.js
+            /.github/scripts/package.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Download CLI artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -244,12 +255,22 @@ jobs:
         run: echo "TARGET_REPO=${REGISTRY}/${OWNER,,}/cli" >> "$GITHUB_ENV"
 
       - name: Push OCI images
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ needs.build_cli.outputs.version }}
-        run: |
-          set -euo pipefail
-          oras cp --from-oci-layout "${LAYOUT}:${VERSION}" "${TARGET_REPO}:${VERSION}"
-          oras cp --from-oci-layout "${SLIM_LAYOUT}:${VERSION}-slim" "${TARGET_REPO}:${VERSION}-slim"
+        with:
+          script: |
+            const { pushImage } = await import('${{ github.workspace }}/.github/scripts/push-oci.js');
+            await pushImage({
+              source: `${process.env.LAYOUT}:${process.env.VERSION}`,
+              target: `${process.env.TARGET_REPO}:${process.env.VERSION}`,
+              core,
+            });
+            await pushImage({
+              source: `${process.env.SLIM_LAYOUT}:${process.env.VERSION}-slim`,
+              target: `${process.env.TARGET_REPO}:${process.env.VERSION}-slim`,
+              core,
+            });
 
       - name: Tag images with main floating tag
         if: ${{ needs.decide_publish.outputs.ref == 'main' }}
@@ -502,12 +523,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.ref_name }}
+          ref: ${{ inputs.ref || github.sha }}
           sparse-checkout: |
-            ${{ env.CONTROLLER_DIR }}
-            bindings/go/sigstore/signing/handler/internal
-            Taskfile.yml
-            .env
+            /${{ env.CONTROLLER_DIR }}
+            /bindings/go/sigstore/signing/handler/internal
+            /.github/scripts/push-oci.js
+            /.github/scripts/package.json
+            /Taskfile.yml
+            /.env
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Install Task
@@ -543,10 +567,18 @@ jobs:
         run: task oci/extract TAR_PATH=tmp/oci/controller.tar OUTPUT_DIR=tmp/oci-dir
 
       - name: Push image from OCI layout
-        working-directory: ${{ env.CONTROLLER_DIR }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
-        run: oras cp --from-oci-layout tmp/oci-dir:${VERSION} ${IMAGE_NAME}:${VERSION}
+        with:
+          script: |
+            const { pushImage } = await import('${{ github.workspace }}/.github/scripts/push-oci.js');
+            await pushImage({
+              source: `tmp/oci-dir:${process.env.VERSION}`,
+              target: `${process.env.IMAGE_NAME}:${process.env.VERSION}`,
+              cwd: process.env.CONTROLLER_DIR,
+              core,
+            });
 
       - name: Tag image with main floating tag
         if: ${{ env.REF == 'main' }}
@@ -687,14 +719,26 @@ jobs:
           predicate-path: tmp/vex/arm64/ocm.openvex.json
           push-to-registry: true
 
-      - name: Package and push chart with digest
+      - name: Package chart with digest
         working-directory: ${{ env.CONTROLLER_DIR }}
         env:
           VERSION: ${{ needs.build_controller.outputs.version }}
           IMAGE_DIGEST: ${{ steps.image-digest.outputs.digest }}
-        run: |
-          task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
-          task helm/push VERSION="${VERSION}" REGISTRY="${IMAGE_NAME}"
+        run: task helm/package VERSION="${VERSION}" APP_VERSION="${VERSION}" IMAGE_DIGEST="${IMAGE_DIGEST}" IMAGE_REPOSITORY="${IMAGE_NAME}"
+
+      - name: Push chart
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VERSION: ${{ needs.build_controller.outputs.version }}
+        with:
+          script: |
+            const { pushChart } = await import('${{ github.workspace }}/.github/scripts/push-oci.js');
+            await pushChart({
+              version: process.env.VERSION,
+              registry: process.env.IMAGE_NAME,
+              cwd: process.env.CONTROLLER_DIR,
+              core,
+            });
 
       - name: Tag chart with main floating tag
         if: ${{ env.REF == 'main' }}
