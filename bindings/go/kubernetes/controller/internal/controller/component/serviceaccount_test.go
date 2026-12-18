@@ -53,7 +53,7 @@ var _ = Describe("Component service account", func() {
 			Spec: v1alpha1.ComponentSpec{
 				RepositoryRef: corev1.LocalObjectReference{Name: repositoryObj.GetName()},
 				Component:     "ocm.software/sa-component",
-				Semver:        Version1,
+				Version:       &v1alpha1.VersionSelector{Constraint: Version1},
 				Interval:      metav1.Duration{Duration: 10 * time.Minute},
 			},
 		}

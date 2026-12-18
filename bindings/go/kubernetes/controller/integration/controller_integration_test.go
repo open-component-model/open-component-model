@@ -161,6 +161,7 @@ func createReadyComponent(t *testing.T, ctx context.Context, c client.Client, na
 		Spec: v1alpha1.ComponentSpec{
 			RepositoryRef: corev1.LocalObjectReference{Name: "repository"},
 			Component:     componentName,
+			Version:       &v1alpha1.VersionSelector{Constraint: version},
 		},
 	}
 	r.NoError(c.Create(ctx, component))
