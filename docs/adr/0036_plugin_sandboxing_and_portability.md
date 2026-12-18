@@ -317,19 +317,34 @@ work. This keeps everything stream-shaped (no shared linear memory) and places a
 at the point the guest opens the capability. Both mechanisms are implemented in the portable
 runner and exercised end to end with a Go-compiled `wasip1` guest.
 
-**Credentials (only when a contract needs them).** Most contracts do not need the guest to see
+**Credentials (only for residual cases).** Most operations do not need the guest to see
 credentials at all: the guest computes or transforms, and when an authenticated outward operation
-is required the **host** applies the credential itself (see outbound connections below), so no
-secret ever crosses into the guest. Credentials cross the boundary only for the cases that
-inherently require it — chiefly the credential-provider contracts, where a plugin *is* the source
-of a credential (for example a Vault plugin that must itself be given its own access credential to
-reach the secret store, and that returns the resolved credential). For those cases the host mounts
-a small **credentials filesystem** (for example at `/credentials`) with two synthetic,
-**memory-only** files: the guest reads the host-resolved credential it was given from an `input`
-stream, and writes any credential it produces to an `output` stream that the host folds back into
-its credential graph. Nothing is written to disk, the files exist only for the duration of the
-call, and the host supplies an `input` credential only when the contract and the granted
-`ocm:resolve-credential` privilege call for it — a plugin that needs no credential is given none.
+is one the **host can perform on the plugin's behalf** (every built-in access/repository type, and
+transport-layer authentication — see below), the **host** applies the credential itself, so no
+secret crosses into the guest. A credential crosses the boundary only in the **residual** cases
+the host cannot perform for the plugin: a **custom** access/repository type the core cannot
+interpret (so the plugin itself constructs the authenticated request), a remote signer, and
+chiefly the **credential-provider** contracts, where a plugin *is* the source of a credential (for
+example a Vault plugin that must itself be given its own access credential to reach the secret
+store, and that returns the resolved credential). For those cases the host mounts a small
+**credentials filesystem** (for example at `/credentials`) with two synthetic, **memory-only**
+files: the guest reads the host-resolved credential it was given from an `input` stream, and writes
+any credential it produces to an `output` stream that the host folds back into its credential
+graph. Nothing is written to disk, the files exist only for the duration of the call, and the host
+supplies an `input` credential only when the plugin holds the granted `ocm:use-credential`
+privilege for the identity the credential was resolved for — a plugin that needs no credential is
+given none.
+
+Two properties bound what "residual" means. First, the host resolves the credential for the
+**identity the plugin declares** (exactly as in the native model — the plugin answers "what
+identity does this subject need?", the host resolves it against the credential graph); the guest
+never initiates resolution of an arbitrary identity, and `ocm:use-credential` gates only whether
+the resolved secret may cross into the guest. Second, **host brokering does not by itself
+guarantee the guest needs no credential**: even for a contract whose transport the host brokers, an
+**application-layer** secret (an `Authorization` header, a bearer token, a custom-scheme
+credential the host cannot inject because it does not understand the access type) may still be
+residual and must be grantable. The per-contract table under "Privilege model" records, for each
+existing contract, whether and how its credential need is reduced.
 
 **Outbound TLS/TCP connections.** When a `portable` plugin must reach the network, the host
 mounts **both** networking filesystems: `/net/tcp/<host:port>` for plain TCP and
@@ -344,7 +359,12 @@ wrap it with `net.FileConn` and use `net/http` normally. Two properties are guar
   encryption; the guest sees only the decrypted byte stream. Consequently the guest is not a
   participant in the TLS session: ALPN is not available (so negotiated HTTP/2 is not), and mutual
   TLS client certificates are supplied from host configuration, not by the guest. Guests use
-  HTTP/1.1.
+  HTTP/1.1. Because TLS terminates at the host, **transport-layer credentials are a host concern,
+  never an `ocm:use-credential` case**: to present an mTLS client certificate the host may itself
+  need to perform a credential lookup (to obtain the client cert and key), but that resolution and
+  application happen entirely host-side and the guest never sees the material. Only
+  **application-layer** secrets the host cannot inject (because it does not understand the access
+  type) are handed to the guest, gated by `ocm:use-credential`.
 
 **Connection semantics and lifecycle.** The networking filesystems are deliberately simple and
 are scoped to a single invocation. The following behaviours are decided and load-bearing:
@@ -473,7 +493,7 @@ for the existing contracts and the TOI config-transform contract:
 | `fs:temp` | Create, read, and write files in a framework-provided temporary directory scoped to the plugin invocation (cleaned up afterwards). | Any plugin that must stage intermediate files (for example the TOI transform writing `/toi/inputs/parameters`, input methods buffering a download). |
 | `net:fetch` | Ask the host to fetch a runtime-supplied URL and return its bytes; the host performs the request with OCM's HTTP client, TLS, and (if granted) credentials. | input (artifact download), digest (remote bytes), component-lister and repository access. |
 | `ocm:see-content` | Permit the plugin to *see* (be fed) content that originated from a given source repository URI (globbing allowed). The plugin never fetches it — the host does all I/O — so this gates whose data may flow into the plugin's view, not where it may cause reads. Checked at call time against the resolved provenance of the content handed to the plugin. | transform, input, digest, resource, component-lister. |
-| `ocm:resolve-credential` | Have the host resolve a credential for a given consumer identity through the OCM credential graph. For a consumer plugin the host simply applies it when performing the outward operation (the guest never sees it); for a credential-provider plugin the resolved value is delivered via the credentials filesystem (see "Credentials and outbound connections"). | credential-provider contracts; any contract that authenticates to a remote source. |
+| `ocm:use-credential` | Permit a credential the host resolved to be **handed to the plugin** for the residual cases the host cannot perform on the plugin's behalf — a custom access/repository type the core cannot interpret, a remote signer, or a credential-provider plugin. It does **not** let the guest initiate resolution of an arbitrary identity: the host resolves the identity the plugin declared (exactly as for native plugins), and this privilege gates whether that resolved secret may cross into the guest via the credentials filesystem. Scoped to a **credential-identity pattern** whose broadest (author-declarable) form is a type-only identity (for example the credential type `GitSSHCredentials`), narrowable by the user with identity attributes/globs using the same `runtime.Identity.Match` the credential graph uses. | credential-provider contracts; a plugin that performs application-layer authentication for a custom access/repository type the host cannot broker; a remote signer. |
 | `ocm:repository-read` | Ask the host to perform read OCM/OCI repository operations (list component versions, get a component version, get a local resource or source) against a runtime-supplied reference. | component-lister, the read component-version repository contract. |
 | `ocm:repository-write` | Ask the host to perform write OCM/OCI repository operations (add a component version, add a local resource or source) against a runtime-supplied reference. | the write component-version repository contract. |
 
@@ -516,6 +536,67 @@ Notes:
   descriptor (see the transport section). Logging conveys no capability -- it reaches only the
   host's logger -- so gating it would serve no security purpose and would only produce confusing
   silent failures.
+
+#### Per-contract credential reduction
+
+The portable model reduces, but does not eliminate, the credentials a plugin needs. The reduction
+follows one principle: **a plugin's credential need is eliminated only for operations the host
+performs on the plugin's behalf.** Where the plugin itself performs the work the host cannot (a
+custom access/repository type the core cannot interpret, a remote signer, a credential provider),
+the **application-layer** credential is *residual* and is grantable via `ocm:use-credential`.
+**Transport/TLS credentials are always host-applied** (TLS terminates at the host; mTLS client
+certificates are resolved and presented host-side — see the networking section), so they are never
+an `ocm:use-credential` case. The table below records, for each existing contract, whether and how
+the credential need is reduced. "Eliminated" always means *for the host-brokered part*; a contract
+may still carry a residual application-layer credential (host brokering does not by itself
+guarantee zero credentials).
+
+| Contract | Selected by / purpose | Who performs the credentialed work | Portable credential outcome |
+|----------|-----------------------|------------------------------------|-----------------------------|
+| `resource` (download/upload) | access type; extends OCM with **custom** access types | plugin (custom type) / host (built-in) | **Residual** for custom types: application-layer secret via `/credentials`, gated by `ocm:use-credential`; transport/TLS host-applied. **Eliminated** for built-in types (no plugin). Upload may need a **write-capable** credential (higher-trust grant). |
+| `componentversionrepository` | repository-spec type; **custom** repository types | plugin (custom) / host (built-in) | **Residual** for custom types; covers **read *and* write**, so may be a **write-capable** credential. Transport/TLS host-applied. **Eliminated** for built-in. |
+| `componentlister` | repository-spec type; **custom** repository types | plugin (custom) / host (built-in) | **Residual** for custom types (read-oriented); transport/TLS host-applied. **Eliminated** for built-in. |
+| `input` (resource/source) | input-spec type → local blob | (a) plugin fetch of a custom type; (b) host fetch of a built-in type; (c) no I/O (local/inline) | **Spans all three:** **Residual** (a, application-layer via `ocm:use-credential`); **Eliminated** (b); **None — structurally guaranteed** (c, e.g. file/dir/utf8 inputs). The one contract where "zero credentials" is provable. |
+| `digestprocessor` | resource access type; computes a digest, may read **remote bytes** | plugin (custom type, reads bytes) / host (built-in or host-supplied bytes) | **Residual** where the plugin reads remote bytes of a custom type (application-layer via `ocm:use-credential`, transport host-applied). **Eliminated**/**None** where the host supplies the bytes or the digest is pure compute. |
+| `blobtransformer` | transformer-spec type; **pure transform over a host-supplied blob** | neither — the host supplies the input blob | **None by construction** — a transform over a handed-in blob needs no source I/O. (A transformer that additionally reaches out would be `net:fetch`/residual, but the base contract is credential-free.) |
+| `signinghandler` (sign) | signer-spec type; may call a **remote signer/KMS** | plugin (remote signer) / local (in-process key) | **Residual** when signing via a remote signer/KMS (its access secret via `ocm:use-credential`). **None** for purely local signing. |
+| `signinghandler` (verify) | verifier-spec type; key/trust material may be remote | plugin (remote material) / local | **Residual** only when verification material is remotely fetched with a secret; usually **None**. |
+| `credentialplugin` (provider) | credential **type** → one resolver; plugin *is* the credential source | plugin (resolves against its backing store) | **Residual by definition** — the canonical two-way `/credentials` case: its own access secret is graph-resolved and handed in (`ocm:use-credential`); it emits a credential back out. |
+| `credentialrepository` (provider) | repository type → fallback resolver (e.g. Docker config helper) | plugin (reads from the credential repo) | **Residual by definition** — same provider nature; access secret in via `ocm:use-credential`, resolved credentials out. |
+| `credentialtyperepository` | registers credential *types* (schemas) | neither — no secret I/O | **None** — type/schema registration only; no credential crosses. |
+
+Two consequences the table makes explicit. **Write-capable residuals** (`resource` upload,
+`componentversionrepository`) hand the plugin a credential that can *mutate* a repository — a
+higher-trust grant than a read-only download credential, surfaced to the user at disclosure/grant
+time; it pairs with `ocm:repository-write`, which gates the *host-brokered* write path, whereas
+`ocm:use-credential` gates handing a *write-capable secret* to a plugin that writes to a repository
+type the host cannot broker. And `input` sub-kind (c), `blobtransformer`, and
+`credentialtyperepository` are the places where **zero credentials is structurally guaranteed** —
+the concrete answer to "can we ever guarantee a contract needs no credential?": yes, for
+local/inline inputs, pure blob transforms, and type registration; everywhere else the credential is
+either host-applied or a grantable residual.
+
+**Portable contracts are similar to, but not identical to, native contracts.** A native
+credential-consuming contract has the shape `(GetXCredentialConsumerIdentity, Action(…, creds))`
+because the plugin itself performs the I/O. A portable contract **drops the credential wherever the
+host brokers the operation** — the identity/credential-receipt point survives only for the residual
+non-brokerable cases above. This is a deliberate reduction of the guest's privilege surface, not a
+reshaping of the contract semantics. Two inherited credential-resolution semantics apply unchanged
+(and are documented so the portable model does not accidentally diverge from the graph):
+
+- **Arity is one, per invocation.** Each identity method returns a single `runtime.Identity`
+  derived from the per-call subject (resource/spec/signature), so the identity — and even its
+  *type* — can vary from one invocation to the next. There is no contract today that resolves a
+  *set* of credentials for one operation; "resolve a set per call" is a **non-goal**, as is
+  guest-initiated resolution of an arbitrary identity.
+- **Under-specified identities narrow to one, by load order.** The credential graph resolves a
+  query identity to the **first** matching node in lookup order (not a merge, not an error): a
+  less-specific query (for example a `type`+`hostname` identity with no `path`) matches several
+  graph entries but yields exactly one credential, chosen by configuration load order
+  ("last-loaded config searched first"). A config consumer entry may also bind **multiple**
+  identities to one credential set — the config accepts both the singular `identity` (legacy) and
+  the plural `identities` spellings, folded into one list at parse time. These are host-side
+  mechanics the guest never participates in.
 
 #### Declaring, disclosing, and granting privileges
 
@@ -664,8 +745,8 @@ resource:
   privilege or it was not.
 - **With-resource** privileges are scoped to a resource that is only known at call time (for example
   `net:fetch` to a host, `ocm:see-content` of a source repository, `ocm:repository-read`/`-write`
-  to a repository, `ocm:resolve-credential`
-  to an identity). Their *kind* is decidable at startup; their *target* only at call time.
+  to a repository, `ocm:use-credential`
+  to a credential-identity pattern). Their *kind* is decidable at startup; their *target* only at call time.
 
 **Two request families, one model.** casbin allows a single model to define multiple request
 shapes of differing arity, each selected at the call site via an `EnforceContext`. This design
