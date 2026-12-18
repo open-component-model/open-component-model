@@ -25,12 +25,11 @@ type Options struct {
 	CredentialRepositoryTypeScheme *runtime.Scheme
 	// CredentialTypeSchemeProvider provides access to known credential types (e.g. HelmHTTPCredentials/v1).
 	CredentialTypeSchemeProvider CredentialTypeSchemeProvider
-	// ConsumerIdentityTypeScheme contains the known consumer identity types (e.g. Wget/v1).
-	// If set, config-authored consumer identities whose type is registered as an alias
-	// are canonicalized to the unversioned spelling of their default type at ingest
-	// time (e.g. HTTP or HTTP/v1 resolve to Wget).
-	// Identity lookups always use the unversioned spelling, so canonicalization has to
-	// preserve matching behavior for every spelling the scheme knows.
+	// ConsumerIdentityTypeScheme contains the known consumer identity types (e.g. Wget/v1,
+	// HelmChartRepository/v1, RSA/v1). If set, both config-authored consumer identities at
+	// ingest time and lookup identities at resolve time are canonicalized to the unversioned
+	// spelling of their default type (e.g. HTTP/v1 resolves to Wget, HelmChartRepository/v1
+	// resolves to HelmChartRepository, RSA/v1 and RSA/v1alpha1 both resolve to RSA).
 	ConsumerIdentityTypeScheme *runtime.Scheme
 }
 

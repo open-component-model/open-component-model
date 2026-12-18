@@ -14,11 +14,12 @@ import (
 // resolveFromGraph resolves credentials for a given identity by traversing the graph.
 // Returns a runtime.Typed credential stored on the matching node.
 func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity) (runtime.Typed, error) {
-	vertex, err := g.matchAnyNode(identity)
+	lookup := g.canonicalizeConsumerIdentity(identity)
+	vertex, err := g.matchAnyNode(lookup)
 	if err != nil {
 		return nil, err
 	}
-	return g.resolveVertex(ctx, vertex, identity)
+	return g.resolveVertex(ctx, vertex, lookup)
 }
 
 // resolveVertex resolves credentials for identity from the given vertex. Plugin edges

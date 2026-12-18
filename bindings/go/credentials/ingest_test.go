@@ -200,12 +200,15 @@ func TestIngestConsumerIdentityAliasCanonicalization(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		consumerType string
+		lookupType   string
 	}{
-		{"canonical consumer matches", "Example"},
-		{"Alias matches", "Alias"},
-		{"lowercase alias matches", "alias"},
-		{"versioned Alias matches", "Alias/v1"},
-		{"versioned consumer matches", "Example/v1"},
+		{"canonical consumer matches", "Example", "Example"},
+		{"Alias matches", "Alias", "Example"},
+		{"lowercase alias matches", "alias", "Example"},
+		{"versioned Alias matches", "Alias/v1", "Example"},
+		{"versioned consumer matches", "Example/v1", "Example"},
+		{"unversioned consumer matches versioned lookup", "Example", "Example/v1"},
+		{"alias consumer matches versioned lookup", "Alias/v1", "Example/v1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
@@ -233,7 +236,7 @@ func TestIngestConsumerIdentityAliasCanonicalization(t *testing.T) {
 			r.NoError(err)
 
 			resolved, err := graph.Resolve(ctx, runtime.Identity{
-				runtime.IdentityAttributeType: "Example",
+				runtime.IdentityAttributeType: tc.lookupType,
 				"hostname":                    "localhost",
 				"port":                        "8080",
 				"scheme":                      "http",
