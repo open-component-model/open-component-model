@@ -493,7 +493,7 @@ for the existing contracts and the TOI config-transform contract:
 | `fs:temp` | Create, read, and write files in a framework-provided temporary directory scoped to the plugin invocation (cleaned up afterwards). | Any plugin that must stage intermediate files (for example the TOI transform writing `/toi/inputs/parameters`, input methods buffering a download). |
 | `net:fetch` | Ask the host to fetch a runtime-supplied URL and return its bytes; the host performs the request with OCM's HTTP client, TLS, and (if granted) credentials. | input (artifact download), digest (remote bytes), component-lister and repository access. |
 | `ocm:see-content` | Permit the plugin to *see* (be fed) content that originated from a given source repository URI (globbing allowed). The plugin never fetches it — the host does all I/O — so this gates whose data may flow into the plugin's view, not where it may cause reads. Checked at call time against the resolved provenance of the content handed to the plugin. | transform, input, digest, resource, component-lister. |
-| `ocm:use-credential` | Permit a credential the host resolved to be **handed to the plugin** for the residual cases the host cannot perform on the plugin's behalf — a custom access/repository type the core cannot interpret, a remote signer, or a credential-provider plugin. It does **not** let the guest initiate resolution of an arbitrary identity: the host resolves the identity the plugin declared (exactly as for native plugins), and this privilege gates whether that resolved secret may cross into the guest via the credentials filesystem. Scoped to a **credential-identity pattern** whose broadest (author-declarable) form is a type-only identity (for example the credential type `GitSSHCredentials`), narrowable by the user with identity attributes/globs using the same `runtime.Identity.Match` the credential graph uses. | credential-provider contracts; a plugin that performs application-layer authentication for a custom access/repository type the host cannot broker; a remote signer. |
+| `ocm:use-credential` | Permit a credential the host resolved to be **handed to the plugin** for the residual cases the host cannot perform on the plugin's behalf — a custom access/repository type the core cannot interpret, a remote signer, or a credential-provider plugin. It does **not** let the guest initiate resolution of an arbitrary identity: the host resolves the identity the plugin declared (exactly as for native plugins), and this privilege gates whether that resolved secret may cross into the guest via the credentials filesystem. Scoped to a **credential-identity pattern** matched with the **same `runtime.Identity.Match` the credential graph uses** (not a plain glob): non-path attributes (`type`, `hostname`, port) match by **equality**, and the `path` attribute matches as a **glob**. A `*` target is the broad "any identity" grant; narrowing is done by adding a `path` glob (or by naming the exact non-path attributes). | credential-provider contracts; a plugin that performs application-layer authentication for a custom access/repository type the host cannot broker; a remote signer. |
 | `ocm:repository-read` | Ask the host to perform read OCM/OCI repository operations (list component versions, get a component version, get a local resource or source) against a runtime-supplied reference. | component-lister, the read component-version repository contract. |
 | `ocm:repository-write` | Ask the host to perform write OCM/OCI repository operations (add a component version, add a local resource or source) against a runtime-supplied reference. | the write component-version repository contract. |
 
@@ -748,14 +748,28 @@ resource:
   to a repository, `ocm:use-credential`
   to a credential-identity pattern). Their *kind* is decidable at startup; their *target* only at call time.
 
-**Two request families, one model.** casbin allows a single model to define multiple request
+**Request families, one model.** casbin allows a single model to define multiple request
 shapes of differing arity, each selected at the call site via an `EnforceContext`. This design
-uses two:
+uses three:
 
 - a **no-resource** request (plugin + privilege kind) used by the **startup** check — "does the
   plugin hold a grant of this kind at all?";
-- a **with-resource** request (plugin + privilege kind + target) used by the **call-time** check —
-  the authoritative decision.
+- a **with-resource** request (plugin + privilege kind + target) used by the **call-time** check
+  of a target matched as a **glob/URI string** (`net:fetch` hosts, `ocm:see-content` source URIs,
+  `ocm:repository-read`/`-write` references);
+- an **identity-match** request (plugin + privilege kind + target) used by the **call-time** check
+  of a target matched as a **consumer identity** — currently only `ocm:use-credential`. Its matcher
+  calls a registered casbin custom function (`identityMatch`) that parses both the request and the
+  grant target back into `runtime.Identity` and delegates to `runtime.Identity.Match`, so the grant
+  semantics are **identical to the OCM credential graph** (non-path attributes by equality, the
+  `path` attribute by glob). Both targets are well-formed by construction — the request is the
+  core's own resolved identity, the grant is produced by OCM config (un)marshalling — so a parse
+  failure is an internal invariant breach surfaced as an error (fail-closed), not an expected case.
+  The `*` wildcard is short-circuited in the matcher before the function runs, so `identityMatch`
+  never parses `*`. Replicating `Identity.Match`'s multi-leg semantics in raw casbin matcher syntax
+  was rejected as a maintenance hazard; delegating to the authoritative function keeps casbin as the
+  single enforcement boundary (so denials and log messages are uniform with every other privilege)
+  while the match predicate stays in one place.
 
 **Policy synthesis.** The compiler emits, per grant:
 
