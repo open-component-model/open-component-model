@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
-	"regexp/syntax"
 	"sort"
 	"strings"
 
@@ -422,29 +421,13 @@ type regexScheme struct {
 	comparisonGroups []string
 }
 
-// NewRegexScheme builds a scheme that claims versions matching pattern in full
-// (anchored with \A(?:...)\z) and orders them by the named capture groups in
-// comparisonGroups (most significant first). Numeric groups are compared as
-// integers; non-numeric groups compare lexically. When comparisonGroups is
-// empty, whole matched strings compare lexically.
+// NewRegexScheme builds a scheme that claims versions matching pattern and
+// orders them by the named capture groups in comparisonGroups (most significant
+// first). Numeric groups are compared as integers; non-numeric groups compare
+// lexically. When comparisonGroups is empty, whole matched strings compare
+// lexically.
 func NewRegexScheme(name string, pattern *regexp.Regexp, comparisonGroups []string) Scheme {
-	if pattern != nil {
-		pattern = anchorPattern(pattern)
-	}
 	return &regexScheme{name: name, pattern: pattern, comparisonGroups: comparisonGroups}
-}
-
-// anchorPattern wraps pattern in \A(?:...)\z so matching always covers the full
-// version string. Normalizing through regexp/syntax first ensures patterns with
-// unterminated quotes (such as \Q without \E) cannot swallow the closing )\z.
-func anchorPattern(pattern *regexp.Regexp) *regexp.Regexp {
-	expr := pattern.String()
-	if parsed, err := syntax.Parse(expr, syntax.Perl); err == nil {
-		expr = parsed.String()
-	} else if parsed, err := syntax.Parse(expr, syntax.POSIX); err == nil {
-		expr = parsed.String()
-	}
-	return regexp.MustCompile(`\A(?:` + expr + `)\z`)
 }
 
 func (s *regexScheme) Name() string { return s.name }
@@ -454,10 +437,10 @@ func (s *regexScheme) Matches(version string) bool { return s.pattern.MatchStrin
 func (s *regexScheme) Valid(version string) bool { return s.Matches(version) }
 
 func (s *regexScheme) Compare(a, b string) (int, error) {
-	if !s.Matches(a) {
+	if !s.pattern.MatchString(a) {
 		return 0, fmt.Errorf("version %q does not match scheme %q", a, s.name)
 	}
-	if !s.Matches(b) {
+	if !s.pattern.MatchString(b) {
 		return 0, fmt.Errorf("version %q does not match scheme %q", b, s.name)
 	}
 	if len(s.comparisonGroups) == 0 {
@@ -488,7 +471,7 @@ func (s *regexScheme) Satisfies(version, constraint string) (bool, error) {
 	if constraint == "" {
 		return true, nil
 	}
-	if !s.Matches(version) {
+	if !s.pattern.MatchString(version) {
 		return false, fmt.Errorf("version %q does not match scheme %q", version, s.name)
 	}
 	if err := s.ValidateConstraint(constraint); err != nil {
@@ -521,7 +504,7 @@ func (s *regexScheme) ValidateConstraint(constraint string) error {
 		return err
 	}
 	for _, t := range terms {
-		if !s.Matches(t.operand) {
+		if !s.pattern.MatchString(t.operand) {
 			// A regex scheme has no notion of a syntactically malformed constraint:
 			// any operand that is not one of its versions simply means the
 			// constraint belongs to a different grammar.

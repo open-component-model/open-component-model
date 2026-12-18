@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
+	"regexp"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -766,20 +767,21 @@ var _ = Describe("ocm utility", func() {
 			Expect(versionLatest).To(Equal(Version1))
 		})
 		It("supports custom versioning schemes and excludes foreign-grammar versions", func(ctx SpecContext) {
-			calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
-			Expect(ok).To(BeTrue())
+			// Use a non-semver pattern (r<N>), which loose-semver rejects, so the
+			// test fails if GetLatestValidVersion falls back to versioning.Default().
+			release := versioning.NewRegexScheme("release", regexp.MustCompile(`^r(?P<num>\d+)$`), []string{"num"})
 			semver, ok := versioning.BuiltinScheme(versioning.BuiltinLooseSemver)
 			Expect(ok).To(BeTrue())
-			mixed := versioning.NewRegistry(calver, semver)
+			mixed := versioning.NewRegistry(release, semver)
 
-			versions := []string{"2024.03.15", "2024.06.01", "2024.11.01", "1.0.0", "1.2.0", "2.0.0"}
+			versions := []string{"r10", "r42", "r100", "1.0.0", "1.2.0", "2.0.0"}
 
-			// CalVer constraint must select only CalVer versions.
-			gotCalver, err := GetLatestValidVersion(ctx, mixed, versions, ">=2024.03.15 <2024.10.01")
+			// Custom scheme constraint must select only matching custom versions.
+			gotRelease, err := GetLatestValidVersion(ctx, mixed, versions, ">=r10 <r90")
 			Expect(err).ToNot(HaveOccurred())
-			Expect(gotCalver).To(Equal("2024.06.01"))
+			Expect(gotRelease).To(Equal("r42"))
 
-			// Semver constraint must NOT pick a higher-rank CalVer version.
+			// Semver constraint must NOT pick a higher-rank custom version.
 			gotSemver, err := GetLatestValidVersion(ctx, mixed, versions, ">=1.0.0 <2.0.0")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(gotSemver).To(Equal("1.2.0"))

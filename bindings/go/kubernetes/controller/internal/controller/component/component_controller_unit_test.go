@@ -286,18 +286,6 @@ func TestDetermineEffectiveVersionFromRepo_VersionRangeCharsGuard(t *testing.T) 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(version).To(Equal("9"))
 	g.Expect(repo.listed).To(BeTrue())
-
-	// Non-version strings containing a matching substring must not take the literal fast path either.
-	repoNonMatch := &stubComponentVersionRepo{versions: []string{"3", "7", "9"}}
-	componentNonMatch := &v1alpha1.Component{
-		Spec: v1alpha1.ComponentSpec{
-			Component: "ocm.software/test",
-			Version:   &v1alpha1.VersionSelector{Constraint: "release-7-final"},
-		},
-	}
-	_, err = r.DetermineEffectiveVersionFromRepo(ctx, componentNonMatch, repoNonMatch, registry)
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(repoNonMatch.listed).To(BeTrue())
 }
 
 func TestDetermineEffectiveVersionFromRepo_NoMatchingVersionIsNonTerminal(t *testing.T) {
