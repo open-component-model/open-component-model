@@ -22,17 +22,17 @@ This folder contains the sources used to build the Open Component Model website 
 
 All content lives under the `content` directory and is organized by section.
 
-| Directory                      | Purpose                                                      |
-|--------------------------------|--------------------------------------------------------------|
-| `content/_index.md`            | Site landing page content                                    |
-| `content/docs/concepts`        | Concept explanations                                         |
-| `content/docs/getting-started` | Getting Started guides                                       |
-| `content/docs/how-to`          | Task-focused how-to guides                                   |
-| `content/docs/overview`        | Overview and introductory information                        |
-| `content/docs/reference`       | Reference and CLI documentation (mounted via module imports) |
-| `content/docs/tutorials`       | Step-by-step tutorials                                       |
-| `content/community`            | Community information                                        |
-| `static/images/adopters/`      | Adopter logos shown in the *Adopted by* marquee              |
+| Directory                      | Purpose                                                                 |
+|--------------------------------|-------------------------------------------------------------------------|
+| `content/_index.md`            | Site landing page content                                               |
+| `content/docs/changelog`       | Release notes and migration guides                                      |
+| `content/docs/concepts`        | Concept explanations                                                    |
+| `content/docs/getting-started` | Getting Started guides                                                  |
+| `content/docs/guides`          | Task-oriented guides by lifecycle phase (pack, sign, transfer, deploy)  |
+| `content/docs/overview`        | Overview and introductory information                                   |
+| `content/docs/reference`       | Reference and CLI documentation (mounted via module imports)            |
+| `content/community`            | Community information                                                   |
+| `static/images/adopters/`      | Adopter logos shown in the *Adopted by* marquee                         |
 
 For adding new adopter logos or checking their trademark attribution (which the
 site footer links to), see [static/images/adopters/README.md](static/images/adopters/README.md).
@@ -65,10 +65,10 @@ weight: 92
 
 ### Documentation Templates
 
-We follow the **Diataxis** documentation framework to structure our content. The following templates are available in `content_templates/`:
+Pick the section for a new page with the decision flowchart in [CONTRIBUTING.md](CONTRIBUTING.md#content-decision-flowchart). The following templates are available in `content_templates/`:
 
-- [**Tutorial Template**](content_templates/template-tutorial.md) – For learning-oriented, step-by-step guides
-- [**How-To Guide Template**](content_templates/template-how-to.md) – For task-focused, goal-oriented instructions
+- [**Guide Template**](content_templates/template-guide.md) – For Getting Started pages, task guides and migration guides
+- [**Concept Template**](content_templates/template-concept.md) – For explanations of design decisions and rationale
 - [**Section Overview Template**](content_templates/_index.md) – For section `_index.md` files
 
 Use these templates when creating new documentation to ensure consistency and best practices.
@@ -82,6 +82,10 @@ When creating new docs, prefer **descriptive, unique filenames**. This is good p
 
 We **always** use `relref` to define internal links. The **default** for `relref` is to use the base filename of the target.
 As long as the target file is **located in the same folder** as the referring document or is **unique** across the entire `content/` folder, this is sufficient.
+
+Exception: pages under `content/docs/changelog/` use `{{< docref "docs/<path>.md" >}}` instead. The changelog is
+rendered in every docs version, and `docref` always resolves against the `main` docs, so links keep working in older
+version snapshots.
 
 **Example:**
 
