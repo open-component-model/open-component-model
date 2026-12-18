@@ -54,7 +54,7 @@ helm uninstall ocm-k8s-toolkit --namespace ocm-system
 
 ## Requirements
 
-Kubernetes: `>=1.26.0-0`
+Kubernetes: `>=1.30.0-0`
 
 ## Values
 

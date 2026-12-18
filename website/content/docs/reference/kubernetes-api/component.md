@@ -8,8 +8,8 @@ aliases:
 ---
 
 A **Component** represents an OCM component version to be tracked by the controller.
-It references a `Repository` object and specifies a semantic version constraint to
-select which component version to reconcile.
+It references a `Repository` object and specifies a version selector (`spec.version`) to
+choose which component version to reconcile.
 
 ---
 

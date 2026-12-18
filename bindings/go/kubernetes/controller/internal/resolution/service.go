@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
@@ -172,6 +173,12 @@ func (r *Resolver) createResolver(ctx context.Context, spec runtime.Typed, cfg *
 		opts.CredentialGraph = credGraph
 		genericCfg = cfg.Config
 	}
+
+	registry, err := versioningspec.RegistryFromConfig(genericCfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build versioning registry: %w", err)
+	}
+	opts.VersioningRegistry = registry
 
 	resolver, err := resolvers.NewFromConfig(ctx, genericCfg, ocirepository.Scheme, opts, spec)
 	if err != nil {
