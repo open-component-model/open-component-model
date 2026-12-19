@@ -57,6 +57,12 @@
 // implemented. A portable plugin presently gets no ambient authority at all.
 package portable
 
+import (
+	"cmp"
+
+	"github.com/hashicorp/go-set/v3"
+)
+
 // Descriptor stream names. The host creates these as files in the preopened
 // directory it passes to the guest; the guest opens them by name. They are the
 // portable-transport realization of the four descriptors in the ADR.
@@ -93,8 +99,9 @@ type Contract struct {
 	// Name identifies the contract (for diagnostics).
 	Name string
 	// Exports is the set of WebAssembly function names the plugin must export,
-	// one per contract method.
-	Exports []string
+	// one per contract method. A set (not a slice) because exports are unordered
+	// and cannot contain duplicates.
+	Exports *set.TreeSet[string]
 }
 
 // DigestProcessorContract is the portable form of
@@ -102,7 +109,7 @@ type Contract struct {
 // export both methods.
 var DigestProcessorContract = Contract{
 	Name:    "digestprocessor.ResourceDigestProcessor",
-	Exports: []string{ExportProcessResourceDigest, ExportGetIdentity},
+	Exports: set.TreeSetFrom([]string{ExportProcessResourceDigest, ExportGetIdentity}, cmp.Compare[string]),
 }
 
 // Request is the CBOR message the host writes to the input descriptor before

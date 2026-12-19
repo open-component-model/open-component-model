@@ -17,6 +17,7 @@ import (
 	ocmcmd "ocm.software/open-component-model/bindings/go/cli/cmd/internal/cmd"
 	ocmctx "ocm.software/open-component-model/bindings/go/cli/internal/context"
 	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/builtin"
+	privilegesv1 "ocm.software/open-component-model/bindings/go/cli/internal/plugin/privileges/spec/config/v1"
 	"ocm.software/open-component-model/bindings/go/cli/internal/plugin/spec/config/v2alpha1"
 	checksumhttpv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/checksum/http/v1alpha1/spec"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
@@ -27,6 +28,7 @@ import (
 	ocicachev1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/config/cache/v1alpha1"
 	ocitar "ocm.software/open-component-model/bindings/go/oci/tar"
 	"ocm.software/open-component-model/bindings/go/plugin/manager"
+	"ocm.software/open-component-model/bindings/go/plugin/portable/privilege"
 )
 
 func OCMConfig(cmd *cobra.Command) error {
@@ -81,6 +83,32 @@ func PluginManager(cmd *cobra.Command) error {
 
 		if !loadedAnyPlugins {
 			slog.DebugContext(cmd.Context(), "no plugins found at any of the configured locations", slog.String("locations", strings.Join(pluginCfg.Locations, ", ")))
+		}
+	}
+
+	// Register portable (WebAssembly) plugins from the portable directory, if
+	// configured. Grants come from the plugin-privileges configuration
+	// (plugin.privileges.config.ocm.software); a plugin missing a required
+	// privilege fails registration via the startup gate.
+	if portableDir, err := cmd.Flags().GetString(ocmcmd.PortablePluginDirectoryFlag); err == nil && portableDir != "" {
+		privCfg, err := privilegesv1.LookupConfig(ocmctx.FromContext(cmd.Context()).Configuration())
+		if err != nil {
+			return fmt.Errorf("could not get plugin-privileges configuration: %w", err)
+		}
+		grantProvider := func(pluginID string) []privilege.Grant {
+			var out []privilege.Grant
+			for _, g := range privCfg.GrantsFor(pluginID) {
+				target := privilege.Wildcard
+				if len(g.Identity) > 0 {
+					target = g.Identity.String()
+				}
+				out = append(out, privilege.Grant{Type: privilege.Type(g.Type), Target: target})
+			}
+			return out
+		}
+		if err := pluginManager.RegisterPortablePlugins(cmd.Context(), os.ExpandEnv(portableDir), grantProvider); err != nil &&
+			!errors.Is(err, manager.ErrNoPluginsFound) {
+			return fmt.Errorf("could not register portable plugins: %w", err)
 		}
 	}
 

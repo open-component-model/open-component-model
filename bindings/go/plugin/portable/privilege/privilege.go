@@ -19,58 +19,106 @@
 // casbin's syntax never appears in a grant.
 package privilege
 
-// Kind identifies a privilege. The string values double as the casbin "action"
+// Type identifies a privilege. The string values double as the casbin "action"
 // token during policy synthesis, but callers should treat them as opaque
 // identifiers.
-type Kind string
+type Type string
 
 const (
 	// FSTemp allows the plugin to use a host-provided temporary directory.
 	// Has no resource (withoutResource).
-	FSTemp Kind = "fs:temp"
-	// NetFetch allows host-brokered network fetches. Has a resource: scoped to
-	// a host/URL pattern known at call time.
-	NetFetch Kind = "net:fetch"
+	FSTemp Type = "fs:temp"
+	// OutboundConnection allows the plugin to open a host-brokered outbound
+	// connection. Its resource is an IDENTITY describing the connection:
+	// {type: OutboundConnection, hostname, port, transportEncryption}. The host
+	// builds this identity from the path the guest opens under the networking
+	// filesystem (/net/tcp/<host:port> -> transportEncryption=none,
+	// /net/tls/<host:port> -> transportEncryption=tls). The grant is matched by
+	// SUBSET: a grant identity is satisfied when it is a subset of the connection
+	// identity, so a type-only grant ({type: OutboundConnection}) permits any
+	// connection and adding attributes (hostname/port/transportEncryption)
+	// narrows it.
+	OutboundConnection Type = "OutboundConnection"
 	// OCMSeeContent allows a plugin to SEE (be fed) content that originated from
 	// a particular source repository, even though the plugin never fetches it
 	// itself (the host does all I/O). It is the inbound, confidentiality dual of
-	// NetFetch: it gates whose data may flow into the plugin's view. Has a
-	// resource: a source repository URI (globbing allowed), matched at call time
-	// against the resolved provenance of the content handed to the plugin.
-	OCMSeeContent Kind = "ocm:see-content"
-	// OCMRepositoryRead allows host-brokered reads of an OCM repository. Has a
-	// resource: scoped to a repository known at call time.
-	OCMRepositoryRead Kind = "ocm:repository-read"
-	// OCMRepositoryWrite allows host-brokered writes to an OCM repository. Has
-	// a resource.
-	OCMRepositoryWrite Kind = "ocm:repository-write"
-	// OCMResolveCredential allows the host to resolve and apply credentials for
-	// an identity on the plugin's behalf. Has a resource: scoped to an identity.
-	OCMResolveCredential Kind = "ocm:resolve-credential"
+	// OutboundConnection: it gates whose data may flow into the plugin's view.
+	// Its resource is a source-repository IDENTITY, matched with the default
+	// runtime.Identity.Match chain (path glob + URL defaulting + equality).
+	OCMSeeContent Type = "ocm:see-content"
+	// OCMRepositoryRead allows host-brokered reads of an OCM repository. Its
+	// resource is a repository IDENTITY, matched with the default chain.
+	OCMRepositoryRead Type = "ocm:repository-read"
+	// OCMRepositoryWrite allows host-brokered writes to an OCM repository. Its
+	// resource is a repository IDENTITY, matched with the default chain.
+	OCMRepositoryWrite Type = "ocm:repository-write"
+	// OCMUseCredential allows a plugin to be HANDED a credential the host
+	// resolved, for the residual cases where the host cannot perform the
+	// credentialed operation on the plugin's behalf (a custom access/repository
+	// type the core cannot interpret, a remote signer, or a credential-provider
+	// plugin). It does NOT let the guest initiate resolution of an arbitrary
+	// identity: the host resolves the identity the plugin declared (exactly as
+	// for native plugins) and this privilege gates whether the resolved secret
+	// may cross into the guest. Its resource is a credential IDENTITY, matched
+	// with the default runtime.Identity.Match chain (non-path attributes by
+	// equality, the path attribute by glob). This privilege gates the
+	// memory-only /credentials filesystem.
+	OCMUseCredential Type = "ocm:use-credential"
 )
 
 // hasResource records, per privilege kind, whether it is scoped to a
 // resource. This is a fixed property of the kind, not something a grant
 // chooses.
-var hasResource = map[Kind]bool{
-	FSTemp:               false,
-	NetFetch:             true,
-	OCMSeeContent:        true,
-	OCMRepositoryRead:    true,
-	OCMRepositoryWrite:   true,
-	OCMResolveCredential: true,
+var hasResource = map[Type]bool{
+	FSTemp:             false,
+	OutboundConnection: true,
+	OCMSeeContent:      true,
+	OCMRepositoryRead:  true,
+	OCMRepositoryWrite: true,
+	OCMUseCredential:   true,
 }
 
 // Known reports whether k is a privilege kind this package recognizes.
-func Known(k Kind) bool {
-	_, ok := hasResource[k]
+func Known(t Type) bool {
+	_, ok := hasResource[t]
 	return ok
 }
 
 // HasResource reports whether k is scoped to a resource (decided at call
 // time) rather than fully decidable at startup.
-func HasResource(k Kind) bool {
-	return hasResource[k]
+func HasResource(t Type) bool {
+	return hasResource[t]
+}
+
+// Identity attribute keys specific to the portable privilege model. The common
+// keys (type, hostname, port, scheme, path) are runtime.IdentityAttribute*
+// constants; transportEncryption is plugin-specific and lives here rather than
+// widening the runtime vocabulary.
+const (
+	// AttributeTransportEncryption is the OutboundConnection identity attribute
+	// recording whether the host-brokered connection is plain TCP or TLS.
+	AttributeTransportEncryption = "transportEncryption"
+	// TransportEncryptionNone marks a plain-TCP (/net/tcp) connection.
+	TransportEncryptionNone = "none"
+	// TransportEncryptionTLS marks a host-terminated TLS (/net/tls) connection.
+	TransportEncryptionTLS = "tls"
+)
+
+// usesSubsetMatch records which with-resource kinds are matched by SUBSET
+// (runtime.IdentitySubset via Identity.Match) rather than by the default
+// Identity.Match chain. Only OutboundConnection uses subset matching: a grant
+// identity is satisfied when it is a subset of the connection identity, so a
+// type-only grant permits any connection. Every other with-resource kind
+// (ocm:see-content, ocm:repository-read/-write, ocm:use-credential) uses the
+// default chain (path glob + URL defaulting + equality).
+var usesSubsetMatch = map[Type]bool{
+	OutboundConnection: true,
+}
+
+// UsesSubsetMatch reports whether k's target is matched by IdentitySubset rather
+// than by the default Identity.Match chain. See usesSubsetMatch.
+func UsesSubsetMatch(t Type) bool {
+	return usesSubsetMatch[t]
 }
 
 // Wildcard is the target that matches any resource for a with-resource
@@ -79,14 +127,20 @@ func HasResource(k Kind) bool {
 // names a specific resource instead.
 const Wildcard = "*"
 
-// Grant is one privilege granted to a plugin. For a Kind without a resource,
-// Target is ignored. For a Kind with a resource, Target is either Wildcard
-// (broad) or a specific resource identifier; an empty Target on a
-// with-resource grant is normalized to Wildcard by the Compiler.
+// Grant is one privilege granted to a plugin. For a Type without a resource,
+// Target is ignored. For a Type with a resource, Target is either Wildcard
+// ("*", broad) or a specific resource identifier; an empty ("") Target on a
+// with-resource grant is normalized to Wildcard by the Compiler. A specific
+// (non-wildcard) Target is an identity string in runtime.Identity.String()
+// format ("key=value,key2=value2", keys sorted, round-trips through
+// runtime.ParseIdentity) -- the repository, credential, or connection identity
+// scoping the grant, per Type.
 type Grant struct {
-	// Kind is the privilege being granted.
-	Kind Kind
-	// Target scopes a with-resource grant. Ignored for kinds without a resource.
+	// Type is the privilege being granted.
+	Type Type
+	// Target scopes a with-resource grant: Wildcard ("*"), "" (normalized to
+	// Wildcard), or an identity string (runtime.Identity.String() format).
+	// Ignored for types without a resource.
 	Target string
 }
 
@@ -96,13 +150,13 @@ type Grant struct {
 // single privilege spec with an array of (optionally globbed) URIs; because the
 // policy is allow-only and additive, the resulting grants are a union. Passing
 // no targets yields a single broad (Wildcard) grant.
-func GrantsForTargets(kind Kind, targets ...string) []Grant {
+func GrantsForTargets(typ Type, targets ...string) []Grant {
 	if len(targets) == 0 {
-		return []Grant{{Kind: kind, Target: Wildcard}}
+		return []Grant{{Type: typ, Target: Wildcard}}
 	}
 	grants := make([]Grant, 0, len(targets))
 	for _, t := range targets {
-		grants = append(grants, Grant{Kind: kind, Target: t})
+		grants = append(grants, Grant{Type: typ, Target: t})
 	}
 	return grants
 }

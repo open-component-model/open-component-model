@@ -15,4 +15,6 @@ const (
 	PluginShutdownTimeoutDefault = 10 * time.Second
 	// PluginDirectoryFlag Flag to specify the default directory path for OCM plugins.
 	PluginDirectoryFlag = "plugin-directory"
+	// PortablePluginDirectoryFlag Flag to specify the directory path for portable (WebAssembly) OCM plugins.
+	PortablePluginDirectoryFlag = "portable-plugin-directory"
 )

@@ -1,21 +1,24 @@
 package portable_test
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/go-set/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"ocm.software/open-component-model/bindings/go/plugin/portable"
 	"ocm.software/open-component-model/bindings/go/plugin/portable/privilege"
+	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 // contentContract is the single-export contract implemented by contentguest.
 var contentContract = portable.Contract{
 	Name:    "test.Content",
-	Exports: []string{"ProbeFilesystem"},
+	Exports: set.TreeSetFrom([]string{"ProbeFilesystem"}, cmp.Compare[string]),
 }
 
 const cgID = "contentguest"
@@ -37,7 +40,7 @@ func loadContentGuest(t *testing.T) (*portable.Runner, *portable.Plugin) {
 func TestFSTempConfinement(t *testing.T) {
 	_, plugin := loadContentGuest(t)
 
-	en, err := privilege.Compile(t.Context(), cgID, []privilege.Grant{{Kind: privilege.FSTemp}})
+	en, err := privilege.Compile(t.Context(), cgID, []privilege.Grant{{Type: privilege.FSTemp}})
 	require.NoError(t, err)
 
 	res, err := plugin.InvokeWith(t.Context(), "ProbeFilesystem", portable.Request{},
@@ -66,17 +69,26 @@ func TestFSTempDeniedWhenNotGranted(t *testing.T) {
 	assert.Contains(t, res.Response.Digest, "escape=no")
 }
 
+// srcID builds a source-repository identity for the see-content tests.
+func srcID(host, path string) runtime.Identity {
+	return runtime.Identity{
+		runtime.IdentityAttributeType:     "OCIRegistry",
+		runtime.IdentityAttributeHostname: host,
+		runtime.IdentityAttributePath:     path,
+	}
+}
+
 // TestSeeContentGranted proves a plugin granted ocm:see-content for a matching
-// source repository URI (via glob) is allowed to run on content from it.
+// source-repository identity (path glob) is allowed to run on content from it.
 func TestSeeContentGranted(t *testing.T) {
 	_, plugin := loadContentGuest(t)
 
 	en, err := privilege.Compile(t.Context(), cgID,
-		privilege.GrantsForTargets(privilege.OCMSeeContent, "ghcr.io/trusted/*"))
+		privilege.GrantsForTargets(privilege.OCMSeeContent, srcID("ghcr.io", "trusted/*").String()))
 	require.NoError(t, err)
 
 	res, err := plugin.InvokeWith(t.Context(), "ProbeFilesystem", portable.Request{},
-		portable.InvokeOptions{Enforcer: en, InputContentOrigins: []string{"ghcr.io/trusted/widget"}})
+		portable.InvokeOptions{Enforcer: en, InputContentOrigins: []runtime.Identity{srcID("ghcr.io", "trusted/widget")}})
 	require.NoError(t, err, "content from a granted source repo must be permitted")
 	require.Nil(t, res.Err)
 }
@@ -88,15 +100,16 @@ func TestSeeContentDeniedHardFails(t *testing.T) {
 	_, plugin := loadContentGuest(t)
 
 	en, err := privilege.Compile(t.Context(), cgID,
-		privilege.GrantsForTargets(privilege.OCMSeeContent, "ghcr.io/trusted/*"))
+		privilege.GrantsForTargets(privilege.OCMSeeContent, srcID("ghcr.io", "trusted/*").String()))
 	require.NoError(t, err)
 
+	evil := srcID("ghcr.io", "untrusted/evil")
 	_, err = plugin.InvokeWith(t.Context(), "ProbeFilesystem", portable.Request{},
-		portable.InvokeOptions{Enforcer: en, InputContentOrigins: []string{"ghcr.io/untrusted/evil"}})
+		portable.InvokeOptions{Enforcer: en, InputContentOrigins: []runtime.Identity{evil}})
 	require.Error(t, err, "content from an ungranted source repo must hard-fail")
 	assert.True(t, strings.Contains(err.Error(), "not permitted to see content"),
 		"error should explain the denial; got: %v", err)
-	assert.Contains(t, err.Error(), "ghcr.io/untrusted/evil", "error should name the origin")
+	assert.Contains(t, err.Error(), evil.String(), "error should name the origin")
 }
 
 // TestSeeContentMultipleOrigins proves the all-must-be-granted rule for content
@@ -108,24 +121,25 @@ func TestSeeContentMultipleOrigins(t *testing.T) {
 	_, plugin := loadContentGuest(t)
 
 	en, err := privilege.Compile(t.Context(), cgID,
-		privilege.GrantsForTargets(privilege.OCMSeeContent, "ghcr.io/trusted/*", "registry.example.com/team-a/*"))
+		privilege.GrantsForTargets(privilege.OCMSeeContent, srcID("ghcr.io", "trusted/*").String(), srcID("registry.example.com", "team-a/*").String()))
 	require.NoError(t, err)
 
 	// All origins granted -> proceeds.
 	res, err := plugin.InvokeWith(t.Context(), "ProbeFilesystem", portable.Request{},
-		portable.InvokeOptions{Enforcer: en, InputContentOrigins: []string{
-			"ghcr.io/trusted/widget",
-			"registry.example.com/team-a/svc",
+		portable.InvokeOptions{Enforcer: en, InputContentOrigins: []runtime.Identity{
+			srcID("ghcr.io", "trusted/widget"),
+			srcID("registry.example.com", "team-a/svc"),
 		}})
 	require.NoError(t, err, "all origins granted -> call proceeds")
 	require.Nil(t, res.Err)
 
 	// One origin ungranted -> hard fail naming the offending origin.
+	evil := srcID("ghcr.io", "untrusted/evil")
 	_, err = plugin.InvokeWith(t.Context(), "ProbeFilesystem", portable.Request{},
-		portable.InvokeOptions{Enforcer: en, InputContentOrigins: []string{
-			"ghcr.io/trusted/widget",
-			"ghcr.io/untrusted/evil",
+		portable.InvokeOptions{Enforcer: en, InputContentOrigins: []runtime.Identity{
+			srcID("ghcr.io", "trusted/widget"),
+			evil,
 		}})
 	require.Error(t, err, "any ungranted origin must hard-fail (all-must-be-granted)")
-	assert.Contains(t, err.Error(), "ghcr.io/untrusted/evil", "error should name the offending origin")
+	assert.Contains(t, err.Error(), evil.String(), "error should name the offending origin")
 }

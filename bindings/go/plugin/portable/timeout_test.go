@@ -1,10 +1,12 @@
 package portable_test
 
 import (
+	"cmp"
 	"context"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-set/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -14,7 +16,7 @@ import (
 // timeoutContract is the contract implemented by internal/timeoutguest.
 var timeoutContract = portable.Contract{
 	Name:    "test.Timeout",
-	Exports: []string{"Spin", "SpinLogging", "Malformed"},
+	Exports: set.TreeSetFrom([]string{"Spin", "SpinLogging", "Malformed"}, cmp.Compare[string]),
 }
 
 // TestIdleTimeout_TerminatesSilentGuest proves the execution-duration control:

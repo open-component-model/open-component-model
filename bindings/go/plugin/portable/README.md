@@ -43,7 +43,7 @@ the plugin manager, and the privilege model is not yet implemented.
   runtime-error path.
 
 Kind-aware discovery and the separate per-kind directory invariants live next to
-the real discovery code in `../manager/discovery.go` (`DiscoverByKind`), with
+the real discovery code in `../manager/discovery.go` (`DiscoverPortablePlugins`), with
 tests in `../manager/discovery_test.go`.
 
 ## Run
@@ -51,7 +51,7 @@ tests in `../manager/discovery_test.go`.
 ```sh
 # from bindings/go
 go test ./plugin/portable/...
-go test ./plugin/manager/ -run TestDiscoverByKind
+go test ./plugin/manager/ -run TestDiscoverPortablePlugins
 ```
 
 ## Not yet implemented

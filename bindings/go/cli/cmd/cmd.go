@@ -67,6 +67,7 @@ func New() *cobra.Command {
 	cmd.PersistentFlags().Duration(ocmcmd.PluginShutdownTimeoutFlag, ocmcmd.PluginShutdownTimeoutDefault,
 		`Timeout for plugin shutdown. If a plugin does not shut down within this time, it is forcefully killed`)
 	cmd.PersistentFlags().String(ocmcmd.PluginDirectoryFlag, pluginDirectoryDefault, `default directory path for ocm plugins.`)
+	cmd.PersistentFlags().String(ocmcmd.PortablePluginDirectoryFlag, "", `directory path for portable (WebAssembly) ocm plugins.`)
 	cmd.PersistentFlags().String(ocmcmd.WorkingDirectoryFlag, "", `Specify a custom working directory path to load resources from.`)
 	log.RegisterLoggingFlags(cmd.PersistentFlags())
 	cmd.AddCommand(generate.New())

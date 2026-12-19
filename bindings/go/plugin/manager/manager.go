@@ -38,6 +38,7 @@ import (
 	mtypes "ocm.software/open-component-model/bindings/go/plugin/manager/types"
 	pluginruntime "ocm.software/open-component-model/bindings/go/plugin/manager/types/runtime"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/types/spec"
+	"ocm.software/open-component-model/bindings/go/plugin/portable"
 	"ocm.software/open-component-model/bindings/go/repository/integrity"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -59,6 +60,10 @@ type PluginManager struct {
 	BlobTransformerRegistry            *blobtransformer.Registry
 	SigningRegistry                    *signinghandler.SigningRegistry
 	CredentialTypeRegistry             *credentialtyperepository.CredentialTypeRegistry
+
+	// portableRunner hosts portable (WebAssembly) plugins. It is created lazily
+	// on first portable registration so native-only use pays no wazero cost.
+	portableRunner *portable.Runner
 
 	mu sync.Mutex
 
@@ -205,6 +210,10 @@ func (pm *PluginManager) Shutdown(ctx context.Context) error {
 		pm.BlobTransformerRegistry.Shutdown(ctx),
 		pm.SigningRegistry.Shutdown(ctx),
 	)
+
+	if pm.portableRunner != nil {
+		errs = errors.Join(errs, pm.portableRunner.Close(ctx))
+	}
 
 	return errs
 }
