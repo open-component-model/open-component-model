@@ -239,7 +239,7 @@ sequenceDiagram
     ocm->>wasm: instantiate module (no ambient authority); pass input/output/error/log fds
     ocm->>wasm: import host functions for P only
     ocm->>wasm: write CBOR request to the input fd
-    wasm->>ocm: host-function call (e.g. net:fetch url)
+    wasm->>ocm: open a capability (e.g. /net/tls/host:port)
     ocm->>casbin: Enforce(plugin X, capability, resource)
     alt allowed
         casbin-->>ocm: allow
@@ -353,8 +353,9 @@ a file whose reads and writes are relayed to and from the host-side connection; 
 wrap it with `net.FileConn` and use `net/http` normally. Two properties are guaranteed:
 
 - **(a) The guest can only open connections it is privileged to make.** The `open` is refused
-  unless the plugin holds the corresponding `net:fetch` grant for the target (deny-by-default,
-  checked via casbin at open time); the guest never opens a real host socket itself.
+  unless the plugin's `OutboundConnection` grant identity is a subset of the connection identity
+  (deny-by-default, checked via casbin at open time); the guest never opens a real host socket
+  itself.
 - **(b) TLS terminates at the host.** For a TLS connection the host performs the TLS handshake and
   encryption; the guest sees only the decrypted byte stream. Consequently the guest is not a
   participant in the TLS session: ALPN is not available (so negotiated HTTP/2 is not), and mutual
@@ -491,7 +492,7 @@ for the existing contracts and the TOI config-transform contract:
 | Privilege | What it allows | Needed by (examples) |
 |-----------|----------------|----------------------|
 | `fs:temp` | Create, read, and write files in a framework-provided temporary directory scoped to the plugin invocation (cleaned up afterwards). | Any plugin that must stage intermediate files (for example the TOI transform writing `/toi/inputs/parameters`, input methods buffering a download). |
-| `net:fetch` | Ask the host to fetch a runtime-supplied URL and return its bytes; the host performs the request with OCM's HTTP client, TLS, and (if granted) credentials. | input (artifact download), digest (remote bytes), component-lister and repository access. |
+| `OutboundConnection` | Permit the plugin to open a host-brokered outbound connection. The host dials the target and relays bytes; the guest never opens a real socket. Its resource is a connection **identity** `{type: OutboundConnection, hostname, port, transportEncryption}` the host builds from the path the guest opens (`/net/tcp/<host:port>` → `transportEncryption=none`, `/net/tls/<host:port>` → `tls`). Matched by **subset**: the grant identity must be a subset of the connection identity, so a type-only grant permits any connection and adding attributes narrows it (by host, port, or transport). | input (artifact download), digest (remote bytes of a custom type), component-lister and repository access for custom types. |
 | `ocm:see-content` | Permit the plugin to *see* (be fed) content that originated from a given source repository URI (globbing allowed). The plugin never fetches it — the host does all I/O — so this gates whose data may flow into the plugin's view, not where it may cause reads. Checked at call time against the resolved provenance of the content handed to the plugin. | transform, input, digest, resource, component-lister. |
 | `ocm:use-credential` | Permit a credential the host resolved to be **handed to the plugin** for the residual cases the host cannot perform on the plugin's behalf — a custom access/repository type the core cannot interpret, a remote signer, or a credential-provider plugin. It does **not** let the guest initiate resolution of an arbitrary identity: the host resolves the identity the plugin declared (exactly as for native plugins), and this privilege gates whether that resolved secret may cross into the guest via the credentials filesystem. Scoped to a **credential-identity pattern** matched with the **same `runtime.Identity.Match` the credential graph uses** (not a plain glob): non-path attributes (`type`, `hostname`, port) match by **equality**, and the `path` attribute matches as a **glob**. A `*` target is the broad "any identity" grant; narrowing is done by adding a `path` glob (or by naming the exact non-path attributes). | credential-provider contracts; a plugin that performs application-layer authentication for a custom access/repository type the host cannot broker; a remote signer. |
 | `ocm:repository-read` | Ask the host to perform read OCM/OCI repository operations (list component versions, get a component version, get a local resource or source) against a runtime-supplied reference. | component-lister, the read component-version repository contract. |
@@ -515,8 +516,9 @@ Notes:
   transport: the plugin sees only this call's blobs and nothing else), not an authorization the
   user grants or can deny.
 - `ocm:see-content` is the one genuinely user-facing *content* privilege, and it is a
-  **confidentiality/provenance** grant, not an I/O grant: it is the inbound dual of `net:fetch`.
-  It is keyed on a **source repository URI** (globbing allowed); a user may grant several URIs,
+  **confidentiality/provenance** grant, not an I/O grant: it is the inbound dual of
+  `OutboundConnection`.
+  It is keyed on a **source repository identity** (path globbing allowed); a user may grant several,
   either as an array in a single grant or as repeated grants -- both are an additive union under
   the allow-only policy. There is **no contract scoping**: trust to *see* content is per-source,
   not per-contract (seeing is seeing; the contract it acts under does not change what harm it
@@ -558,7 +560,7 @@ guarantee zero credentials).
 | `componentlister` | repository-spec type; **custom** repository types | plugin (custom) / host (built-in) | **Residual** for custom types (read-oriented); transport/TLS host-applied. **Eliminated** for built-in. |
 | `input` (resource/source) | input-spec type → local blob | (a) plugin fetch of a custom type; (b) host fetch of a built-in type; (c) no I/O (local/inline) | **Spans all three:** **Residual** (a, application-layer via `ocm:use-credential`); **Eliminated** (b); **None — structurally guaranteed** (c, e.g. file/dir/utf8 inputs). The one contract where "zero credentials" is provable. |
 | `digestprocessor` | resource access type; computes a digest, may read **remote bytes** | plugin (custom type, reads bytes) / host (built-in or host-supplied bytes) | **Residual** where the plugin reads remote bytes of a custom type (application-layer via `ocm:use-credential`, transport host-applied). **Eliminated**/**None** where the host supplies the bytes or the digest is pure compute. |
-| `blobtransformer` | transformer-spec type; **pure transform over a host-supplied blob** | neither — the host supplies the input blob | **None by construction** — a transform over a handed-in blob needs no source I/O. (A transformer that additionally reaches out would be `net:fetch`/residual, but the base contract is credential-free.) |
+| `blobtransformer` | transformer-spec type; **pure transform over a host-supplied blob** | neither — the host supplies the input blob | **None by construction** — a transform over a handed-in blob needs no source I/O. (A transformer that additionally reaches out would be an `OutboundConnection`/residual case, but the base contract is credential-free.) |
 | `signinghandler` (sign) | signer-spec type; may call a **remote signer/KMS** | plugin (remote signer) / local (in-process key) | **Residual** when signing via a remote signer/KMS (its access secret via `ocm:use-credential`). **None** for purely local signing. |
 | `signinghandler` (verify) | verifier-spec type; key/trust material may be remote | plugin (remote material) / local | **Residual** only when verification material is remotely fetched with a secret; usually **None**. |
 | `credentialplugin` (provider) | credential **type** → one resolver; plugin *is* the credential source | plugin (resolves against its backing store) | **Residual by definition** — the canonical two-way `/credentials` case: its own access secret is graph-resolved and handed in (`ocm:use-credential`); it emits a credential back out. |
@@ -626,7 +628,7 @@ is recorded in the user's OCM configuration (`generic.config.ocm.software`), alo
 existing plugin configuration (`plugin.config.ocm.software`), under a dedicated configuration
 type (working name `plugin.privileges.config.ocm.software`) that maps a plugin identity to the
 set of granted privileges, with per-privilege scoping where meaningful (for example restricting
-`net:fetch` to particular host patterns). This configuration
+`OutboundConnection` to a particular host). This configuration
 type MUST be registered with `ocm get config` (the command that renders the effective, merged
 configuration) so a user can inspect the privilege grants that are actually in effect. How
 grants are produced and enforced is described below.
@@ -708,8 +710,8 @@ concluded. This is the real security boundary, and it is necessary — not merel
 the startup gate — for two reasons:
 
 - **Scoped (parameterized) privileges can only be decided at call time.** A grant may be
-  value-scoped (for example `net:fetch` limited to a host pattern, `ocm:repository-read` /
-  `ocm:repository-write` limited to a specific repository reference, or an `fs` privilege
+  value-scoped (for example `OutboundConnection` limited to a host, `ocm:repository-read` /
+  `ocm:repository-write` limited to a specific repository identity, or an `fs` privilege
   limited to specific paths). At startup the core knows the *grant* but not the concrete
   argument the plugin will pass, so whether a given call is within scope is only knowable when
   the call is made. The startup gate can therefore only check the un-parameterized
@@ -743,33 +745,37 @@ resource:
 - **Without-resource** privileges have no resource (for example `fs:temp`). They are fully
   decidable at startup: either the plugin was granted the
   privilege or it was not.
-- **With-resource** privileges are scoped to a resource that is only known at call time (for example
-  `net:fetch` to a host, `ocm:see-content` of a source repository, `ocm:repository-read`/`-write`
-  to a repository, `ocm:use-credential`
-  to a credential-identity pattern). Their *kind* is decidable at startup; their *target* only at call time.
+- **With-resource** privileges are scoped to a resource that is only known at call time, and that
+  resource is always a `runtime.Identity`: `OutboundConnection` to a connection identity,
+  `ocm:see-content` to a source-repository identity, `ocm:repository-read`/`-write` to a repository
+  identity, `ocm:use-credential` to a credential identity. Their *kind* is decidable at startup;
+  their *target* only at call time.
 
 **Request families, one model.** casbin allows a single model to define multiple request
-shapes of differing arity, each selected at the call site via an `EnforceContext`. This design
-uses three:
+shapes, each selected at the call site via an `EnforceContext`. Every with-resource target is a
+`runtime.Identity` (serialized to its `key=value,...` string at the casbin boundary and parsed back
+by a custom matcher), so there is no glob/URI string path. This design uses three families:
 
 - a **no-resource** request (plugin + privilege kind) used by the **startup** check — "does the
-  plugin hold a grant of this kind at all?";
-- a **with-resource** request (plugin + privilege kind + target) used by the **call-time** check
-  of a target matched as a **glob/URI string** (`net:fetch` hosts, `ocm:see-content` source URIs,
-  `ocm:repository-read`/`-write` references);
-- an **identity-match** request (plugin + privilege kind + target) used by the **call-time** check
-  of a target matched as a **consumer identity** — currently only `ocm:use-credential`. Its matcher
-  calls a registered casbin custom function (`identityMatch`) that parses both the request and the
-  grant target back into `runtime.Identity` and delegates to `runtime.Identity.Match`, so the grant
-  semantics are **identical to the OCM credential graph** (non-path attributes by equality, the
-  `path` attribute by glob). Both targets are well-formed by construction — the request is the
-  core's own resolved identity, the grant is produced by OCM config (un)marshalling — so a parse
-  failure is an internal invariant breach surfaced as an error (fail-closed), not an expected case.
-  The `*` wildcard is short-circuited in the matcher before the function runs, so `identityMatch`
-  never parses `*`. Replicating `Identity.Match`'s multi-leg semantics in raw casbin matcher syntax
-  was rejected as a maintenance hazard; delegating to the authoritative function keeps casbin as the
-  single enforcement boundary (so denials and log messages are uniform with every other privilege)
-  while the match predicate stays in one place.
+  plugin hold a grant of this kind at all?" — and for `fs:temp` (which has no resource);
+- a **default-chain identity** request (plugin + kind + target) whose matcher calls the registered
+  `identityMatch` function: `request.Match(grant)` with the default `runtime.Identity.Match` chain
+  (path glob + URL/port defaulting + equality). Used by `ocm:use-credential`, `ocm:see-content`, and
+  the repository read/write privileges;
+- a **subset-match** request whose matcher calls the registered `identitySubsetMatch` function: the
+  grant identity must be a **subset** of the request identity (`IdentitySubset(grant, request)`), so
+  a type-only grant permits any resource of that type and adding attributes narrows it. Used by
+  `OutboundConnection`.
+
+Both custom matchers parse the request and grant targets back into `runtime.Identity` and delegate
+to the authoritative `runtime` matching — identical to the OCM credential graph, never a
+reimplementation. Both targets are well-formed by construction (the request is the host's own
+resolved identity; the grant comes from OCM config (un)marshalling), so a parse failure is an
+internal invariant breach surfaced as an error (fail-closed). The `*` wildcard is short-circuited
+before either function runs. Keeping the predicate in the `runtime` matchers — rather than
+replicating their multi-leg semantics in casbin matcher syntax — keeps casbin the single
+enforcement boundary (denials and log messages uniform across privileges) while the match logic
+stays in one authoritative place.
 
 **Policy synthesis.** The compiler emits, per grant:
 
@@ -1004,7 +1010,7 @@ keep the owned surface small, explicit, and library-local.
   needed.*
 - **Networking.** *Resolved and implemented.* Host-brokered outbound connections are delivered as
   the `/net/tcp` and `/net/tls` host filesystems: the guest never opens a real socket, the `open`
-  is gated by `net:fetch`, TLS terminates at the host, and the host owns connection lifecycle
+  is gated by `OutboundConnection`, TLS terminates at the host, and the host owns connection lifecycle
   (eager close on the guest closing its file, plus a guaranteed per-invocation cleanup sweep so no
   connection outlives the call). See *Credentials and outbound connections*.
 - **Concurrency.** The intended model is one short-lived module instance per invocation (no
