@@ -21,6 +21,7 @@
 !helm
 !http
 !input
+!internal
 !kubernetes
 !notation
 !oci

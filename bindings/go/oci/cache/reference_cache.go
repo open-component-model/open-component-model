@@ -19,7 +19,10 @@ import (
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -238,10 +241,13 @@ func (c *ReferenceCache) Lookup(ref properties.Reference) (ociImageSpecV1.Descri
 // See [ReferenceCache.Add] for the namespace contract. A nil receiver
 // is supported: the call falls straight through to upstream so
 // resolver decorators can compose without nil-checks.
-func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref properties.Reference) (ociImageSpecV1.Descriptor, error) {
+func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref properties.Reference) (_ ociImageSpecV1.Descriptor, err error) {
 	if c == nil {
 		return upstream.Resolve(ctx, ref.GetReference())
 	}
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanReferenceResolve)
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
 	if c.opts.RemotePolicy == RemotePolicyIfNotPresent && ref.ValidateDigest() == nil {
 		k := c.buildKey(ref)
 		if v, ok := c.lru.Get(k); ok {
@@ -249,6 +255,10 @@ func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref pro
 				slog.String("namespace", k.namespace),
 				slog.String("reference", k.reference),
 				slog.String("digest", v.Descriptor.Digest.String()))
+			span.SetAttributes(
+				attribute.String(AttrCacheResult, ResultHit),
+				attribute.String(AttrOCIDigest, v.Descriptor.Digest.String()),
+				attribute.String(AttrOCIMediaType, v.Descriptor.MediaType))
 			return v.Descriptor, nil
 		}
 	}
@@ -261,6 +271,10 @@ func (c *ReferenceCache) Resolve(ctx context.Context, upstream Resolver, ref pro
 	if v, ok := c.lru.Peek(c.buildKey(ref)); !ok || !content.Equal(v.Descriptor, desc) {
 		c.Add(ref, desc)
 	}
+	span.SetAttributes(
+		attribute.String(AttrCacheResult, ResultMiss),
+		attribute.String(AttrOCIDigest, desc.Digest.String()),
+		attribute.String(AttrOCIMediaType, desc.MediaType))
 	return desc, nil
 }
 

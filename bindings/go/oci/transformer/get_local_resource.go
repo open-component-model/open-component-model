@@ -7,9 +7,13 @@ import (
 	"log/slog"
 	"os"
 
+	"go.opentelemetry.io/otel/attribute"
+	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
+	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/spec/transformation/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/repository"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -92,7 +96,9 @@ func (t *GetLocalResource) Transform(ctx context.Context, step runtime.Typed) (_
 	}
 
 	// Get repository
-	repo, err := t.RepoProvider.GetComponentVersionRepository(ctx, repoSpec, creds)
+	repo, err := inSpan(ctx, SpanGetRepository, repositoryAttrs(repoSpec), func(ctx context.Context) (repository.ComponentVersionRepository, error) {
+		return t.RepoProvider.GetComponentVersionRepository(ctx, repoSpec, creds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed getting component version repository: %w", err)
 	}
@@ -101,7 +107,15 @@ func (t *GetLocalResource) Transform(ctx context.Context, step runtime.Typed) (_
 	}
 
 	// Get local resource
-	blobContent, runtimeResource, err := repo.GetLocalResource(ctx, component, version, resourceIdentity)
+	var runtimeResource *descriptor.Resource
+	blobContent, err := inSpan(ctx, SpanGetLocalResource, append(identityAttrs(resourceIdentity),
+		attribute.String(oci.AttrComponentName, component),
+		attribute.String(oci.AttrComponentVersion, version),
+	), func(ctx context.Context) (_ blob.ReadOnlyBlob, err error) {
+		var b blob.ReadOnlyBlob
+		b, runtimeResource, err = repo.GetLocalResource(ctx, component, version, resourceIdentity)
+		return b, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed getting local resource %v from component %s:%s: %w",
 			resourceIdentity, component, version, err)
@@ -121,7 +135,9 @@ func (t *GetLocalResource) Transform(ctx context.Context, step runtime.Typed) (_
 	}()
 
 	// Buffer blob to file
-	fileSpec, err := filesystem.BlobToSpec(blobContent, outputPath)
+	fileSpec, err := inSpan(ctx, SpanBufferBlob, nil, func(context.Context) (*blobv1alpha1.File, error) {
+		return filesystem.BlobToSpec(blobContent, outputPath)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed buffering blob to file: %w", err)
 	}

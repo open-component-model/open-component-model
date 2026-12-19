@@ -21,11 +21,14 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	slogcontext "github.com/veqryn/slog-context"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/sync/errgroup"
 
 	"ocm.software/open-component-model/bindings/go/blob"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
 	ociblob "ocm.software/open-component-model/bindings/go/oci/blob"
 	"ocm.software/open-component-model/bindings/go/oci/compref"
 	internaldigest "ocm.software/open-component-model/bindings/go/oci/internal/digest"
@@ -238,7 +241,10 @@ func (repo *Repository) CheckHealth(ctx context.Context) (err error) {
 
 // GetComponentVersion retrieves a component version from the repository.
 func (repo *Repository) GetComponentVersion(ctx context.Context, component, version string) (desc *descriptor.Descriptor, err error) {
-	ctx = slogcontext.NewCtx(ctx, repo.logger)
+	ctx, span := otel.Tracer(ScopeName).Start(slogcontext.NewCtx(ctx, repo.logger), SpanGetComponentVersion)
+	setComponent(ctx, component, version)
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
 	done := log.Operation(ctx, "get component version",
 		slog.String("component", component),
 		slog.String("version", version))
@@ -263,7 +269,14 @@ func (repo *Repository) AddLocalResource(
 	resource *descriptor.Resource,
 	b blob.ReadOnlyBlob,
 ) (_ *descriptor.Resource, err error) {
-	ctx = slogcontext.NewCtx(ctx, repo.logger)
+	ctx, span := otel.Tracer(ScopeName).Start(slogcontext.NewCtx(ctx, repo.logger), SpanAddLocalResource)
+	setComponent(ctx, component, version)
+	span.SetAttributes(
+		attribute.String(AttrResourceName, resource.Name),
+		attribute.String(AttrResourceVersion, resource.Version),
+	)
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
 	done := log.Operation(ctx, "add local resource",
 		slog.String("component", component),
 		slog.String("version", version),
@@ -559,9 +572,11 @@ func (repo *Repository) uploadAndUpdateLocalArtifact(
 }
 
 // GetLocalResource retrieves a local resource from the repository.
-func (repo *Repository) GetLocalResource(ctx context.Context, component, version string, identity runtime.Identity) (blob.ReadOnlyBlob, *descriptor.Resource, error) {
-	ctx = slogcontext.NewCtx(ctx, repo.logger)
-	var err error
+func (repo *Repository) GetLocalResource(ctx context.Context, component, version string, identity runtime.Identity) (_ blob.ReadOnlyBlob, _ *descriptor.Resource, err error) {
+	ctx, span := otel.Tracer(ScopeName).Start(slogcontext.NewCtx(ctx, repo.logger), SpanGetLocalResource)
+	setComponent(ctx, component, version)
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
 	done := log.Operation(ctx, "get local resource",
 		slog.String("component", component),
 		slog.String("version", version),
@@ -1123,12 +1138,19 @@ func (repo *Repository) targetOCIImageAccess(access runtime.Typed) (*accessv1.OC
 // getDescriptorOCIImageManifest retrieves the manifest for a given reference from the store.
 // It handles both OCI image indexes and OCI image manifests. Every node read is verified
 // against its digest, starting from the one reference resolves to.
+// It runs in a [SpanReadDescriptor] span.
 func getDescriptorOCIImageManifest(ctx context.Context, store spec.Store, reference string) (manifest ociImageSpecV1.Manifest, index *ociImageSpecV1.Index, err error) {
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanReadDescriptor)
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
 	slogcontext.Log(ctx, slog.LevelDebug, "resolving descriptor", slog.String("reference", reference))
 	base, err := store.Resolve(ctx, reference)
 	if err != nil {
 		return ociImageSpecV1.Manifest{}, nil, fmt.Errorf("failed to resolve reference %q: %w", reference, err)
 	}
+	span.SetAttributes(
+		attribute.String(attrOCIDigest, base.Digest.String()),
+		attribute.String(attrOCIMediaType, base.MediaType))
 	slogcontext.Log(ctx, slog.LevelDebug, "fetching descriptor", log.DescriptorLogAttr(base))
 	manifestRaw, err := fetchVerified(ctx, store, ociImageSpecV1.Descriptor{
 		MediaType: base.MediaType,
