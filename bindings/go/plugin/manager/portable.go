@@ -71,7 +71,15 @@ func (pm *PluginManager) registerOnePortablePlugin(ctx context.Context, d Discov
 		return fmt.Errorf("reading module: %w", err)
 	}
 
-	caps, err := pm.portableRunner.DescribeCapabilities(ctx, wasm)
+	// Compile the module ONCE. Its self-description is read statically from a
+	// custom section (no guest code runs), and the same compiled module is then
+	// verified against each declared contract and registered for dispatch.
+	plugin, err := pm.portableRunner.LoadModule(ctx, d.ID, wasm)
+	if err != nil {
+		return fmt.Errorf("loading module: %w", err)
+	}
+
+	caps, err := plugin.Capabilities()
 	if err != nil {
 		return fmt.Errorf("reading declared capabilities: %w", err)
 	}
@@ -102,13 +110,6 @@ func (pm *PluginManager) registerOnePortablePlugin(ctx context.Context, d Discov
 	}
 	if err := enforcer.CheckStartupGate(d.ID, required); err != nil {
 		return err
-	}
-
-	// Compile the module ONCE; verify it against each declared contract with a
-	// cheap export check (Implements) rather than recompiling per contract.
-	plugin, err := pm.portableRunner.LoadModule(ctx, d.ID, wasm)
-	if err != nil {
-		return fmt.Errorf("loading module: %w", err)
 	}
 
 	for _, capability := range caps.Capabilities {

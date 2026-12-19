@@ -1,0 +1,14 @@
+{
+  "capabilities": [
+    {
+      "contractType": "digestProcessorRepository",
+      "supportedTypes": ["portableNeedsNetAccess"]
+    }
+  ],
+  "requiredPrivileges": [
+    {
+      "type": "OutboundConnection",
+      "reason": "this plugin opens an outbound connection to fetch remote bytes to compute a digest"
+    }
+  ]
+}

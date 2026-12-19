@@ -19,16 +19,21 @@ import (
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/oci"
 	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
+	"ocm.software/open-component-model/bindings/go/plugin/portable"
 )
 
 // buildPortablePlugin compiles a portable guest package to a .wasm in a fresh
 // portable-plugin directory and returns that directory. The plugin's file name
-// (without extension) is its plugin ID.
+// (without extension) is its plugin ID. After compiling, it appends the guest's
+// metadata.json as the ocm-plugin.metadata WebAssembly custom section -- the
+// self-description the host reads at discovery. This mirrors what a plugin
+// author does in CI with llvm-objcopy or portable.AppendCustomSection.
 func buildPortablePlugin(t *testing.T, pkg, id string) string {
 	t.Helper()
 	dir := t.TempDir()
 	out := filepath.Join(dir, id+".wasm")
 	root := getRepoRootBasedOnGit(t)
+	pkgDir := filepath.Join(root, "bindings/go/plugin/portable/internal", pkg)
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-buildmode=c-shared", "-o", out,
 		"./plugin/portable/internal/"+pkg)
 	cmd.Dir = filepath.Join(root, "bindings/go")
@@ -36,6 +41,14 @@ func buildPortablePlugin(t *testing.T, pkg, id string) string {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building portable plugin %s failed: %v\n%s", pkg, err, output)
 	}
+
+	module, err := os.ReadFile(out)
+	require.NoError(t, err, "reading compiled portable plugin")
+	metadata, err := os.ReadFile(filepath.Join(pkgDir, "metadata.json"))
+	require.NoError(t, err, "reading portable plugin metadata.json")
+	withSection := portable.AppendCustomSection(module, portable.MetadataSectionName, metadata)
+	require.NoError(t, os.WriteFile(out, withSection, 0o600), "writing portable plugin with metadata section")
+
 	return dir
 }
 

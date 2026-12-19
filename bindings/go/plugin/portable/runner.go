@@ -72,7 +72,7 @@ func WithIdleTimeout(d time.Duration) Option {
 // the idle timeout (and caller cancellation) actually stop a runaway guest
 // rather than block a goroutine forever.
 func NewRunner(ctx context.Context, opts ...Option) *Runner {
-	cfg := wazero.NewRuntimeConfig().WithCloseOnContextDone(true)
+	cfg := wazero.NewRuntimeConfig().WithCloseOnContextDone(true).WithCustomSections(true)
 	rt := wazero.NewRuntimeWithConfig(ctx, cfg)
 	wasi.MustInstantiate(ctx, rt)
 	r := &Runner{runtime: rt}
@@ -155,6 +155,14 @@ func (p *Plugin) Implements(contract Contract) error {
 // Close releases the compiled module.
 func (p *Plugin) Close(ctx context.Context) error {
 	return p.compiled.Close(ctx)
+}
+
+// Capabilities returns the plugin's self-description, read from the module's
+// MetadataSectionName custom section WITHOUT executing the guest. It reuses the
+// module already compiled by LoadModule, so discovery performs no extra
+// compilation and runs no guest code before the grant decision.
+func (p *Plugin) Capabilities() (PortableCapabilities, error) {
+	return ReadCapabilities(p.compiled)
 }
 
 // Guest mount paths. The ABI descriptor directory is mounted at /abi (not /),

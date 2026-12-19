@@ -1,15 +1,19 @@
 //go:build wasip1
 
-// Command digestcapsguest is a portable (WebAssembly) digest-processor plugin
-// that ALSO exports the reserved `capabilities` declaration, so the plugin
-// manager can discover what it implements and which privileges it requires
-// without granting it anything. It is used by the CLI integration test that
-// drives a portable plugin end-to-end through the real ocm command.
+// Command digestcapsguest is a portable (WebAssembly) digest-processor plugin.
+// Its self-description (the contract it implements and the privileges it needs)
+// is NOT a runtime export; it is carried as a JSON document in the module's
+// "ocm-plugin.metadata" WebAssembly custom section, which the host reads at
+// discovery without executing this code. The declaration lives in metadata.json
+// beside this file; the build step appends it to the compiled .wasm (via
+// portable.AppendCustomSection in tests, or llvm-objcopy).
 //
 // It declares the digest-processor contract for a single test access type and
 // requires NO privileges (it computes a digest over the resource identity).
 //
 // Build: GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o digestcapsguest.wasm ./internal/digestcapsguest
+//
+//	(then append metadata.json as the ocm-plugin.metadata custom section)
 package main
 
 import (
@@ -22,32 +26,11 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"ocm.software/open-component-model/bindings/go/plugin/portable"
-	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 func main() {}
 
 const descriptorRoot = "/abi"
-
-// TestAccessType is the resource access type this plugin handles. The CLI
-// integration test builds a resource of this type so the manager routes it here.
-const TestAccessType = "portableTestAccess"
-
-// capabilities declares what this plugin implements. The host calls it with only
-// the ABI descriptor directory mounted (no privileges) and reads the CBOR
-// PortableCapabilities from the output descriptor.
-//
-//go:wasmexport capabilities
-func capabilities() {
-	decl := portable.PortableCapabilities{
-		Capabilities: []portable.Capability{{
-			ContractType:   runtime.NewUnversionedType("digestProcessorRepository"),
-			SupportedTypes: []runtime.Type{runtime.NewUnversionedType(TestAccessType)},
-		}},
-		// No required privileges: pure computation over the resource identity.
-	}
-	writeDescriptor(portable.DescriptorOutput, decl)
-}
 
 // ProcessResourceDigest computes a sha256 over the resource identity.
 //

@@ -196,6 +196,32 @@ it. This single kind attribute subsumes a separate "does this plugin support bei
 sandbox?" flag: `portable` is sandboxed by construction, `native` is not sandboxable, and
 `internal` is not applicable.
 
+### Plugin self-description (metadata custom section)
+
+A portable plugin declares what it implements and what it needs — its contract
+capabilities, required privileges, and consumed config types — as a JSON
+document carried in a WebAssembly **custom section** named `ocm-plugin.metadata`.
+The host reads this section at discovery **without executing the guest**: custom
+sections are inert data that WebAssembly semantics ignore, so the host learns a
+plugin's required privileges and makes the user's grant decision *before* any
+guest code runs. This directly addresses the threat-model gap of performing no
+trust check before execution — there is nothing to execute to learn what a
+plugin wants.
+
+The section is read through the embedded WebAssembly runtime's custom-section
+support, so the WebAssembly binary format is the runtime's concern, not OCM's.
+Reading the manifest is the single source of self-description; there is no
+runtime "capabilities" entry point to call.
+
+Plugin authors add the section to a compiled `.wasm` after the build with any
+tool that writes a WebAssembly custom section — for example `llvm-objcopy
+--add-section ocm-plugin.metadata=metadata.json` — or with the small appender
+OCM uses in its own tests (`portable.AppendCustomSection`), which authors may
+copy into their build tooling to avoid depending on an external toolchain. JSON
+(rather than the CBOR used on the call ABI) is deliberate here: the manifest is
+produced at build time by ordinary CI tooling, where JSON is the lower-friction
+format.
+
 ### Relationship to ADR-0035 (TOI threat model)
 
 ADR-0035 requirement **R11** calls for an opt-in plus allow-list for implementor-supplied

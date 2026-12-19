@@ -1,11 +1,14 @@
 //go:build wasip1
 
 // Command digestcapsneedsnet is a portable digest-processor plugin identical to
-// digestcapsguest EXCEPT that it declares a REQUIRED OutboundConnection privilege. It is
-// used by the CLI integration test to prove the startup gate denies a plugin
-// whose required privilege the user did not grant.
+// digestcapsguest EXCEPT that it declares a REQUIRED OutboundConnection
+// privilege (in its metadata.json custom section). It is used by the CLI
+// integration test to prove the startup gate denies a plugin whose required
+// privilege the user did not grant.
 //
 // Build: GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o x.wasm ./internal/digestcapsneedsnet
+//
+//	(then append metadata.json as the ocm-plugin.metadata custom section)
 package main
 
 import (
@@ -18,30 +21,11 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"ocm.software/open-component-model/bindings/go/plugin/portable"
-	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
 func main() {}
 
 const descriptorRoot = "/abi"
-
-// TestAccessType is the resource access type this plugin handles.
-const TestAccessType = "portableNeedsNetAccess"
-
-//go:wasmexport capabilities
-func capabilities() {
-	decl := portable.PortableCapabilities{
-		Capabilities: []portable.Capability{{
-			ContractType:   runtime.NewUnversionedType("digestProcessorRepository"),
-			SupportedTypes: []runtime.Type{runtime.NewUnversionedType(TestAccessType)},
-		}},
-		RequiredPrivileges: []portable.RequiredPrivilege{{
-			Type:   "OutboundConnection",
-			Reason: "this plugin opens an outbound connection to fetch remote bytes to compute a digest",
-		}},
-	}
-	writeDescriptor(portable.DescriptorOutput, decl)
-}
 
 //go:wasmexport ProcessResourceDigest
 func ProcessResourceDigest() {
