@@ -434,6 +434,21 @@ for isolation — no guest state leaks between calls — at the cost of per-call
 overhead. Instance reuse is a possible future optimization if call volume ever makes the
 overhead significant; it is intentionally not done now.
 
+**Compilation reuse (deferred performance optimization).** Compiling a WebAssembly module (wazero
+translating it to native code) is the expensive step, and it currently happens more than strictly
+necessary: discovery compiles each module once to read its declared capabilities, and loading
+compiles it again. Within a single `ocm` invocation this can be deduplicated with an in-memory
+wazero `CompilationCache` shared by the runtime (the cache is keyed on the module bytes, so the
+load-time compile becomes a hit on the discovery-time compile). A larger win is an **on-disk**
+compilation cache (`wazero.NewCompilationCacheWithDir`), which reuses compiled output **across
+separate `ocm` invocations** — each CLI run is a fresh process today, so without it every run
+recompiles every portable plugin from scratch. Both are deferred. **Security caveat for the
+on-disk cache:** the cache directory has the **same trust requirements as the plugin directory** —
+it stores host-executable compiled code, so a world-writable or attacker-writable cache dir is a
+code-injection vector (a poisoned cache entry would be executed as the invoking user). When this
+is implemented, the cache directory MUST be treated as trusted (owned by the user, not
+world-writable), exactly as the ADR requires of the plugin directories.
+
 **Memory, output size, and expansion ratio are intentionally not capped.** The core does **not**
 impose a guest memory limit, an output-size limit, or an input-to-output expansion-ratio limit.
 Rationale: OCM runs as a CLI process, so a memory-hungry guest is no worse a denial-of-service
