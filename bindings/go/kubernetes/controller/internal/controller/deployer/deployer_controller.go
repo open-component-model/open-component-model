@@ -417,7 +417,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 		return ctrl.Result{}, err
 	}
 
-	componentDescriptor, matchedResource, err := r.resolveComponentAndMatchResource(ctx, deployer, resource, cfg, pm)
+	componentDescriptor, matchedResource, notSafelyDigestible, err := r.resolveComponentAndMatchResource(ctx, deployer, resource, cfg, pm)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -478,7 +478,10 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, deployer deliveryv
 	status.MarkReady(r.EventRecorder, deployer, "Applied %s:%s, resource %s",
 		componentDescriptor.Component.Name, componentDescriptor.Component.Version, matchedResource.Name)
 
-	// After MarkReady, because the event takes its reason from the Ready condition.
+	// After MarkReady, because the events take their reason from the Ready condition.
+	if notSafelyDigestible != nil {
+		event.New(r.EventRecorder, deployer, nil, deliveryv1alpha1.EventSeverityError, "%s", notSafelyDigestible.Error())
+	}
 	if resource.Spec.VerificationPolicy == deliveryv1alpha1.VerificationPolicyNever &&
 		len(resource.Spec.Resource.ByReference.ReferencePath) > 0 {
 		// Only the references are unverified for certain: the download still checks a recorded resource digest.
@@ -598,27 +601,28 @@ func (r *Reconciler) createRepositoryResolver(
 }
 
 // resolveComponentAndMatchResource resolves the component descriptor and finds the matching resource within it.
+// notSafelyDigestible is set if the verified component version is not safely digestible. That is not a failure: the
+// caller reports it as a warning event.
 func (r *Reconciler) resolveComponentAndMatchResource(
 	ctx context.Context,
 	deployer deliveryv1alpha1.DeployerObject,
 	resource *deliveryv1alpha1.Resource,
 	cfg *configuration.Configuration,
 	pm *manager.PluginManager,
-) (*descriptor.Descriptor, *descriptor.Resource, error) {
+) (_ *descriptor.Descriptor, _ *descriptor.Resource, notSafelyDigestible, _ error) {
 	componentDescriptor, err := r.getEffectiveComponentDescriptor(ctx, deployer, resource, cfg, pm)
 	switch {
 	case errors.Is(err, ErrComponentVersionDrift):
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.ComponentDriftResolutionInProgress, err.Error())
 
-		return nil, nil, err
+		return nil, nil, nil, err
 	case errors.Is(err, resolution.ErrNotSafelyDigestible):
-		// Ignore error, but log event
-		event.New(r.EventRecorder, deployer, nil, deliveryv1alpha1.EventSeverityError, "%s", err.Error())
+		notSafelyDigestible = err
 	default:
 		if err != nil {
 			status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.GetComponentVersionFailedReason, err.Error())
 
-			return nil, nil, fmt.Errorf("failed to get effective component version: %w", err)
+			return nil, nil, nil, fmt.Errorf("failed to get effective component version: %w", err)
 		}
 	}
 
@@ -637,10 +641,10 @@ func (r *Reconciler) resolveComponentAndMatchResource(
 			resourceIdentity, componentDescriptor.Component.Name, componentDescriptor.Component.Version)
 		status.MarkNotReady(r.EventRecorder, deployer, deliveryv1alpha1.GetOCMResourceFailedReason, err.Error())
 
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	return componentDescriptor, matchedResource, nil
+	return componentDescriptor, matchedResource, notSafelyDigestible, nil
 }
 
 // reconcileDeletionTimestamp handles cleanup when a Deployer is being deleted.
