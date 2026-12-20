@@ -63,6 +63,8 @@ ocm plugin [flags]
                                            (must be one of [stderr stdout]) (default stderr)
       --plugin-directory string            default directory path for ocm plugins. (default "$HOME/.config/ocm/plugins")
       --plugin-shutdown-timeout duration   Timeout for plugin shutdown. If a plugin does not shut down within this time, it is forcefully killed (default 10s)
+      --portable-idle-timeout duration     idle execution timeout for portable (WebAssembly) plugin calls; 0 (default) means no timeout
+      --portable-plugin-directory string   directory path for portable (WebAssembly) ocm plugins.
       --temp-folder string                 Specify a custom temporary folder path for filesystem operations.
       --working-directory string           Specify a custom working directory path to load resources from.
 ```
@@ -70,5 +72,6 @@ ocm plugin [flags]
 ### SEE ALSO
 
 * [ocm]({{< relref "ocm.md" >}})	 - The official Open Component Model (OCM) CLI
+* [ocm plugin grant]({{< relref "ocm_plugin_grant.md" >}})	 - Emit a plugin-privileges configuration granting privileges to a plugin.
 * [ocm plugin registry]({{< relref "ocm_plugin_registry.md" >}})	 - Manage plugin registries
 

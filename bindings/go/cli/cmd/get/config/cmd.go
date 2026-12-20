@@ -10,6 +10,7 @@ import (
 
 	ocmctx "ocm.software/open-component-model/bindings/go/cli/internal/context"
 	"ocm.software/open-component-model/bindings/go/cli/internal/flags/enum"
+	privilegesv1 "ocm.software/open-component-model/bindings/go/cli/internal/plugin/privileges/spec/config/v1"
 	pluginsv2alpha1 "ocm.software/open-component-model/bindings/go/cli/internal/plugin/spec/config/v2alpha1"
 	"ocm.software/open-component-model/bindings/go/cli/internal/render"
 	extractv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/extract/v1alpha1/spec"
@@ -173,6 +174,12 @@ func getEffectiveConfig(cfg *genericv1.Config) (*effectiveConfig, error) {
 		return nil, fmt.Errorf("config lookup failed for plugins: %w", err)
 	} else if pluginsCfg != nil && pluginsCfg.Type != (runtime.Type{}) {
 		result.Configurations = append(result.Configurations, pluginsCfg)
+	}
+
+	if privilegesCfg, err := privilegesv1.LookupConfig(cfg); err != nil {
+		return nil, fmt.Errorf("config lookup failed for plugin privileges: %w", err)
+	} else if privilegesCfg != nil && len(privilegesCfg.Plugins) > 0 {
+		result.Configurations = append(result.Configurations, privilegesCfg)
 	}
 
 	// bindings/go/configuration/extract/v1alpha1/spec/config.go merge is no-op, so the result is always empty

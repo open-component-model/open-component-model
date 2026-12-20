@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	digestprocessorv1 "ocm.software/open-component-model/bindings/go/plugin/manager/contracts/digestprocessor/v1"
 	"ocm.software/open-component-model/bindings/go/plugin/portable"
@@ -31,6 +32,20 @@ func portableContractForType(contractType runtime.Type) (portable.Contract, bool
 	}
 }
 
+// PortableOption configures how portable plugins are registered and run.
+type PortableOption func(*portableOptions)
+
+type portableOptions struct {
+	idleTimeout time.Duration
+}
+
+// WithPortableIdleTimeout sets the idle execution timeout for portable plugin
+// calls. The zero value (default) means no timeout. It maps to
+// portable.WithIdleTimeout on the runner the manager owns.
+func WithPortableIdleTimeout(d time.Duration) PortableOption {
+	return func(o *portableOptions) { o.idleTimeout = d }
+}
+
 // RegisterPortablePlugins discovers portable (WebAssembly) plugins in portableDir,
 // reads each plugin's declared capabilities, compiles its privilege policy from
 // the user's grants, enforces the startup gate for required privileges, loads the
@@ -38,9 +53,13 @@ func portableContractForType(contractType runtime.Type) (portable.Contract, bool
 //
 // It is deliberately separate from RegisterPlugins (native) to keep the native
 // path untouched. grants provides the user-configured grants per plugin ID.
-func (pm *PluginManager) RegisterPortablePlugins(ctx context.Context, portableDir string, grants GrantProvider) error {
+func (pm *PluginManager) RegisterPortablePlugins(ctx context.Context, portableDir string, grants GrantProvider, opts ...PortableOption) error {
 	if portableDir == "" {
 		return nil
+	}
+	var options portableOptions
+	for _, o := range opts {
+		o(&options)
 	}
 	discovered, err := DiscoverPortablePlugins(portableDir)
 	if err != nil {
@@ -54,7 +73,11 @@ func (pm *PluginManager) RegisterPortablePlugins(ctx context.Context, portableDi
 	defer pm.mu.Unlock()
 
 	if pm.portableRunner == nil {
-		pm.portableRunner = portable.NewRunner(pm.baseCtx)
+		var runnerOpts []portable.Option
+		if options.idleTimeout > 0 {
+			runnerOpts = append(runnerOpts, portable.WithIdleTimeout(options.idleTimeout))
+		}
+		pm.portableRunner = portable.NewRunner(pm.baseCtx, runnerOpts...)
 	}
 
 	for _, d := range discovered {

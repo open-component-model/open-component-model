@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +49,11 @@ func OCMConfig(cmd *cobra.Command) error {
 func PluginManager(cmd *cobra.Command) error {
 	pluginManager := manager.NewPluginManager(cmd.Context(), manager.WithArtifactVerifier(ocitar.LayoutVerifier{}))
 
+	// nativeLocations records the resolved native plugin directories so the
+	// portable registration below can enforce the ADR 0036 kind-by-directory
+	// invariant (portable dir must not coincide with a native one).
+	var nativeLocations []string
+
 	if cfg := ocmctx.FromContext(cmd.Context()).Configuration(); cfg == nil {
 		slog.WarnContext(cmd.Context(), "could not get configuration to initialize plugin manager")
 	} else {
@@ -60,6 +66,7 @@ func PluginManager(cmd *cobra.Command) error {
 			expanded := os.ExpandEnv(defaultDir)
 			pluginCfg.Locations = []string{expanded}
 		}
+		nativeLocations = pluginCfg.Locations
 
 		if pluginCfg.IdleTimeout == 0 {
 			pluginCfg.IdleTimeout = typesv1.Duration(time.Hour)
@@ -91,6 +98,16 @@ func PluginManager(cmd *cobra.Command) error {
 	// (plugin.privileges.config.ocm.software); a plugin missing a required
 	// privilege fails registration via the startup gate.
 	if portableDir, err := cmd.Flags().GetString(ocmcmd.PortablePluginDirectoryFlag); err == nil && portableDir != "" {
+		expandedPortableDir := os.ExpandEnv(portableDir)
+
+		// ADR 0036 invariant: the directory a plugin is discovered in is the
+		// unambiguous signal of its kind, so the portable directory must not
+		// coincide with any native plugin location. Otherwise the same
+		// executable could be treated as both kinds.
+		if nativeDir, clash := sharesLocation(expandedPortableDir, nativeLocations); clash {
+			return fmt.Errorf("portable plugin directory %q must differ from the native plugin location %q (a directory determines plugin kind)", expandedPortableDir, nativeDir)
+		}
+
 		privCfg, err := privilegesv1.LookupConfig(ocmctx.FromContext(cmd.Context()).Configuration())
 		if err != nil {
 			return fmt.Errorf("could not get plugin-privileges configuration: %w", err)
@@ -106,7 +123,12 @@ func PluginManager(cmd *cobra.Command) error {
 			}
 			return out
 		}
-		if err := pluginManager.RegisterPortablePlugins(cmd.Context(), os.ExpandEnv(portableDir), grantProvider); err != nil &&
+
+		var portableOpts []manager.PortableOption
+		if d, err := cmd.Flags().GetDuration(ocmcmd.PortableIdleTimeoutFlag); err == nil && d > 0 {
+			portableOpts = append(portableOpts, manager.WithPortableIdleTimeout(d))
+		}
+		if err := pluginManager.RegisterPortablePlugins(cmd.Context(), expandedPortableDir, grantProvider, portableOpts...); err != nil &&
 			!errors.Is(err, manager.ErrNoPluginsFound) {
 			return fmt.Errorf("could not register portable plugins: %w", err)
 		}
@@ -150,6 +172,32 @@ func PluginManager(cmd *cobra.Command) error {
 	})
 
 	return nil
+}
+
+// sharesLocation reports whether portableDir resolves to the same directory as
+// any of the given native locations, returning the clashing native location.
+// Paths are compared after cleaning and resolving to absolute form so that
+// equivalent spellings (relative vs absolute, trailing separators) are caught.
+func sharesLocation(portableDir string, nativeLocations []string) (string, bool) {
+	portableAbs := absClean(portableDir)
+	for _, nativeDir := range nativeLocations {
+		if nativeDir == "" {
+			continue
+		}
+		if absClean(nativeDir) == portableAbs {
+			return nativeDir, true
+		}
+	}
+	return "", false
+}
+
+// absClean returns the cleaned absolute form of p, falling back to the cleaned
+// path if the absolute form cannot be determined.
+func absClean(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return filepath.Clean(p)
 }
 
 func CredentialGraph(cmd *cobra.Command) error {

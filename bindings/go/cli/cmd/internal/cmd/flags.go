@@ -17,4 +17,11 @@ const (
 	PluginDirectoryFlag = "plugin-directory"
 	// PortablePluginDirectoryFlag Flag to specify the directory path for portable (WebAssembly) OCM plugins.
 	PortablePluginDirectoryFlag = "portable-plugin-directory"
+	// PortableIdleTimeoutFlag Flag to specify the idle execution timeout for portable (WebAssembly) plugin calls.
+	// The zero value (default) means no timeout. It is distinct from the native plugin shutdown timeout:
+	// a portable plugin runs in-process, so there is no subprocess to force-kill; the timeout instead bounds
+	// a single guest call that makes no progress (see portable.WithIdleTimeout).
+	PortableIdleTimeoutFlag = "portable-idle-timeout"
+	// PortableIdleTimeoutDefault is the default portable idle timeout: 0, meaning no timeout.
+	PortableIdleTimeoutDefault = time.Duration(0)
 )
