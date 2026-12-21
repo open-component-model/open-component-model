@@ -41,10 +41,11 @@ func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], i
 	}
 
 	node := identity.String()
+	cacheable := g.canonicalizeConsumerIdentity(identity).String() == vertex.ID
 
-	// A plugin result is only reused for the identity it was resolved for, because the
-	// plugin receives the requesting identity.
-	if node == vertex.ID {
+	// A plugin result is only reused for the exact requesting identity it was resolved for,
+	// because the plugin receives the requesting identity.
+	if cacheable {
 		if creds, cached := g.getResolved(node); cached {
 			return creds, nil
 		}
@@ -89,10 +90,10 @@ func (g *Graph) resolveVertex(ctx context.Context, vertex *dag.Vertex[string], i
 		return nil, fmt.Errorf("merging credentials for node %q: %w", node, err)
 	}
 
-	// Cache the result only for the vertex's own identity. A different identity may
-	// name another vertex, and the plugin result for one identity is not valid for
-	// another.
-	if node == vertex.ID {
+	// Cache the result only for the vertex's own identity (keyed by the exact requesting
+	// identity string). A different identity may name another vertex, and the plugin result
+	// for one identity is not valid for another.
+	if cacheable {
 		g.setResolved(node, merged)
 	}
 

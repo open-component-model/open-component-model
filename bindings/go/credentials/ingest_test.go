@@ -280,17 +280,17 @@ func TestIngestConsumerIdentityAliasCanonicalization(t *testing.T) {
 		r := require.New(t)
 
 		pluginType := runtime.NewVersionedType("CustomPlugin", "v1")
-		var receivedIdentity runtime.Identity
+		var receivedIdentities []runtime.Identity
 		plugin := &recordingCredentialPlugin{
 			consumerID: runtime.Identity{
 				runtime.IdentityAttributeType: pluginType.String(),
 				"instance":                    "default",
 			},
 			resolveFn: func(_ context.Context, identity runtime.Identity, _ runtime.Typed) (runtime.Typed, error) {
-				receivedIdentity = identity.Clone()
+				receivedIdentities = append(receivedIdentities, identity.Clone())
 				return &v1.DirectCredentials{
 					Type:       runtime.NewVersionedType(v1.CredentialsType, v1.Version),
-					Properties: map[string]string{"token": "from-plugin"},
+					Properties: map[string]string{"token": "from-plugin", "type": identity[runtime.IdentityAttributeType]},
 				}, nil
 			},
 		}
@@ -320,18 +320,36 @@ func TestIngestConsumerIdentityAliasCanonicalization(t *testing.T) {
 		})
 		r.NoError(err)
 
-		resolved, err := graph.Resolve(ctx, runtime.Identity{
+		lookupV1 := runtime.Identity{
 			runtime.IdentityAttributeType: "Example/v1",
 			"hostname":                    "localhost",
-		})
+		}
+		resolved, err := graph.Resolve(ctx, lookupV1)
 		r.NoError(err)
 		dc, ok := resolved.(*v1.DirectCredentials)
 		r.True(ok, "expected *v1.DirectCredentials, got %T", resolved)
 		r.Equal("from-plugin", dc.Properties["token"])
-		r.Equal(runtime.Identity{
-			runtime.IdentityAttributeType: "Example/v1",
+		r.Equal("Example/v1", dc.Properties["type"])
+
+		// A repeated lookup for the same versioned identity should hit the cache.
+		resolvedAgain, err := graph.Resolve(ctx, lookupV1)
+		r.NoError(err)
+		r.Equal(resolved, resolvedAgain)
+		r.Len(receivedIdentities, 1)
+		r.Equal(lookupV1, receivedIdentities[0])
+
+		// A different requesting spelling must not reuse the cached result for Example/v1.
+		lookupAlias := runtime.Identity{
+			runtime.IdentityAttributeType: "Alias/v1",
 			"hostname":                    "localhost",
-		}, receivedIdentity)
+		}
+		resolvedAlias, err := graph.Resolve(ctx, lookupAlias)
+		r.NoError(err)
+		dcAlias, ok := resolvedAlias.(*v1.DirectCredentials)
+		r.True(ok, "expected *v1.DirectCredentials, got %T", resolvedAlias)
+		r.Equal("Alias/v1", dcAlias.Properties["type"])
+		r.Len(receivedIdentities, 2)
+		r.Equal(lookupAlias, receivedIdentities[1])
 	})
 
 	t.Run("repository plugin prefers exact lookup type and falls back to canonical type without altering identity", func(t *testing.T) {
