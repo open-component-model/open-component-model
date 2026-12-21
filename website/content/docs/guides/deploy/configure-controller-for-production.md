@@ -1,172 +1,35 @@
 ---
 title: "Run the OCM Controllers in Production"
-description: "Size, tune, and operate the OCM Kubernetes Controller Toolkit for production workloads with settings that make the controller run in an optimal way."
+description: "Install the OCM controllers with production settings for availability, memory and monitoring, and find the setting to change when a symptom shows up."
 weight: 80
 toc: true
 ---
 
 ## Goal
 
-The purpose of the guide is to provide a production grade configuration for the OCM Controller Toolkit.
-Production grade configuration can be defined as configuration that lets the controller operate without
-too much strain on a reasonable amount of objects without crashing or eating the cluster's resources.
+Run the OCM controllers so that they survive a node failure, report how they are doing, and can be tuned once your
+workload outgrows the chart defaults.
 
 ## You'll end up with
 
-- A controller deployment sized for the number of objects you run
-- Concurrency and rate limits that match your cluster and registries
-- High availability, metrics, and logging configured
+- Two controller replicas on different nodes, one active and one standby
+- A memory limit with a matching `GOMEMLIMIT`
+- Controller metrics in Prometheus
+- A table that names the metric to check and the setting to change for each symptom
 
-**Estimated time:** ~10 minutes
+**Estimated time:** ~15 minutes
 
 ## Prerequisites
 
-- [Controller environment set up]({{< relref "docs/getting-started/setup-controller-environment.md" >}})
-- [Concept: OCM controllers]({{< relref "docs/concepts/ocm-controllers.md" >}})
+- A Kubernetes cluster and [Helm](https://helm.sh/docs/intro/install/)
+- The [Prometheus Operator](https://prometheus-operator.dev/) in the cluster, if the chart should create the `ServiceMonitor`
+- Familiarity with the [OCM controllers]({{< relref "docs/concepts/ocm-controllers.md" >}}) and the objects they reconcile
 
-## Size memory and CPU
+The values in this guide work for a new installation and for an existing release.
 
-Memory scales approximately with the number of OCM objects the controller reconciles. The following numbers have been
-tested in a restricted environment with ARM CPU architecture and in some runs, utilizing [GOMEMLIMIT](https://pkg.go.dev/runtime#pkg-overview).
-Memory limit was applied via constraints on the deployment.
+## Install with production values
 
-| Pipelines (complex) | Memory limit | `GOMEMLIMIT` | Peak working set |
-|---------------------|--------------|--------------|------------------|
-| up to ~1500         | `512Mi`      | not needed   | 273 MiB at 1000  |
-| up to ~3000         | `1Gi`        | not needed   | 798 MiB at 3000  |
-| up to ~4000         | `1Gi`        | `900MiB`     | 945 MiB at 4000  |
-
-At 4000 pipelines the peak working set sits within 80 MiB of the `1Gi` limit. Treat that row as the ceiling, not a target,
-and raise the limit if you expect to grow. That run also used a `GOMEMLIMIT` of ~88% of the limit, tighter than the
-[~80% recommendation](#set-gomemlimit).
-
-You might wonder, what is a `pipeline`? A pipeline is a complex component version with a number of resources, component references
-and other data. It looks something like this:
-
-```yaml
-meta:
-  schemaVersion: v2
-component:
-  name: ocm.software/perf/<run>/c0001
-  version: 1.0.0
-  provider:
-    name: ocm.software
-  resources:                         # 100 of these, image-0000 ... image-0099
-    - name: image-0000
-      version: 1.0.0
-      type: ociImage
-      relation: external
-      access:
-        type: OCIImage/v1
-        imageReference: http://ocm-perf-registry:5000/perf/<run>/image-01:1.0.0   # pool[(i+j) % 10]
-      digest:
-        hashAlgorithm: SHA-256
-        normalisationAlgorithm: ociArtifactDigest/v1
-        value: <manifest digest>
-    # ...
-  componentReferences:
-    - name: child
-      version: 1.0.0
-      componentName: ocm.software/perf/<run>/c0001/n01
-      digest:
-        hashAlgorithm: SHA-256
-        normalisationAlgorithm: jsonNormalisation/v4alpha1
-        value: <n01 digest>
-signatures:
-  - name: perf
-    digest:
-      hashAlgorithm: SHA-256
-      normalisationAlgorithm: jsonNormalisation/v4alpha1
-      value: <digest>
-    signature:
-      algorithm: RSASSA-PSS
-      value: <...>
-```
-
-In the cluster, 1000 pipelines mean 3000 CRs, up to 10 repositories and 10,000 component versions by default. This is set by
-`--versions=5 --depth=5 --repositories=10` flags on the performance test run (not counting support objects like secrets,
-config maps, service accounts, etc).
-
-It's also signed and verified during the testing.
-
-An approximate rule of thumb is that about 260 MiB is needed / 1000 _pipelines_. Here is a handy table using the default
-settings:
-
-| Object                                    | Per pipeline          | 1000 pipelines |
-|-------------------------------------------|-----------------------|----------------|
-| `Component` CRs                           | 1                     | 1000           |
-| `Resource` and `NamespacedDeployer` CRs   | 2                     | 2000           |
-| OCM components (names)                    | 6 (root + 5 nested)   | 6000           |
-| Component versions                        | 10 (5 root + 5 chain) | 10,000         |
-| Image resources per root version          | 100                   | 100 each       |
-| Image resource entries, all root versions | 500                   | 500,000        |
-| Distinct images in the registry           | 10 (shared pool)      | 10             |
-
-CPU was pinned at the 500m default limit in every run. To increase speed, increase the CPU, but as of this writing, we
-don't have precise correlation of data.
-
-```yaml
-manager:
-  resources:
-    limits:
-      cpu: 500m # Though, we recommend not setting CPU limits as per https://medium.com/directeam/kubernetes-resources-under-the-hood-part-3-6ee7d6015965.
-      memory: 2Gi
-    requests:
-      cpu: 100m
-      memory: 1Gi
-  env:
-    - name: GOMEMLIMIT
-      value: 1640MiB
-```
-
-### Set GOMEMLIMIT
-
-GOMEMLIMIT, as described in the Go documentation can be useful to make the GC more aggressive towards memory restricted
-environments. Unlike the Kubernetes environment's hard memory limit (going above gets you OOMKilled), this is a soft
-memory limit. The Go environment will do its best to keep the memory below this number, giving your controller precious
-seconds to catch up with work and evict unused go routines.
-
-Best practice is to set GOMEMLIMIT to `~80%` of the limit.
-
-## Tune concurrency and rate limits
-
-The current defaults for concurrency and burst are as follows:
-
-```yaml
-manager:
-  concurrency:
-    repository: 4
-    deployer: 4
-    component: 4
-    resource: 4
-    replication: 4
-    discovery: 4
-  rateLimiter:
-    # ... a lot more settings here...
-    resource:
-      qps: 10
-      burst: 100
-    # ...
-```
-
-This has been used during the establishment of the above numbers. Previous runs that were running with `concurrency: 1`
-were less effective. The precise number depends on many factors, but using `concurrency: 1` resulted in at least 35%
-reconciliation speed drop, but caused less memory pressure. Therefore, if you would like to alleviate memory pain,
-and care less about reconciliation time, lower the concurrency settings.
-
-`qps` and `burst` defaults were used during testing the above, and they were enough to drain 4000 pipelines. However, if
-you experience troubles with requeuing time and handling time of the objects, increase these numbers as you see fit.
-Before you do, compare `workqueue_queue_duration_seconds` with `controller_runtime_reconcile_time_seconds` and check the
-logs for registry or API server throttling. If those are saturated, higher limits only add retries and make it worse.
-
-## Enable high availability
-
-Leader election is on by default. On how to fine-tune leader election and high-availability, we recommend reading the
-[Kubernetes - Leader Election docs](https://kubernetes.io/docs/concepts/architecture/leases/#leader-election).
-
-The chart defaults to a single replica, so there is no standby. Set `manager.replicas` to at least `2` and keep leader
-election enabled. `manager.affinity` is empty by default, so both replicas can land on the same node. Spread them
-across nodes so a single node failure doesn't take out the standby too:
+Save the following as `production-values.yaml`. The sections below explain each block.
 
 ```yaml
 manager:
@@ -180,159 +43,166 @@ manager:
             labelSelector:
               matchLabels:
                 control-plane: controller-manager
-                app.kubernetes.io/instance: <release name>
-```
-
-The rule is preferred, not required, so both replicas still schedule on a single-node cluster.
-
-Controller specific behavior is as follows:
-
-- The helm chart enforces leader election in case of `replicas > 1`.
-- Replicas are not reconciling. Only the leader is.
-- At the moment of this writing, the chart template doesn't have `PodDisruptionBudget` values.
-
-## Set up observability
-
-### Metrics
-
-Metrics are off by default. To enable them, set a bind address for the metrics server:
-
-```yaml
-manager:
+                app.kubernetes.io/instance: ocm-k8s-toolkit # your release name
+  resources:
+    limits:
+      memory: 512Mi
+  env:
+    - name: GOMEMLIMIT
+      value: 460MiB # 90% of the memory limit
   metricsServer:
     bindAddress: ":8443"
     secure: true
+prometheus:
+  enable: true
 ```
 
-With `secure: true` the endpoint is served over TLS with a self-signed certificate. However, as of this writing, the
-endpoint does no authentication or authorization, so metrics endpoint is open.
+Install the chart, or upgrade your release, with these values:
 
-`manager.networkPolicy.enabled` does not close it. The chart's policy admits the metrics port from any source, and rules
-in `manager.networkPolicy.ingress` are added to it, so they can't narrow it. To restrict who can scrape metrics, disable
-the chart's policy and apply your own, or use a cluster-wide network control.
-
-If you enable the chart's policy, note that its default egress only allows DNS (53) and TCP 443 and 6443. Registries on
-other ports are blocked. `manager.networkPolicy.egress` replaces the defaults, so include DNS when you set it.
-
-The chart can create a Prometheus Operator `ServiceMonitor` with `prometheus.enable: true`. As of this writing, the chart
-doesn't ship the metrics `Service` the `ServiceMonitor` selects, so you have to create it yourself:
-
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: ocm-k8s-toolkit-controller-manager-metrics-service
-  namespace: <release namespace>
-  labels:
-    app.kubernetes.io/name: ocm-k8s-toolkit
-    control-plane: controller-manager
-spec:
-  selector:
-    app.kubernetes.io/instance: <release name>
-    control-plane: controller-manager
-  ports:
-    - name: https
-      port: 8443
-      targetPort: 8443
+```bash
+helm upgrade --install ocm-k8s-toolkit "oci://ghcr.io/open-component-model/kubernetes/controller/chart" \
+  --namespace ocm-k8s-toolkit-system \
+  --create-namespace \
+  -f production-values.yaml
 ```
 
-The `ServiceMonitor` selects the `Service` by its `app.kubernetes.io/name` label. If you set `nameOverride`, use that
-value instead of `ocm-k8s-toolkit`.
+On an existing release, add the values you already set to the same file. `helm upgrade` does not keep them when you
+pass new values.
 
-Useful metrics to watch:
+### Two replicas on different nodes
 
-- `controller_runtime_reconcile_total`, `controller_runtime_reconcile_errors_total` and
-  `controller_runtime_reconcile_time_seconds` per controller, to see how fast and how successfully objects reconcile.
-- `workqueue_depth` and `workqueue_queue_duration_seconds`, to see whether the controller keeps up. Note that items
-  waiting on the rate limiter are not counted in `workqueue_depth`, so an empty queue doesn't mean the controller is done.
-- `process_resident_memory_bytes` and `go_memstats_heap_inuse_bytes`, to compare against your memory limit and
-  `GOMEMLIMIT`.
-- `ocm_system_ocm_k8s_toolkit_resolution_duration_seconds`, the time it takes to resolve component versions.
+Only one replica reconciles at a time. The other one waits and takes over when the leader stops renewing its lease,
+which takes about 15 seconds. A second replica therefore shortens an outage, but it does not make reconciliation
+faster.
 
-{{< callout context="caution" >}}
-The resolution histogram is labelled per component and version, and the series are never removed. On a long-running
-controller with many versions, the `/metrics` response and the memory it uses keep growing.
+`manager.affinity` is empty by default, so both replicas can land on the same node. The anti-affinity rule above
+spreads them. It is a preference, not a requirement, so both replicas still schedule on a single-node cluster.
+
+### Memory limit and GOMEMLIMIT
+
+The Go runtime does not know the memory limit of its container. Without `GOMEMLIMIT` the heap can grow past the limit
+before the garbage collector runs, and Kubernetes kills the pod. With `GOMEMLIMIT` the runtime collects more often as
+it gets close to that value.
+
+Set `GOMEMLIMIT` to about 90% of `manager.resources.limits.memory`, and change both together. The
+[Go GC guide](https://go.dev/doc/gc-guide#Suggested_uses) recommends 5-10% of headroom for memory the runtime does not
+account for.
+
+`GOMEMLIMIT` does not reduce what the controller needs. If the working set stays close to the limit, raise the limit.
+
+For orientation: in our
+[performance benchmark](https://github.com/open-component-model/open-component-model/tree/main/bindings/go/kubernetes/controller/test/performance),
+a controller with these values rolled out and then updated 1000 Components, 1000 Resources and 1000 NamespacedDeployers
+with a peak working set of 252 MiB. With 2000 of each the peak was 430 MiB, which leaves little room below the 512Mi
+limit. These are data points, not a sizing rule. Watch the working set of your own workload.
+
+### Metrics
+
+Metrics are off by default. `manager.metricsServer.bindAddress` turns them on, and `secure: true` serves them over TLS
+with a certificate the controller generates at startup. With `prometheus.enable: true` the chart creates a `Service`
+and a `ServiceMonitor` for the metrics port. Without the Prometheus Operator, leave `prometheus.enable` off and scrape
+port `8443` of the controller pods yourself.
+
+{{< callout context="caution" title="The metrics endpoint has no authentication" icon="outline/alert-triangle" >}}
+Everyone who can reach the controller pod on the metrics port can read the metrics. The chart's
+`manager.networkPolicy` admits that port from every source, and extra rules in `manager.networkPolicy.ingress` cannot
+narrow it. To restrict access, leave the chart's policy off and apply a `NetworkPolicy` of your own.
 {{< /callout >}}
-
-<!-- TODO: FIX THE METRICS LEAK!. -->
 
 ### Logging
 
-Keep the defaults, `level: info` and `encoder: json`, so log aggregators can parse the output.
+The chart logs JSON at level `info`, which log aggregators can parse. Keep it. To troubleshoot, set
+`manager.logging.level` to `debug` and revert it afterwards: the level is a container argument, so the change restarts
+the pods, and debug logging increases log volume and CPU usage.
 
-For troubleshooting, raise `manager.logging.level` to `debug`, or to `2` for the most verbose output.
-The level is a container argument, so changing it restarts the pod!
-Don't forget to revert it! Verbose, logs thousands of objects and increases log volume and CPU.
+## Verify the installation
 
-## Verify the setup
-
-There is no load test you can safely run against a production cluster. Instead, check that the configuration
-the controller is actually using, then watch keep an eye on the metrics as you start up your workflows.
-
-1. Check the resources and the `GOMEMLIMIT` environment variable:
+1. Check that both replicas run, on different nodes:
 
    ```bash
-   kubectl -n <release namespace> get deploy -l control-plane=controller-manager,app.kubernetes.io/instance=<release name> \
-     -o jsonpath='{.items[0].spec.template.spec.containers[0].resources}{"\n"}{.items[0].spec.template.spec.containers[0].env}{"\n"}'
+   kubectl -n ocm-k8s-toolkit-system get pods -l control-plane=controller-manager -o wide
    ```
 
-2. Check that leader election works. The holder must be a running controller pod and the renew time must be recent:
+2. Check that one of them holds the leader lease. The output starts with the name of a running pod:
 
    ```bash
-   kubectl -n <release namespace> get lease 56490b8c.ocm.software \
-     -o jsonpath='{.spec.holderIdentity}{"\n"}{.spec.renewTime}{"\n"}'
+   kubectl -n ocm-k8s-toolkit-system get lease 56490b8c.ocm.software -o jsonpath='{.spec.holderIdentity}{"\n"}'
    ```
 
-3. Check that the metrics endpoint serves controller metrics. Only the leader reconciles, so forward to the leader pod.
-   Its name is the holder identity from step 2, up to the first `_`:
+3. Check that `GOMEMLIMIT` is set:
 
    ```bash
-   LEADER=$(kubectl -n <release namespace> get lease 56490b8c.ocm.software -o jsonpath='{.spec.holderIdentity}')
-   kubectl -n <release namespace> port-forward "pod/${LEADER%%_*}" 8443 &
-   PF_PID=$!
-   curl -sk https://localhost:8443/metrics | grep controller_runtime_reconcile_total
+   kubectl -n ocm-k8s-toolkit-system set env deployment/ocm-k8s-toolkit-controller-manager --list
    ```
 
-4. Under real load, compare the working set against the memory limit and `GOMEMLIMIT`. `kubectl top` needs
-   [Metrics Server](https://github.com/kubernetes-sigs/metrics-server) in the cluster:
+4. Check that Prometheus scrapes the controller. The query `controller_runtime_max_concurrent_reconciles` returns one
+   series per controller, with the number of workers of each.
 
-   ```bash
-   kubectl -n <release namespace> top pod -l control-plane=controller-manager,app.kubernetes.io/instance=<release name>
-   ```
+## Find the setting for a symptom
 
-5. Check that `workqueue_depth` drains. Repeat this a few times and compare the values on the leader:
+Change a setting only when a metric shows that it is the limit. In the metrics below, the `controller` label is one of
+`repository`, `component`, `resource`, `deployer`, `namespaceddeployer`, `replication` and `discovery`.
 
-   ```bash
-   curl -sk https://localhost:8443/metrics | grep '^workqueue_depth'
-   ```
+| Symptom                                                                         | Check                                                                                                                          | Change                                                                                              |
+|---------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
+| The controller pod restarts with `OOMKilled`                                    | `container_memory_working_set_bytes` is close to the memory limit                                                              | Raise `manager.resources.limits.memory` and `GOMEMLIMIT` together                                   |
+| Many new objects become `Ready` slowly while the controller is idle             | `workqueue_depth` is 0, and the number of `Ready` objects grows by about 10 per second                                         | Raise the [rate limiter](#rate-limiter) of that controller                                          |
+| Objects wait in the queue                                                       | `workqueue_depth` stays above 0, and `controller_runtime_active_workers` equals `controller_runtime_max_concurrent_reconciles` | Raise the [concurrency](#concurrency) of that controller                                            |
+| Reconciles are slow and the pod is at its CPU limit                             | `container_cpu_cfs_throttled_periods_total` grows                                                                              | Raise `manager.resources.limits.cpu`                                                                |
+| The registry throttles the controller, for example with `429 Too Many Requests` | `controller_runtime_reconcile_errors_total` grows, and the controller log shows the registry errors                            | Raise `spec.interval` of your Repositories and Components, or lower the [concurrency](#concurrency) |
+| A Deployer downloads a resource again that it deployed before                   | `cache_evict_total{name="deployer_download_cache"}` grows                                                                      | Raise `manager.cache.deployerDownloadSize`                                                          |
+| A Deployer is not `Ready` with `exceeds maximum allowed size`                   | The `Ready` condition of the Deployer                                                                                          | Raise `manager.cache.deployerDownloadMaxResourceSize`                                               |
 
-   When you are done, stop the port-forward from step 3:
+### Rate limiter
 
-   ```bash
-   kill "$PF_PID"
-   ```
+Every controller has a rate limiter in front of its queue. A new object passes through it once, and so does every
+retry after an error. By default it admits 100 objects at once and 10 per second after that. If you create 1000
+Components at the same time, the last one is admitted about 90 seconds later, however idle the controller is.
 
-{{< callout context="tip" title="Rehearse before going live" >}}
-To rehearse your sizing, run the `complex` scenario of the
-[performance suite](https://github.com/open-component-model/open-component-model/tree/main/bindings/go/kubernetes/controller/test/performance)
-on a throwaway Kind cluster. From `bindings/go/kubernetes/controller/` in a checkout of the repository:
+Objects that wait for the rate limiter are not counted in `workqueue_depth`, so an empty queue does not mean that the
+controller is done.
 
-```bash
-task test/performance/setup/local
-# The suite scrapes metrics over plain HTTP on 8080, so the --set flags override your metrics settings.
-helm upgrade --install ocm-k8s-toolkit chart/ --kube-context kind-ocm-perf -n ocm-k8s-toolkit-system --create-namespace \
-  -f test/performance/hacks/values.yaml -f <your production values> \
-  --set manager.metricsServer.bindAddress=:8080 --set manager.metricsServer.secure=false --wait
-go run ./test/performance --scenarios=complex --objects=<your pipeline count> --repeats=1
-task test/performance/setup/teardown
+If you roll out many objects at once, for example with a GitOps tool, raise the limit of the kinds you create in bulk:
+
+```yaml
+manager:
+  rateLimiter:
+    component:
+      qps: 100
+      burst: 1000
 ```
 
-Use `--versions` and `--depth` to match your component graph. The suite's values raise every rate limiter to `10000`.
-Set `manager.rateLimiter` in your values to rehearse with your production limits.
-{{< /callout >}}
+The same limit applies to retries. With a higher value, many failing objects send more requests to the registry and to
+the API server.
+
+### Concurrency
+
+Every controller has its own workers, 4 by default. A worker handles one object at a time.
+
+| Value                             | What its workers do                                                                           |
+|-----------------------------------|-----------------------------------------------------------------------------------------------|
+| `manager.concurrency.repository`  | Check that a repository is reachable, every `spec.interval`                                   |
+| `manager.concurrency.component`   | Find the newest matching version, resolve it and verify its signatures, every `spec.interval` |
+| `manager.concurrency.resource`    | Resolve a resource and verify its digest                                                      |
+| `manager.concurrency.deployer`    | Download a resource, apply its manifests, and apply them again on drift                       |
+| `manager.concurrency.replication` | Transfer a component version to another repository                                            |
+| `manager.concurrency.discovery`   | Walk the reference graph of a Component                                                       |
+
+`manager.concurrency.deployer` sets the workers of the Deployer and of the NamespacedDeployer controller, each.
+
+Count your objects per kind to see which workers matter. A product that ships as one component version with 200
+resources needs one Repository and one Component, but 200 Resources and 200 Deployers. Raising `resource` and
+`deployer` helps there, raising `component` does not.
+
+Resources with `Git`, `GitHub` or `s3` access are downloaded and hashed on every reconcile, see
+[Resource]({{< relref "docs/concepts/ocm-controllers.md#resource" >}}). They keep a worker busy for longer.
+
+More workers need more CPU. If the pod is already at its CPU limit, raise that first.
 
 ## Related documentation
 
+- [Concept: OCM controllers]({{< relref "docs/concepts/ocm-controllers.md" >}})
 - [Configure Controller Credentials]({{< relref "docs/guides/deploy/configure-controller-credentials.md" >}})
 - [Configure Custom RBAC]({{< relref "docs/guides/deploy/configure-custom-rbac.md" >}})
 - [Verify Component Signatures on Deployment]({{< relref "docs/guides/deploy/verify-component-signatures-on-deployment.md" >}})
+- [Chart values](https://github.com/open-component-model/open-component-model/blob/main/bindings/go/kubernetes/controller/chart/README.md)
