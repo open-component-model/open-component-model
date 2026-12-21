@@ -200,7 +200,7 @@ jobs:
       # Without prepared removals the working tree equals main, so the branch no
       # longer differs from base and delete-branch deletes it, closing the PR.
       - name: Open, update or close removal PR
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ steps.token.outputs.token }}
           base: main
