@@ -6,7 +6,6 @@ branchPrefix: renovate/ # kept from Renovate: open update PRs live under renovat
 abandonmentThreshold: 1 year # abandonments:recommended
 pin: digest # docker:pinDigests, helpers:pinGitHubActionDigests
 rebaseWhen: behind-base-branch
-prConcurrentLimit: 5
 separate: majors-minor-patch
 minimumReleaseAge: 5 days
 minimumReleaseAgeBehaviour: timestamp-required # Renovate's default: hold back unknown release times
