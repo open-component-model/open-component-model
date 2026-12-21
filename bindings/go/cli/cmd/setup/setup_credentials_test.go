@@ -270,3 +270,38 @@ func TestCredentialGraphResolvesTypedCredentials(t *testing.T) {
 		})
 	}
 }
+
+// TestCredentialGraphRejectsUnknownCredentialType verifies that a credential type that
+// neither the credential type scheme nor a credential plugin supports fails the graph
+// build. Before, the lookup defaulted the type to the one of the builtin OIDC plugin, so
+// the credential was silently dropped or started an interactive OIDC login on resolution.
+func TestCredentialGraphRejectsUnknownCredentialType(t *testing.T) {
+	ctx := t.Context()
+
+	pm := manager.NewPluginManager(ctx)
+	require.NoError(t, builtin.Register(pm, &filesystemv1alpha1.Config{}, &httpv1alpha1.Config{}, nil, nil, slog.Default()))
+
+	const secret = "S3CR3T-canary"
+	unknown := runtime.NewVersionedType(ocicredsv1.OCICredentialsType, "v7")
+	credential := &runtime.Raw{
+		Type: unknown,
+		Data: []byte(`{"type":"OCICredentials/v7","username":"myuser","password":"` + secret + `"}`),
+	}
+	cfg := &credconfigruntime.Config{
+		Consumers: []credconfigruntime.Consumer{{
+			Identities:  []runtime.Identity{{"type": credidentityv1.Type.String(), "hostname": "ghcr.io"}},
+			Credentials: []runtime.Typed{credential},
+		}},
+	}
+
+	_, err := credentials.ToGraph(ctx, cfg, credentials.Options{
+		RepositoryPluginProvider:       pm.CredentialRepositoryRegistry,
+		CredentialPluginProvider:       pm.CredentialPluginRegistry,
+		CredentialRepositoryTypeScheme: pm.CredentialRepositoryRegistry.RepositoryScheme(),
+		CredentialTypeSchemeProvider:   pm.CredentialTypeRegistry,
+		ConsumerIdentityTypeScheme:     pm.CredentialTypeRegistry.GetConsumerIdentityTypeScheme(),
+	})
+	require.ErrorContains(t, err, "no credential plugin registered for type OCICredentials/v7")
+	require.NotContains(t, err.Error(), secret)
+	require.Equal(t, unknown, credential.GetType(), "graph build must not change the type of the credential")
+}
