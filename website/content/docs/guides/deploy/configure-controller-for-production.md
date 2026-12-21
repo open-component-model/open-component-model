@@ -141,7 +141,7 @@ the pods, and debug logging increases log volume and CPU usage.
 In the metrics below, the `controller` label is one of `repository`, `component`, `resource`, `deployer`,
 `namespaceddeployer`, `replication` and `discovery`.
 
-The following table can be used to identify which 
+The following table can be used to identify which value can alleviate what problems with regard to the controllers. 
 
 | Symptom                                                                         | Check                                                                                                                          | Change                                                                                              |
 |---------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
