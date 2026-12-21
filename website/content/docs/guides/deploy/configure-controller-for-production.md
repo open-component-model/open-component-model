@@ -7,15 +7,15 @@ toc: true
 
 ## Goal
 
-Run the OCM controllers so that they survive a node failure, report how they are doing, and can be tuned once your
-workload outgrows the chart defaults.
+To run the OCM controller reliably in a high density environment and give enough metrics and reporting so users know
+what is happening and provide tuning guides for improved performance under high load.
 
 ## You'll end up with
 
-- Two controller replicas on different nodes, one active and one standby
+- Two controller replicas with leader election
 - A memory limit with a matching `GOMEMLIMIT`
 - Controller metrics in Prometheus
-- A table that names the metric to check and the setting to change for each symptom
+- A table that explain which metric reports on which symptom
 
 **Estimated time:** ~15 minutes
 
@@ -29,7 +29,7 @@ The values in this guide work for a new installation and for an existing release
 
 ## Install with production values
 
-Save the following as `production-values.yaml`. The sections below explain each block.
+Save the following as `production-values.yaml`. We'll explain the values below.
 
 ```yaml
 manager:
@@ -75,26 +75,24 @@ Only one replica reconciles at a time. The other one waits and takes over when t
 which takes about 15 seconds. A second replica therefore shortens an outage, but it does not make reconciliation
 faster.
 
-`manager.affinity` is empty by default, so both replicas can land on the same node. The anti-affinity rule above
-spreads them. It is a preference, not a requirement, so both replicas still schedule on a single-node cluster.
+`manager.affinity` is empty by default, so both replicas can run on the same node. To make sure the two replicas
+aren't running on the same node, we add an anti-affinity rule.
 
 ### Memory limit and GOMEMLIMIT
 
 The Go runtime does not know the memory limit of its container. Without `GOMEMLIMIT` the heap can grow past the limit
-before the garbage collector runs, and Kubernetes kills the pod. With `GOMEMLIMIT` the runtime collects more often as
-it gets close to that value.
+before the garbage collector runs, and Kubernetes kills the pod with OOMKill error. With `GOMEMLIMIT` the runtime
+collects more often as it gets close to that value, giving the controller a change at catching up and not getting killed.
 
-Set `GOMEMLIMIT` to about 90% of `manager.resources.limits.memory`, and change both together. The
-[Go GC guide](https://go.dev/doc/gc-guide#Suggested_uses) recommends 5-10% of headroom for memory the runtime does not
-account for.
+Set `GOMEMLIMIT` to about 90% of `manager.resources.limits.memory`, and change it if the other one changes. The
+[Go GC guide](https://go.dev/doc/gc-guide#Suggested_uses) recommends 5-10% of headroom for memory the runtime does not account for.
 
-`GOMEMLIMIT` does not reduce what the controller needs. If the working set stays close to the limit, raise the limit.
+`GOMEMLIMIT` does not reduce what the controller needs! If the working set stays close to the limit, raise the limit.
 
-For orientation: in our
-[performance benchmark](https://github.com/open-component-model/open-component-model/tree/main/bindings/go/kubernetes/controller/test/performance),
-a controller with these values rolled out and then updated 1000 Components, 1000 Resources and 1000 NamespacedDeployers
-with a peak working set of 252 MiB. With 2000 of each the peak was 430 MiB, which leaves little room below the 512Mi
-limit. These are data points, not a sizing rule. Watch the working set of your own workload.
+For orientation: in our [performance benchmark](https://github.com/open-component-model/open-component-model/tree/main/bindings/go/kubernetes/controller/test/performance), a controller with these values rolled out and then updated 1000
+Components, 1000 Resources and 1000 NamespacedDeployers with a peak working set of 252 MiB. With 2000 of each the peak
+was 430 MiB, which leaves little room below the 512Mi limit. These are data points, not a sizing rule. Watch the
+working set of your own workload.
 
 ### Metrics
 
@@ -140,8 +138,10 @@ the pods, and debug logging increases log volume and CPU usage.
 
 ## Find the setting for a symptom
 
-Change a setting only when a metric shows that it is the limit. In the metrics below, the `controller` label is one of
-`repository`, `component`, `resource`, `deployer`, `namespaceddeployer`, `replication` and `discovery`.
+In the metrics below, the `controller` label is one of `repository`, `component`, `resource`, `deployer`,
+`namespaceddeployer`, `replication` and `discovery`.
+
+The following table can be used to identify which 
 
 | Symptom                                                                         | Check                                                                                                                          | Change                                                                                              |
 |---------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
@@ -155,9 +155,8 @@ Change a setting only when a metric shows that it is the limit. In the metrics b
 
 ### Rate limiter
 
-Every controller has a rate limiter in front of its queue. A new object passes through it once, and so does every
-retry after an error. By default it admits 100 objects at once and 10 per second after that. If you create 1000
-Components at the same time, the last one is admitted about 90 seconds later, however idle the controller is.
+Every controller has a rate limiter in front of its queue. By default, it admits 100 objects at once and 10/s after that.
+If you create 1000 Components at the same time, the last one is admitted about 90 seconds later, however idle the controller is.
 
 Objects that wait for the rate limiter are not counted in `workqueue_depth`, so an empty queue does not mean that the
 controller is done.
