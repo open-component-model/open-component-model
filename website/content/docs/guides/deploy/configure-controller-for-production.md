@@ -80,8 +80,8 @@ aren't running on the same node, we add an anti-affinity rule.
 ### Memory limit and GOMEMLIMIT
 
 The Go runtime does not know the memory limit of its container. Without `GOMEMLIMIT` the heap can grow past the limit
-before the garbage collector runs, and Kubernetes kills the pod with OOMKill error. With `GOMEMLIMIT` the runtime
-collects more often as it gets close to that value, giving the controller a change at catching up and not getting killed.
+before the garbage collector runs, and Kubernetes kills the pod with an OOMKill error. With `GOMEMLIMIT` the runtime
+collects more often as it gets close to that value, giving the controller a chance at catching up and not getting killed.
 
 Set `GOMEMLIMIT` to about 90% of `manager.resources.limits.memory`, and change it if the other one changes. The
 [Go GC guide](https://go.dev/doc/gc-guide#Suggested_uses) recommends 5-10% of headroom for memory the runtime does not account for.
