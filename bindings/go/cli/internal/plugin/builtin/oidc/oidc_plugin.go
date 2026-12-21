@@ -25,10 +25,26 @@ var OIDCPluginTypeVersioned = runtime.NewVersionedType(OIDCPluginType, OIDCPlugi
 var pluginScheme = runtime.NewScheme()
 
 func init() {
-	pluginScheme.MustRegisterWithAlias(&runtime.Raw{},
+	pluginScheme.MustRegisterWithAlias(&ProviderSpec{},
 		runtime.NewUnversionedType(OIDCPluginType),
 		OIDCPluginTypeVersioned,
 	)
+}
+
+// ProviderSpec is the prototype for the OIDCIdentityTokenProvider credential type.
+// The plugin reads issuer and clientID from the consumer identity, so the credential
+// only carries its type. A dedicated Go type is necessary: the registry infers the type
+// of an untyped credential from its Go type, so a generic prototype such as *runtime.Raw
+// would claim every untyped credential for this plugin.
+type ProviderSpec struct {
+	Type runtime.Type `json:"type"`
+}
+
+func (s *ProviderSpec) GetType() runtime.Type    { return s.Type }
+func (s *ProviderSpec) SetType(typ runtime.Type) { s.Type = typ }
+func (s *ProviderSpec) DeepCopyTyped() runtime.Typed {
+	cp := *s
+	return &cp
 }
 
 // OIDCPlugin implements credentials.CredentialPlugin for OIDC identity token

@@ -101,6 +101,24 @@ func TestRegistry_LookupUnregisteredType(t *testing.T) {
 	r.Contains(err.Error(), "no credential plugin registered")
 }
 
+// TestRegistry_LookupUnregisteredTypeWithRawPrototype verifies that a credential with a type
+// that no plugin supports is not defaulted to the type of a plugin that registered
+// *runtime.Raw as its prototype. Defaulting it would route the credential to that plugin.
+func TestRegistry_LookupUnregisteredTypeWithRawPrototype(t *testing.T) {
+	r := require.New(t)
+	reg := NewRegistry(t.Context())
+	r.NoError(reg.RegisterInternalCredentialPlugin(&rawPrototypeCredentialPlugin{}))
+
+	unknown := runtime.NewVersionedType("OCICredentials", "v7")
+	raw := &runtime.Raw{Type: unknown, Data: []byte(`{"type":"OCICredentials/v7"}`)}
+	_, err := reg.GetCredentialPlugin(t.Context(), raw)
+	r.ErrorContains(err, "no credential plugin registered for type OCICredentials/v7")
+	r.Equal(unknown, raw.GetType(), "lookup must not change the type of the credential")
+
+	_, err = reg.GetCredentialPlugin(t.Context(), &runtime.Raw{Type: rawPrototypeType})
+	r.NoError(err, "a registered type must still resolve")
+}
+
 func TestRegistry_LookupNilTyped(t *testing.T) {
 	r := require.New(t)
 	reg := NewRegistry(t.Context())
@@ -187,6 +205,27 @@ func TestRegistry_AddPlugin(t *testing.T) {
 		r.Error(err)
 		r.Contains(err.Error(), "failed to convert object")
 	})
+}
+
+var rawPrototypeType = runtime.NewVersionedType("RawPrototype", "v1")
+
+// rawPrototypeCredentialPlugin registers *runtime.Raw as the prototype for its type.
+type rawPrototypeCredentialPlugin struct{}
+
+var _ credentials.CredentialPlugin = (*rawPrototypeCredentialPlugin)(nil)
+
+func (p *rawPrototypeCredentialPlugin) GetCredentialPluginScheme() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	scheme.MustRegisterWithAlias(&runtime.Raw{}, rawPrototypeType)
+	return scheme
+}
+
+func (p *rawPrototypeCredentialPlugin) GetConsumerIdentity(context.Context, runtime.Typed) (runtime.Identity, error) {
+	return runtime.Identity{"type": "stub"}, nil
+}
+
+func (p *rawPrototypeCredentialPlugin) Resolve(context.Context, runtime.Identity, runtime.Typed) (runtime.Typed, error) {
+	return nil, nil
 }
 
 type mockCredentialPlugin struct {

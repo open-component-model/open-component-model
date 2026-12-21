@@ -101,8 +101,15 @@ func (r *Registry) GetCredentialPlugin(ctx context.Context, typed runtime.Typed)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	_, _ = r.scheme.DefaultType(typed)
 	typ := typed.GetType()
+	if typ.IsEmpty() {
+		// Only a value without a type is defaulted from its Go prototype. A value with a type
+		// keeps it: defaulting would replace a type that no plugin supports with the type of
+		// the plugin whose prototype matches the Go type, e.g. *runtime.Raw. An unknown
+		// credential type would then silently resolve through an unrelated plugin.
+		_, _ = r.scheme.DefaultType(typed)
+		typ = typed.GetType()
+	}
 	if typ.IsEmpty() {
 		return nil, fmt.Errorf("credential plugin lookup requires a type")
 	}
