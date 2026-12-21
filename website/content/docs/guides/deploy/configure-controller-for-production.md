@@ -7,25 +7,24 @@ toc: true
 
 ## Goal
 
-To run the OCM controller reliably in a high density environment and give enough metrics and reporting so users know
-what is happening and provide tuning guides for improved performance under high load.
+Run the OCM controller reliably in high-density environments, with enough metrics to see what is happening and the settings to tune it for high load.
 
 ## You'll end up with
 
 - Two controller replicas with leader election
 - A memory limit with a matching `GOMEMLIMIT`
 - Controller metrics in Prometheus
-- A table that explain which metric reports on which symptom
+- A table that maps symptoms to the metrics that reveal them
 
 **Estimated time:** ~15 minutes
 
 ## Prerequisites
 
 - A Kubernetes cluster and [Helm](https://helm.sh/docs/intro/install/)
-- The [Prometheus Operator](https://prometheus-operator.dev/) in the cluster, if the chart should create the `ServiceMonitor`
+- The [Prometheus Operator](https://prometheus-operator.dev/) in the cluster, if you want the chart to create the `ServiceMonitor`
 - Familiarity with the [OCM controllers]({{< relref "docs/concepts/ocm-controllers.md" >}}) and the objects they reconcile
 
-The values in this guide work for a new installation and for an existing release.
+The values in this guide work for both new installations and existing releases.
 
 ## Install with production values
 
