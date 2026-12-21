@@ -6,6 +6,7 @@ branchPrefix: renovate/ # kept from Renovate: open update PRs live under renovat
 abandonmentThreshold: 1 year # abandonments:recommended
 pin: digest # docker:pinDigests, helpers:pinGitHubActionDigests
 rebaseWhen: behind-base-branch
+prConcurrentLimit: 5
 separate: majors-minor-patch
 minimumReleaseAge: 5 days
 minimumReleaseAgeBehaviour: timestamp-required # Renovate's default: hold back unknown release times
@@ -152,6 +153,6 @@ custom:
   - files: [/(^|/)netlify\.toml$/] # GO_VERSION, NPM_VERSION, NODE_VERSION
     match: '# renovate: datasource=(?<datasource>\S+) depName=(?<depName>\S+)\s+.*?_VERSION = "v?(?<currentValue>\d+\.\d+\.\d+)"'
     versioning: semver
-  - files: ['/\.ya?ml$/'] # setup-helm `version:` inputs and fixture `semver:` values;
+  - files: ['/\.ya?ml$/'] # setup-helm / setup-task `version:` inputs and fixture `semver:` values;
     match: '# renovate: datasource=(?<datasource>\S+) depName=(?<depName>\S+)\s+[^\n]*?[:= ]v?(?<currentValue>\d+\.\d+\.\d+)'
-    versioning: semver # tool versions belong in .env, not here
+    versioning: semver # other tool versions belong in .env, not here
