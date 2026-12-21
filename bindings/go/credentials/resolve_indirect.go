@@ -26,6 +26,17 @@ func (g *Graph) resolveFromRepository(ctx context.Context, identity runtime.Iden
 
 	plugin, err := g.repositoryPluginProvider.GetRepositoryPlugin(ctx, identity)
 	if err != nil {
+		// If no plugin matched the exact lookup type, try the canonicalized consumer
+		// identity type (e.g. OCIRegistry/v1 -> OCIRegistry) before falling back to
+		// the wildcard AnyConsumerIdentityType.
+		if canonical := g.canonicalizeConsumerIdentity(identity); canonical.String() != identity.String() {
+			if canonPlugin, canonErr := g.repositoryPluginProvider.GetRepositoryPlugin(ctx, canonical); canonErr == nil {
+				plugin = canonPlugin
+				err = nil
+			}
+		}
+	}
+	if err != nil {
 		// in case of an error, we try to resolve the credentials using the AnyConsumerIdentityType
 		// this is a fallback resolution mechanism intended for plugins that do not mind which
 		// consumer identity type is used.

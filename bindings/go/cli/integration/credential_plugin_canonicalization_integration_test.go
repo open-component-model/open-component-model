@@ -21,8 +21,8 @@ import (
 )
 
 // Test_Integration_CredentialPluginCanonicalization verifies end-to-end that an external
-// CredentialPlugin process receives canonicalized unversioned consumer identities when
-// resolving versioned or aliased consumer entries through the CLI credential graph setup.
+// CredentialPlugin process matches canonicalized versioned or aliased consumer entries
+// through the CLI credential graph setup while still receiving the original lookup identity.
 func Test_Integration_CredentialPluginCanonicalization(t *testing.T) {
 	r := require.New(t)
 	ctx := t.Context()
@@ -73,9 +73,9 @@ func Test_Integration_CredentialPluginCanonicalization(t *testing.T) {
 	r.NoError(err)
 
 	tests := []struct {
-		name              string
-		lookup            runtime.Identity
-		expectedCanonType string
+		name                 string
+		lookup               runtime.Identity
+		expectedReceivedType string
 	}{
 		{
 			name: "HelmChartRepository/v1 consumer with HelmChartRepository lookup",
@@ -84,7 +84,7 @@ func Test_Integration_CredentialPluginCanonicalization(t *testing.T) {
 				runtime.IdentityAttributeHostname: "charts.example.com",
 				runtime.IdentityAttributePath:     "stable",
 			},
-			expectedCanonType: "HelmChartRepository",
+			expectedReceivedType: "HelmChartRepository",
 		},
 		{
 			name: "GPG consumer with GPG/v1alpha1 lookup",
@@ -92,7 +92,7 @@ func Test_Integration_CredentialPluginCanonicalization(t *testing.T) {
 				runtime.IdentityAttributeType: "GPG/v1alpha1",
 				"signature":                   "default",
 			},
-			expectedCanonType: "GPG",
+			expectedReceivedType: "GPG/v1alpha1",
 		},
 		{
 			name: "HTTP/v1 consumer with Wget/v1 lookup",
@@ -100,7 +100,7 @@ func Test_Integration_CredentialPluginCanonicalization(t *testing.T) {
 				runtime.IdentityAttributeType:     "Wget/v1",
 				runtime.IdentityAttributeHostname: "downloads.example.com",
 			},
-			expectedCanonType: "Wget",
+			expectedReceivedType: "Wget/v1",
 		},
 	}
 
@@ -117,7 +117,7 @@ func Test_Integration_CredentialPluginCanonicalization(t *testing.T) {
 				Properties map[string]string `json:"properties"`
 			}
 			r.NoError(json.Unmarshal(raw.Data, &payload))
-			r.Equal(tc.expectedCanonType, payload.Properties[runtime.IdentityAttributeType])
+			r.Equal(tc.expectedReceivedType, payload.Properties[runtime.IdentityAttributeType])
 		})
 	}
 }

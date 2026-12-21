@@ -115,15 +115,13 @@ func (g *Graph) Resolve(ctx context.Context, identity runtime.Identity) (runtime
 		return nil, fmt.Errorf("to be resolved from the credential graph, a consumer identity type is required: %w", err)
 	}
 
-	lookup := g.canonicalizeConsumerIdentity(identity)
-
 	// Attempt direct resolution via the DAG.
-	creds, err := g.resolveFromGraph(ctx, lookup)
+	creds, err := g.resolveFromGraph(ctx, identity)
 
 	// fall back to indirect resolution if we have a repository plugin provider
 	// otherwise leave error as is
 	if g.repositoryPluginProvider != nil && errors.Is(err, ErrNoDirectCredentials) {
-		creds, err = g.resolveFromRepository(ctx, lookup)
+		creds, err = g.resolveFromRepository(ctx, identity)
 	}
 
 	if err != nil {

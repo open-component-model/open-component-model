@@ -19,7 +19,7 @@ func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity)
 	if err != nil {
 		return nil, err
 	}
-	return g.resolveVertex(ctx, vertex, lookup)
+	return g.resolveVertex(ctx, vertex, identity)
 }
 
 // resolveVertex resolves credentials for identity from the given vertex. Plugin edges
