@@ -1,6 +1,6 @@
 ---
 title: ocm plugin grant
-description: Emit a plugin-privileges configuration granting privileges to a plugin.
+description: Emit a configuration granting an installed portable plugin the privileges it declares it needs.
 suppressTitle: true
 toc: true
 sidebar:
@@ -9,41 +9,40 @@ sidebar:
 
 ## ocm plugin grant
 
-Emit a plugin-privileges configuration granting privileges to a plugin.
+Emit a configuration granting an installed portable plugin the privileges it declares it needs.
 
 ### Synopsis
 
-Emit a plugin-privileges configuration document that grants one or more privileges to a portable plugin.
+Emit a plugin-privileges configuration document granting an installed portable (WebAssembly) plugin
+the privileges it requires.
 
-The command prints an OCM configuration document (type plugin.privileges.config.ocm.software)
-to standard output, or to the file given by --output. It does NOT modify your OCM configuration;
-supply the emitted document to a later command with --config, or merge it into your own config.
+The plugin is located by its file name in the portable-plugin directory (see --portable-plugin-directory).
+Its declared required privileges are read from the plugin's embedded metadata WITHOUT executing it, and a
+configuration document (type plugin.privileges.config.ocm.software, wrapped for direct use) is written to
+standard output, or to the file given by --output. Privileges the plugin marks optional are NOT granted;
+add them by editing the emitted document if you want the functionality they unlock.
 
-Each --grant is either a bare privilege type (a broad grant that matches any resource of that type)
-or "type=identity", where identity is a runtime identity string ("key=value,key2=value2") that scopes
-the grant to a specific resource.
+The command does NOT modify your OCM configuration. Use the emitted document as-is with --config, edit it
+to narrow the grants, or merge it into another configuration.
 
 ```
-ocm plugin grant <plugin-id> [flags]
+ocm plugin grant <plugin-file> [flags]
 ```
 
 ### Examples
 
 ```
-  # Grant a portable plugin a broad outbound-connection privilege, printing the config to stdout.
-  ocm plugin grant my-plugin --grant OutboundConnection
+  # Print the grant configuration an installed plugin needs.
+  ocm --portable-plugin-directory ./plugins plugin grant my-plugin.wasm
 
-  # Grant two privileges, one scoped to a specific host, writing the config to a file.
-  ocm plugin grant my-plugin --grant fs:temp --grant 'OutboundConnection=hostname=example.com,port=443' --output grants.yaml
-
-  # Use the emitted grants with a later command.
+  # Write it to a file, then use it when running a command.
+  ocm --portable-plugin-directory ./plugins plugin grant my-plugin.wasm --output grants.yaml
   ocm --config grants.yaml --portable-plugin-directory ./plugins add component-version ...
 ```
 
 ### Options
 
 ```
-      --grant stringArray   a privilege to grant: "type" (broad) or "type=identity" (scoped); repeatable
   -h, --help[=true|false]   help for grant
       --output string       file to write the configuration document to (default: standard output)
 ```

@@ -72,6 +72,6 @@ ocm plugin [flags]
 ### SEE ALSO
 
 * [ocm]({{< relref "ocm.md" >}})	 - The official Open Component Model (OCM) CLI
-* [ocm plugin grant]({{< relref "ocm_plugin_grant.md" >}})	 - Emit a plugin-privileges configuration granting privileges to a plugin.
+* [ocm plugin grant]({{< relref "ocm_plugin_grant.md" >}})	 - Emit a configuration granting an installed portable plugin the privileges it declares it needs.
 * [ocm plugin registry]({{< relref "ocm_plugin_registry.md" >}})	 - Manage plugin registries
 

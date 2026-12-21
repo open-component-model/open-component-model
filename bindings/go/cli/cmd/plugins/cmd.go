@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"ocm.software/open-component-model/bindings/go/cli/cmd/plugins/get"
+	"ocm.software/open-component-model/bindings/go/cli/cmd/plugins/grant"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/plugins/list"
 )
 
@@ -29,6 +30,7 @@ func New() *cobra.Command {
 	registry.AddCommand(list.New())
 
 	cmd.AddCommand(registry)
+	cmd.AddCommand(grant.New())
 
 	return cmd
 }

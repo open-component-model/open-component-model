@@ -23,6 +23,15 @@ func PreRunE(cmd *cobra.Command, _ []string) error {
 // Config holds setup values. CLI flags can override these.
 type Config struct {
 	setup.FilesystemConfigOptions
+
+	// WithoutPlugins skips plugin-manager and credential-graph setup. A
+	// command whose purpose precludes loading or initializing plugins uses
+	// this -- most notably `ocm plugin grant`, which must inspect a
+	// plugin's declared privileges before anything has been granted:
+	// registering the not-yet-granted plugin would fail the startup gate
+	// (a chicken-and-egg) and would initialize plugins the user has not
+	// opted into running.
+	WithoutPlugins bool
 }
 
 // PreRunEWithConfig applies initial config, then merges CLI flags, then finalizes setup.
@@ -54,12 +63,15 @@ func PreRunEWithConfig(cmd *cobra.Command, cfg Config) error {
 	// Apply filesystem config
 	setup.FilesystemConfig(cmd, cfg.FilesystemConfigOptions)
 
-	// Remaining setup
-	if err := setup.PluginManager(cmd); err != nil {
-		return fmt.Errorf("setup plugin manager: %w", err)
-	}
-	if err := setup.CredentialGraph(cmd); err != nil {
-		return fmt.Errorf("setup credential graph: %w", err)
+	// Remaining setup. The credential graph is built from the plugin
+	// manager's registries, so it is skipped together with the manager.
+	if !cfg.WithoutPlugins {
+		if err := setup.PluginManager(cmd); err != nil {
+			return fmt.Errorf("setup plugin manager: %w", err)
+		}
+		if err := setup.CredentialGraph(cmd); err != nil {
+			return fmt.Errorf("setup credential graph: %w", err)
+		}
 	}
 	ocmctx.Register(cmd)
 

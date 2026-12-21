@@ -13,6 +13,7 @@ import (
 
 	"ocm.software/open-component-model/bindings/go/cli/cmd/get/config"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/internal/test"
+	privilegesv1 "ocm.software/open-component-model/bindings/go/cli/internal/plugin/privileges/spec/config/v1"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	versioningv1alpha1 "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	ocicachev1alpha1 "ocm.software/open-component-model/bindings/go/oci/spec/config/cache/v1alpha1"
@@ -241,4 +242,41 @@ func TestGetConfig_OpenStdinIsNotReadWithoutDash(t *testing.T) {
 	rest, err := io.ReadAll(reader)
 	r.NoError(err)
 	r.Equal(stdinConfig, string(rest), "stdin must not be read")
+}
+
+// TestGetEffectiveConfig_IncludesPluginPrivileges verifies that a configured
+// plugin-privileges entry -- the config type `ocm plugin grant` emits -- is
+// surfaced by "ocm get config", the inspection path for granted privileges.
+func TestGetEffectiveConfig_IncludesPluginPrivileges(t *testing.T) {
+	r := require.New(t)
+
+	raw := &runtime.Raw{}
+	r.NoError(json.Unmarshal([]byte(`{
+        "type": "plugin.privileges.config.ocm.software/v1",
+        "plugins": [
+            {
+                "pluginID": "needsnet",
+                "grants": [{"type": "OutboundConnection"}]
+            }
+        ]
+    }`), raw))
+	cfg := &genericv1.Config{
+		Type:           runtime.NewVersionedType(genericv1.ConfigType, genericv1.ConfigTypeV1),
+		Configurations: []*runtime.Raw{raw},
+	}
+
+	eff, err := config.GetEffectiveConfig(cfg)
+	r.NoError(err)
+
+	var found *privilegesv1.Config
+	for _, entry := range eff.Configurations {
+		if pc, ok := entry.(*privilegesv1.Config); ok {
+			found = pc
+			break
+		}
+	}
+	r.NotNil(found, "plugin privileges config must appear in the effective configuration")
+	grants := found.GrantsFor("needsnet")
+	r.Len(grants, 1)
+	r.Equal("OutboundConnection", grants[0].Type)
 }
