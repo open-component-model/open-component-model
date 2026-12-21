@@ -14,6 +14,7 @@ import (
 // resolveFromGraph resolves credentials for a given identity by traversing the graph.
 // Returns a runtime.Typed credential stored on the matching node.
 func (g *Graph) resolveFromGraph(ctx context.Context, identity runtime.Identity) (runtime.Typed, error) {
+	// Canonicalize only for node lookup so plugins still receive the original identity.
 	lookup := g.canonicalizeConsumerIdentity(identity)
 	vertex, err := g.matchAnyNode(lookup)
 	if err != nil {
