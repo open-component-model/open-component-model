@@ -49,7 +49,6 @@ import (
 	"ocm.software/open-component-model/bindings/go/notation/signing/v1alpha1"
 	notationcredsspec "ocm.software/open-component-model/bindings/go/notation/spec/credentials"
 	notationcredsv1 "ocm.software/open-component-model/bindings/go/notation/spec/credentials/v1"
-	notationidentity "ocm.software/open-component-model/bindings/go/notation/spec/identity"
 	identityv1 "ocm.software/open-component-model/bindings/go/notation/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
@@ -91,10 +90,16 @@ func (h *Handler) GetCredentialTypeScheme() *runtime.Scheme {
 	return notationcredsspec.Scheme
 }
 
+var consumerIdentityScheme = func() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	identityv1.MustRegisterIdentityType(scheme)
+	return scheme
+}()
+
 // GetConsumerIdentityTypeScheme returns the consumer identity types this handler
 // resolves credentials for (Notation/v1 and its unversioned alias).
 func (h *Handler) GetConsumerIdentityTypeScheme() *runtime.Scheme {
-	return notationidentity.Scheme
+	return consumerIdentityScheme
 }
 
 // Sign signs the descriptor digest via notation.SignBlob using the private key

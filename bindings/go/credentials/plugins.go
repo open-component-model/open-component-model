@@ -24,6 +24,8 @@ type RepositoryPlugin interface {
 	// identity, returning a runtime.Typed credential.
 	// The credentials parameter contains any pre-resolved credentials from the credential
 	// graph; it may be nil when no graph credentials are available for this repository.
+	// When the graph is configured with a ConsumerIdentityTypeScheme, identity has
+	// already been canonicalized to the unversioned spelling of its default type.
 	Resolve(ctx context.Context, cfg runtime.Typed, identity runtime.Identity, credentials runtime.Typed) (runtime.Typed, error)
 }
 

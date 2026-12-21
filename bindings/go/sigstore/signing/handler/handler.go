@@ -26,7 +26,6 @@ import (
 	oidcv1 "ocm.software/open-component-model/bindings/go/sigstore/spec/credentials/oidcidentitytoken/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/sigstore/spec/credentials/trustedroot"
 	trustedrootv1 "ocm.software/open-component-model/bindings/go/sigstore/spec/credentials/trustedroot/v1alpha1"
-	sigstoreidentity "ocm.software/open-component-model/bindings/go/sigstore/spec/identity"
 	signerv1 "ocm.software/open-component-model/bindings/go/sigstore/spec/identity/signer/v1alpha1"
 	verifierv1 "ocm.software/open-component-model/bindings/go/sigstore/spec/identity/verifier/v1alpha1"
 )
@@ -527,9 +526,16 @@ func (h *Handler) GetCredentialTypeScheme() *runtime.Scheme {
 	return scheme
 }
 
+var consumerIdentityScheme = func() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	signerv1.MustRegisterIdentityType(scheme)
+	verifierv1.MustRegisterIdentityType(scheme)
+	return scheme
+}()
+
 // GetConsumerIdentityTypeScheme returns the consumer identity types this handler
 // resolves credentials for (SigstoreSigner/v1alpha1, SigstoreVerifier/v1alpha1 and
 // their unversioned aliases).
 func (h *Handler) GetConsumerIdentityTypeScheme() *runtime.Scheme {
-	return sigstoreidentity.Scheme
+	return consumerIdentityScheme
 }

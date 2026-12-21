@@ -333,6 +333,75 @@ func TestIngestConsumerIdentityAliasCanonicalization(t *testing.T) {
 			"hostname":                    "localhost",
 		}, receivedIdentity)
 	})
+
+	t.Run("repository plugin receives canonicalized consumer identity on indirect fallback", func(t *testing.T) {
+		r := require.New(t)
+
+		repoType := runtime.NewVersionedType("TestRepo", "v1")
+		repoScheme := runtime.NewScheme()
+		r.NoError(repoScheme.RegisterWithAlias(&runtime.Raw{}, repoType))
+
+		var lookupType runtime.Type
+		var receivedIdentity runtime.Identity
+		repoPlugin := &recordingRepositoryPlugin{
+			resolveFn: func(_ context.Context, _ runtime.Typed, identity runtime.Identity, _ runtime.Typed) (runtime.Typed, error) {
+				receivedIdentity = identity.Clone()
+				return &v1.DirectCredentials{
+					Type:       runtime.NewVersionedType(v1.CredentialsType, v1.Version),
+					Properties: map[string]string{"token": "from-repo-plugin"},
+				}, nil
+			},
+		}
+
+		config := &credentialruntime.Config{
+			Repositories: []credentialruntime.RepositoryConfigEntry{
+				{
+					Repository: &runtime.Raw{
+						Type: repoType,
+						Data: []byte(`{"type":"TestRepo/v1"}`),
+					},
+				},
+			},
+		}
+
+		graph, err := credentials.ToGraph(ctx, config, credentials.Options{
+			ConsumerIdentityTypeScheme:     identityScheme,
+			CredentialRepositoryTypeScheme: repoScheme,
+			RepositoryPluginProvider: credentials.GetRepositoryPluginFn(
+				func(_ context.Context, typed runtime.Typed) (credentials.RepositoryPlugin, error) {
+					lookupType = typed.GetType()
+					return repoPlugin, nil
+				},
+			),
+		})
+		r.NoError(err)
+
+		resolved, err := graph.Resolve(ctx, runtime.Identity{
+			runtime.IdentityAttributeType: "Alias/v1",
+			"hostname":                    "localhost",
+		})
+		r.NoError(err)
+		dc, ok := resolved.(*v1.DirectCredentials)
+		r.True(ok, "expected *v1.DirectCredentials, got %T", resolved)
+		r.Equal("from-repo-plugin", dc.Properties["token"])
+		r.Equal(runtime.NewUnversionedType("Example"), lookupType)
+		r.Equal(runtime.Identity{
+			runtime.IdentityAttributeType: "Example",
+			"hostname":                    "localhost",
+		}, receivedIdentity)
+	})
+}
+
+type recordingRepositoryPlugin struct {
+	resolveFn func(context.Context, runtime.Typed, runtime.Identity, runtime.Typed) (runtime.Typed, error)
+}
+
+func (p *recordingRepositoryPlugin) ConsumerIdentityForConfig(context.Context, runtime.Typed) (runtime.Identity, error) {
+	return nil, errors.New("no config credentials")
+}
+
+func (p *recordingRepositoryPlugin) Resolve(ctx context.Context, cfg runtime.Typed, identity runtime.Identity, creds runtime.Typed) (runtime.Typed, error) {
+	return p.resolveFn(ctx, cfg, identity, creds)
 }
 
 type recordingCredentialPlugin struct {
