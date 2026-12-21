@@ -66,10 +66,11 @@ type Graph struct {
 	consumerIdentityTypeScheme   *runtime.Scheme              // optional: enables canonicalization of consumer identity alias types
 }
 
-// canonicalizeConsumerIdentity resolves the type of a config-authored consumer identity
-// through the consumer identity type scheme. Registered aliases resolve to the unversioned
-// spelling of their default type, which is the spelling identity producers use when matching.
-// Identities that don't match anything registered are returned unchanged.
+// canonicalizeConsumerIdentity resolves the type of a consumer identity (config-authored
+// at ingest time or lookup at resolve time) through the consumer identity type scheme.
+// Registered aliases resolve to the unversioned spelling of their default type, so config
+// and lookup identities match regardless of whether either side uses a versioned or alias
+// spelling. Identities that don't match anything registered are returned unchanged.
 func (g *Graph) canonicalizeConsumerIdentity(identity runtime.Identity) runtime.Identity {
 	if g.consumerIdentityTypeScheme == nil {
 		return identity

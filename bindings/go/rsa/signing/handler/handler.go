@@ -28,6 +28,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
 	rsacredentialspec "ocm.software/open-component-model/bindings/go/rsa/spec/credentials"
 	rsacredentialsv1 "ocm.software/open-component-model/bindings/go/rsa/spec/credentials/v1"
+	rsaidentity "ocm.software/open-component-model/bindings/go/rsa/spec/identity"
 	identityv1 "ocm.software/open-component-model/bindings/go/rsa/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
@@ -641,7 +642,5 @@ func (h *Handler) GetCredentialTypeScheme() *runtime.Scheme {
 // GetConsumerIdentityTypeScheme returns the consumer identity types this handler
 // resolves credentials for (RSA/v1 and its v1alpha1 and unversioned aliases).
 func (h *Handler) GetConsumerIdentityTypeScheme() *runtime.Scheme {
-	scheme := runtime.NewScheme()
-	identityv1.MustRegisterIdentityType(scheme)
-	return scheme
+	return rsaidentity.Scheme
 }

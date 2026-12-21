@@ -29,6 +29,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/gpg/signing/handler/internal/gpgbinary"
 	gpgcredentialsspec "ocm.software/open-component-model/bindings/go/gpg/spec/credentials"
 	gpgcredentialsv1 "ocm.software/open-component-model/bindings/go/gpg/spec/credentials/v1alpha1"
+	gpgidentity "ocm.software/open-component-model/bindings/go/gpg/spec/identity"
 	identityv1 "ocm.software/open-component-model/bindings/go/gpg/spec/identity/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/gpg/spec/signing/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -314,9 +315,7 @@ func (h *Handler) GetCredentialTypeScheme() *runtime.Scheme {
 // GetConsumerIdentityTypeScheme returns the consumer identity types this handler
 // resolves credentials for (GPG/v1alpha1 and its unversioned alias).
 func (h *Handler) GetConsumerIdentityTypeScheme() *runtime.Scheme {
-	scheme := runtime.NewScheme()
-	identityv1.MustRegisterIdentityType(scheme)
-	return scheme
+	return gpgidentity.Scheme
 }
 
 // convertCredentials returns the typed credentials; nil creds yield empty credentials.

@@ -275,6 +275,77 @@ func TestIngestConsumerIdentityAliasCanonicalization(t *testing.T) {
 		})
 		r.ErrorIs(err, credentials.ErrNotFound)
 	})
+
+	t.Run("credential plugin receives canonicalized consumer identity", func(t *testing.T) {
+		r := require.New(t)
+
+		pluginType := runtime.NewVersionedType("CustomPlugin", "v1")
+		var receivedIdentity runtime.Identity
+		plugin := &recordingCredentialPlugin{
+			consumerID: runtime.Identity{
+				runtime.IdentityAttributeType: pluginType.String(),
+				"instance":                    "default",
+			},
+			resolveFn: func(_ context.Context, identity runtime.Identity, _ runtime.Typed) (runtime.Typed, error) {
+				receivedIdentity = identity.Clone()
+				return &v1.DirectCredentials{
+					Type:       runtime.NewVersionedType(v1.CredentialsType, v1.Version),
+					Properties: map[string]string{"token": "from-plugin"},
+				}, nil
+			},
+		}
+
+		config := &credentialruntime.Config{
+			Consumers: []credentialruntime.Consumer{
+				{
+					Identities: []runtime.Identity{{
+						runtime.IdentityAttributeType: "Alias/v1",
+						"hostname":                    "localhost",
+					}},
+					Credentials: []runtime.Typed{&runtime.Raw{
+						Type: pluginType,
+						Data: []byte(`{"type":"CustomPlugin/v1"}`),
+					}},
+				},
+			},
+		}
+
+		graph, err := credentials.ToGraph(ctx, config, credentials.Options{
+			ConsumerIdentityTypeScheme: identityScheme,
+			CredentialPluginProvider: credentials.GetCredentialPluginFn(
+				func(context.Context, runtime.Typed) (credentials.CredentialPlugin, error) {
+					return plugin, nil
+				},
+			),
+		})
+		r.NoError(err)
+
+		resolved, err := graph.Resolve(ctx, runtime.Identity{
+			runtime.IdentityAttributeType: "Example/v1",
+			"hostname":                    "localhost",
+		})
+		r.NoError(err)
+		dc, ok := resolved.(*v1.DirectCredentials)
+		r.True(ok, "expected *v1.DirectCredentials, got %T", resolved)
+		r.Equal("from-plugin", dc.Properties["token"])
+		r.Equal(runtime.Identity{
+			runtime.IdentityAttributeType: "Example",
+			"hostname":                    "localhost",
+		}, receivedIdentity)
+	})
+}
+
+type recordingCredentialPlugin struct {
+	consumerID runtime.Identity
+	resolveFn  func(context.Context, runtime.Identity, runtime.Typed) (runtime.Typed, error)
+}
+
+func (p *recordingCredentialPlugin) GetConsumerIdentity(context.Context, runtime.Typed) (runtime.Identity, error) {
+	return p.consumerID, nil
+}
+
+func (p *recordingCredentialPlugin) Resolve(ctx context.Context, identity runtime.Identity, creds runtime.Typed) (runtime.Typed, error) {
+	return p.resolveFn(ctx, identity, creds)
 }
 
 type failingIdentityCredentialPlugin struct{}

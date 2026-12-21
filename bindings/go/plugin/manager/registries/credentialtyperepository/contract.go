@@ -14,7 +14,7 @@ type BuiltinCredentialTypeSchemeProviderPlugin interface {
 // for their own consumer identity types (e.g. the wget input method and resource
 // repository). The scheme must register every type alias under which consumers address
 // the plugin (e.g. HTTP for Wget), so that the credential graph can canonicalize
-// config-authored consumer identities to the spelling identity producers use.
+// config-authored and lookup consumer identities to a common unversioned spelling.
 // Registration via RegisterInternalCredentialTypeSchemeProvider picks it up automatically.
 type ConsumerIdentityTypeSchemeProvider interface {
 	GetConsumerIdentityTypeScheme() *runtime.Scheme
