@@ -114,6 +114,9 @@ rules:
   - managers: [gomod] # indirect via helm -> k8s.io/cli-runtime and bound to its
     names: [sigs.k8s.io/kustomize/api, sigs.k8s.io/kustomize/kyaml] # release train (#4184, #4185);
     ignore: true # the Kubernetes group raises them via MVS + go mod tidy
+  - managers: [gomod] # pinned to a main commit for the blob signing API (#3625), which no
+    names: [github.com/notaryproject/notation-go] # release has yet: every tag sorts above the
+    ignore: true # pseudo-version but holds older code that does not compile (#4629)
   - managers: [github-actions] # tracked on @main on purpose (.github/workflows/stale.yaml):
     names: [open-component-model/.github, open-component-model/.github/**] # no SHA re-pin
     ignore: true
