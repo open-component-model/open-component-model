@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -165,7 +167,9 @@ func (t *TransferOCIArtifactToLocalBlob) Transform(ctx context.Context, step run
 			}
 		}
 	}
-	content, err := t.Repository.DownloadResource(ctx, sourceResource, creds)
+	content, err := inSpan(ctx, SpanDownloadResource, resourceAttrs(sourceResource), func(ctx context.Context) (blob.ReadOnlyBlob, error) {
+		return t.Repository.DownloadResource(ctx, sourceResource, creds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed downloading OCI artifact %v: %w", sourceResource.ToIdentity(), err)
 	}
@@ -243,7 +247,9 @@ func (t *TransferLocalBlobToOCIArtifact) Transform(ctx context.Context, step run
 		return nil, err
 	}
 
-	updated, err := t.Repository.UploadResource(ctx, targetResource, content, creds)
+	updated, err := inSpan(ctx, SpanUploadResource, resourceAttrs(targetResource), func(ctx context.Context) (*descriptor.Resource, error) {
+		return t.Repository.UploadResource(ctx, targetResource, content, creds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed uploading OCI artifact %v: %w", targetResource.ToIdentity(), err)
 	}
@@ -303,7 +309,15 @@ func (src localBlobSource) open(ctx context.Context, provider repository.Compone
 	if repo, err = repository.PinRepository(repo, src.component, src.version, src.digest); err != nil {
 		return nil, nil, err
 	}
-	content, resource, err := repo.GetLocalResource(ctx, src.component, src.version, src.resourceIdentity)
+	var resource *descriptor.Resource
+	content, err := inSpan(ctx, SpanGetLocalResource, append(identityAttrs(src.resourceIdentity),
+		attribute.String(oci.AttrComponentName, src.component),
+		attribute.String(oci.AttrComponentVersion, src.version),
+	), func(ctx context.Context) (_ blob.ReadOnlyBlob, err error) {
+		var b blob.ReadOnlyBlob
+		b, resource, err = repo.GetLocalResource(ctx, src.component, src.version, src.resourceIdentity)
+		return b, err
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed getting local resource %v from component %s:%s: %w", src.resourceIdentity, src.component, src.version, err)
 	}
@@ -352,7 +366,9 @@ func componentVersionRepository(ctx context.Context, provider repository.Compone
 			}
 		}
 	}
-	repo, err := provider.GetComponentVersionRepository(ctx, spec, creds)
+	repo, err := inSpan(ctx, SpanGetRepository, repositoryAttrs(spec), func(ctx context.Context) (repository.ComponentVersionRepository, error) {
+		return provider.GetComponentVersionRepository(ctx, spec, creds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed getting component version repository: %w", err)
 	}

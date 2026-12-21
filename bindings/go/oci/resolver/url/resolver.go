@@ -23,6 +23,12 @@ import (
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
+// New returns a [CachingResolver] for the base URL set in opts.
+//
+// The base client gets a client span for each round trip, on the global
+// OpenTelemetry tracer provider. A request retried by the OCM HTTP client
+// shares one span, and each redirect hop gets its own. Only an oras
+// *auth.Client or an *http.Client is instrumented, through a copy.
 func New(opts ...Option) (*CachingResolver, error) {
 	resolver := &CachingResolver{}
 	for _, opt := range opts {
@@ -32,6 +38,8 @@ func New(opts ...Option) (*CachingResolver, error) {
 	if resolver.baseURL == "" {
 		return nil, fmt.Errorf("base URL must be set")
 	}
+
+	resolver.baseClient = instrument(resolver.baseClient)
 
 	return resolver, nil
 }
@@ -89,8 +97,10 @@ func (resolver *CachingResolver) SetReferenceCache(c *cache.ReferenceCache) {
 	resolver.referenceCache.Store(c)
 }
 
+// SetClient sets the base client for subsequently created stores. It is
+// instrumented as in [New].
 func (resolver *CachingResolver) SetClient(client remote.Client) {
-	resolver.baseClient = client
+	resolver.baseClient = instrument(client)
 }
 
 func (resolver *CachingResolver) BasePath() string {

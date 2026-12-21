@@ -5,7 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
 	"ocm.software/open-component-model/bindings/go/repository/component/resolvers"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/transfer/internal"
@@ -34,7 +39,12 @@ func BuildGraphDefinition(
 	cfg *transferv1alpha1.Config,
 	uploaders []transferv1alpha1.UploaderConfig,
 	mappings ...Mapping,
-) (*transformv1alpha1.TransformationGraphDefinition, error) {
+) (_ *transformv1alpha1.TransformationGraphDefinition, err error) {
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanBuildGraphDefinition,
+		trace.WithAttributes(attribute.Int(AttrMappings, len(mappings))))
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
+
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid transfer config: %w", err)
 	}
@@ -65,7 +75,12 @@ func BuildGraphDefinition(
 	return internal.BuildGraphDefinition(ctx, roots, resolved, uploaders)
 }
 
-func collectTransferRoots(ctx context.Context, mappings []Mapping) (map[string]internal.TransferRoot, error) {
+func collectTransferRoots(ctx context.Context, mappings []Mapping) (_ map[string]internal.TransferRoot, err error) {
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanCollectTransferRoots,
+		trace.WithAttributes(attribute.Int(AttrMappings, len(mappings))))
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
+
 	if len(mappings) == 0 {
 		return nil, fmt.Errorf("no transfer mappings specified")
 	}
@@ -124,16 +139,23 @@ func collectTransferRoots(ctx context.Context, mappings []Mapping) (map[string]i
 			ExpectedDigest:   rd.digest,
 		}
 	}
+	span.SetAttributes(attribute.Int(AttrRoots, len(roots)))
 	return roots, nil
 }
 
-func resolveMapping(ctx context.Context, m *Mapping) ([]ComponentID, error) {
+func resolveMapping(ctx context.Context, m *Mapping) (ids []ComponentID, err error) {
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanResolveMapping)
+	defer span.End()
+	defer func() {
+		span.SetAttributes(attribute.Int(AttrComponents, len(ids)))
+		telemetry.FailSpan(span, err)
+	}()
+
 	if m.ComponentLister != nil && len(m.Components) > 0 {
 		return nil, fmt.Errorf("cannot combine Components with ComponentLister in the same mapping")
 	}
 
 	if m.ComponentLister != nil {
-		var ids []ComponentID
 		if err := m.ComponentLister.ListComponentVersions(ctx, func(batch []ComponentID) error {
 			ids = append(ids, batch...)
 			return nil

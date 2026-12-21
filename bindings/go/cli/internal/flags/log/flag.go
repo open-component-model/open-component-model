@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"ocm.software/open-component-model/bindings/go/cli/internal/flags/enum"
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
 )
 
 // Log format constants
@@ -129,7 +130,8 @@ func GetBaseLogger(cmd *cobra.Command) (*slog.Logger, error) {
 		return nil, fmt.Errorf("invalid log format: %s", format)
 	}
 
-	return slog.New(handler), nil
+	// Records logged with a context that holds a span carry its trace_id and span_id.
+	return slog.New(telemetry.NewTraceHandler(handler)), nil
 }
 
 // loggerLevelFromCommand converts the log level string from the command flags
