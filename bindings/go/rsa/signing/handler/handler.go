@@ -637,3 +637,15 @@ func rsaIdentityToMap(id *identityv1.RSAIdentity) runtime.Identity {
 func (h *Handler) GetCredentialTypeScheme() *runtime.Scheme {
 	return rsacredentialspec.Scheme
 }
+
+var consumerIdentityScheme = func() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	identityv1.MustRegisterIdentityType(scheme)
+	return scheme
+}()
+
+// GetConsumerIdentityTypeScheme returns the consumer identity types this handler
+// resolves credentials for (RSA/v1 and its v1alpha1 and unversioned aliases).
+func (h *Handler) GetConsumerIdentityTypeScheme() *runtime.Scheme {
+	return consumerIdentityScheme
+}
