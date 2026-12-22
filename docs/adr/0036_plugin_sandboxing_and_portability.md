@@ -222,6 +222,31 @@ copy into their build tooling to avoid depending on an external toolchain. JSON
 produced at build time by ordinary CI tooling, where JSON is the lower-friction
 format.
 
+### Plugin configuration (consumed config types)
+
+A portable plugin that consumes OCM configuration declares the config types it
+needs in its metadata (`supportedConfigTypes`) — the same declaration a native
+plugin makes in its capabilities spec. The host resolves that declaration at
+registration: it filters the user's OCM configuration down to entries whose
+type matches a declared type (exact `runtime.Type` match), and a plugin that
+declared types for which the configuration has no entries **fails
+registration**, with the same error the native path produces. Configuration a
+plugin consumes is drawn from the user's existing OCM configuration — **no new
+flag or config surface exists for this** (see "User-facing configuration").
+
+Delivery is the portable counterpart of the native `--config` argv: the
+manager builds the **same wire document** a native plugin receives
+(`plugin/manager/types.Config`: plugin id, idle timeout, and the matching
+configurations) and the runner writes it, at every instantiation, as a
+**reserved `config` file** in the descriptor directory (`/abi/config`). The
+guest reads it with ordinary file I/O — during `_initialize` or at the start
+of an export, at its discretion. No additional preopen, mount, or privilege is
+involved: configuration is a plugin-declared need (the declaration is static
+metadata read before execution, and the content comes from the user's own
+configuration), so unlike `/net`, `/credentials`, or `/tmp` it is not a grant.
+The `ConnectionType` field of the document has no meaning for the portable
+kind (there is no connection) and is left empty.
+
 ### Relationship to ADR-0035 (TOI threat model)
 
 ADR-0035 requirement **R11** calls for an opt-in plus allow-list for implementor-supplied
@@ -970,6 +995,11 @@ acceptable. The user-facing surface the `portable` kind requires is:
   config and produced/edited through the grant commands (`ocm download plugin --grant`, `ocm
   plugin grant`) and inspected through `ocm get config` and `ocm describe` (see "Declaring,
   disclosing, and granting privileges" and "Privilege evaluation model").
+- **Consumed configuration needs no new surface.** A portable plugin's consumed config types
+  are satisfied from the user's existing OCM configuration (`generic.config.ocm.software`
+  entries); the user configures a plugin the same way they already configure every other OCM
+  consumer of typed configuration. A plugin whose declared config types have no matching
+  entries fails registration with an actionable error (see "Plugin configuration").
 
 **Deliberately NOT added:** a portable analogue of the native `--plugin-shutdown-timeout` flag.
 That flag bounds how long the core waits before force-killing a native plugin *subprocess* at

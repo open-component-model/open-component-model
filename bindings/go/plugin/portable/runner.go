@@ -96,6 +96,21 @@ type Plugin struct {
 	compiled wazero.CompiledModule
 	contract Contract
 	exports  *set.TreeSet[string]
+	// configData is the serialized plugin-configuration document delivered to
+	// the guest as the /abi/config file at every instantiation. It is attached
+	// once at registration (by the manager, which owns the wire format) and
+	// then only read, so concurrent Invokes are race-free. nil means the
+	// plugin declared no consumed config types and no config file is written.
+	configData []byte
+}
+
+// AttachConfig attaches the serialized plugin-configuration document the host
+// delivers to the guest as the DescriptorConfig file at every instantiation.
+// The manager builds and marshals this document (the same wire format a native
+// plugin receives on its --config argv); the plugin only carries and writes it.
+// A nil or empty document detaches any previously attached config.
+func (p *Plugin) AttachConfig(config []byte) {
+	p.configData = config
 }
 
 // Load compiles a portable plugin module and verifies that it exports every
@@ -231,7 +246,9 @@ type InvokeOptions struct {
 //
 // It realizes the ADR's descriptor transport on wazero: the host creates a
 // private directory holding the input/output/error streams as files and passes
-// it to the guest as its single preopened directory. The log stream is handled
+// it to the guest as its single preopened directory. A plugin that declared
+// consumed config types additionally finds its configuration document there as
+// the config file (see AttachConfig). The log stream is handled
 // differently -- it is the guest's stderr, which the host connects to an
 // in-memory pipe and consumes line by line in a goroutine while the guest runs
 // (streamPluginLog), re-emitting each line into the host logger with plugin
@@ -299,6 +316,15 @@ func (p *Plugin) invokeWith(ctx context.Context, export string, req Request, opt
 	for _, name := range []string{DescriptorOutput, DescriptorError} {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
 			return Result{}, fmt.Errorf("creating %s descriptor: %w", name, err)
+		}
+	}
+	// The plugin-configuration document (only when the plugin declared consumed
+	// config types and matching configuration was found at registration). It
+	// must exist BEFORE instantiation so the guest can read it during _initialize
+	// or at the start of an export.
+	if p.configData != nil {
+		if err := os.WriteFile(filepath.Join(dir, DescriptorConfig), p.configData, 0o600); err != nil {
+			return Result{}, fmt.Errorf("writing %s descriptor: %w", DescriptorConfig, err)
 		}
 	}
 

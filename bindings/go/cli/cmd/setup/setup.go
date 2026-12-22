@@ -128,6 +128,11 @@ func PluginManager(cmd *cobra.Command) error {
 		if d, err := cmd.Flags().GetDuration(ocmcmd.PortableIdleTimeoutFlag); err == nil && d > 0 {
 			portableOpts = append(portableOpts, manager.WithPortableIdleTimeout(d))
 		}
+		// Consumed-config delivery: plugins declaring supportedConfigTypes get
+		// the matching entries from the user's OCM configuration (the portable
+		// counterpart of the native --config channel). nil configuration skips
+		// the check, mirroring the native path.
+		portableOpts = append(portableOpts, manager.WithPortableConfiguration(ocmctx.FromContext(cmd.Context()).Configuration()))
 		if err := pluginManager.RegisterPortablePlugins(cmd.Context(), expandedPortableDir, grantProvider, portableOpts...); err != nil &&
 			!errors.Is(err, manager.ErrNoPluginsFound) {
 			return fmt.Errorf("could not register portable plugins: %w", err)

@@ -1,0 +1,9 @@
+{
+  "capabilities": [
+    {
+      "contractType": "digestProcessorRepository",
+      "supportedTypes": ["portableConfigAccess"]
+    }
+  ],
+  "supportedConfigTypes": ["portableTestConfig/v1alpha1"]
+}

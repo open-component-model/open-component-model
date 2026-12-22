@@ -77,6 +77,15 @@ const (
 	// transport carries it on the guest's stderr (a live, host-observed stream),
 	// not as a file in the preopened directory like the other three.
 	DescriptorLog = "log"
+	// DescriptorConfig carries the plugin-configuration document the host
+	// writes for plugins that declare consumed config types. It is the same
+	// JSON document a native plugin receives on its --config argv (see
+	// plugin/manager/types.Config): the portable counterpart of that channel.
+	// The host writes it into the preopened descriptor directory before the
+	// module is instantiated, so the guest reads it with ordinary file I/O at
+	// any point. The name is reserved: the host never materializes anything
+	// else under it.
+	DescriptorConfig = "config"
 )
 
 // Export constants name the WebAssembly functions a portable plugin exports,

@@ -2,11 +2,14 @@ package manager
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"time"
 
+	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	digestprocessorv1 "ocm.software/open-component-model/bindings/go/plugin/manager/contracts/digestprocessor/v1"
+	mtypes "ocm.software/open-component-model/bindings/go/plugin/manager/types"
 	"ocm.software/open-component-model/bindings/go/plugin/portable"
 	"ocm.software/open-component-model/bindings/go/plugin/portable/privilege"
 	"ocm.software/open-component-model/bindings/go/runtime"
@@ -37,6 +40,7 @@ type PortableOption func(*portableOptions)
 
 type portableOptions struct {
 	idleTimeout time.Duration
+	config      *genericv1.Config
 }
 
 // WithPortableIdleTimeout sets the idle execution timeout for portable plugin
@@ -44,6 +48,29 @@ type portableOptions struct {
 // portable.WithIdleTimeout on the runner the manager owns.
 func WithPortableIdleTimeout(d time.Duration) PortableOption {
 	return func(o *portableOptions) { o.idleTimeout = d }
+}
+
+// WithPortableConfiguration provides the user's OCM configuration to portable
+// plugin registration. A plugin that declares consumed config types
+// (PortableCapabilities.SupportedConfigTypes) receives the configuration
+// entries matching those types -- the portable counterpart of the native
+// --config argv channel. A plugin that declares config types for which the
+// configuration has no entries fails registration, exactly as the native
+// registration path does. A nil configuration provides no entries and skips
+// the check, mirroring the native path.
+func WithPortableConfiguration(c *genericv1.Config) PortableOption {
+	return func(o *portableOptions) { o.config = c }
+}
+
+// portableIdleTimeout maps the configured idle timeout to the wire format of
+// the plugin-config document: absent means no timeout (the portable default),
+// mirroring how the native document always carries the native idle timeout.
+func portableIdleTimeout(d time.Duration) *mtypes.Duration {
+	if d <= 0 {
+		return nil
+	}
+	t := mtypes.Duration(d)
+	return &t
 }
 
 // RegisterPortablePlugins discovers portable (WebAssembly) plugins in portableDir,
@@ -81,14 +108,36 @@ func (pm *PluginManager) RegisterPortablePlugins(ctx context.Context, portableDi
 	}
 
 	for _, d := range discovered {
-		if err := pm.registerOnePortablePlugin(ctx, d, grants); err != nil {
+		if err := pm.registerOnePortablePlugin(ctx, d, grants, options); err != nil {
 			return fmt.Errorf("registering portable plugin %q: %w", d.ID, err)
 		}
 	}
 	return nil
 }
 
-func (pm *PluginManager) registerOnePortablePlugin(ctx context.Context, d DiscoveredPlugin, grants GrantProvider) error {
+// configForPlugin filters the user's OCM configuration down to the entries
+// whose type the plugin declared in SupportedConfigTypes. The semantics mirror
+// the native registration path (manager.addPlugin): an exact runtime.Type match
+// per entry, no error when the plugin declares no config types or when no
+// configuration was provided at all, and a fail-fast registration error when
+// the plugin declared types but no entry matches -- with the same message, so
+// native and portable behave identically (the S5 conformance table has one row
+// for this).
+func configForPlugin(ocmConfig *genericv1.Config, pluginID string, supportedTypes []runtime.Type) ([]*runtime.Raw, error) {
+	if ocmConfig == nil || len(supportedTypes) == 0 {
+		return nil, nil
+	}
+	filtered, err := genericv1.Filter(ocmConfig, &genericv1.FilterOptions{ConfigTypes: supportedTypes})
+	if err != nil {
+		return nil, fmt.Errorf("filtering configuration for plugin %s: %w", pluginID, err)
+	}
+	if len(filtered.Configurations) == 0 {
+		return nil, fmt.Errorf("no configuration found for plugin %s; requested configuration types: %s", pluginID, supportedTypes)
+	}
+	return filtered.Configurations, nil
+}
+
+func (pm *PluginManager) registerOnePortablePlugin(ctx context.Context, d DiscoveredPlugin, grants GrantProvider, opts portableOptions) error {
 	wasm, err := os.ReadFile(d.Path)
 	if err != nil {
 		return fmt.Errorf("reading module: %w", err)
@@ -105,6 +154,29 @@ func (pm *PluginManager) registerOnePortablePlugin(ctx context.Context, d Discov
 	caps, err := plugin.Capabilities()
 	if err != nil {
 		return fmt.Errorf("reading declared capabilities: %w", err)
+	}
+
+	// Resolve the plugin's consumed configuration from the user's OCM
+	// configuration and attach it: the manager builds the same wire document a
+	// native plugin receives on --config and hands it to the plugin as opaque
+	// bytes; the runner writes it into the descriptor directory at every
+	// instantiation (portable instances are per-call, so "push at
+	// instantiation" is exact).
+	entries, err := configForPlugin(opts.config, d.ID, caps.SupportedConfigTypes)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		envelope := mtypes.Config{
+			ID:          d.ID,
+			IdleTimeout: portableIdleTimeout(opts.idleTimeout),
+			ConfigTypes: entries,
+		}
+		data, err := json.Marshal(envelope, runtime.JSONOptions)
+		if err != nil {
+			return fmt.Errorf("marshaling configuration for plugin %s: %w", d.ID, err)
+		}
+		plugin.AttachConfig(data)
 	}
 
 	// Compile the plugin's privilege policy from the user's grants.
