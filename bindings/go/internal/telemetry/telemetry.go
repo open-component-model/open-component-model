@@ -18,7 +18,9 @@ import (
 // function that flushes and stops the provider. serviceName and
 // serviceVersion become the service.name and service.version resource
 // attributes, which every span of the program carries. It samples 10% of the
-// root traces, unless OTEL_TRACES_SAMPLER sets another sampler.
+// root traces, unless OTEL_TRACES_SAMPLER sets another sampler. Child spans
+// get the component and resource attributes of their parent, see
+// [InheritingSpanProcessor].
 func Init(
 	ctx context.Context,
 	serviceName string,
@@ -43,6 +45,7 @@ func Init(
 
 	opts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(res),
+		sdktrace.WithSpanProcessor(InheritingSpanProcessor{}),
 		sdktrace.WithBatcher(exporter),
 	}
 	// Without a sampler option the SDK takes the sampler from OTEL_TRACES_SAMPLER.

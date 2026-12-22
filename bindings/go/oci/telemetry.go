@@ -5,6 +5,8 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
 )
 
 // ScopeName is the instrumentation scope of the tracer of this package.
@@ -19,10 +21,10 @@ const (
 	SpanGetLocalResource    = "Repository.GetLocalResource"
 	SpanAddLocalResource    = "Repository.AddLocalResource"
 
-	AttrComponentName    = "ocm.component.name"
-	AttrComponentVersion = "ocm.component.version"
-	AttrResourceName     = "ocm.resource.name"
-	AttrResourceVersion  = "ocm.resource.version"
+	AttrComponentName    = telemetry.AttrComponentName
+	AttrComponentVersion = telemetry.AttrComponentVersion
+	AttrResourceName     = telemetry.AttrResourceName
+	AttrResourceVersion  = telemetry.AttrResourceVersion
 
 	attrOCIDigest    = "oci.digest"
 	attrOCIMediaType = "oci.media_type"

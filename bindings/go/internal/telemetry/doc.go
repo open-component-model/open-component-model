@@ -7,6 +7,10 @@
 // 10% of root traces. [Setup] calls Init only when [Enabled] finds an OTLP
 // endpoint, and returns [Shutdown], which flushes the global provider.
 //
+// Init also registers [InheritingSpanProcessor], which copies the ocm.component.*
+// and ocm.resource.* name and version from a span to its children, so the HTTP
+// spans of a component version can be found by tag.
+//
 // [NewTraceHandler] wraps a slog.Handler so that records logged with a
 // context that holds a span carry trace_id, span_id and trace_flags.
 //
