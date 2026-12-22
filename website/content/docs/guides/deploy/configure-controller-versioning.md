@@ -113,6 +113,7 @@ Upgrade and rollback notes:
 
 ## Related documentation
 
+- [Guide: Promote Components via Aliases in OCM Controllers]({{< relref "promote-components-with-aliases.md" >}})
 - [Reference: Versioning Configuration]({{< relref "docs/reference/configuration/versioning.md" >}})
 - [Reference: Component API]({{< relref "docs/reference/kubernetes-api/component.md" >}})
 - [Guide: Configure a Versioning Scheme (CLI)]({{< relref "docs/guides/pack/configure-versioning.md" >}})

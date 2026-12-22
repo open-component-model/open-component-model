@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -2098,7 +2099,33 @@ configurations:
 				Spec:       baseSpec(),
 			}
 			emptyVer.Spec.Version = &v1alpha1.VersionSelector{}
-			Expect(k8sClient.Create(ctx, emptyVer)).To(MatchError(ContainSubstring("constraint must be specified")))
+			Expect(k8sClient.Create(ctx, emptyVer)).To(MatchError(ContainSubstring("exactly one of constraint or alias must be specified")))
+
+			By("rejecting both spec.version.constraint and spec.version.alias")
+			bothSelector := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace.GetName(), Name: "cel-both-selector"},
+				Spec:       baseSpec(),
+			}
+			bothSelector.Spec.Version = &v1alpha1.VersionSelector{Constraint: ">=1.0.0", Alias: "prod"}
+			Expect(k8sClient.Create(ctx, bothSelector)).To(MatchError(ContainSubstring("exactly one of constraint or alias must be specified")))
+
+			By("rejecting spec.version.alias with spec.version.filter")
+			aliasFilter := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace.GetName(), Name: "cel-alias-filter"},
+				Spec:       baseSpec(),
+			}
+			aliasFilter.Spec.Version = &v1alpha1.VersionSelector{Alias: "prod", Filter: `^1\.`}
+			Expect(k8sClient.Create(ctx, aliasFilter)).To(MatchError(ContainSubstring("filter can only be set together with constraint")))
+
+			By("rejecting invalid OCI tag syntax in spec.version.alias")
+			for _, badAlias := range []string{"-prod", "prod+1", "env/prod", strings.Repeat("a", 129)} {
+				bad := &v1alpha1.Component{
+					ObjectMeta: metav1.ObjectMeta{Namespace: namespace.GetName(), Name: "cel-bad-alias"},
+					Spec:       baseSpec(),
+				}
+				bad.Spec.Version = &v1alpha1.VersionSelector{Alias: badAlias}
+				Expect(k8sClient.Create(ctx, bad)).To(HaveOccurred(), "expected alias %q to be rejected by CRD schema", badAlias)
+			}
 
 			By("rejecting neither spec.version nor spec.semver")
 			neither := &v1alpha1.Component{
@@ -2106,6 +2133,308 @@ configurations:
 				Spec:       baseSpec(),
 			}
 			Expect(k8sClient.Create(ctx, neither)).To(MatchError(ContainSubstring("exactly one of semver or version must be specified")))
+		})
+
+		It("resolves an alias follows moves and enforces downgrade policy", func(ctx SpecContext) {
+			ociRepo, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: Version1},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: Version2},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+			})
+			Expect(ociRepo.AddComponentVersionAlias(ctx, componentName, Version1, "prod")).To(Succeed())
+
+			repo := test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
+
+			component := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj,
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version:       &v1alpha1.VersionSelector{Alias: "prod"},
+					Interval:      metav1.Duration{Duration: time.Second},
+				},
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+
+			By("verifying initial alias resolution records concrete version and alias")
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": Version1,
+				"Status.Component.Alias":   "prod",
+			})
+
+			By("moving alias forward to Version2")
+			Expect(ociRepo.AddComponentVersionAlias(ctx, componentName, Version2, "prod")).To(Succeed())
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": Version2,
+				"Status.Component.Alias":   "prod",
+			})
+
+			By("moving alias backward to Version1 under default Deny policy")
+			Expect(ociRepo.AddComponentVersionAlias(ctx, componentName, Version1, "prod")).To(Succeed())
+			test.WaitForNotReadyObject(ctx, k8sClient, component, v1alpha1.CheckVersionFailedReason)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(component), component)).To(Succeed())
+			Expect(component.Status.Component.Version).To(Equal(Version2))
+			Expect(component.Status.Component.Alias).To(Equal("prod"))
+
+			By("allowing downgrade via downgradePolicy=Allow")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(component), component)).To(Succeed())
+				component.Spec.DowngradePolicy = v1alpha1.DowngradePolicyAllow
+				g.Expect(k8sClient.Update(ctx, component)).To(Succeed())
+			}).Should(Succeed())
+
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": Version1,
+				"Status.Component.Alias":   "prod",
+			})
+
+			By("switching back to spec.version.constraint clears status.component.alias")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(component), component)).To(Succeed())
+				component.Spec.Version = &v1alpha1.VersionSelector{Constraint: Version2}
+				g.Expect(k8sClient.Update(ctx, component)).To(Succeed())
+			}).Should(Succeed())
+
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": Version2,
+				"Status.Component.Alias":   "",
+			})
+
+			test.DeleteObject(ctx, k8sClient, component)
+			test.DeleteObject(ctx, k8sClient, repo)
+		})
+
+		It("reports not ready for a missing alias and recovers once the alias exists", func(ctx SpecContext) {
+			ociRepo, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: Version1},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+			})
+
+			repo := test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
+
+			component := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj,
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version:       &v1alpha1.VersionSelector{Alias: "prod"},
+					Interval:      metav1.Duration{Duration: time.Second},
+				},
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+
+			test.WaitForNotReadyObject(ctx, k8sClient, component, v1alpha1.GetComponentVersionFailedReason)
+
+			By("adding the missing alias so reconciliation recovers")
+			Expect(ociRepo.AddComponentVersionAlias(ctx, componentName, Version1, "prod")).To(Succeed())
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": Version1,
+				"Status.Component.Alias":   "prod",
+			})
+
+			test.DeleteObject(ctx, k8sClient, component)
+			test.DeleteObject(ctx, k8sClient, repo)
+		})
+
+		It("rejects an alias that is a valid version under the effective versioning registry", func(ctx SpecContext) {
+			_, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: Version1},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+			})
+
+			repo := test.SetupRepositoryWithSpecData(ctx, k8sClient, namespace.GetName(), repositoryName, specData)
+
+			component := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj,
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version:       &v1alpha1.VersionSelector{Alias: Version1},
+					Interval:      metav1.Duration{Duration: time.Minute * 10},
+				},
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+
+			test.WaitForNotReadyObject(ctx, k8sClient, component, v1alpha1.CheckVersionFailedReason)
+
+			test.DeleteObject(ctx, k8sClient, component)
+			test.DeleteObject(ctx, k8sClient, repo)
+		})
+
+		It("resolves aliases over custom versioning schemes and rejects versions outside configured schemes", func(ctx SpecContext) {
+			ociRepo, specData := test.SetupCTFComponentVersionRepository(ctx, ctfpath, []*descruntime.Descriptor{
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.03.15"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "2024.06.01"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+				{
+					Component: descruntime.Component{
+						ComponentMeta: descruntime.ComponentMeta{
+							ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "1.0.0"},
+						},
+						Provider: descruntime.Provider{Name: "ocm.software"},
+					},
+				},
+			})
+			Expect(ociRepo.AddComponentVersionAlias(ctx, componentName, "2024.03.15", "prod")).To(Succeed())
+			Expect(ociRepo.AddComponentVersionAlias(ctx, componentName, "1.0.0", "legacy")).To(Succeed())
+
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      "calver-alias-versioning",
+				},
+				Data: map[string]string{
+					v1alpha1.OCMConfigKey: `
+type: generic.config.ocm.software/v1
+configurations:
+- type: versioning.config.ocm.software/v1alpha1
+  schemes:
+  - builtin: calver-full
+`,
+				},
+			}
+			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
+
+			propagatedConfig := []v1alpha1.OCMConfiguration{
+				{
+					NamespacedObjectKindReference: v1alpha1.NamespacedObjectKindReference{
+						APIVersion: corev1.SchemeGroupVersion.String(),
+						Kind:       "ConfigMap",
+						Name:       cm.Name,
+						Namespace:  cm.Namespace,
+					},
+					Policy: v1alpha1.ConfigurationPolicyPropagate,
+				},
+			}
+			repo := &v1alpha1.Repository{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      repositoryName,
+				},
+				Spec: v1alpha1.RepositorySpec{
+					RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
+					Interval:       metav1.Duration{Duration: time.Minute * 10},
+					OCMConfig:      propagatedConfig,
+				},
+			}
+			Expect(k8sClient.Create(ctx, repo)).To(Succeed())
+			repo.Status.EffectiveOCMConfig = propagatedConfig
+			apimeta.SetStatusCondition(&repo.Status.Conditions, metav1.Condition{
+				Type:    v1alpha1.ReadyCondition,
+				Status:  metav1.ConditionTrue,
+				Reason:  v1alpha1.SucceededReason,
+				Message: "ready",
+			})
+			Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
+
+			By("resolving alias prod to CalVer 2024.03.15 and following move to 2024.06.01")
+			component := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj,
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version:       &v1alpha1.VersionSelector{Alias: "prod"},
+					Interval:      metav1.Duration{Duration: time.Second},
+				},
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": "2024.03.15",
+				"Status.Component.Alias":   "prod",
+			})
+
+			Expect(ociRepo.AddComponentVersionAlias(ctx, componentName, "2024.06.01", "prod")).To(Succeed())
+			test.WaitForReadyObject(ctx, k8sClient, component, map[string]any{
+				"Status.Component.Version": "2024.06.01",
+				"Status.Component.Alias":   "prod",
+			})
+
+			By("rejecting alias legacy whose resolved version 1.0.0 is invalid under calver-full")
+			legacyComponent := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj + "-legacy",
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version:       &v1alpha1.VersionSelector{Alias: "legacy"},
+					Interval:      metav1.Duration{Duration: time.Minute * 10},
+				},
+			}
+			Expect(k8sClient.Create(ctx, legacyComponent)).To(Succeed())
+			test.WaitForNotReadyObject(ctx, k8sClient, legacyComponent, v1alpha1.CheckVersionFailedReason)
+
+			By("rejecting a CalVer version used as an alias name")
+			calverAsAlias := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: namespace.GetName(),
+					Name:      ComponentObj + "-calver-alias",
+				},
+				Spec: v1alpha1.ComponentSpec{
+					RepositoryRef: corev1.LocalObjectReference{Name: repo.GetName()},
+					Component:     componentName,
+					Version:       &v1alpha1.VersionSelector{Alias: "2024.03.15"},
+					Interval:      metav1.Duration{Duration: time.Minute * 10},
+				},
+			}
+			Expect(k8sClient.Create(ctx, calverAsAlias)).To(Succeed())
+			test.WaitForNotReadyObject(ctx, k8sClient, calverAsAlias, v1alpha1.CheckVersionFailedReason)
+
+			test.DeleteObject(ctx, k8sClient, component)
+			test.DeleteObject(ctx, k8sClient, legacyComponent)
+			test.DeleteObject(ctx, k8sClient, calverAsAlias)
+			test.DeleteObject(ctx, k8sClient, repo)
 		})
 	})
 })

@@ -102,6 +102,10 @@ type ComponentInfo struct {
 	Component string `json:"component,omitempty"`
 	// +required
 	Version string `json:"version,omitempty"`
+	// Alias is the mutable alias tag from which Version was resolved, when
+	// selected via spec.version.alias.
+	// +optional
+	Alias string `json:"alias,omitempty"`
 	// Digest information of the Component, if available as per OCM specification.
 	// +optional
 	Digest *v2.Digest `json:"digest,omitempty"`
