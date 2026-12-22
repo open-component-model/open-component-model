@@ -106,7 +106,7 @@ jobs:
           # renovate: datasource=github-releases depName=helm/helm
           version: v4.3.3
       - name: Setup Flux CLI
-        uses: fluxcd/flux2/action@23dcfe98fe672acdf44ecd9c60cbac41b57f5de8 # v2.10.1
+        uses: fluxcd/flux2/action@efb8df68d7ecc2ad693d86f8472d27f6b65236ac # v2.10.2
 
       - name: Install kind
         run: go install sigs.k8s.io/kind@v0.31.0

@@ -145,13 +145,17 @@ spec:
                 type: object
                 x-kubernetes-map-type: atomic
               semver:
-                description: Semver defines the constraint of the fetched version.
-                  '>=v0.1'.
+                description: |-
+                  Semver defines the constraint of the fetched version. '>=v0.1'.
+
+                  Deprecated: Use Version.Constraint instead.
                 type: string
               semverFilter:
                 description: |-
                   SemverFilter is a regex pattern to filter the versions within the Semver
                   range.
+
+                  Deprecated: Use Version.Filter instead.
                 type: string
               serviceAccountName:
                 description: |-
@@ -165,19 +169,45 @@ spec:
                   Suspend tells the controller to suspend the reconciliation of this
                   Component.
                 type: boolean
+              version:
+                description: |-
+                  Version selects which component version to reconcile.
+                  Mutually exclusive with the deprecated Semver and SemverFilter fields.
+                properties:
+                  constraint:
+                    description: |-
+                      Constraint selects the newest version matching this expression in the
+                      configured versioning scheme's grammar (e.g. ">=1.2.0" or ">=2024.03.15").
+                    minLength: 1
+                    type: string
+                  filter:
+                    description: |-
+                      Filter is a regular expression applied to candidate versions before
+                      Constraint evaluation.
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: constraint must be specified
+                  rule: has(self.constraint) && self.constraint.size() > 0
             required:
             - component
             - interval
             - repositoryRef
-            - semver
             type: object
+            x-kubernetes-validations:
+            - message: exactly one of semver or version must be specified
+              rule: '(has(self.semver) && self.semver.size() > 0 ? 1 : 0) + (has(self.version)
+                ? 1 : 0) == 1'
+            - message: semverFilter can only be set together with semver
+              rule: '!has(self.semverFilter) || self.semverFilter.size() == 0 || (has(self.semver)
+                && self.semver.size() > 0)'
           status:
             description: ComponentStatus defines the observed state of Component.
             properties:
               component:
                 description: |-
                   Component specifies the concrete version of the component that was
-                  fetched after based on the semver constraints during the last successful
+                  fetched based on the version selector during the last successful
                   reconciliation.
                 properties:
                   component:

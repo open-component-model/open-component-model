@@ -20,6 +20,7 @@ import (
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	ocmconfigv1spec "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/spec"
 	resolversv1alpha1spec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1alpha1/spec"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	credentialsv1spec "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -65,6 +66,9 @@ var allowedConfigTypes = slices.Concat(
 		// signing settings, selects the verifier used for component signature verification
 		runtime.NewVersionedType(signingspec.ConfigType, signingspec.Version),
 		runtime.NewUnversionedType(signingspec.ConfigType),
+		// versioning settings, configures custom component version schemes
+		runtime.NewVersionedType(versioningspec.ConfigType, versioningspec.Version),
+		runtime.NewUnversionedType(versioningspec.ConfigType),
 	},
 )
 
