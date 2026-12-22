@@ -13,10 +13,6 @@ const (
 	attributeIdentity = "attributes.ocm.software/identity"
 	//nolint:gosec // gosec thinks this is a hardcoded credential, but it's not.
 	attributeCredentials = "attributes.ocm.software/credentials"
-	// attributeResolved caches credentials that plugins resolved for the vertex's own
-	// identity. It is kept apart from the configured credentials, because a plugin
-	// result is only valid for the identity it was resolved for.
-	attributeResolved = "attributes.ocm.software/resolved-credentials"
 )
 
 // ErrNoDirectCredentials is returned when a node in the graph does not have any directly
@@ -26,13 +22,18 @@ var ErrNoDirectCredentials = errors.New("no direct credentials found in graph")
 
 func newSyncedDag() *syncedDag {
 	return &syncedDag{
-		dag: dag.NewDirectedAcyclicGraph[string](),
+		dag:      dag.NewDirectedAcyclicGraph[string](),
+		resolved: make(map[string]runtime.Typed),
 	}
 }
 
 type syncedDag struct {
 	dagMu sync.RWMutex
 	dag   *dag.DirectedAcyclicGraph[string]
+	// resolved caches plugin-resolved credentials keyed by the exact requesting identity
+	// string, so repeated versioned lookups reuse the cached result while keeping
+	// different requesting spellings isolated.
+	resolved map[string]runtime.Typed
 	// lookup holds the configured consumer entries in config order and is the order in
 	// which matchAnyNode searches. A vertex that is not in it, such as the target of a
 	// plugin edge, is never selected by a lookup.
@@ -90,11 +91,16 @@ func (g *syncedDag) setCredentials(id string, credentials runtime.Typed) {
 }
 
 func (g *syncedDag) getResolved(id string) (runtime.Typed, bool) {
-	return attributeOf[runtime.Typed](g, id, attributeResolved)
+	g.dagMu.RLock()
+	defer g.dagMu.RUnlock()
+	creds, ok := g.resolved[id]
+	return creds, ok
 }
 
 func (g *syncedDag) setResolved(id string, credentials runtime.Typed) {
-	g.setAttribute(id, attributeResolved, credentials)
+	g.dagMu.Lock()
+	defer g.dagMu.Unlock()
+	g.resolved[id] = credentials
 }
 
 func (g *syncedDag) addEdge(from, to string, attributes ...map[string]any) error {
