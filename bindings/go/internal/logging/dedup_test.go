@@ -117,6 +117,38 @@ func TestDedupHandler(t *testing.T) {
 			},
 			want: 2,
 		},
+		{
+			name: "a number and the same text are different values",
+			records: []slog.Record{
+				record(start, slog.LevelWarn, msg, slog.Int("n", 1)),
+				record(start, slog.LevelWarn, msg, slog.String("n", "1")),
+			},
+			want: 2,
+		},
+		{
+			name: "groups that print the same text but have other members are different values",
+			records: []slog.Record{
+				record(start, slog.LevelWarn, msg, slog.Group("g", slog.String("a", "1 b=2"))),
+				record(start, slog.LevelWarn, msg, slog.Group("g", slog.String("a", "1"), slog.String("b", "2"))),
+			},
+			want: 2,
+		},
+		{
+			name: "an attribute inside a group differs from one after it",
+			records: []slog.Record{
+				record(start, slog.LevelWarn, msg, slog.Group("g", slog.Int("a", 1), slog.Int("b", 2))),
+				record(start, slog.LevelWarn, msg, slog.Group("g", slog.Int("a", 1)), slog.Int("b", 2)),
+			},
+			want: 2,
+		},
+		{
+			name: "a repeated group is logged once",
+			records: []slog.Record{
+				record(start, slog.LevelWarn, msg, slog.Group("g", slog.Int("a", 1))),
+				record(start, slog.LevelWarn, msg, slog.Group("g", slog.Int("a", 1))),
+			},
+			want: 1,
+		},
 	}
 
 	for _, tt := range tests {
@@ -277,6 +309,45 @@ func TestHandler_ConcurrentRecordsLogOnce(t *testing.T) {
 	}
 	wg.Wait()
 	require.Equal(t, 1, rec.logged())
+}
+
+// countingValuer returns how often LogValue was called, so a second call shows
+// in the output.
+type countingValuer struct{ calls *int }
+
+func (c countingValuer) LogValue() slog.Value {
+	*c.calls++
+	return slog.IntValue(*c.calls)
+}
+
+func TestHandler_ResolvesALogValuerOnce(t *testing.T) {
+	noTime := &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}}
+	tests := []struct {
+		name string
+		log  func(*slog.Logger, slog.LogValuer)
+		want string
+	}{
+		{name: "record attribute", log: func(l *slog.Logger, v slog.LogValuer) { l.Warn(msg, "v", v) }, want: "v=1"},
+		{name: "logger attribute", log: func(l *slog.Logger, v slog.LogValuer) { l.With("v", v).Warn(msg) }, want: "v=1"},
+		{name: "group member of a record", log: func(l *slog.Logger, v slog.LogValuer) { l.Warn(msg, slog.Group("g", "v", v)) }, want: "g.v=1"},
+		{name: "group member of a logger", log: func(l *slog.Logger, v slog.LogValuer) { l.With(slog.Group("g", "v", v)).Warn(msg) }, want: "g.v=1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			var out strings.Builder
+			calls := 0
+			tt.log(slog.New(logging.NewDedupHandler(slog.NewTextHandler(&out, noTime))), countingValuer{calls: &calls})
+
+			r.Equal(1, calls)
+			r.Equal("level=WARN msg=\""+msg+"\" "+tt.want+"\n", out.String())
+		})
+	}
 }
 
 func TestHandler_EnabledFollowsNext(t *testing.T) {
