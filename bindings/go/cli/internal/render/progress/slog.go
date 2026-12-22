@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
-	"ocm.software/open-component-model/bindings/go/internal/logdedup"
+	"ocm.software/open-component-model/bindings/go/internal/logging"
 )
 
 // SyncBuffer is a thread-safe bytes.Buffer.
@@ -58,7 +58,7 @@ type bufferedHandler struct {
 func newBufferedHandler(buf *SyncBuffer, previousHandler slog.Handler) *bufferedHandler {
 	level := resolveHandlerLevel(previousHandler)
 	return &bufferedHandler{
-		inner: logdedup.NewHandler(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level})),
+		inner: logging.NewDedupHandler(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level})),
 	}
 }
 

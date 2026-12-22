@@ -1,4 +1,4 @@
-package logdedup
+package logging
 
 import (
 	"context"
@@ -11,37 +11,57 @@ import (
 )
 
 const (
-	// Window is how long a logged record blocks equal ones.
-	Window = time.Minute
-	// MaxEntries is how many records one handler remembers. Beyond it the
+	// DedupWindow is how long a logged record blocks equal ones.
+	DedupWindow = time.Minute
+	// DedupMaxEntries is how many records one handler remembers. Beyond it the
 	// oldest is forgotten and may be logged again early.
-	MaxEntries = 1024
+	DedupMaxEntries = 1024
 )
 
-// NewHandler returns a handler that passes records to next, but drops one
-// when an equal record was logged less than Window ago. Records are equal
+// NewDedupHandler returns a handler that passes records to next, but drops one
+// when an equal record was logged less than DedupWindow ago. Records are equal
 // when level, message, attributes and groups match, in order.
 //
 // Records above slog.LevelWarn always pass: a repeated error is a separate
-// failure. Handlers derived with WithAttrs and WithGroup share the memory.
-func NewHandler(next slog.Handler) slog.Handler {
-	return &handler{next: next, recent: &window{loggedAt: map[recordKey]time.Time{}}}
+// failure. WithDedupLevel sets another level. Handlers derived with WithAttrs
+// and WithGroup share the memory and the level.
+func NewDedupHandler(next slog.Handler, opts ...DedupOption) slog.Handler {
+	h := &dedupHandler{next: next, recent: &window{loggedAt: map[recordKey]time.Time{}}}
+	for _, opt := range opts {
+		opt(h)
+	}
+	if h.level == nil {
+		h.level = slog.LevelWarn
+	}
+	return h
 }
 
-type handler struct {
+// DedupOption configures a handler from NewDedupHandler.
+type DedupOption func(*dedupHandler)
+
+// WithDedupLevel sets the highest level that is deduplicated. Records above it
+// always pass. The default is slog.LevelWarn.
+func WithDedupLevel(level slog.Leveler) DedupOption {
+	return func(h *dedupHandler) {
+		h.level = level
+	}
+}
+
+type dedupHandler struct {
 	next   slog.Handler
 	recent *window
+	level  slog.Leveler
 	// prefix encodes the WithAttrs and WithGroup calls, so a derived handler
 	// shares no keys with its parent.
 	prefix string
 }
 
-func (h *handler) Enabled(ctx context.Context, level slog.Level) bool {
+func (h *dedupHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	return h.next.Enabled(ctx, level)
 }
 
-func (h *handler) Handle(ctx context.Context, r slog.Record) error {
-	if r.Level > slog.LevelWarn {
+func (h *dedupHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Level > h.level.Level() {
 		return h.next.Handle(ctx, r)
 	}
 	now := r.Time
@@ -54,7 +74,7 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	return h.next.Handle(ctx, r)
 }
 
-func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {
+func (h *dedupHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if len(attrs) == 0 {
 		return h
 	}
@@ -63,20 +83,20 @@ func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	for _, a := range attrs {
 		writeAttr(&b, a)
 	}
-	return &handler{next: h.next.WithAttrs(attrs), recent: h.recent, prefix: b.String()}
+	return &dedupHandler{next: h.next.WithAttrs(attrs), recent: h.recent, level: h.level, prefix: b.String()}
 }
 
-func (h *handler) WithGroup(name string) slog.Handler {
+func (h *dedupHandler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
-	return &handler{next: h.next.WithGroup(name), recent: h.recent, prefix: h.prefix + "g" + strconv.Quote(name)}
+	return &dedupHandler{next: h.next.WithGroup(name), recent: h.recent, level: h.level, prefix: h.prefix + "g" + strconv.Quote(name)}
 }
 
 // recordKey is a hash of the encoded record, so every entry has a fixed size.
 type recordKey [sha256.Size]byte
 
-func (h *handler) key(r slog.Record) recordKey {
+func (h *dedupHandler) key(r slog.Record) recordKey {
 	var b strings.Builder
 	b.WriteString(h.prefix)
 	b.WriteString("l")
@@ -98,8 +118,8 @@ func writeAttr(b *strings.Builder, a slog.Attr) {
 	b.WriteString(strconv.Quote(a.Value.Resolve().String()))
 }
 
-// window remembers the records logged within the last Window, at most
-// MaxEntries.
+// window remembers the records logged within the last DedupWindow, at most
+// DedupMaxEntries.
 type window struct {
 	mu       sync.Mutex
 	loggedAt map[recordKey]time.Time
@@ -107,19 +127,19 @@ type window struct {
 	order []recordKey
 }
 
-// seen reports whether key was logged less than Window before now, and
+// seen reports whether key was logged less than DedupWindow before now, and
 // remembers it if not.
 func (w *window) seen(key recordKey, now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	for len(w.order) > 0 && now.Sub(w.loggedAt[w.order[0]]) >= Window {
+	for len(w.order) > 0 && now.Sub(w.loggedAt[w.order[0]]) >= DedupWindow {
 		w.forgetOldest()
 	}
 	if _, ok := w.loggedAt[key]; ok {
 		return true
 	}
-	if len(w.order) >= MaxEntries {
+	if len(w.order) >= DedupMaxEntries {
 		w.forgetOldest()
 	}
 	w.loggedAt[key] = now

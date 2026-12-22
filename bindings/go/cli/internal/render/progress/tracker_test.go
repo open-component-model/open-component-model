@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"ocm.software/open-component-model/bindings/go/internal/logdedup"
+	"ocm.software/open-component-model/bindings/go/internal/logging"
 )
 
 func noopFactory(_ io.Writer, _ int) Visualizer[any] { return &noopVisualizer{} }
@@ -474,7 +474,7 @@ func TestTracker_DropsRepeatedWarnings(t *testing.T) {
 	// The tracker replaces this handler, so the base logger's dedup does not
 	// reach records logged while it is active.
 	var out bytes.Buffer
-	slog.SetDefault(slog.New(logdedup.NewHandler(slog.NewTextHandler(&out, nil))))
+	slog.SetDefault(slog.New(logging.NewDedupHandler(slog.NewTextHandler(&out, nil))))
 
 	tracker := &Tracker[any]{
 		out:        &out,
