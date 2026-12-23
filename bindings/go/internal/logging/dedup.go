@@ -2,8 +2,7 @@ package logging
 
 import (
 	"context"
-	"crypto/sha256"
-	"hash"
+	"hash/maphash"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -159,39 +158,37 @@ func (h *dedupHandler) WithGroup(name string) slog.Handler {
 }
 
 // recordKey is a hash of the encoded record, so every entry has a fixed size.
-type recordKey [sha256.Size]byte
+// Keys are only compared inside this process, so a fast non-cryptographic hash
+// is enough. With at most DedupMaxEntries keys, a collision that would drop a
+// distinct record is too unlikely to matter.
+type recordKey uint64
+
+// keySeed is shared by all handlers, because maphash gives equal keys only for
+// equal seeds.
+var keySeed = maphash.MakeSeed()
 
 // keyBufferSize is the size of the buffer that one part of a key is encoded in.
 // It fits a usual message or attribute. A longer one moves to the heap.
 const keyBufferSize = 256
 
-// keyHasher holds the buffer next to the hash, because a buffer on the stack
-// would move to the heap when it is passed to the hash.Hash interface.
-type keyHasher struct {
-	hash.Hash
-	buf [keyBufferSize]byte
-}
-
-var keyHashers = sync.Pool{New: func() any { return &keyHasher{Hash: sha256.New()} }}
-
 // key hashes the record part by part, so the buffer only has to fit the longest
 // part and not the whole record.
 func (h *dedupHandler) key(r slog.Record) recordKey {
-	hasher := keyHashers.Get().(*keyHasher)
-	defer keyHashers.Put(hasher)
-	hasher.Reset()
+	var hasher maphash.Hash
+	hasher.SetSeed(keySeed)
+	var buf [keyBufferSize]byte
 
 	hasher.Write(h.prefix)
-	b := append(hasher.buf[:0], 'l')
+	b := append(buf[:0], 'l')
 	b = strconv.AppendInt(b, int64(r.Level), 10)
 	b = append(b, 'm')
 	b = strconv.AppendQuote(b, r.Message)
 	hasher.Write(b)
 	r.Attrs(func(a slog.Attr) bool {
-		hasher.Write(appendAttr(hasher.buf[:0], a))
+		hasher.Write(appendAttr(buf[:0], a))
 		return true
 	})
-	return recordKey(hasher.Sum(hasher.buf[:0]))
+	return recordKey(hasher.Sum64())
 }
 
 // appendAttr appends the kind and quotes key and value, so 1 and "1" get
