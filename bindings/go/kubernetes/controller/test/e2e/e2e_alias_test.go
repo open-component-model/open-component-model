@@ -14,6 +14,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/test/utils"
 	"ocm.software/open-component-model/bindings/go/oci"
 	ocirepository "ocm.software/open-component-model/bindings/go/oci/repository"
+	urlresolver "ocm.software/open-component-model/bindings/go/oci/resolver/url"
 	ocirepospecv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/oci"
 )
 
@@ -77,7 +78,7 @@ var _ = Describe("Alias E2E Tests", func() {
 
 			ociResolver, err := ocirepository.NewResolver(ctx, &auth.Client{}, &ocirepospecv1.Repository{
 				BaseUrl: imageRegistry,
-			})
+			}, urlresolver.WithPlainHTTP(strings.HasPrefix(imageRegistry, "http://")))
 			Expect(err).NotTo(HaveOccurred())
 			ociRepo, err := oci.NewRepository(oci.WithResolver(ociResolver))
 			Expect(err).NotTo(HaveOccurred())
