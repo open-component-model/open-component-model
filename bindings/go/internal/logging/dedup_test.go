@@ -70,14 +70,14 @@ func TestDedupHandler(t *testing.T) {
 			want: 1,
 		},
 		{
-			name: "info and debug records are deduplicated too",
+			name: "repeated info and debug records are logged every time",
 			records: []slog.Record{
 				record(start, slog.LevelInfo, msg, host),
 				record(start, slog.LevelInfo, msg, host),
 				record(start, slog.LevelDebug, msg, host),
 				record(start, slog.LevelDebug, msg, host),
 			},
-			want: 2,
+			want: 4,
 		},
 		{
 			name: "a repeated error is logged every time",
@@ -98,16 +98,15 @@ func TestDedupHandler(t *testing.T) {
 			want: 2,
 		},
 		{
-			name: "another message, attribute value, attribute key or level is another record",
+			name: "another message, attribute value or attribute key is another record",
 			records: []slog.Record{
 				record(start, slog.LevelWarn, msg, host),
 				record(start, slog.LevelWarn, "other", host),
 				record(start, slog.LevelWarn, msg, slog.String("host", "b:5000")),
 				record(start, slog.LevelWarn, msg, slog.String("registry", "a:5000")),
-				record(start, slog.LevelInfo, msg, host),
 				record(start, slog.LevelWarn, msg),
 			},
-			want: 6,
+			want: 5,
 		},
 		{
 			name: "quoting keeps message and attributes apart",
@@ -173,9 +172,11 @@ func TestHandler_DedupLevel(t *testing.T) {
 	}{
 		{name: "by default a repeated warning is dropped", level: slog.LevelWarn, want: 1},
 		{name: "by default a repeated error passes", level: slog.LevelError, want: 2},
+		{name: "by default a repeated info passes", level: slog.LevelInfo, want: 2},
 		{name: "at info a repeated info is dropped", opts: []logging.DedupOption{logging.WithDedupLevel(slog.LevelInfo)}, level: slog.LevelInfo, want: 1},
-		{name: "at info a repeated warning passes", opts: []logging.DedupOption{logging.WithDedupLevel(slog.LevelInfo)}, level: slog.LevelWarn, want: 2},
-		{name: "at error a repeated error is dropped", opts: []logging.DedupOption{logging.WithDedupLevel(slog.LevelError)}, level: slog.LevelError, want: 1},
+		{name: "at info a repeated warning is dropped", opts: []logging.DedupOption{logging.WithDedupLevel(slog.LevelInfo)}, level: slog.LevelWarn, want: 1},
+		{name: "at info a repeated debug passes", opts: []logging.DedupOption{logging.WithDedupLevel(slog.LevelInfo)}, level: slog.LevelDebug, want: 2},
+		{name: "at info a repeated error passes", opts: []logging.DedupOption{logging.WithDedupLevel(slog.LevelInfo)}, level: slog.LevelError, want: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,11 +196,34 @@ func TestHandler_DedupLevel(t *testing.T) {
 		base := slog.New(logging.NewDedupHandler(rec, logging.WithDedupLevel(slog.LevelInfo)))
 
 		for _, logger := range []*slog.Logger{base.With("realm", "oci"), base.WithGroup("oci")} {
-			logger.Warn(msg)
-			logger.Warn(msg)
+			logger.Info(msg)
+			logger.Info(msg)
 		}
-		r.Equal(4, rec.logged())
+		r.Equal(2, rec.logged())
 	})
+
+	t.Run("the same message at another level is another record", func(t *testing.T) {
+		r := require.New(t)
+		rec := newRecorder(slog.LevelDebug)
+		logger := slog.New(logging.NewDedupHandler(rec, logging.WithDedupLevel(slog.LevelInfo)))
+
+		logger.Info(msg)
+		logger.Warn(msg)
+		r.Equal(2, rec.logged())
+	})
+}
+
+func TestHandler_LowerLevelsDoNotEvictAWarning(t *testing.T) {
+	r := require.New(t)
+	rec := newRecorder(slog.LevelDebug)
+	logger := slog.New(logging.NewDedupHandler(rec))
+
+	logger.Warn(msg)
+	for i := range logging.DedupMaxEntries {
+		logger.Debug(strconv.Itoa(i))
+	}
+	logger.Warn(msg)
+	r.Equal(logging.DedupMaxEntries+1, rec.logged(), "the second warning is dropped")
 }
 
 func TestHandler_ForgetsTheOldestRecordWhenFull(t *testing.T) {

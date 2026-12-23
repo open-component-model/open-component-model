@@ -23,9 +23,11 @@ const (
 // when an equal record was logged less than DedupWindow ago. Records are equal
 // when level, message, attributes and groups match, in order.
 //
-// Records above slog.LevelWarn always pass: a repeated error is a separate
-// failure. WithDedupLevel sets another level. Handlers derived with WithAttrs
-// and WithGroup share the memory and the level.
+// Only warnings are deduplicated. Records above slog.LevelWarn always pass: a
+// repeated error is a separate failure. Records below it pass and are not
+// remembered, so many debug records cannot push a warning out of the memory.
+// WithDedupLevel includes lower levels. Handlers derived with WithAttrs and
+// WithGroup share the memory and the level.
 func NewDedupHandler(next slog.Handler, opts ...DedupOption) slog.Handler {
 	h := &dedupHandler{next: next, recent: &window{loggedAt: map[recordKey]time.Time{}}}
 	for _, opt := range opts {
@@ -40,8 +42,9 @@ func NewDedupHandler(next slog.Handler, opts ...DedupOption) slog.Handler {
 // DedupOption configures a handler from NewDedupHandler.
 type DedupOption func(*dedupHandler)
 
-// WithDedupLevel sets the highest level that is deduplicated. Records above it
-// always pass. The default is slog.LevelWarn.
+// WithDedupLevel sets the lowest level that is deduplicated. The highest is
+// always slog.LevelWarn. The default is slog.LevelWarn, so only warnings are
+// deduplicated.
 func WithDedupLevel(level slog.Leveler) DedupOption {
 	return func(h *dedupHandler) {
 		h.level = level
@@ -62,7 +65,7 @@ func (h *dedupHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *dedupHandler) Handle(ctx context.Context, r slog.Record) error {
-	if r.Level > h.level.Level() {
+	if r.Level < h.level.Level() || r.Level > slog.LevelWarn {
 		return h.next.Handle(ctx, r)
 	}
 	now := r.Time

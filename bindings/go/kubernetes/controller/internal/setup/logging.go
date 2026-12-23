@@ -10,8 +10,8 @@ import (
 	"ocm.software/open-component-model/bindings/go/internal/logging"
 )
 
-// NewSlogLogger returns a slog logger that writes through l and logs a record
-// at warn level or lower once per logging.DedupWindow.
+// NewSlogLogger returns a slog logger that writes through l and logs a
+// repeated warning once per logging.DedupWindow.
 //
 // The bindings log through the default slog logger, so the controller sets
 // this one as the default. Otherwise their logs bypass zap and are not

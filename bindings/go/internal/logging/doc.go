@@ -6,9 +6,10 @@
 // short-lived clients for the same registry, and each would log the same
 // warning again.
 //
-// Two records are equal when level, message and attributes match. Records
-// above slog.LevelWarn always pass; WithDedupLevel sets another level. Each handler from NewDedupHandler
-// remembers at most DedupMaxEntries records of its own.
+// Two records are equal when level, message and attributes match. Only warnings
+// are deduplicated; WithDedupLevel includes lower levels. Errors always pass.
+// Each handler from NewDedupHandler remembers at most DedupMaxEntries records
+// of its own.
 //
 //	logger := slog.New(logging.NewDedupHandler(slog.NewTextHandler(os.Stderr, nil)))
 //	logger.Warn("plain HTTP is enabled", "host", "registry.local:5000")
