@@ -2,6 +2,8 @@ package logging_test
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"log/slog"
 	"runtime"
 	"strconv"
@@ -49,6 +51,25 @@ func record(at time.Time, level slog.Level, message string, attrs ...slog.Attr) 
 	rec := slog.NewRecord(at, level, message, 0)
 	rec.AddAttrs(attrs...)
 	return rec
+}
+
+func scalars() []slog.Attr {
+	return []slog.Attr{
+		slog.String("string", "a"),
+		slog.Int("int", -1),
+		slog.Uint64("uint", 1),
+		slog.Duration("duration", 1500*time.Millisecond),
+		slog.Float64("float", 1.5),
+		slog.Bool("bool", true),
+	}
+}
+
+func mixedKinds() []slog.Attr {
+	return append(scalars(),
+		slog.Time("time", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		slog.Any("err", errors.New("a")),
+		slog.Group("group", slog.Int("a", 1)),
+	)
 }
 
 func TestDedupHandler(t *testing.T) {
@@ -109,9 +130,9 @@ func TestDedupHandler(t *testing.T) {
 			want: 5,
 		},
 		{
-			name: "quoting keeps message and attributes apart",
+			name: "a message that contains an encoded attribute differs from the attribute",
 			records: []slog.Record{
-				record(start, slog.LevelWarn, `m"a"k""v"`),
+				record(start, slog.LevelWarn, "ma\x01k"+string(binary.AppendVarint(nil, int64(slog.KindString)))+"\x01v"),
 				record(start, slog.LevelWarn, "m", slog.String("k", "v")),
 			},
 			want: 2,
@@ -123,6 +144,42 @@ func TestDedupHandler(t *testing.T) {
 				record(start, slog.LevelWarn, msg, slog.String("n", "1")),
 			},
 			want: 2,
+		},
+		{
+			name: "key and value do not run into each other",
+			records: []slog.Record{
+				record(start, slog.LevelWarn, msg, slog.String("ab", "c")),
+				record(start, slog.LevelWarn, msg, slog.String("a", "bc")),
+			},
+			want: 2,
+		},
+		{
+			name: "equal values of each kind are logged once",
+			records: []slog.Record{
+				record(start, slog.LevelWarn, msg, mixedKinds()...),
+				record(start, slog.LevelWarn, msg, mixedKinds()...),
+			},
+			want: 1,
+		},
+		{
+			name: "another value of the same kind is another record",
+			records: []slog.Record{
+				record(start, slog.LevelWarn, msg, slog.Int("v", 1)),
+				record(start, slog.LevelWarn, msg, slog.Int("v", -1)),
+				record(start, slog.LevelWarn, msg, slog.Uint64("v", 1)),
+				record(start, slog.LevelWarn, msg, slog.Uint64("v", 2)),
+				record(start, slog.LevelWarn, msg, slog.Duration("v", 1)),
+				record(start, slog.LevelWarn, msg, slog.Duration("v", 2)),
+				record(start, slog.LevelWarn, msg, slog.Float64("v", 1)),
+				record(start, slog.LevelWarn, msg, slog.Float64("v", 1.5)),
+				record(start, slog.LevelWarn, msg, slog.Bool("v", true)),
+				record(start, slog.LevelWarn, msg, slog.Bool("v", false)),
+				record(start, slog.LevelWarn, msg, slog.Time("v", start)),
+				record(start, slog.LevelWarn, msg, slog.Time("v", start.Add(1))),
+				record(start, slog.LevelWarn, msg, slog.Any("v", errors.New("a"))),
+				record(start, slog.LevelWarn, msg, slog.Any("v", errors.New("b"))),
+			},
+			want: 14,
 		},
 		{
 			name: "groups that print the same text but have other members are different values",
@@ -286,6 +343,16 @@ func TestHandler_Allocations(t *testing.T) {
 			many[i] = slog.String("key"+strconv.Itoa(i), strings.Repeat("x", 100))
 		}
 		rec := record(time.Now(), slog.LevelWarn, msg, many...)
+		ctx := t.Context()
+		r.NoError(h.Handle(ctx, rec))
+
+		r.Zero(testing.AllocsPerRun(100, func() { _ = h.Handle(ctx, rec) }))
+	})
+
+	t.Run("a dropped record with numbers, bools and durations does not allocate", func(t *testing.T) {
+		r := require.New(t)
+		h := logging.NewDedupHandler(newRecorder(slog.LevelDebug))
+		rec := record(time.Now(), slog.LevelWarn, msg, scalars()...)
 		ctx := t.Context()
 		r.NoError(h.Handle(ctx, rec))
 

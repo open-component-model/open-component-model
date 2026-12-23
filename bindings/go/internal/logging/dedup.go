@@ -2,10 +2,11 @@ package logging
 
 import (
 	"context"
+	"encoding/binary"
 	"hash/maphash"
 	"log/slog"
+	"math"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 )
@@ -153,7 +154,7 @@ func (h *dedupHandler) WithGroup(name string) slog.Handler {
 		return h
 	}
 	// Clip makes append copy the prefix, which other derived handlers share.
-	prefix := strconv.AppendQuote(append(slices.Clip(h.prefix), 'g'), name)
+	prefix := appendString(append(slices.Clip(h.prefix), 'g'), name)
 	return &dedupHandler{next: h.next.WithGroup(name), recent: h.recent, level: h.level, prefix: prefix}
 }
 
@@ -180,9 +181,9 @@ func (h *dedupHandler) key(r slog.Record) recordKey {
 
 	hasher.Write(h.prefix)
 	b := append(buf[:0], 'l')
-	b = strconv.AppendInt(b, int64(r.Level), 10)
+	b = binary.AppendVarint(b, int64(r.Level))
 	b = append(b, 'm')
-	b = strconv.AppendQuote(b, r.Message)
+	b = appendString(b, r.Message)
 	hasher.Write(b)
 	r.Attrs(func(a slog.Attr) bool {
 		hasher.Write(appendAttr(buf[:0], a))
@@ -191,28 +192,45 @@ func (h *dedupHandler) key(r slog.Record) recordKey {
 	return recordKey(hasher.Sum64())
 }
 
-// appendAttr appends the kind and quotes key and value, so 1 and "1" get
-// different keys. It appends a group member by member, because the text of a
-// group does not show where a value ends. The caller resolves a first.
+// appendAttr appends key, kind and value. The kind keeps 1 and "1" apart. It
+// appends a group member by member, because the text of a group does not show
+// where a value ends. The caller resolves a first.
 func appendAttr(b []byte, a slog.Attr) []byte {
 	b = append(b, 'a')
-	b = strconv.AppendQuote(b, a.Key)
-	b = append(b, a.Value.Kind().String()...)
+	b = appendString(b, a.Key)
+	b = binary.AppendVarint(b, int64(a.Value.Kind()))
 	switch a.Value.Kind() {
 	case slog.KindGroup:
-		b = append(b, '{')
-		for _, member := range a.Value.Group() {
+		members := a.Value.Group()
+		b = binary.AppendUvarint(b, uint64(len(members)))
+		for _, member := range members {
 			b = appendAttr(b, member)
 		}
-		return append(b, '}')
+		return b
+	// Value.String would allocate for the kinds below.
 	case slog.KindInt64:
-		// Value.String would allocate.
-		b = append(b, '"')
-		b = strconv.AppendInt(b, a.Value.Int64(), 10)
-		return append(b, '"')
+		return binary.AppendVarint(b, a.Value.Int64())
+	case slog.KindUint64:
+		return binary.AppendUvarint(b, a.Value.Uint64())
+	case slog.KindDuration:
+		return binary.AppendVarint(b, int64(a.Value.Duration()))
+	case slog.KindFloat64:
+		return binary.AppendUvarint(b, math.Float64bits(a.Value.Float64()))
+	case slog.KindBool:
+		if a.Value.Bool() {
+			return append(b, 1)
+		}
+		return append(b, 0)
 	default:
-		return strconv.AppendQuote(b, a.Value.String())
+		return appendString(b, a.Value.String())
 	}
+}
+
+// appendString puts the length first, so two strings in a row cannot be read as
+// two others. Quoting would do the same, but has to check every character.
+func appendString(b []byte, s string) []byte {
+	b = binary.AppendUvarint(b, uint64(len(s)))
+	return append(b, s...)
 }
 
 // window remembers the records logged within the last DedupWindow, at most
