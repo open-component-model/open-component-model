@@ -94,9 +94,12 @@ const (
 const (
 	// ExportProcessResourceDigest mirrors
 	// digestprocessor.ProcessResourceDigest ("/resource/digest/process").
-	ExportProcessResourceDigest = "ProcessResourceDigest"
+	// Export names are namespaced as {contract name}{version}.{method name} so a
+	// single WASM module can implement multiple contracts without export-name
+	// collisions.
+	ExportProcessResourceDigest = "digestprocessor.ResourceDigestProcessorV1.ProcessResourceDigest"
 	// ExportGetIdentity mirrors digestprocessor Identity ("/identity").
-	ExportGetIdentity = "GetIdentity"
+	ExportGetIdentity           = "digestprocessor.ResourceDigestProcessorV1.GetIdentity"
 )
 
 // Contract is a named set of method exports a portable plugin must provide to

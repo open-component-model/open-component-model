@@ -27,7 +27,7 @@ func main() {}
 
 const descriptorRoot = "/abi"
 
-//go:wasmexport ProcessResourceDigest
+//go:wasmexport digestprocessor.ResourceDigestProcessorV1.ProcessResourceDigest
 func ProcessResourceDigest() {
 	handle(func(req portable.Request) (portable.Response, *portable.Error) {
 		sum := sha256.Sum256([]byte(req.ResourceName + "@" + req.ResourceVersion))
@@ -39,7 +39,7 @@ func ProcessResourceDigest() {
 	})
 }
 
-//go:wasmexport GetIdentity
+//go:wasmexport digestprocessor.ResourceDigestProcessorV1.GetIdentity
 func GetIdentity() {
 	handle(func(portable.Request) (portable.Response, *portable.Error) {
 		return portable.Response{}, &portable.Error{Message: "GetIdentity is not supported"}

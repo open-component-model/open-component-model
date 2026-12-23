@@ -548,6 +548,29 @@ modes are therefore cleanly separated:
 This design depends only on standard WebAssembly module exports and is therefore not tied to any
 particular guest language or toolchain.
 
+
+
+#### Export naming
+
+Export names must be globally unique within a single WASM module, because one module may implement multiple contracts. Two contracts can both declare a method named `GetIdentity` (or `Ping`, `Resolve`), so bare method names collide.
+
+Export names therefore have the form:
+
+```
+{contract name}{version}.{method name}
+```
+
+where `{contract name}` is the contract's plugin-type token (for example `digestprocessor.ResourceDigestProcessor`), `{version}` is the contract package version (for example `V1`), and `{method name}` is the contract method (for example `ProcessResourceDigest`).
+
+Example exports for the digestprocessor contract:
+
+```
+digestprocessor.ResourceDigestProcessorV1.ProcessResourceDigest
+digestprocessor.ResourceDigestProcessorV1.GetIdentity
+```
+
+The host matches these names against each contract's `Contract.Exports` set at load time. A plugin that claims a contract must export every namespaced name that contract requires.
+
 #### Privilege model and the minimal privilege set
 
 Privileges are **deny-by-default**. A plugin **declares** the privileges it needs (in its

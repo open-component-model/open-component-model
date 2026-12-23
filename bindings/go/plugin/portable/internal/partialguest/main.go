@@ -16,5 +16,5 @@ func main() {}
 // ProcessResourceDigest is exported; GetIdentity is intentionally NOT, so a
 // plugin built from this package fails the DigestProcessorContract check.
 //
-//go:wasmexport ProcessResourceDigest
+//go:wasmexport digestprocessor.ResourceDigestProcessorV1.ProcessResourceDigest
 func ProcessResourceDigest() {}

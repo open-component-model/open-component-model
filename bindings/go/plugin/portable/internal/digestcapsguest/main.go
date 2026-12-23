@@ -34,7 +34,7 @@ const descriptorRoot = "/abi"
 
 // ProcessResourceDigest computes a sha256 over the resource identity.
 //
-//go:wasmexport ProcessResourceDigest
+//go:wasmexport digestprocessor.ResourceDigestProcessorV1.ProcessResourceDigest
 func ProcessResourceDigest() {
 	handle(func(req portable.Request) (portable.Response, *portable.Error) {
 		sum := sha256.Sum256([]byte(req.ResourceName + "@" + req.ResourceVersion))
@@ -48,7 +48,7 @@ func ProcessResourceDigest() {
 
 // GetIdentity is exported to satisfy the contract but reports it is unsupported.
 //
-//go:wasmexport GetIdentity
+//go:wasmexport digestprocessor.ResourceDigestProcessorV1.GetIdentity
 func GetIdentity() {
 	handle(func(portable.Request) (portable.Response, *portable.Error) {
 		return portable.Response{}, &portable.Error{Message: "GetIdentity is not supported"}

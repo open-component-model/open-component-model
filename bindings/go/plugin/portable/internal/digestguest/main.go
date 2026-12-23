@@ -55,7 +55,7 @@ const descriptorRoot = "/abi"
 // the point is to show a portable plugin returning a computed result, not the
 // algorithm.
 //
-//go:wasmexport ProcessResourceDigest
+//go:wasmexport digestprocessor.ResourceDigestProcessorV1.ProcessResourceDigest
 func ProcessResourceDigest() {
 	handle(func(req portable.Request) (portable.Response, *portable.Error) {
 		logf("processing %s@%s", req.ResourceName, req.ResourceVersion)
@@ -72,7 +72,7 @@ func ProcessResourceDigest() {
 // It is exported (so this plugin satisfies the contract) but reports a runtime
 // failure, to exercise the structured-error path distinctly from a crash.
 //
-//go:wasmexport GetIdentity
+//go:wasmexport digestprocessor.ResourceDigestProcessorV1.GetIdentity
 func GetIdentity() {
 	handle(func(portable.Request) (portable.Response, *portable.Error) {
 		logf("GetIdentity is not supported by this example plugin")
