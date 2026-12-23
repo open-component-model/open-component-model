@@ -2,7 +2,7 @@
 
 | Layer | Module | Direct dependencies |
 |-------|--------|---------------------|
-| 0 | `cel`, `configuration/types`, `dag`, `internal/telemetry`, `runtime` | — |
+| 0 | `cel`, `configuration/types`, `dag`, `runtime` | — |
 | 1 | `blob`, `configuration`, `descriptor/v2`, `generator` | `runtime` |
 | 2 | `credentials` | `configuration`, `dag`, `runtime` |
 | 2 | `ctf` | `blob`, `runtime` |
@@ -10,8 +10,9 @@
 | 2 | `http` | `configuration`, `runtime` |
 | 3 | `descriptor/normalisation` | `descriptor/runtime`, `descriptor/v2`, `runtime` |
 | 3 | `gpg` | `credentials`, `descriptor/runtime`, `runtime` |
-| 3 | `transform` | `cel`, `credentials`, `dag`, `internal/telemetry`, `runtime` |
+| 3 | `internal/telemetry` | `configuration`, `http` |
 | 4 | `signing` | `configuration`, `credentials`, `descriptor/normalisation`, `descriptor/runtime`, `runtime` |
+| 4 | `transform` | `cel`, `credentials`, `dag`, `internal/telemetry`, `runtime` |
 | 5 | `notation`, `rsa`, `sigstore` | `credentials`, `descriptor/runtime`, `runtime`, `signing` |
 | 5 | `repository` | `blob`, `configuration`, `credentials`, `descriptor/normalisation`, `descriptor/runtime`, `runtime`, `signing` |
 | 6 | `oci` | `blob`, `configuration`, `credentials`, `ctf`, `descriptor/runtime`, `descriptor/v2`, `http`, `internal/telemetry`, `repository`, `runtime` |

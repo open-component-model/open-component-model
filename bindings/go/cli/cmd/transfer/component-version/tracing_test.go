@@ -209,6 +209,15 @@ func TestTransferComponentVersion_OTLPEndpoint(t *testing.T) {
 		assert.Same(t, prevTP, otel.GetTracerProvider())
 	})
 
+	t.Run("with an invalid endpoint the command still runs", func(t *testing.T) {
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "localhost:4318")
+		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+
+		transfer(t)
+
+		assert.Same(t, prevTP, otel.GetTracerProvider())
+	})
+
 	t.Run("with endpoint the trace reaches the collector", func(t *testing.T) {
 		collector := newOTLPCollector(t)
 		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)

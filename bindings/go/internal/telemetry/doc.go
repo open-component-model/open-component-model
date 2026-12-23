@@ -2,8 +2,9 @@
 // the ocm CLI, and keeps URL queries and userinfo out of its trace spans.
 //
 // [Init] builds an OTLP/HTTP tracer provider and sets it, with the W3C trace
-// context and baggage propagators, as the global one. The exporter reads the
-// standard OTEL_EXPORTER_OTLP_* variables. Sampling is parent-based and keeps
+// context and baggage propagators, as the global one. The exporter is
+// [ocm.software/open-component-model/bindings/go/internal/telemetry/otlphttp],
+// which lists the OTEL_EXPORTER_OTLP_* variables it reads. Sampling is parent-based and keeps
 // 10% of root traces. [Setup] calls Init only when [Enabled] finds an OTLP
 // endpoint, and returns [Shutdown], which flushes the global provider.
 //

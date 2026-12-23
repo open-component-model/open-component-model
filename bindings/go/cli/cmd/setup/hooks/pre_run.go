@@ -55,8 +55,9 @@ func PreRunEWithConfig(cmd *cobra.Command, cfg Config) error {
 	setup.FilesystemConfig(cmd, cfg.FilesystemConfigOptions)
 
 	// Remaining setup
+	// Best-effort: a wrong OTEL_* variable must not block the command.
 	if err := setup.Tracing(cmd); err != nil {
-		return fmt.Errorf("setup tracing: %w", err)
+		slog.WarnContext(cmd.Context(), "tracing is disabled", slog.String("error", err.Error()))
 	}
 	if err := setup.PluginManager(cmd); err != nil {
 		return fmt.Errorf("setup plugin manager: %w", err)

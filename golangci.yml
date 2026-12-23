@@ -764,6 +764,16 @@ linters:
               desc: "MD5 is not FIPS-approved for security purposes; use SHA-256 or SHA-512"
             - pkg: "crypto/sha1"
               desc: "SHA-1 is not FIPS-approved for signatures or HMACs; use SHA-256 or SHA-512"
+        internal-telemetry:
+          list-mode: lax
+          files: ["**/bindings/go/internal/telemetry/**"]
+          allow:
+            - "ocm.software/open-component-model/bindings/go/configuration"
+            - "ocm.software/open-component-model/bindings/go/http"
+            - "ocm.software/open-component-model/bindings/go/internal/telemetry"
+          deny:
+            - pkg: "ocm.software/open-component-model/bindings/go/"
+              desc: "internal/telemetry must not import bindings outside its allowed set"
         # testutils is a test-only helper library. This rule blocks every non-test
         # file outside the testutils tree from importing it; a binding's test files
         # import it only after the binding's allow list above adds

@@ -8,10 +8,12 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	"ocm.software/open-component-model/bindings/go/internal/telemetry/otlphttp"
 )
 
 // Init sets up the global tracer provider and propagator and returns the
@@ -37,8 +39,15 @@ func Init(
 		return nil, err
 	}
 
-	// Reads standard OTLP environment configuration.
-	exporter, err := otlptracehttp.New(ctx)
+	exporterCfg, err := otlphttp.ConfigFromEnv(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client, err := otlphttp.New(exporterCfg)
+	if err != nil {
+		return nil, err
+	}
+	exporter, err := otlptrace.New(ctx, client)
 	if err != nil {
 		return nil, err
 	}

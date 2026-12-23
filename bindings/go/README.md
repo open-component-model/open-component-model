@@ -28,6 +28,7 @@ Go bindings for the Open Component Model.
 | **input/dir** | Provides functionality for handling directory-based inputs in the Open Component Model (OCM) constructor |
 | **input/file** | Provides functionality for handling file-based inputs in the Open Component Model (OCM) constructor |
 | **input/utf8** | Provides functionality for handling UTF8 string-based inputs in the Open Component Model (OCM) constructor |
+| **internal/telemetry** | Sets up OpenTelemetry tracing for an OCM program, such as the ocm CLI, and keeps URL queries and userinfo out of its trace spans |
 | **kubernetes/controller** | Provides the Kubernetes controllers that deploy OCM component versions into clusters |
 | **notation** | Provides Notary Project (Notation) signing and verification for OCM component descriptors |
 | **oci** | Provides functionality for storing and retrieving Open Component Model (OCM) components using the Open Container Initiative (OCI) registry format |
