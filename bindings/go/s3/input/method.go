@@ -19,6 +19,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/s3/internal/download"
 	s3creds "ocm.software/open-component-model/bindings/go/s3/spec/credentials"
+	s3identity "ocm.software/open-component-model/bindings/go/s3/spec/identity"
 	identityv1 "ocm.software/open-component-model/bindings/go/s3/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/s3/spec/input"
 	"ocm.software/open-component-model/bindings/go/s3/spec/input/v2"
@@ -131,4 +132,10 @@ func (i *InputMethod) convertInput(resource *constructorruntime.Resource) (*v2.S
 
 func (i *InputMethod) GetCredentialTypeScheme() *runtime.Scheme {
 	return s3creds.Scheme
+}
+
+// GetConsumerIdentityTypeScheme returns the consumer identity types this input method
+// resolves credentials for (S3/v1 and its unversioned alias).
+func (i *InputMethod) GetConsumerIdentityTypeScheme() *runtime.Scheme {
+	return s3identity.Scheme
 }
