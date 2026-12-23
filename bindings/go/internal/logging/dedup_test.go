@@ -244,6 +244,60 @@ func TestHandler_ForgetsTheOldestRecordWhenFull(t *testing.T) {
 	r.Equal(logging.DedupMaxEntries+2, rec.logged(), "the oldest record was forgotten")
 }
 
+func TestHandler_RemembersTheNewestRecordsAfterManyEvictions(t *testing.T) {
+	r := require.New(t)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rec := newRecorder(slog.LevelDebug)
+	h := logging.NewDedupHandler(rec)
+
+	const total = 2*logging.DedupMaxEntries + logging.DedupMaxEntries/2
+	for i := range total {
+		r.NoError(h.Handle(t.Context(), record(start, slog.LevelWarn, strconv.Itoa(i))))
+	}
+	for i := total - logging.DedupMaxEntries; i < total; i++ {
+		r.NoError(h.Handle(t.Context(), record(start, slog.LevelWarn, strconv.Itoa(i))))
+	}
+	r.Equal(total, rec.logged(), "the newest records are still remembered")
+
+	for i := range logging.DedupMaxEntries {
+		r.NoError(h.Handle(t.Context(), record(start.Add(logging.DedupWindow), slog.LevelWarn, strconv.Itoa(i))))
+	}
+	r.Equal(total+logging.DedupMaxEntries, rec.logged(), "all records expire after the window")
+}
+
+func TestHandler_Allocations(t *testing.T) {
+	attrs := []slog.Attr{slog.String("host", "a:5000"), slog.Int("attempt", 1)}
+
+	t.Run("a dropped record does not allocate", func(t *testing.T) {
+		r := require.New(t)
+		h := logging.NewDedupHandler(newRecorder(slog.LevelDebug)).WithAttrs(attrs)
+		rec := record(time.Now(), slog.LevelWarn, msg, attrs...)
+		ctx := t.Context()
+		r.NoError(h.Handle(ctx, rec))
+
+		r.Zero(testing.AllocsPerRun(100, func() { _ = h.Handle(ctx, rec) }))
+	})
+
+	t.Run("a dropped record with many attributes does not allocate", func(t *testing.T) {
+		r := require.New(t)
+		h := logging.NewDedupHandler(newRecorder(slog.LevelDebug))
+		many := make([]slog.Attr, 20)
+		for i := range many {
+			many[i] = slog.String("key"+strconv.Itoa(i), strings.Repeat("x", 100))
+		}
+		rec := record(time.Now(), slog.LevelWarn, msg, many...)
+		ctx := t.Context()
+		r.NoError(h.Handle(ctx, rec))
+
+		r.Zero(testing.AllocsPerRun(100, func() { _ = h.Handle(ctx, rec) }))
+	})
+
+	t.Run("WithAttrs allocates only the handler and its prefix", func(t *testing.T) {
+		h := logging.NewDedupHandler(slog.DiscardHandler)
+		require.LessOrEqual(t, testing.AllocsPerRun(100, func() { h.WithAttrs(attrs) }), 2.0)
+	})
+}
+
 func TestHandler_MemoryDoesNotGrowWithRecordSize(t *testing.T) {
 	r := require.New(t)
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

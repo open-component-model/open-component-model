@@ -3,10 +3,10 @@ package logging
 import (
 	"context"
 	"crypto/sha256"
+	"hash"
 	"log/slog"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -57,7 +57,7 @@ type dedupHandler struct {
 	level  slog.Leveler
 	// prefix encodes the WithAttrs and WithGroup calls, so a derived handler
 	// shares no keys with its parent.
-	prefix string
+	prefix []byte
 }
 
 func (h *dedupHandler) Enabled(ctx context.Context, level slog.Level) bool {
@@ -83,15 +83,19 @@ func (h *dedupHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if len(attrs) == 0 {
 		return h
 	}
-	resolved := make([]slog.Attr, len(attrs))
-	var b strings.Builder
-	b.WriteString(h.prefix)
-	for i, a := range attrs {
-		a.Value = resolveValue(a.Value)
-		resolved[i] = a
-		writeAttr(&b, a)
+	if slices.ContainsFunc(attrs, attrContainsValuer) {
+		// The slice belongs to the caller, so change a copy.
+		attrs = slices.Clone(attrs)
+		for i := range attrs {
+			attrs[i].Value = resolveValue(attrs[i].Value)
+		}
 	}
-	return &dedupHandler{next: h.next.WithAttrs(resolved), recent: h.recent, level: h.level, prefix: b.String()}
+	var stack [keyBufferSize]byte
+	b := append(stack[:0], h.prefix...)
+	for _, a := range attrs {
+		b = appendAttr(b, a)
+	}
+	return &dedupHandler{next: h.next.WithAttrs(attrs), recent: h.recent, level: h.level, prefix: slices.Clone(b)}
 }
 
 // resolveValuers returns r with each LogValuer, also inside groups, replaced by
@@ -102,7 +106,7 @@ func (h *dedupHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 func resolveValuers(r slog.Record) slog.Record {
 	hasValuer := false
 	r.Attrs(func(a slog.Attr) bool {
-		hasValuer = containsValuer(a.Value)
+		hasValuer = attrContainsValuer(a)
 		return !hasValuer
 	})
 	if !hasValuer {
@@ -117,12 +121,14 @@ func resolveValuers(r slog.Record) slog.Record {
 	return resolved
 }
 
+func attrContainsValuer(a slog.Attr) bool { return containsValuer(a.Value) }
+
 func containsValuer(v slog.Value) bool {
 	switch v.Kind() {
 	case slog.KindLogValuer:
 		return true
 	case slog.KindGroup:
-		return slices.ContainsFunc(v.Group(), func(a slog.Attr) bool { return containsValuer(a.Value) })
+		return slices.ContainsFunc(v.Group(), attrContainsValuer)
 	default:
 		return false
 	}
@@ -147,42 +153,69 @@ func (h *dedupHandler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
-	return &dedupHandler{next: h.next.WithGroup(name), recent: h.recent, level: h.level, prefix: h.prefix + "g" + strconv.Quote(name)}
+	// Clip makes append copy the prefix, which other derived handlers share.
+	prefix := strconv.AppendQuote(append(slices.Clip(h.prefix), 'g'), name)
+	return &dedupHandler{next: h.next.WithGroup(name), recent: h.recent, level: h.level, prefix: prefix}
 }
 
 // recordKey is a hash of the encoded record, so every entry has a fixed size.
 type recordKey [sha256.Size]byte
 
-func (h *dedupHandler) key(r slog.Record) recordKey {
-	var b strings.Builder
-	b.WriteString(h.prefix)
-	b.WriteString("l")
-	b.WriteString(strconv.Itoa(int(r.Level)))
-	b.WriteString("m")
-	b.WriteString(strconv.Quote(r.Message))
-	r.Attrs(func(a slog.Attr) bool {
-		writeAttr(&b, a)
-		return true
-	})
-	return sha256.Sum256([]byte(b.String()))
+// keyBufferSize is the size of the buffer that one part of a key is encoded in.
+// It fits a usual message or attribute. A longer one moves to the heap.
+const keyBufferSize = 256
+
+// keyHasher holds the buffer next to the hash, because a buffer on the stack
+// would move to the heap when it is passed to the hash.Hash interface.
+type keyHasher struct {
+	hash.Hash
+	buf [keyBufferSize]byte
 }
 
-// writeAttr writes the kind and quotes key and value, so 1 and "1" get
-// different keys. It writes a group member by member, because the text of a
+var keyHashers = sync.Pool{New: func() any { return &keyHasher{Hash: sha256.New()} }}
+
+// key hashes the record part by part, so the buffer only has to fit the longest
+// part and not the whole record.
+func (h *dedupHandler) key(r slog.Record) recordKey {
+	hasher := keyHashers.Get().(*keyHasher)
+	defer keyHashers.Put(hasher)
+	hasher.Reset()
+
+	hasher.Write(h.prefix)
+	b := append(hasher.buf[:0], 'l')
+	b = strconv.AppendInt(b, int64(r.Level), 10)
+	b = append(b, 'm')
+	b = strconv.AppendQuote(b, r.Message)
+	hasher.Write(b)
+	r.Attrs(func(a slog.Attr) bool {
+		hasher.Write(appendAttr(hasher.buf[:0], a))
+		return true
+	})
+	return recordKey(hasher.Sum(hasher.buf[:0]))
+}
+
+// appendAttr appends the kind and quotes key and value, so 1 and "1" get
+// different keys. It appends a group member by member, because the text of a
 // group does not show where a value ends. The caller resolves a first.
-func writeAttr(b *strings.Builder, a slog.Attr) {
-	b.WriteString("a")
-	b.WriteString(strconv.Quote(a.Key))
-	b.WriteString(a.Value.Kind().String())
-	if a.Value.Kind() == slog.KindGroup {
-		b.WriteString("{")
+func appendAttr(b []byte, a slog.Attr) []byte {
+	b = append(b, 'a')
+	b = strconv.AppendQuote(b, a.Key)
+	b = append(b, a.Value.Kind().String()...)
+	switch a.Value.Kind() {
+	case slog.KindGroup:
+		b = append(b, '{')
 		for _, member := range a.Value.Group() {
-			writeAttr(b, member)
+			b = appendAttr(b, member)
 		}
-		b.WriteString("}")
-		return
+		return append(b, '}')
+	case slog.KindInt64:
+		// Value.String would allocate.
+		b = append(b, '"')
+		b = strconv.AppendInt(b, a.Value.Int64(), 10)
+		return append(b, '"')
+	default:
+		return strconv.AppendQuote(b, a.Value.String())
 	}
-	b.WriteString(strconv.Quote(a.Value.String()))
 }
 
 // window remembers the records logged within the last DedupWindow, at most
@@ -190,8 +223,10 @@ func writeAttr(b *strings.Builder, a slog.Attr) {
 type window struct {
 	mu       sync.Mutex
 	loggedAt map[recordKey]time.Time
-	// order holds the keys of loggedAt, oldest first.
-	order []recordKey
+	// order is a ring buffer with the keys of loggedAt. The oldest is at head.
+	order [DedupMaxEntries]recordKey
+	head  int
+	count int
 }
 
 // seen reports whether key was logged less than DedupWindow before now, and
@@ -200,21 +235,23 @@ func (w *window) seen(key recordKey, now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	for len(w.order) > 0 && now.Sub(w.loggedAt[w.order[0]]) >= DedupWindow {
+	for w.count > 0 && now.Sub(w.loggedAt[w.order[w.head]]) >= DedupWindow {
 		w.forgetOldest()
 	}
 	if _, ok := w.loggedAt[key]; ok {
 		return true
 	}
-	if len(w.order) >= DedupMaxEntries {
+	if w.count == DedupMaxEntries {
 		w.forgetOldest()
 	}
 	w.loggedAt[key] = now
-	w.order = append(w.order, key)
+	w.order[(w.head+w.count)%DedupMaxEntries] = key
+	w.count++
 	return false
 }
 
 func (w *window) forgetOldest() {
-	delete(w.loggedAt, w.order[0])
-	w.order = w.order[1:]
+	delete(w.loggedAt, w.order[w.head])
+	w.head = (w.head + 1) % DedupMaxEntries
+	w.count--
 }
