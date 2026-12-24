@@ -25,6 +25,7 @@ import (
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/descriptor/normalisation/json/v4alpha3"
+	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/event"
@@ -310,46 +311,32 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		return ctrl.Result{}, fmt.Errorf("failed to get verifications: %w", err)
 	}
 
+	selector, err := component.Spec.EffectiveVersion()
+	if err != nil {
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.CheckVersionFailedReason, err.Error())
+
+		return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("invalid version selector: %w", err))
+	}
+
 	resolveOpts := &resolution.Options{
 		RepositorySpec: repoSpec,
 		Configuration:  cfg,
 		PluginManager:  pm,
 	}
 
-	repoResolver, err := r.Resolver.RepositoryResolver(ctx, resolveOpts)
+	var resolved resolvedVersion
+	if selector.Alias != "" {
+		resolved, err = r.reconcileByAlias(ctx, component, resolveOpts, verifications, registry, selector.Alias)
+	} else {
+		resolved, err = r.reconcileByConstraint(ctx, component, resolveOpts, verifications, registry)
+	}
 	if err != nil {
-		status.MarkNotReady(r.GetEventRecorder(), component, v1alpha1.GetRepositoryFailedReason, err.Error())
-
-		return ctrl.Result{}, fmt.Errorf("failed to create repository resolver: %w", err)
+		return ctrl.Result{}, err
 	}
 
-	cvRepo, err := repoResolver.GetComponentVersionRepositoryForComponent(ctx, component.Spec.Component, "")
-	if err != nil {
-		status.MarkNotReady(r.GetEventRecorder(), component, v1alpha1.GetRepositoryFailedReason, err.Error())
-
-		return ctrl.Result{}, fmt.Errorf("failed to get repository for component %s: %w", component.Spec.Component, err)
-	}
-
-	version, err := r.DetermineEffectiveVersionFromRepo(ctx, component, cvRepo, registry)
-	if err != nil {
-		status.MarkNotReady(r.EventRecorder, component, v1alpha1.CheckVersionFailedReason, err.Error())
-
-		return ctrl.Result{}, fmt.Errorf("failed to determine effective version: %w", err)
-	}
-
-	desc, err := r.Resolver.GetComponentVersion(ctx, resolveOpts,
-		resolution.Verification{Verifications: verifications},
-		component.Spec.Component, version)
-	switch {
-	case errors.Is(err, resolution.ErrNotSafelyDigestible):
+	if resolved.notSafelyDigestibleErr != nil {
 		// Ignore error, but log event
-		event.New(r.EventRecorder, component, nil, v1alpha1.EventSeverityError, "%s", err.Error())
-	default:
-		if err != nil {
-			status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetComponentVersionFailedReason, err.Error())
-
-			return ctrl.Result{}, fmt.Errorf("failed to get component version: %w", err)
-		}
+		event.New(r.EventRecorder, component, nil, v1alpha1.EventSeverityError, "%s", resolved.notSafelyDigestibleErr.Error())
 	}
 
 	// The status digest only detects changes (replication re-transfers on a new
@@ -357,7 +344,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	// default or the jsonNormalisation/v3 alias: both can resolve differently in
 	// a later release, which would change this digest for every Component and
 	// reconcile everything watching it once.
-	digestSpec, err := signing.GenerateDigest(ctx, desc, slog.New(logr.ToSlogHandler(logger)), v4alpha3.Algorithm, crypto.SHA256.String())
+	digestSpec, err := signing.GenerateDigest(ctx, resolved.desc, slog.New(logr.ToSlogHandler(logger)), v4alpha3.Algorithm, crypto.SHA256.String())
 	if err != nil {
 		status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetComponentVersionFailedReason, err.Error())
 
@@ -368,7 +355,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	component.Status.Component = v1alpha1.ComponentInfo{
 		RepositorySpec: repo.Spec.RepositorySpec,
 		Component:      component.Spec.Component,
-		Version:        version,
+		Version:        resolved.version,
+		Alias:          resolved.alias,
 		Digest: &v2.Digest{
 			HashAlgorithm:          digestSpec.HashAlgorithm,
 			NormalisationAlgorithm: digestSpec.NormalisationAlgorithm,
@@ -376,9 +364,118 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		},
 	}
 
-	status.MarkReady(r.EventRecorder, component, "Applied version %s", version)
+	status.MarkReady(r.EventRecorder, component, "Applied version %s", resolved.version)
 
 	return status.RequeueResult(component, component.GetRequeueAfter()), nil
+}
+
+type resolvedVersion struct {
+	desc                   *descriptor.Descriptor
+	version                string
+	alias                  string
+	notSafelyDigestibleErr error
+}
+
+func (r *Reconciler) reconcileByAlias(
+	ctx context.Context,
+	component *v1alpha1.Component,
+	resolveOpts *resolution.Options,
+	verifications []verification.Verification,
+	registry *versioning.Registry,
+	alias string,
+) (resolvedVersion, error) {
+	if err := validateAliasAgainstRegistry(registry, alias); err != nil {
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.CheckVersionFailedReason, err.Error())
+
+		return resolvedVersion{}, err
+	}
+
+	var notSafelyDigestibleErr error
+	desc, err := r.Resolver.GetComponentVersion(ctx, resolveOpts,
+		resolution.Verification{Verifications: verifications},
+		component.Spec.Component, alias)
+	switch {
+	case errors.Is(err, resolution.ErrNotSafelyDigestible):
+		notSafelyDigestibleErr = err
+	case err != nil:
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetComponentVersionFailedReason, err.Error())
+
+		return resolvedVersion{}, fmt.Errorf("failed to get component version for alias %q: %w", alias, err)
+	}
+
+	if err := validateResolvedDescriptor(desc, component.Spec.Component); err != nil {
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetComponentVersionFailedReason, err.Error())
+
+		return resolvedVersion{}, err
+	}
+
+	version, err := checkResolvedAliasVersion(registry, component, alias, desc.Component.Version)
+	if err != nil {
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.CheckVersionFailedReason, err.Error())
+
+		return resolvedVersion{}, err
+	}
+
+	return resolvedVersion{
+		desc:                   desc,
+		version:                version,
+		alias:                  alias,
+		notSafelyDigestibleErr: notSafelyDigestibleErr,
+	}, nil
+}
+
+func (r *Reconciler) reconcileByConstraint(
+	ctx context.Context,
+	component *v1alpha1.Component,
+	resolveOpts *resolution.Options,
+	verifications []verification.Verification,
+	registry *versioning.Registry,
+) (resolvedVersion, error) {
+	repoResolver, err := r.Resolver.RepositoryResolver(ctx, resolveOpts)
+	if err != nil {
+		status.MarkNotReady(r.GetEventRecorder(), component, v1alpha1.GetRepositoryFailedReason, err.Error())
+
+		return resolvedVersion{}, fmt.Errorf("failed to create repository resolver: %w", err)
+	}
+
+	cvRepo, err := repoResolver.GetComponentVersionRepositoryForComponent(ctx, component.Spec.Component, "")
+	if err != nil {
+		status.MarkNotReady(r.GetEventRecorder(), component, v1alpha1.GetRepositoryFailedReason, err.Error())
+
+		return resolvedVersion{}, fmt.Errorf("failed to get repository for component %s: %w", component.Spec.Component, err)
+	}
+
+	version, err := r.DetermineEffectiveVersionFromRepo(ctx, component, cvRepo, registry)
+	if err != nil {
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.CheckVersionFailedReason, err.Error())
+
+		return resolvedVersion{}, fmt.Errorf("failed to determine effective version: %w", err)
+	}
+
+	var notSafelyDigestibleErr error
+	desc, err := r.Resolver.GetComponentVersion(ctx, resolveOpts,
+		resolution.Verification{Verifications: verifications},
+		component.Spec.Component, version)
+	switch {
+	case errors.Is(err, resolution.ErrNotSafelyDigestible):
+		notSafelyDigestibleErr = err
+	case err != nil:
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetComponentVersionFailedReason, err.Error())
+
+		return resolvedVersion{}, fmt.Errorf("failed to get component version: %w", err)
+	}
+
+	if err := validateResolvedDescriptor(desc, component.Spec.Component); err != nil {
+		status.MarkNotReady(r.EventRecorder, component, v1alpha1.GetComponentVersionFailedReason, err.Error())
+
+		return resolvedVersion{}, err
+	}
+
+	return resolvedVersion{
+		desc:                   desc,
+		version:                version,
+		notSafelyDigestibleErr: notSafelyDigestibleErr,
+	}, nil
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, component *v1alpha1.Component) error {
@@ -473,6 +570,9 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 	if err != nil {
 		return "", reconcile.TerminalError(fmt.Errorf("invalid version selector: %w", err))
 	}
+	if selector.Alias != "" {
+		return "", reconcile.TerminalError(fmt.Errorf("alias selector %q cannot be evaluated via version listing", selector.Alias))
+	}
 
 	filter, err := ocm.RegexpFilter(selector.Filter)
 	if err != nil {
@@ -502,4 +602,47 @@ func (r *Reconciler) DetermineEffectiveVersionFromRepo(ctx context.Context, comp
 	}
 
 	return ocm.ApplyDowngradePolicy(registry, component, latestVersion)
+}
+
+// validateAliasAgainstRegistry rejects aliases that are valid versions under
+// the effective versioning registry. The error is non-terminal so correcting a
+// versioning ConfigMap recovers on retry without modifying the Component spec.
+func validateAliasAgainstRegistry(registry *versioning.Registry, alias string) error {
+	if registry == nil {
+		registry = versioning.Default()
+	}
+	if registry.Valid(alias) {
+		return fmt.Errorf("alias %q is a valid version under the configured versioning schemes; use spec.version.constraint instead", alias)
+	}
+	return nil
+}
+
+// validateResolvedDescriptor ensures the fetched descriptor belongs to the
+// requested component and carries a non-empty version. Neither OCI tag lookups
+// nor signature verification verify that desc.Component.Name matches the
+// requested component, so this guards against cross-component tag substitution.
+func validateResolvedDescriptor(desc *descriptor.Descriptor, expectedComponent string) error {
+	if desc == nil {
+		return errors.New("resolved component descriptor is nil")
+	}
+	if desc.Component.Name != expectedComponent {
+		return fmt.Errorf("resolved component descriptor has name %q, expected %q", desc.Component.Name, expectedComponent)
+	}
+	if desc.Component.Version == "" {
+		return fmt.Errorf("resolved component descriptor for %q has an empty version", expectedComponent)
+	}
+	return nil
+}
+
+// checkResolvedAliasVersion verifies that the concrete version resolved from an
+// alias is valid under the configured versioning registry and satisfies the
+// component's downgrade policy.
+func checkResolvedAliasVersion(registry *versioning.Registry, component *v1alpha1.Component, alias, resolvedVersion string) (string, error) {
+	if registry == nil {
+		registry = versioning.Default()
+	}
+	if !registry.Valid(resolvedVersion) {
+		return "", fmt.Errorf("alias %q resolved to version %q which is not valid under the configured versioning schemes", alias, resolvedVersion)
+	}
+	return ocm.ApplyDowngradePolicy(registry, component, resolvedVersion)
 }

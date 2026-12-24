@@ -32,6 +32,7 @@ var identifyingColumns = map[string][]printColumn{
 	"delivery.ocm.software_components.yaml": {
 		{Name: "Component", JSONPath: ".spec.component", Type: "string"},
 		{Name: "Version", JSONPath: ".status.component.version", Type: "string"},
+		{Name: "Alias", JSONPath: ".status.component.alias", Type: "string", Priority: 1},
 	},
 	"delivery.ocm.software_repositories.yaml": {
 		{Name: "Type", JSONPath: ".spec.repositorySpec.type", Type: "string"},
@@ -60,7 +61,8 @@ var identifyingColumns = map[string][]printColumn{
 
 // TestPrintColumns reads every generated CRD under ../../config/crd/bases and
 // checks the column names, JSONPaths, types, priorities, and order of the
-// served version. Every expected priority is 0, so no column needs `-o wide`.
+// served version. Default columns have priority 0; optional wide-only columns
+// (such as Component's Alias) carry priority 1.
 func TestPrintColumns(t *testing.T) {
 	r := require.New(t)
 

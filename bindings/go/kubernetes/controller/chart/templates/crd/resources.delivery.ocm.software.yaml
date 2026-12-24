@@ -226,6 +226,11 @@ spec:
                 x-kubernetes-preserve-unknown-fields: true
               component:
                 properties:
+                  alias:
+                    description: |-
+                      Alias is the mutable alias tag from which Version was resolved, when
+                      selected via spec.version.alias.
+                    type: string
                   component:
                     type: string
                   digest:
