@@ -680,6 +680,7 @@ linters:
             - "ocm.software/open-component-model/bindings/go/transfer"
             - "ocm.software/open-component-model/bindings/go/transform"
             - "ocm.software/open-component-model/bindings/go/wget"
+            - "ocm.software/open-component-model/bindings/go/internal/logging"
             - "ocm.software/open-component-model/bindings/go/internal/testutils"
           deny:
             - pkg: "ocm.software/open-component-model/bindings/go/"
@@ -716,6 +717,7 @@ linters:
             - "ocm.software/open-component-model/bindings/go/transfer"
             - "ocm.software/open-component-model/bindings/go/transform"
             - "ocm.software/open-component-model/bindings/go/wget"
+            - "ocm.software/open-component-model/bindings/go/internal/logging"
             - "ocm.software/open-component-model/bindings/go/internal/testutils"
           deny:
             - pkg: "ocm.software/open-component-model/bindings/go/"

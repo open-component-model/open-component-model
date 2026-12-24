@@ -318,8 +318,9 @@ configurations:
 {{< callout context="danger" >}}
 `plainHTTP: true` sends every OCI registry request to that host, including
 credentials, in cleartext. **Never enable it for a public registry or in
-production.** OCM logs a warning each time it opens a repository, pings a
-registry, or downloads a Helm chart on a plain HTTP host.
+production.** The CLI and the controller log a warning when they open a
+repository, ping a registry, or download a Helm chart on a plain HTTP host. They
+repeat the same warning for a host at most about once a minute.
 {{< /callout >}}
 
 `plainHTTP` covers OCM's OCI repositories, `ociArtifact` access, and Helm
