@@ -354,7 +354,7 @@ ocm verify cv --signature <name> /tmp/helloworld/transport-archive//github.com/a
 **Fix:** Verify the key starts with `-----BEGIN PUBLIC KEY-----`:
 
 ```bash
-head -n 1 /tmp/keys/public-key.pem
+head -n 1 /tmp/helloworld/keys/public-key.pem
 ```
 
 ## Cleanup

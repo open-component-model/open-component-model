@@ -429,7 +429,7 @@ Congratulations! You've successfully:
 
 **Cause:** The verifier contains a `keyFingerprint` that matches neither the key that made the signature nor its primary key.
 
-**Fix:** Either remove `keyFingerprint` from the verifier (any key in the file will be tried) or correct it. Run `gpg --show-keys /tmp/keys/verify-key.asc` to confirm the actual fingerprint.
+**Fix:** Either remove `keyFingerprint` from the verifier (any key in the file will be tried) or correct it. Run `gpg --show-keys /tmp/helloworld/keys/verify-key.asc` to confirm the actual fingerprint.
 
 ### Symptom: `keyringFingerprint must be a full key fingerprint (40 or 64 hex characters), because a shorter key ID could select another key in the keyring`
 
