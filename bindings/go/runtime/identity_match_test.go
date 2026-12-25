@@ -220,6 +220,138 @@ func TestIdentityMatchesPath(t *testing.T) {
 			},
 			true,
 		},
+		{
+			"pattern trailing slash is ignored",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "org",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: "org/",
+				},
+			},
+			true,
+		},
+		{
+			"path trailing slash is ignored",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "org/",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: "org",
+				},
+			},
+			true,
+		},
+		{
+			"pattern surrounding slashes are ignored",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "org",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: "/org/",
+				},
+			},
+			true,
+		},
+		{
+			"path surrounding slashes are ignored",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "/org/",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: "org",
+				},
+			},
+			true,
+		},
+		{
+			"pattern of only a slash matches everything",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "org/a",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: "/",
+				},
+			},
+			true,
+		},
+		{
+			"** pattern still matches across segments",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "org/a/b",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: "org/**",
+				},
+			},
+			true,
+		},
+		{
+			"* pattern still requires a segment below the prefix",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "org",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: "org/*",
+				},
+			},
+			false,
+		},
+		{
+			"pattern trailing slash does not match below the path",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "org/a",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: "org/",
+				},
+			},
+			false,
+		},
+		{
+			"escaped trailing slash is trimmed with its backslash",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "org",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: `org\/`,
+				},
+			},
+			true,
+		},
+		{
+			"escaped backslash before a trailing slash is kept",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: `org\`,
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: `org\\/`,
+				},
+			},
+			true,
+		},
+		{
+			"escaped pathprefix pattern ignores path surrounding slashes",
+			args{
+				a: runtime.Identity{
+					runtime.IdentityAttributePath: "/org/a/",
+				},
+				b: runtime.Identity{
+					runtime.IdentityAttributePath: `{org,org/**}`,
+				},
+			},
+			true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

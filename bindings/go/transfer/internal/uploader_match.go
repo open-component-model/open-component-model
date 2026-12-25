@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
@@ -203,7 +204,7 @@ func targetLiteral(toSpec runtime.Typed) (string, error) {
 		return fmt.Sprintf("{%q: %q, %q: %s, %q: %s}",
 			"type", "OCIRepository",
 			"baseUrl", strconv.Quote(r.BaseUrl),
-			"subPath", strconv.Quote(r.SubPath)), nil
+			"subPath", strconv.Quote(strings.Trim(r.SubPath, "/"))), nil
 	case *ctfv1.Repository:
 		return fmt.Sprintf("{%q: %q, %q: %s}",
 			"type", "CommonTransportFormat",

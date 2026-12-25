@@ -27,6 +27,8 @@ func (f IdentityMatchingChainFn) Match(a, b Identity) bool {
 // If the path attribute is not set in either identity, it returns true.
 // If the path attribute is set in both identities,
 // it returns true if the path attribute of b, as a glob pattern, matches the path attribute of a.
+// Surrounding slashes are ignored on both sides, so "org", "org/" and "/org/" are the same path,
+// and a pattern of "/" is the root path and matches everything like an empty one.
 // "*" matches within a single path segment and "**" matches across segments.
 // For more information, check github.com/gobwas/glob with "/" as separator.
 // IdentityMatchesPath deletes the path attribute from both identities, because it is expected
@@ -38,6 +40,7 @@ func IdentityMatchesPath(i, o Identity) bool {
 	delete(i, IdentityAttributePath)
 	op, ook := o[IdentityAttributePath]
 	delete(o, IdentityAttributePath)
+	ip, op = strings.Trim(ip, "/"), trimPatternSlashes(op)
 	if !iok && !ook || (ip == "" && op == "") || op == "" {
 		return true
 	}
@@ -46,6 +49,23 @@ func IdentityMatchesPath(i, o Identity) bool {
 		return false
 	}
 	return pattern.Match(ip)
+}
+
+// trimPatternSlashes trims surrounding slashes from a glob pattern. An escaped slash
+// (`\/`) is a literal slash and is trimmed together with its backslash, so the pattern
+// never ends in a dangling escape; an escaped backslash before a slash (`\\/`) is kept.
+func trimPatternSlashes(pattern string) string {
+	for strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, `\/`) {
+		pattern = pattern[strings.IndexByte(pattern, '/')+1:]
+	}
+	for strings.HasSuffix(pattern, "/") {
+		backslashes := 0
+		for i := len(pattern) - 2; i >= 0 && pattern[i] == '\\'; i-- {
+			backslashes++
+		}
+		pattern = pattern[:len(pattern)-1-backslashes%2]
+	}
+	return pattern
 }
 
 // negateClassesAsGlob rewrites the path.Match class negation "[^" to "[!", which
