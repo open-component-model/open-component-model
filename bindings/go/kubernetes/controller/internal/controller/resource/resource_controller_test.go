@@ -1203,7 +1203,7 @@ var _ = Describe("Resource Controller", func() {
 			componentObjUpdate = &v1alpha1.Component{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(componentObj), componentObjUpdate)).To(Succeed())
 
-			componentObjUpdate.Spec.Semver = componentVersionUpdated
+			componentObjUpdate.Spec.Version = &v1alpha1.VersionSelector{Constraint: componentVersionUpdated}
 			Expect(k8sClient.Update(ctx, componentObjUpdate)).To(Succeed())
 
 			// component spec update should trigger resource reconciliation
@@ -2139,7 +2139,7 @@ var _ = Describe("Resource Controller Error Handling", func() {
 			Spec: v1alpha1.ComponentSpec{
 				RepositoryRef: corev1.LocalObjectReference{Name: "test-repo"},
 				Component:     "ocm.software/test",
-				Semver:        "1.0.0",
+				Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, component)).To(Succeed())
@@ -2182,7 +2182,7 @@ var _ = Describe("Resource Controller Error Handling", func() {
 			Spec: v1alpha1.ComponentSpec{
 				RepositoryRef: corev1.LocalObjectReference{Name: "test-repo"},
 				Component:     "ocm.software/test",
-				Semver:        "1.0.0",
+				Version:       &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, component)).To(Succeed())

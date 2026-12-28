@@ -15,10 +15,9 @@ import (
 
 func Test_ComponentReference(t *testing.T) {
 	cases := []struct {
-		input                  string
-		expected               *Ref
-		ignoreSemverValidation bool
-		err                    assert.ErrorAssertionFunc
+		input    string
+		expected *Ref
+		err      assert.ErrorAssertionFunc
 	}{
 		{
 			input: "github.com/open-component-model/ocm//ocm.software/ocmcli:0.23.0",
@@ -301,13 +300,7 @@ func Test_ComponentReference(t *testing.T) {
 			err: assert.NoError,
 		},
 		{
-			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:invalid-0.23.0",
-			expected: nil,
-			err: func(t assert.TestingT, err error, i ...interface{}) bool {
-				return assert.Error(t, err, i...) && strings.Contains(err.Error(), "invalid version format")
-			},
-		},
-		{
+			// Parse checks syntax only; version schemes are checked by Ref.ValidateVersion.
 			input: "github.com/open-component-model/ocm//ocm.software/ocmcli:invalid-0.23.0",
 			expected: &Ref{
 				Type: runtime.NewVersionedType(ociv1.Type, ociv1.Version).String(),
@@ -318,8 +311,33 @@ func Test_ComponentReference(t *testing.T) {
 				Component: "ocm.software/ocmcli",
 				Version:   "invalid-0.23.0",
 			},
-			ignoreSemverValidation: true,
-			err:                    assert.NoError,
+			err: assert.NoError,
+		},
+		{
+			// no component separator: not an empty version, but no component reference at all
+			input:    "ctf::./archive:",
+			expected: nil,
+			err: func(t assert.TestingT, err error, i ...interface{}) bool {
+				return assert.Error(t, err, i...) && assert.NotErrorIs(t, err, ErrEmptyVersion, i...)
+			},
+		},
+		{
+			// "archive" is no valid component name, so this is not an empty version either
+			input:    "ctf::/tmp//archive:",
+			expected: nil,
+			err: func(t assert.TestingT, err error, i ...interface{}) bool {
+				return assert.Error(t, err, i...) && assert.NotErrorIs(t, err, ErrEmptyVersion, i...)
+			},
+		},
+		{
+			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:",
+			expected: nil,
+			err:      errorIs(ErrEmptyVersion),
+		},
+		{
+			input:    "github.com/open-component-model/ocm//ocm.software/ocmcli:@sha256:" + strings.Repeat("a", 64),
+			expected: nil,
+			err:      errorIs(ErrEmptyVersion),
 		},
 	}
 
@@ -327,11 +345,7 @@ func Test_ComponentReference(t *testing.T) {
 		t.Run(tc.input, func(t *testing.T) {
 			t.Logf("%q", tc.input)
 			r := require.New(t)
-			var opts []Option
-			if tc.ignoreSemverValidation {
-				opts = append(opts, IgnoreSemverCompatibility())
-			}
-			parsed, err := Parse(tc.input, opts...)
+			parsed, err := Parse(tc.input)
 			tc.err(t, err)
 			if err != nil {
 				return
@@ -692,6 +706,30 @@ func TestParseRepository(t *testing.T) {
 		{
 			name:         "CTF Archive - absolute path",
 			repoRef:      "/tmp/test-archive",
+			expectedType: runtime.NewVersionedType(ctfv1.Type, ctfv1.Version),
+			validateResult: func(t *testing.T, result runtime.Typed, repoSpec string) {
+				t.Helper()
+				repo, ok := result.(*ctfv1.Repository)
+				require.True(t, ok, "expected *ctfv1.Repository")
+				require.Equal(t, repoSpec, repo.FilePath)
+			},
+		},
+		{
+			// filepath.IsAbs is false for this path on Windows; the colon must not make it OCI
+			name:         "CTF Archive - absolute path with colon",
+			repoRef:      "/tmp/archive:",
+			expectedType: runtime.NewVersionedType(ctfv1.Type, ctfv1.Version),
+			validateResult: func(t *testing.T, result runtime.Typed, repoSpec string) {
+				t.Helper()
+				repo, ok := result.(*ctfv1.Repository)
+				require.True(t, ok, "expected *ctfv1.Repository")
+				require.Equal(t, repoSpec, repo.FilePath)
+			},
+		},
+		{
+			// filepath.IsAbs is false for this path on Windows; the dot must not make it OCI
+			name:         "CTF Archive - absolute path with dot",
+			repoRef:      "/tmp/test.archive",
 			expectedType: runtime.NewVersionedType(ctfv1.Type, ctfv1.Version),
 			validateResult: func(t *testing.T, result runtime.Typed, repoSpec string) {
 				t.Helper()

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -388,4 +389,32 @@ func TestCachedStore_Tag_FailureLeavesCacheEmpty(t *testing.T) {
 	require.Error(t, repo.Tag(t.Context(), desc, "latest"))
 	_, ok := rc.Lookup(ref)
 	assert.False(t, ok, "a failed Tag must not populate the reference cache")
+}
+
+// A cache miss reads through the backing RemoteStore, whose Fetch redacts a
+// registry redirect to a presigned URL; the embedded oras repository would not.
+func TestCachedStore_Fetch_RedactsTheRedirectTargetOnMiss(t *testing.T) {
+	const secret = "S3CR3T-canary"
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, deadURL+"/b?X-Amz-Signature="+secret, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(registry.Close)
+
+	inner, err := remote.NewRepository(strings.TrimPrefix(registry.URL, "http://") + "/repo")
+	require.NoError(t, err)
+	inner.Registry.PlainHTTP = true
+	manifest := []byte(`{"schemaVersion":2}`)
+	desc := ociImageSpecV1.Descriptor{
+		MediaType: ociImageSpecV1.MediaTypeImageManifest,
+		Digest:    digest.FromBytes(manifest),
+		Size:      int64(len(manifest)),
+	}
+
+	_, err = newCachedStore(inner, newTestCache(t, Options{}), nil).Fetch(t.Context(), desc)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), secret)
+	assert.Contains(t, err.Error(), "X-Amz-Signature=REDACTED")
 }

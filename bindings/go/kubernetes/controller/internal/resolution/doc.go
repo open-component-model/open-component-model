@@ -39,15 +39,16 @@
 // Set [Verification.Verifications] for top-level components, built from the signing.config.ocm.software
 // entries of the reconciled object's OCM configuration (see [verification.GetVerifications]).
 // Set [Verification.Digest] for child components resolved through a reference path, where integrity is
-// checked against the parent's reference digest rather than a standalone signature.
+// checked against the parent's reference digest rather than a standalone signature. It stays unset if the
+// verificationPolicy of the Resource is Never.
 // The two are mutually exclusive.
 //
 // # Error Handling
 //
 // Controllers must handle one sentinel error from GetComponentVersion:
 //
-//   - [ErrNotSafelyDigestible]: the component was resolved but cannot be digested.
-//     The descriptor is still returned alongside the error.
+//   - [ErrNotSafelyDigestible]: the configured signatures verified, but the descriptor is not safely
+//     digestible. The descriptor is still returned alongside the error; treat it as a warning.
 //
 // All other errors indicate resolution failure (network, verification mismatch, etc.).
 package resolution

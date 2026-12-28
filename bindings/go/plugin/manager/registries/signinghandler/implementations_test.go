@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
@@ -79,7 +80,7 @@ func TestGetSignerIdentity(t *testing.T) {
 			setupMock: func() *httptest.Server {
 				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == GetSignerIdentity {
-						_ = json.MarshalWrite(w, &v1.IdentityResponse{Identity: map[string]string{"id": "signer"}}, runtime.JSONOptions)
+						assert.NoError(t, json.MarshalWrite(w, &v1.IdentityResponse{Identity: map[string]string{"id": "signer"}}, runtime.JSONOptions))
 						return
 					}
 					w.WriteHeader(http.StatusNotFound)
@@ -145,7 +146,7 @@ func TestGetVerifierIdentity(t *testing.T) {
 			setupMock: func() *httptest.Server {
 				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == GetVerifierIdentity {
-						_ = json.MarshalWrite(w, &v1.IdentityResponse{Identity: map[string]string{"id": "verifier"}}, runtime.JSONOptions)
+						assert.NoError(t, json.MarshalWrite(w, &v1.IdentityResponse{Identity: map[string]string{"id": "verifier"}}, runtime.JSONOptions))
 						return
 					}
 					w.WriteHeader(http.StatusNotFound)
@@ -218,7 +219,7 @@ func TestSign(t *testing.T) {
 			setupMock: func() *httptest.Server {
 				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == Sign {
-						_ = json.MarshalWrite(w, &v1.SignResponse{Signature: &v2.SignatureInfo{Algorithm: "rsa", Value: "sig", MediaType: "text/plain"}}, runtime.JSONOptions)
+						assert.NoError(t, json.MarshalWrite(w, &v1.SignResponse{Signature: &v2.SignatureInfo{Algorithm: "rsa", Value: "sig", MediaType: "text/plain"}}, runtime.JSONOptions))
 						return
 					}
 					w.WriteHeader(http.StatusNotFound)

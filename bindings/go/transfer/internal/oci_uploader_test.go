@@ -482,3 +482,13 @@ func TestBuildGraphDefinition_OCIUploader_ReferenceNameAsIs(t *testing.T) {
 		})
 	}
 }
+
+func TestProcessOCIUploader_HTTPHelmErrorRedactsTheRepository(t *testing.T) {
+	const secret = "S3CR3T-canary"
+	_, err := processOCIUploader(t.Context(), descriptorv2.Resource{},
+		&helmv1.Helm{HelmRepository: "https://user:" + secret + "@charts.example.com/?token=" + secret},
+		nil, nil, nil, "", nil, nil, nil, nil, 0)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "https://charts.example.com/?token=REDACTED")
+}

@@ -19,10 +19,10 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/internal/render"
 	"ocm.software/open-component-model/bindings/go/cli/internal/render/graph/list"
 	"ocm.software/open-component-model/bindings/go/cli/internal/repository/ocm"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/dag"
 	"ocm.software/open-component-model/bindings/go/dag/sync"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
-	"ocm.software/open-component-model/bindings/go/oci/compref"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -67,6 +67,10 @@ func ListPlugins(cmd *cobra.Command, _ []string) error {
 	}
 
 	config := ocmctx.FromContext(ctx).Configuration()
+	versioningRegistry, err := versioningspec.RegistryFromConfig(config)
+	if err != nil {
+		return fmt.Errorf("could not build versioning registry: %w", err)
+	}
 
 	output, err := enum.Get(cmd.Flags(), FlagOutput)
 	if err != nil {
@@ -100,7 +104,7 @@ func ListPlugins(cmd *cobra.Command, _ []string) error {
 	for _, reg := range pluginRegistries {
 		logger.Debug("Getting plugin registry", "registry", reg)
 
-		ref, err := compref.Parse(reg)
+		ref, err := ocm.ParseComponentReference(ctx, reg, versioningRegistry)
 		if err != nil {
 			return fmt.Errorf("creating component reference for plugin registry %q failed: %w", reg, err)
 		}
@@ -122,6 +126,7 @@ func ListPlugins(cmd *cobra.Command, _ []string) error {
 			descs, err := ocm.GetComponentVersions(ctx, ocm.GetComponentVersionsOptions{
 				VersionOptions: ocm.VersionOptions{
 					LatestOnly: true,
+					Registry:   versioningRegistry,
 				},
 			}, ref.Component, ref.Version, repo)
 			if err != nil {

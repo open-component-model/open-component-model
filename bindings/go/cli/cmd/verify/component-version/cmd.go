@@ -19,6 +19,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/cli/internal/flags/log"
 	"ocm.software/open-component-model/bindings/go/cli/internal/repository/ocm"
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	"ocm.software/open-component-model/bindings/go/descriptor/normalisation/algorithms"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -50,7 +51,7 @@ func New() *cobra.Command {
 		Aliases:    []string{"cv", "component-versions", "cvs", "componentversion", "componentversions", "component", "components", "comp", "comps", "c"},
 		SuggestFor: []string{"version", "versions"},
 		Short:      "Verify component version(s) inside an OCM repository",
-		Args:       cobra.MatchAll(cobra.ExactArgs(1), ComponentReferenceAsFirstPositional),
+		Args:       cobra.ExactArgs(1),
 		Long: fmt.Sprintf(`Verify component version(s) inside an OCM repository based on signatures.
 
 ## Reference Format
@@ -306,16 +307,6 @@ verify component-version ghcr.io/open-component-model//ocm.software/cli:0.12.0 -
 	return cmd
 }
 
-func ComponentReferenceAsFirstPositional(_ *cobra.Command, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("missing component reference as first positional argument")
-	}
-	if _, err := compref.Parse(args[0]); err != nil {
-		return fmt.Errorf("parsing component reference from first position argument %q failed: %w", args[0], err)
-	}
-	return nil
-}
-
 func VerifyComponentVersion(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 	logger, err := log.GetBaseLogger(cmd)
@@ -360,7 +351,11 @@ func VerifyComponentVersion(cmd *cobra.Command, args []string) error {
 	reference := args[0]
 
 	config := ocmContext.Configuration()
-	ref, err := compref.Parse(reference)
+	registry, err := versioningspec.RegistryFromConfig(config)
+	if err != nil {
+		return fmt.Errorf("could not build versioning registry: %w", err)
+	}
+	ref, err := ocm.ParseComponentReference(ctx, reference, registry)
 	if err != nil {
 		return fmt.Errorf("parsing component reference %q failed: %w", reference, err)
 	}

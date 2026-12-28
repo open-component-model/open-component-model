@@ -10,6 +10,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/pkg/configuration"
@@ -109,13 +110,16 @@ func RequireResourceDigest(res *descriptor.Resource) error {
 
 // ResolveReferencePath walks a reference path from a parent component version to a final component version.
 // It returns the final descriptor and repository spec.
-// Each referenced component version is integrity-checked against the digest of its reference, if one is set.
+// Each referenced component version is integrity-checked against the digest of its reference, which must be complete.
+// With VerificationPolicyNever the reference digests are ignored and the returned descriptor is unverified; callers
+// must warn about that.
 func ResolveReferencePath(
 	ctx context.Context,
 	resolver *resolution.Resolver,
 	parentDesc *descriptor.Descriptor,
 	referencePath []runtime.Identity,
 	opts *resolution.Options,
+	policy v1alpha1.VerificationPolicy,
 ) (*descriptor.Descriptor, runtime.Typed, error) {
 	logger := log.FromContext(ctx)
 
@@ -124,7 +128,6 @@ func ResolveReferencePath(
 	}
 
 	currentDesc := parentDesc
-	var errsNotSafelyDigestible error
 	for i, refIdentity := range referencePath {
 		logger.V(1).Info("resolving reference", "step", i+1, "identity", refIdentity)
 
@@ -134,22 +137,26 @@ func ResolveReferencePath(
 				refIdentity, currentDesc.Component.Name, currentDesc.Component.Version, i+1)
 		}
 
-		refDesc, err := resolver.GetComponentVersion(ctx, opts,
-			resolution.Verification{Digest: extractDigest(matchedRef)},
+		var verification resolution.Verification
+		if policy != v1alpha1.VerificationPolicyNever {
+			dig, err := requireReferenceDigest(matchedRef)
+			if err != nil {
+				return nil, nil, fmt.Errorf("reference path step %d: %w", i+1, err)
+			}
+			verification.Digest = dig
+		}
+
+		refDesc, err := resolver.GetComponentVersion(ctx, opts, verification,
 			matchedRef.Component, matchedRef.Version)
 		if err != nil {
-			if !errors.Is(err, resolution.ErrNotSafelyDigestible) {
-				return nil, nil, fmt.Errorf("failed to get referenced component version %s:%s: %w",
-					matchedRef.Component, matchedRef.Version, err)
-			}
-
-			errsNotSafelyDigestible = errors.Join(errsNotSafelyDigestible, err)
+			return nil, nil, fmt.Errorf("failed to get referenced component version %s:%s: %w",
+				matchedRef.Component, matchedRef.Version, err)
 		}
 
 		currentDesc = refDesc
 	}
 
-	return currentDesc, opts.RepositorySpec, errsNotSafelyDigestible
+	return currentDesc, opts.RepositorySpec, nil
 }
 
 func findMatchingReference(desc *descriptor.Descriptor, identity runtime.Identity) *descriptor.Reference {
@@ -161,15 +168,16 @@ func findMatchingReference(desc *descriptor.Descriptor, identity runtime.Identit
 	return nil
 }
 
-func extractDigest(ref *descriptor.Reference) *v2.Digest {
-	if ref.Digest.Value != "" && ref.Digest.HashAlgorithm != "" && ref.Digest.NormalisationAlgorithm != "" {
-		return &v2.Digest{
-			HashAlgorithm:          ref.Digest.HashAlgorithm,
-			Value:                  ref.Digest.Value,
-			NormalisationAlgorithm: ref.Digest.NormalisationAlgorithm,
-		}
+// requireReferenceDigest returns the digest of ref, which must be complete. Unlike for a resource, this includes the
+// normalisation algorithm: a descriptor digest cannot be checked without it.
+func requireReferenceDigest(ref *descriptor.Reference) (*v2.Digest, error) {
+	d := ref.Digest
+	if d.HashAlgorithm == "" || d.NormalisationAlgorithm == "" || d.Value == "" {
+		return nil, fmt.Errorf("component reference %s:%s has no complete digest to verify (hashAlgorithm %q, normalisationAlgorithm %q, value %q), "+
+			"set verificationPolicy Never on the Resource to skip verification",
+			ref.Name, ref.Version, d.HashAlgorithm, d.NormalisationAlgorithm, d.Value)
 	}
-	return nil
+	return descriptor.ConvertToV2Digest(&d), nil
 }
 
 // IdentityFuncIgnoreVersion is a custom identity matching function that ignores the "version" field if it is not set.

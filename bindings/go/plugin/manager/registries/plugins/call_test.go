@@ -68,7 +68,7 @@ func TestCall(t *testing.T) {
 				Status:  "success",
 				Message: "Operation completed",
 			}
-			json.MarshalWrite(w, resp, runtime.JSONOptions)
+			assert.NoError(t, json.MarshalWrite(w, resp, runtime.JSONOptions))
 		}))
 		defer server.Close()
 
@@ -357,7 +357,7 @@ func TestCall(t *testing.T) {
 				Status:  "success",
 				Message: "Operation completed",
 			}
-			json.MarshalWrite(w, resp, runtime.JSONOptions)
+			assert.NoError(t, json.MarshalWrite(w, resp, runtime.JSONOptions))
 		}))
 		defer server.Close()
 

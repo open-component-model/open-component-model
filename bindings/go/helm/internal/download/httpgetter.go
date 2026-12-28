@@ -12,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 )
 
 // provSuffix is appended to the location of a chart to address its provenance file.
@@ -60,11 +62,11 @@ func (g *httpGetter) get(ctx context.Context, href string, w io.Writer) error {
 
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return err
+		return ocmhttp.RedactError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to fetch %s : %s", href, resp.Status)
+		return fmt.Errorf("failed to fetch %s : %s", ocmhttp.RedactURL(href), resp.Status)
 	}
 	_, err = io.Copy(w, resp.Body)
 	return err
@@ -79,7 +81,7 @@ func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bo
 	}
 	name := path.Base(u.Path)
 	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return "", fmt.Errorf("chart URL %q does not name a chart file", href)
+		return "", fmt.Errorf("chart URL %q does not name a chart file", ocmhttp.RedactURL(href))
 	}
 
 	target := filepath.Join(dir, name)
@@ -99,9 +101,9 @@ func (g *httpGetter) download(ctx context.Context, href, dir string, withProv bo
 		})
 		switch {
 		case errors.Is(err, errNoRemoteProvenance):
-			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", href, "error", err)
+			slog.DebugContext(ctx, "no provenance file downloaded for helm chart", "url", ocmhttp.RedactURL(href), "error", err)
 		case err != nil:
-			return "", fmt.Errorf("error storing provenance file of chart %q: %w", href, err)
+			return "", fmt.Errorf("error storing provenance file of chart %q: %w", ocmhttp.RedactURL(href), err)
 		}
 	}
 	return target, nil

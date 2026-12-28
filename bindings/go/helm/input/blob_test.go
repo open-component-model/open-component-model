@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
@@ -368,4 +369,27 @@ func TestGetV1HelmBlob_WorkingDirectoryProvSymlinkEscape(t *testing.T) {
 	b, _, err := input.GetV1HelmBlob(t.Context(), v1.Helm{Path: "mychart-0.1.0.tgz"}, t.TempDir(), input.WithWorkingDirectory(workDir))
 	r.ErrorContains(err, "path escapes from parent")
 	r.Nil(b)
+}
+
+// The helmRepository of an input lives in the constructor file, not in the
+// descriptor: errors must not repeat its userinfo (net/http sends it as Basic
+// Auth) or query.
+func TestGetV1HelmBlob_ErrorsRedactTheRepositoryURL(t *testing.T) {
+	const secret = "S3CR3T-canary"
+
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	repo := strings.Replace(server.URL, "://", "://user:"+secret+"@", 1) + "/charts/mychart-1.0.0.tgz?token=" + secret
+
+	for name, opts := range map[string][]input.Option{
+		"plain HTTP check": nil,
+		"failed fetch":     {input.WithHTTPConfig(&httpv1alpha1.Config{ProtocolConfig: httpv1alpha1.ProtocolConfig{PlainHTTP: new(true)}})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := input.GetV1HelmBlob(t.Context(), v1.Helm{HelmRepository: repo, Version: "1.0.0"}, t.TempDir(), opts...)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), secret)
+			assert.Contains(t, err.Error(), "token=REDACTED")
+		})
+	}
 }

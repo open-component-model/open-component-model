@@ -12,6 +12,7 @@ import (
 	helminternal "ocm.software/open-component-model/bindings/go/helm/internal"
 	helmcreds "ocm.software/open-component-model/bindings/go/helm/spec/credentials"
 	credsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
+	helmidentity "ocm.software/open-component-model/bindings/go/helm/spec/identity"
 	"ocm.software/open-component-model/bindings/go/helm/spec/input"
 	"ocm.software/open-component-model/bindings/go/helm/spec/input/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
@@ -169,4 +170,10 @@ func (i *InputMethod) createRemoteResourceAccess(resource *constructorruntime.Re
 
 func (i *InputMethod) GetCredentialTypeScheme() *runtime.Scheme {
 	return helmcreds.Scheme
+}
+
+// GetConsumerIdentityTypeScheme returns the consumer identity types this input method
+// resolves credentials for (HelmChartRepository/v1 and its unversioned alias).
+func (i *InputMethod) GetConsumerIdentityTypeScheme() *runtime.Scheme {
+	return helmidentity.Scheme
 }
