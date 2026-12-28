@@ -31,7 +31,9 @@
 // [RedactURL], [RedactText], [FailSpan] and [RedactingTracerProvider] redact
 // URLs only: they drop the userinfo, the query and the fragment, and keep
 // scheme, host and path, so a span still names the resource. They do not
-// touch other secrets in free text.
+// touch other secrets in free text. [RedactReference] does the same for a
+// single OCM reference, also when it has no scheme. FailSpan removes the
+// userinfo of the references passed to it from the error text.
 //
 // # Usage
 //

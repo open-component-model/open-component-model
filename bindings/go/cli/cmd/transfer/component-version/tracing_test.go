@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -147,6 +148,83 @@ func TestTransferComponentVersion_TraceRecordsFailure(t *testing.T) {
 	resolve := spansNamed(spans, transfercv.SpanResolveComponentVersions)
 	require.Len(t, resolve, 1)
 	assert.Equal(t, codes.Error, resolve[0].Status().Code, "the failed phase is marked as failed")
+}
+
+func TestTransferComponentVersion_TraceRedactsReferences(t *testing.T) {
+	r := require.New(t)
+	recorder := recordSpans(t)
+
+	// The unknown type fails the command before it contacts a registry.
+	_, err := test.OCM(t,
+		test.WithArgs("transfer", "component-version",
+			"unknown::user:secret@registry.example/repo//ocm.software/app:1.0.0",
+			"user:secret@target.example/repo"),
+		test.WithOutput(new(bytes.Buffer)),
+		test.WithErrorOutput(test.NewJSONLogReader()),
+	)
+	r.Error(err)
+
+	roots := spansNamed(recorder.Ended(), transfercv.SpanTransfer)
+	r.Len(roots, 1)
+	assert.Contains(t, roots[0].Attributes(), attribute.String(transfercv.AttrSource, "unknown::registry.example/repo//ocm.software/app:1.0.0"))
+	assert.Contains(t, roots[0].Attributes(), attribute.String(transfercv.AttrTarget, "target.example/repo"))
+}
+
+func TestTransferComponentVersion_TraceRedactsReferencesInErrors(t *testing.T) {
+	validSource := setupSourceRef(t, "ocm.software/trace-redact-test", "0.0.1")
+	tests := []struct {
+		name   string
+		source string
+		target string
+		want   string
+	}{
+		{
+			name:   "source with unknown type",
+			source: "unknown::user:secret@registry.example/repo//ocm.software/app:1.0.0",
+			target: "target.example/repo",
+			want:   `"unknown::registry.example/repo//ocm.software/app:1.0.0"`,
+		},
+		{
+			name:   "source with invalid port",
+			source: "user:secret@registry.example:bad/repo//ocm.software/app:1.0.0",
+			target: "target.example/repo",
+			want:   `"registry.example:bad/repo"`,
+		},
+		{
+			name:   "target with invalid port",
+			source: validSource,
+			target: "oci::user:secret@target.example:bad/repo",
+			want:   `"target.example:bad/repo"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			recorder := recordSpans(t)
+
+			_, err := test.OCM(t,
+				test.WithArgs("transfer", "component-version", tt.source, tt.target),
+				test.WithOutput(new(bytes.Buffer)),
+				test.WithErrorOutput(test.NewJSONLogReader()),
+			)
+			r.Error(err)
+
+			spans := recorder.Ended()
+			for _, name := range []string{transfercv.SpanTransfer, transfercv.SpanResolveComponentVersions} {
+				failed := spansNamed(spans, name)
+				r.Len(failed, 1, "one %s span", name)
+				assert.Contains(t, failed[0].Status().Description, tt.want, "the %s span still names the reference", name)
+			}
+			for _, s := range spans {
+				assert.NotContains(t, s.Status().Description, "secret", "status of span %s", s.Name())
+				for _, ev := range s.Events() {
+					for _, kv := range ev.Attributes {
+						assert.NotContains(t, kv.Value.String(), "secret", "attribute %s of span %s", kv.Key, s.Name())
+					}
+				}
+			}
+		})
+	}
 }
 
 // otlpCollector is an OTLP/HTTP trace receiver that keeps the request bodies.

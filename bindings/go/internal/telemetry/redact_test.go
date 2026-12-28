@@ -47,6 +47,38 @@ func TestRedactText(t *testing.T) {
 	r.Equal("no url here", telemetry.RedactText("no url here"))
 }
 
+func TestRedactReference(t *testing.T) {
+	const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "userinfo", in: "user:secret@registry.example/repo//example.org/app:1.0.0", want: "registry.example/repo//example.org/app:1.0.0"},
+		{name: "userinfo with type", in: "oci::user:secret@registry.example/repo//example.org/app:1.0.0", want: "oci::registry.example/repo//example.org/app:1.0.0"},
+		{name: "userinfo with versioned type", in: "OCIRepository/v1::user:secret@registry.example/repo", want: "OCIRepository/v1::registry.example/repo"},
+		{name: "userinfo with scheme", in: "https://user:secret@registry.example/repo//example.org/app:1.0.0", want: "https://registry.example/repo//example.org/app:1.0.0"},
+		{name: "userinfo with type and scheme", in: "oci::https://user:secret@registry.example/repo", want: "oci::https://registry.example/repo"},
+		{name: "userinfo without path", in: "user:secret@registry.example:5000", want: "registry.example:5000"},
+		{name: "userinfo and digest", in: "user:secret@registry.example/repo//example.org/app" + digest, want: "registry.example/repo//example.org/app" + digest},
+		{name: "userinfo and IPv6 host", in: "user:secret@[::1]:5000/repo", want: "[::1]:5000/repo"},
+		{name: "separators in password", in: "user:se::cr@e?t#@registry.example/repo", want: "registry.example/repo"},
+		{name: "query and fragment", in: "registry.example/repo?token=secret#secret", want: "registry.example/repo"},
+		{name: "query and fragment with type and scheme", in: "oci::https://registry.example/repo?token=secret#secret", want: "oci::https://registry.example/repo"},
+		{name: "plain", in: "registry.example:5000/repo//example.org/app:1.0.0", want: "registry.example:5000/repo//example.org/app:1.0.0"},
+		{name: "plain with digest", in: "oci::https://registry.example/repo//example.org/app:1.0.0" + digest, want: "oci::https://registry.example/repo//example.org/app:1.0.0" + digest},
+		{name: "plain IPv6 host", in: "[::1]:5000/repo", want: "[::1]:5000/repo"},
+		{name: "path with at sign", in: "ctf::./dir@v1/archive//example.org/app:1.0.0", want: "ctf::./dir@v1/archive//example.org/app:1.0.0"},
+		{name: "file URL", in: "file:///tmp/dir@v1/archive", want: "file:///tmp/dir@v1/archive"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			r.Equal(tt.want, telemetry.RedactReference(tt.in))
+		})
+	}
+}
+
 func newRecorder(t *testing.T) (*sdktrace.TracerProvider, *tracetest.SpanRecorder) {
 	t.Helper()
 	rec := tracetest.NewSpanRecorder()
@@ -85,6 +117,48 @@ func TestFailSpan(t *testing.T) {
 	r.Equal(`fetch: Get "https://bucket.s3.amazonaws.com/blobs/sha256": refused`, ended[0].Status().Description)
 	r.Len(ended[0].Events(), 1)
 	r.Contains(ended[0].Events()[0].Attributes, attribute.String("exception.type", "*fmt.wrapError"))
+}
+
+func TestFailSpan_References(t *testing.T) {
+	tests := []struct {
+		name string
+		ref  string
+		err  error
+		want string
+	}{
+		{
+			name: "whole reference and reference without type",
+			ref:  "oci::user:secret-pw@registry.example/repo",
+			err:  errors.New(`invalid "oci::user:secret-pw@registry.example/repo": parse "user:secret-pw@registry.example/repo"`),
+			want: `invalid "oci::registry.example/repo": parse "registry.example/repo"`,
+		},
+		{
+			name: "password escaped by quoting",
+			ref:  `user:secret-"\pw@registry.example/repo`,
+			err:  fmt.Errorf("invalid %q", `user:secret-"\pw@registry.example/repo`),
+			want: `invalid "registry.example/repo"`,
+		},
+		{
+			name: "digest stays",
+			ref:  "@registry.example/repo",
+			err:  errors.New("no app:1.0.0@sha256:abc in registry.example/repo"),
+			want: "no app:1.0.0@sha256:abc in registry.example/repo",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			tp, rec := newRecorder(t)
+			_, span := tp.Tracer("test").Start(t.Context(), "op")
+			telemetry.FailSpan(span, tt.err, "registry.example/other", tt.ref)
+			span.End()
+
+			ended := rec.Ended()
+			r.Len(ended, 1)
+			requireNoSecret(t, ended[0])
+			r.Equal(tt.want, ended[0].Status().Description)
+		})
+	}
 }
 
 func TestRedactingTracerProvider(t *testing.T) {

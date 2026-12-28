@@ -10,6 +10,11 @@ import (
 // in which net/http and oras put a URL into an error message.
 var urlInText = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
 
+// referencePrefix matches the optional "type::" and "scheme://" in front of the
+// host of an OCM reference. A type holds no ":" or "@", so a "::" inside a
+// password or an IPv6 host behind userinfo does not end it.
+var referencePrefix = regexp.MustCompile(`^(?:[^:@]+::)?(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?`)
+
 // RedactURL returns raw without its userinfo, query and fragment.
 func RedactURL(raw string) string {
 	u, err := url.Parse(raw)
@@ -52,4 +57,26 @@ func RedactText(s string) string {
 		trimmed := strings.TrimRight(match, ".,:;)]")
 		return RedactURL(trimmed) + match[len(trimmed):]
 	})
+}
+
+// RedactReference returns the OCM component or repository reference ref without
+// its userinfo, query and fragment. Unlike [RedactText] it also finds userinfo
+// in a reference without a scheme, such as "oci::user:pass@registry.example/repo".
+// An "@" after the first "/" stays, because it starts a digest or is part of a path.
+func RedactReference(ref string) string {
+	// Cut the userinfo before the query: a password may hold "?" or "#".
+	ref = strings.Replace(ref, userinfoOf(ref), "", 1)
+	if i := strings.IndexAny(ref, "?#"); i >= 0 {
+		ref = ref[:i]
+	}
+	return ref
+}
+
+// userinfoOf returns the userinfo of ref with its closing "@", or "" if ref has none.
+func userinfoOf(ref string) string {
+	host, _, _ := strings.Cut(ref[len(referencePrefix.FindString(ref)):], "/")
+	if i := strings.LastIndexByte(host, '@'); i > 0 {
+		return host[:i+1]
+	}
+	return ""
 }

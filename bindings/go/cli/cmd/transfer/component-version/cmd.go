@@ -216,8 +216,8 @@ func startTransferSpan(cmd *cobra.Command, args []string) (context.Context, trac
 	var attrs []attribute.KeyValue
 	if len(args) == 2 {
 		attrs = append(attrs,
-			attribute.String(AttrSource, telemetry.RedactText(args[0])),
-			attribute.String(AttrTarget, telemetry.RedactText(args[1])),
+			attribute.String(AttrSource, telemetry.RedactReference(args[0])),
+			attribute.String(AttrTarget, telemetry.RedactReference(args[1])),
 		)
 	}
 	ctx, span := otel.Tracer(ScopeName).Start(cmd.Context(), SpanTransfer, trace.WithAttributes(attrs...)) //nolint:spancheck // the caller ends the span
@@ -249,7 +249,7 @@ func transferArgs(cmd *cobra.Command, args []string) error {
 func TransferComponentVersion(cmd *cobra.Command, args []string) (err error) {
 	ctx, span := startTransferSpan(cmd, args)
 	defer func() {
-		telemetry.FailSpan(span, err)
+		telemetry.FailSpan(span, err, args...)
 		span.End()
 	}()
 
@@ -478,7 +478,7 @@ func buildGraphDefinitionFromArgs(
 ) (_ *transformv1alpha1.TransformationGraphDefinition, err error) {
 	ctx, span := otel.Tracer(ScopeName).Start(cmd.Context(), SpanResolveComponentVersions)
 	defer span.End()
-	defer func() { telemetry.FailSpan(span, err) }()
+	defer func() { telemetry.FailSpan(span, err, args...) }()
 	cfg := octx.Configuration()
 
 	if len(args) != 2 {

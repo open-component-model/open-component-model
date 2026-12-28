@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"strconv"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -23,11 +25,21 @@ const (
 // FailSpan records err on span and marks the span as failed, with every URL
 // in the message redacted. The event keeps the Go type of err. A nil err does
 // nothing, so it can run in a defer on every exit.
-func FailSpan(span trace.Span, err error) {
+//
+// Pass as refs the OCM references that err may quote. Their userinfo is removed
+// too, which the URL redaction misses in a reference without a scheme.
+func FailSpan(span trace.Span, err error, refs ...string) {
 	if err == nil {
 		return
 	}
-	msg := RedactText(err.Error())
+	msg := err.Error()
+	for _, ref := range refs {
+		// Errors often print a reference with %q, which escapes quotes and backslashes.
+		userinfo := userinfoOf(ref)
+		quoted := strconv.Quote(userinfo)
+		msg = strings.NewReplacer(userinfo, "", quoted[1:len(quoted)-1], "").Replace(msg)
+	}
+	msg = RedactText(msg)
 	span.AddEvent(exceptionEvent, trace.WithAttributes(
 		attribute.String(attrExceptionTyp, fmt.Sprintf("%T", err)),
 		attribute.String(attrExceptionMsg, msg),
