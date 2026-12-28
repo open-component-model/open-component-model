@@ -15,11 +15,11 @@
     "@actions/github-script": "github:actions/github-script",
     "@eslint/js": "10.0.1",
     "@octokit/graphql": "9.0.6",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@xmldom/xmldom": "0.9.12",
-    "eslint": "10.16.0",
+    "eslint": "10.17.0",
     "globals": "17.15.0",
-    "marked": "18.4.1",
+    "marked": "18.4.2",
     "sanitize-html": "2.18.2"
   },
   "overrides": {

@@ -145,7 +145,7 @@ func TestWorkloadObjectsToCreate(t *testing.T) {
 			r.Equal(deployerAccount, d.Spec.ServiceAccountName)
 		}
 		if c, ok := o.(*v1alpha1.Component); ok {
-			r.Equal(rolloutRelease.constraint(), c.Spec.Semver, "the update phase changes the release, not the setup")
+			r.Equal(rolloutRelease.constraint(), c.Spec.Version.Constraint, "the update phase changes the release, not the setup")
 		}
 	}
 }
@@ -177,7 +177,7 @@ func TestWorkloadReferenceChain(t *testing.T) {
 	// The last object wraps around onto the second Repository.
 	i := defaultRepositories + 1
 	r.Equal(w.repositoryName(1), w.component(i).Spec.RepositoryRef.Name)
-	r.Equal(">=1.0.0 <1.1.0", w.component(i).Spec.Semver, "the rollout selects its release by constraint")
+	r.Equal(">=1.0.0 <1.1.0", w.component(i).Spec.Version.Constraint, "the rollout selects its release by constraint")
 	r.Equal(signingSecretName, w.component(i).Spec.OCMConfig[0].Name)
 	r.Equal(v1alpha1.ConfigurationPolicyPropagate, w.component(i).Spec.OCMConfig[0].Policy,
 		"the Resource and Deployer inherit the verification config")

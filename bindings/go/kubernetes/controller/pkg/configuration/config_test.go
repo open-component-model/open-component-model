@@ -19,6 +19,7 @@ import (
 	genericv1 "ocm.software/open-component-model/bindings/go/configuration/generic/v1/spec"
 	ocmconfigv1spec "ocm.software/open-component-model/bindings/go/configuration/ocm/v1/spec"
 	resolversv1alpha1spec "ocm.software/open-component-model/bindings/go/configuration/resolvers/v1alpha1/spec"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	credentialsv1 "ocm.software/open-component-model/bindings/go/credentials/spec/config/v1"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -886,6 +887,24 @@ func TestFilterAllowedConfigTypes(t *testing.T) {
 		assert.Equal(t,
 			ocmruntime.NewVersionedType(httpv1alpha1.ConfigType, httpv1alpha1.Version),
 			result.Configurations[0].GetType(),
+		)
+	})
+
+	t.Run("versioning config is allowed (versioned and unversioned)", func(t *testing.T) {
+		cfg := makeGenericConfig(
+			`{"type":"versioning.config.ocm.software/v1alpha1","schemes":[{"builtin":"calver-full"}]}`,
+			`{"type":"versioning.config.ocm.software","schemes":[{"builtin":"loose-semver"}]}`,
+		)
+		result, err := filterAllowedConfigTypes(t.Context(), cfg)
+		require.NoError(t, err)
+		require.Len(t, result.Configurations, 2)
+		assert.Equal(t,
+			ocmruntime.NewVersionedType(versioningspec.ConfigType, versioningspec.Version),
+			result.Configurations[0].GetType(),
+		)
+		assert.Equal(t,
+			ocmruntime.NewUnversionedType(versioningspec.ConfigType),
+			result.Configurations[1].GetType(),
 		)
 	})
 

@@ -22,8 +22,8 @@ type CredentialTypeRegistry struct {
 	scheme *runtime.Scheme
 	// consumerIdentityTypeScheme holds the consumer identity types declared by built-in
 	// plugins that implement ConsumerIdentityTypeSchemeProvider (e.g. Wget/v1 with its
-	// HTTP aliases). The credential graph uses it to canonicalize alias-typed consumer
-	// identities at ingest time.
+	// HTTP aliases). The credential graph uses it to canonicalize consumer identities at
+	// both ingest and resolve time.
 	consumerIdentityTypeScheme *runtime.Scheme
 }
 
@@ -104,15 +104,15 @@ func (r *CredentialTypeRegistry) GetCredentialTypeScheme() *runtime.Scheme {
 }
 
 // GetConsumerIdentityTypeScheme returns the runtime scheme containing the consumer
-// identity types declared by built-in plugins via ConsumerIdentityTypeSchemeProvider
-// (currently only Wget/v1 with its HTTP aliases).
+// identity types declared by built-in plugins via ConsumerIdentityTypeSchemeProvider.
 func (r *CredentialTypeRegistry) GetConsumerIdentityTypeScheme() *runtime.Scheme {
 	return r.consumerIdentityTypeScheme
 }
 
 // RegisterConsumerIdentityTypeScheme merges a pre-built scheme of consumer identity
 // types into the registry. This should be called during startup so that consumer identities
-// written with alias types can be canonicalized when the credential graph is ingested.
+// written with versioned or alias types can be canonicalized when the credential graph is
+// ingested and resolved.
 func (r *CredentialTypeRegistry) RegisterConsumerIdentityTypeScheme(scheme *runtime.Scheme) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

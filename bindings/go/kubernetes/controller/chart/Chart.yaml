@@ -4,7 +4,7 @@ description: A Helm chart for deploying the OCM Kubernetes Toolkit controller
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
-kubeVersion: ">=1.26.0-0"
+kubeVersion: ">=1.30.0-0"
 home: https://ocm.software
 sources:
   - https://github.com/open-component-model/open-component-model
