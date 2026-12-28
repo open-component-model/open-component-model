@@ -2,7 +2,6 @@ package logging
 
 import (
 	"context"
-	"encoding/binary"
 	"hash/maphash"
 	"log/slog"
 	"math"
@@ -55,9 +54,9 @@ type dedupHandler struct {
 	next   slog.Handler
 	recent *window
 	level  slog.Leveler
-	// prefix encodes the WithAttrs and WithGroup calls, so a derived handler
-	// shares no keys with its parent.
-	prefix []byte
+	// prefix is the hash of the WithAttrs and WithGroup calls, so a derived
+	// handler shares no keys with its parent.
+	prefix recordKey
 }
 
 func (h *dedupHandler) Enabled(ctx context.Context, level slog.Level) bool {
@@ -90,12 +89,12 @@ func (h *dedupHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 			attrs[i].Value = resolveValue(attrs[i].Value)
 		}
 	}
-	var stack [keyBufferSize]byte
-	b := append(stack[:0], h.prefix...)
+	hasher := h.hasher()
+	maphash.WriteComparable(&hasher, 'a')
 	for _, a := range attrs {
-		b = appendAttr(b, a)
+		writeAttr(&hasher, a)
 	}
-	return &dedupHandler{next: h.next.WithAttrs(attrs), recent: h.recent, level: h.level, prefix: slices.Clone(b)}
+	return &dedupHandler{next: h.next.WithAttrs(attrs), recent: h.recent, level: h.level, prefix: recordKey(hasher.Sum64())}
 }
 
 // resolveValuers returns r with each LogValuer, also inside groups, replaced by
@@ -153,14 +152,15 @@ func (h *dedupHandler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
-	// Clip makes append copy the prefix, which other derived handlers share.
-	prefix := appendString(append(slices.Clip(h.prefix), 'g'), name)
-	return &dedupHandler{next: h.next.WithGroup(name), recent: h.recent, level: h.level, prefix: prefix}
+	hasher := h.hasher()
+	maphash.WriteComparable(&hasher, 'g')
+	maphash.WriteComparable(&hasher, name)
+	return &dedupHandler{next: h.next.WithGroup(name), recent: h.recent, level: h.level, prefix: recordKey(hasher.Sum64())}
 }
 
-// recordKey is a hash of the encoded record, so every entry has a fixed size.
-// Keys are only compared inside this process, so a fast non-cryptographic hash
-// is enough. With at most DedupMaxEntries keys, a collision that would drop a
+// recordKey is a hash of the record, so every entry has a fixed size. Keys are
+// only compared inside this process, so a fast non-cryptographic hash is
+// enough. With at most DedupMaxEntries keys, a collision that would drop a
 // distinct record is too unlikely to matter.
 type recordKey uint64
 
@@ -168,69 +168,55 @@ type recordKey uint64
 // equal seeds.
 var keySeed = maphash.MakeSeed()
 
-// keyBufferSize is the size of the buffer that one part of a key is encoded in.
-// It fits a usual message or attribute. A longer one moves to the heap.
-const keyBufferSize = 256
-
-// key hashes the record part by part, so the buffer only has to fit the longest
-// part and not the whole record.
 func (h *dedupHandler) key(r slog.Record) recordKey {
-	var hasher maphash.Hash
-	hasher.SetSeed(keySeed)
-	var buf [keyBufferSize]byte
-
-	hasher.Write(h.prefix)
-	b := append(buf[:0], 'l')
-	b = binary.AppendVarint(b, int64(r.Level))
-	b = append(b, 'm')
-	b = appendString(b, r.Message)
-	hasher.Write(b)
+	hasher := h.hasher()
+	maphash.WriteComparable(&hasher, r.Level)
+	maphash.WriteComparable(&hasher, r.Message)
 	r.Attrs(func(a slog.Attr) bool {
-		hasher.Write(appendAttr(buf[:0], a))
+		writeAttr(&hasher, a)
 		return true
 	})
 	return recordKey(hasher.Sum64())
 }
 
-// appendAttr appends key, kind and value. The kind keeps 1 and "1" apart. It
-// appends a group member by member, because the text of a group does not show
+// hasher returns a hash that already contains the prefix.
+func (h *dedupHandler) hasher() maphash.Hash {
+	var hasher maphash.Hash
+	hasher.SetSeed(keySeed)
+	maphash.WriteComparable(&hasher, h.prefix)
+	return hasher
+}
+
+// writeAttr hashes key, kind and value. The kind keeps 1 and "1" apart. It
+// hashes a group member by member, because the text of a group does not show
 // where a value ends. The caller resolves a first.
-func appendAttr(b []byte, a slog.Attr) []byte {
-	b = append(b, 'a')
-	b = appendString(b, a.Key)
-	b = binary.AppendVarint(b, int64(a.Value.Kind()))
+func writeAttr(h *maphash.Hash, a slog.Attr) {
+	maphash.WriteComparable(h, a.Key)
+	maphash.WriteComparable(h, a.Value.Kind())
 	switch a.Value.Kind() {
 	case slog.KindGroup:
 		members := a.Value.Group()
-		b = binary.AppendUvarint(b, uint64(len(members)))
+		maphash.WriteComparable(h, len(members))
 		for _, member := range members {
-			b = appendAttr(b, member)
+			writeAttr(h, member)
 		}
-		return b
 	// Value.String would allocate for the kinds below.
 	case slog.KindInt64:
-		return binary.AppendVarint(b, a.Value.Int64())
+		maphash.WriteComparable(h, a.Value.Int64())
 	case slog.KindUint64:
-		return binary.AppendUvarint(b, a.Value.Uint64())
+		maphash.WriteComparable(h, a.Value.Uint64())
 	case slog.KindDuration:
-		return binary.AppendVarint(b, int64(a.Value.Duration()))
+		maphash.WriteComparable(h, a.Value.Duration())
 	case slog.KindFloat64:
-		return binary.AppendUvarint(b, math.Float64bits(a.Value.Float64()))
+		// The bits and not the float: a NaN never equals itself as a float.
+		maphash.WriteComparable(h, math.Float64bits(a.Value.Float64()))
 	case slog.KindBool:
-		if a.Value.Bool() {
-			return append(b, 1)
-		}
-		return append(b, 0)
+		maphash.WriteComparable(h, a.Value.Bool())
 	default:
-		return appendString(b, a.Value.String())
+		// Not Value.Any: it would compare errors by pointer and panic on
+		// types that cannot be hashed, such as slices.
+		maphash.WriteComparable(h, a.Value.String())
 	}
-}
-
-// appendString puts the length first, so two strings in a row cannot be read as
-// two others. Quoting would do the same, but has to check every character.
-func appendString(b []byte, s string) []byte {
-	b = binary.AppendUvarint(b, uint64(len(s)))
-	return append(b, s...)
 }
 
 // window remembers the records logged within the last DedupWindow, at most

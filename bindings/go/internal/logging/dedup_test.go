@@ -359,9 +359,9 @@ func TestHandler_Allocations(t *testing.T) {
 		r.Zero(testing.AllocsPerRun(100, func() { _ = h.Handle(ctx, rec) }))
 	})
 
-	t.Run("WithAttrs allocates only the handler and its prefix", func(t *testing.T) {
+	t.Run("WithAttrs allocates only the handler", func(t *testing.T) {
 		h := logging.NewDedupHandler(slog.DiscardHandler)
-		require.LessOrEqual(t, testing.AllocsPerRun(100, func() { h.WithAttrs(attrs) }), 2.0)
+		require.LessOrEqual(t, testing.AllocsPerRun(100, func() { h.WithAttrs(attrs) }), 1.0)
 	})
 }
 
