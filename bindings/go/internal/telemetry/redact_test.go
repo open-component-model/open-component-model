@@ -22,25 +22,6 @@ import (
 
 const signed = "https://user:pass@bucket.s3.amazonaws.com/blobs/sha256?X-Amz-Security-Token=secret-token&X-Amz-Signature=secret-sig#frag"
 
-func TestRedactURL(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{name: "signed", in: signed, want: "https://bucket.s3.amazonaws.com/blobs/sha256"},
-		{name: "plain", in: "https://registry.example/v2/repo/blobs/sha256:abc", want: "https://registry.example/v2/repo/blobs/sha256:abc"},
-		{name: "unparsable", in: "https://user:pass@host/%zz?token=secret-token", want: "https://host/%zz"},
-		{name: "unparsable without scheme", in: "host/%zz?token=secret-token#frag", want: "host/%zz"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := require.New(t)
-			r.Equal(tt.want, telemetry.RedactURL(tt.in))
-		})
-	}
-}
-
 func TestRedactText(t *testing.T) {
 	tests := []struct {
 		name string
@@ -246,7 +227,7 @@ func TestRedactingTracerProvider(t *testing.T) {
 	s := ended[0]
 	requireNoSecret(t, s)
 	r.Equal(trace.SpanKindClient, s.SpanKind())
-	r.Contains(s.Attributes(), attribute.String("url.full", "https://bucket.s3.amazonaws.com/blobs/sha256"))
+	r.Contains(s.Attributes(), attribute.String("url.full", "https://bucket.s3.amazonaws.com/blobs/sha256?X-Amz-Security-Token=REDACTED&X-Amz-Signature=REDACTED"))
 	r.Contains(s.Attributes(), attribute.Int("n", 1))
 	r.Len(s.Events(), 2)
 	r.Contains(s.Events()[1].Attributes, attribute.String("exception.type", "*url.Error"))

@@ -425,7 +425,7 @@ func TestResolver_SpansRedactSignedRedirectURL(t *testing.T) {
 	var storageHop bool
 	for _, s := range spans {
 		for _, kv := range s.Attributes() {
-			if kv.Key == "url.full" && kv.Value.AsString() == storage.URL+"/bucket/object" {
+			if kv.Key == "url.full" && kv.Value.AsString() == storage.URL+"/bucket/object?X-Amz-Credential=REDACTED&X-Amz-Security-Token=REDACTED&X-Amz-Signature=REDACTED" {
 				storageHop = true
 			}
 		}

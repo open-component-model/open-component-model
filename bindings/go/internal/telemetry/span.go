@@ -10,6 +10,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 )
 
 // Exception event keys of the OpenTelemetry semantic conventions, spelled out
@@ -148,7 +150,7 @@ func redactEventOptions(opts []trace.EventOption) []trace.EventOption {
 	return out
 }
 
-// redactAttrs returns kv with url.full passed through [RedactURL] and every
+// redactAttrs returns kv with url.full passed through [ocmhttp.RedactURL] and every
 // other string value through [RedactText]. It copies kv, so the caller's slice
 // stays as it was.
 func redactAttrs(kv []attribute.KeyValue) []attribute.KeyValue {
@@ -159,7 +161,7 @@ func redactAttrs(kv []attribute.KeyValue) []attribute.KeyValue {
 			continue
 		}
 		if a.Key == attrURLFull {
-			out[i] = attribute.String(string(a.Key), RedactURL(a.Value.AsString()))
+			out[i] = attribute.String(string(a.Key), ocmhttp.RedactURL(a.Value.AsString()))
 			continue
 		}
 		if v := RedactText(a.Value.AsString()); v != a.Value.AsString() {

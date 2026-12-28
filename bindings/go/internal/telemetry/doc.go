@@ -28,10 +28,11 @@
 // hop to url.full, and a *url.Error names the same URL in its text, so
 // without redaction the trace backend receives a live token.
 //
-// [RedactURL], [RedactText], [FailSpan] and [RedactingTracerProvider] redact
-// URLs only: they drop the userinfo, the query and the fragment, and keep
-// scheme, host and path, so a span still names the resource. They do not
-// touch other secrets in free text. [RedactReference] does the same for a
+// [RedactText], [FailSpan] and [RedactingTracerProvider] redact URLs only and
+// keep scheme, host and path, so a span still names the resource. In free text
+// they drop the userinfo, the query and the fragment. In url.full they keep the
+// names of the query parameters and mask the values, like [ocmhttp.RedactURL].
+// They do not touch other secrets in free text. [RedactReference] cleans a
 // single OCM reference, also when it has no scheme. FailSpan removes the
 // userinfo of the references passed to it from the error text.
 //

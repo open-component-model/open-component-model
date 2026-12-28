@@ -1,9 +1,10 @@
 package telemetry
 
 import (
-	"net/url"
 	"regexp"
 	"strings"
+
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 )
 
 // urlInText matches an absolute URL up to the next space or double quote, the
@@ -28,47 +29,15 @@ const urlTrailer = ".,:;)]'"
 // password or an IPv6 host behind userinfo does not end it.
 var referencePrefix = regexp.MustCompile(`^(?:[^:@]+::)?(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?`)
 
-// RedactURL returns raw without its userinfo, query and fragment.
-func RedactURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return cutURL(raw)
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.ForceQuery = false
-	u.Fragment = ""
-	u.RawFragment = ""
-	return u.String()
-}
-
-// cutURL redacts a URL that does not parse, by cutting the text itself.
-func cutURL(raw string) string {
-	s, _, _ := strings.Cut(raw, "?")
-	s, _, _ = strings.Cut(s, "#")
-	scheme, rest, ok := strings.Cut(s, "://")
-	if !ok {
-		return s
-	}
-	host, path := rest, ""
-	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		host, path = rest[:i], rest[i:]
-	}
-	if i := strings.LastIndexByte(host, '@'); i >= 0 {
-		host = host[i+1:]
-	}
-	return scheme + "://" + host + path
-}
-
-// RedactText returns s with every absolute URL in it passed through [RedactURL],
-// and with the query and fragment of every relative URL cut.
+// RedactText returns s with every absolute URL in it passed through
+// [ocmhttp.RedactURL], and with every query and fragment cut.
 // Punctuation and a closing single quote after a URL stay in place.
 func RedactText(s string) string {
 	s = urlInText.ReplaceAllStringFunc(s, func(match string) string {
 		trimmed := strings.TrimRight(match, urlTrailer)
 		// A match may hold several URLs, such as "'https://a','https://b'", and
-		// RedactURL finds only the userinfo of the first.
-		redacted := userinfoInURL.ReplaceAllString(RedactURL(trimmed), "://")
+		// ocmhttp.RedactURL finds only the userinfo of the first.
+		redacted := userinfoInURL.ReplaceAllString(ocmhttp.RedactURL(trimmed), "://")
 		return redacted + match[len(trimmed):]
 	})
 	return queryInText.ReplaceAllStringFunc(s, func(match string) string {
