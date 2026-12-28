@@ -9,6 +9,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/ctf"
 	descriptorv2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	ociv1 "ocm.software/open-component-model/bindings/go/oci/spec/access/v1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	transferv1alpha1 "ocm.software/open-component-model/bindings/go/transfer/v1alpha1/spec"
@@ -78,7 +79,7 @@ func processOCIUploader(ctx context.Context, resource descriptorv2.Resource, acc
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceRelative
 	case *helmv1.Helm:
 		if !strings.HasPrefix(acc.HelmRepository, "oci://") {
-			return nil, fmt.Errorf("oci uploader cannot upload helm chart from HTTP repository %q: only oci:// charts are uploaded (adjust match)", acc.HelmRepository)
+			return nil, fmt.Errorf("oci uploader cannot upload helm chart from HTTP repository %q: only oci:// charts are uploaded (adjust match)", ocmhttp.RedactURL(acc.HelmRepository))
 		}
 		defaultImageReference = transferv1alpha1.DefaultOCIImageReferenceHelm
 	case *descriptorv2.LocalBlob:

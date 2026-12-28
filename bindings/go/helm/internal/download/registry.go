@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	godigest "github.com/opencontainers/go-digest"
@@ -16,8 +17,10 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
+	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 
 	"ocm.software/open-component-model/bindings/go/helm/internal"
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/oci/looseref"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
@@ -52,7 +55,7 @@ func newRegistryRepository(ref looseref.LooseReference, client *http.Client, use
 // parseOCIReference parses an oci:// chart reference.
 func parseOCIReference(chartRef string) (looseref.LooseReference, error) {
 	if !strings.HasPrefix(chartRef, "oci://") {
-		return looseref.LooseReference{}, fmt.Errorf("%q is not an oci:// chart reference", chartRef)
+		return looseref.LooseReference{}, fmt.Errorf("%q is not an oci:// chart reference", ocmhttp.RedactURL(chartRef))
 	}
 	ref, err := looseref.ParseReference(strings.TrimPrefix(chartRef, "oci://"))
 	if err != nil {
@@ -133,7 +136,8 @@ func fetchLayer(ctx context.Context, repo *remote.Repository, desc ociImageSpecV
 	return writeFile(target, func(w io.Writer) (err error) {
 		rc, err := repo.Blobs().Fetch(ctx, desc)
 		if err != nil {
-			return err
+			// A registry may redirect the layer to a presigned URL.
+			return redactError(err)
 		}
 		defer func() {
 			err = errors.Join(err, rc.Close())
@@ -157,7 +161,7 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds 
 		reference = ref.Tag
 	}
 	if reference == "" {
-		return "", fmt.Errorf("OCI chart reference %q has neither a tag nor a digest", chartReference)
+		return "", fmt.Errorf("OCI chart reference %q has neither a tag nor a digest", ocmhttp.RedactURL(chartReference))
 	}
 
 	var username, password string
@@ -182,4 +186,28 @@ func ResolveOCIManifestDigest(ctx context.Context, chartReference string, creds 
 		return "", fmt.Errorf("error resolving OCI chart reference %q: %w", ref, err)
 	}
 	return desc.Digest, nil
+}
+
+// redactError redacts the request URL of a failed registry request in place
+// and returns err: the *url.Error of a transport failure (see
+// [ocmhttp.RedactError]) and the URL of an oras *errcode.ErrorResponse. A
+// registry may redirect a blob to a presigned URL, and both carry the redirect
+// target. Call it on the error oras returns, before wrapping it.
+//
+// go-containerregistry covers the same two cases: redact.Error on the
+// *url.Error right after client.Do, and its own transport.Error, which redacts
+// the URL when it renders the message. oras redacts URLs only in its
+// LoggingTransport; ErrorResponse.Error() prints the URL as is. We can't change
+// that type, so the URL field is rewritten after the fact. If oras redacts
+// ErrorResponse itself, this reduces to ocmhttp.RedactError.
+// Kept in sync with the copy in oci/internal/remotestore (remote_store.go).
+func redactError(err error) error {
+	err = ocmhttp.RedactError(err)
+	var resp *errcode.ErrorResponse
+	if errors.As(err, &resp) && resp.URL != nil {
+		if u, perr := url.Parse(ocmhttp.RedactURL(resp.URL.String())); perr == nil {
+			resp.URL = u
+		}
+	}
+	return err
 }

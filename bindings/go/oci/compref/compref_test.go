@@ -715,6 +715,30 @@ func TestParseRepository(t *testing.T) {
 			},
 		},
 		{
+			// filepath.IsAbs is false for this path on Windows; the colon must not make it OCI
+			name:         "CTF Archive - absolute path with colon",
+			repoRef:      "/tmp/archive:",
+			expectedType: runtime.NewVersionedType(ctfv1.Type, ctfv1.Version),
+			validateResult: func(t *testing.T, result runtime.Typed, repoSpec string) {
+				t.Helper()
+				repo, ok := result.(*ctfv1.Repository)
+				require.True(t, ok, "expected *ctfv1.Repository")
+				require.Equal(t, repoSpec, repo.FilePath)
+			},
+		},
+		{
+			// filepath.IsAbs is false for this path on Windows; the dot must not make it OCI
+			name:         "CTF Archive - absolute path with dot",
+			repoRef:      "/tmp/test.archive",
+			expectedType: runtime.NewVersionedType(ctfv1.Type, ctfv1.Version),
+			validateResult: func(t *testing.T, result runtime.Typed, repoSpec string) {
+				t.Helper()
+				repo, ok := result.(*ctfv1.Repository)
+				require.True(t, ok, "expected *ctfv1.Repository")
+				require.Equal(t, repoSpec, repo.FilePath)
+			},
+		},
+		{
 			// Regression test for https://github.com/open-component-model/open-component-model/issues/1776
 			name:         "CTF Archive - Windows absolute path with backslash",
 			repoRef:      `C:\TEMP\ctf`,

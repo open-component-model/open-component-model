@@ -243,3 +243,30 @@ func TestValidatePlugin_ComplexSchemaAndType(t *testing.T) {
 	assert.Contains(t, errInvalid.Error(), "version")
 	assert.Contains(t, errInvalid.Error(), "port")
 }
+
+// Validated objects include credentials and signing configs: a schema violation
+// must report the type and the violation, never the marshalled payload.
+func TestValidatePlugin_InvalidTypeDoesNotLeakPayload(t *testing.T) {
+	const secret = "S3CR3T-canary"
+	schema := []byte(`{
+		"type": "object",
+		"properties": {
+			"name": { "type": "string" },
+			"enabled": { "type": "string" }
+		}
+	}`)
+
+	pluginType := TestPluginType{
+		Name:    "my-plugin",
+		Version: "v1",
+		Enabled: true,
+		Config:  map[string]interface{}{"secretId": secret},
+	}
+
+	valid, err := ValidatePlugin(pluginType, schema)
+	require.Error(t, err)
+	assert.False(t, valid)
+	assert.NotContains(t, err.Error(), secret)
+	assert.Contains(t, err.Error(), "my-plugin/v1")
+	assert.Contains(t, err.Error(), "enabled")
+}

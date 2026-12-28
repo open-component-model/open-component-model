@@ -259,6 +259,7 @@ func TestCredentialGraphResolvesTypedCredentials(t *testing.T) {
 
 			graph, err := credentials.ToGraph(ctx, cfg, credentials.Options{
 				CredentialTypeSchemeProvider: pm.CredentialTypeRegistry,
+				ConsumerIdentityTypeScheme:   pm.CredentialTypeRegistry.GetConsumerIdentityTypeScheme(),
 			})
 			require.NoError(t, err)
 
@@ -267,6 +268,148 @@ func TestCredentialGraphResolvesTypedCredentials(t *testing.T) {
 			require.NotNil(t, resolved)
 
 			tc.assertType(t, resolved)
+		})
+	}
+}
+
+// TestCredentialGraphResolvesConsumerIdentitySpellings verifies that builtin.Register
+// populates ConsumerIdentityTypeScheme for every built-in consumer identity so that
+// versioned, unversioned, and aliased consumer identity types in user configs all match
+// the lookup identities emitted by the corresponding producers.
+func TestCredentialGraphResolvesConsumerIdentitySpellings(t *testing.T) {
+	ctx := t.Context()
+
+	pm := manager.NewPluginManager(ctx)
+	require.NoError(t, builtin.Register(pm, &filesystemv1alpha1.Config{}, &httpv1alpha1.Config{}, nil, nil, slog.Default()))
+
+	tests := []struct {
+		name           string
+		configuredType string
+		lookupType     string
+		attrs          map[string]string
+	}{
+		{
+			name:           "HelmChartRepository/v1 matches HelmChartRepository lookup",
+			configuredType: "HelmChartRepository/v1",
+			lookupType:     "HelmChartRepository",
+			attrs:          map[string]string{"hostname": "charts.example.com", "path": "stable"},
+		},
+		{
+			name:           "HelmChartRepository matches HelmChartRepository lookup",
+			configuredType: "HelmChartRepository",
+			lookupType:     "HelmChartRepository",
+			attrs:          map[string]string{"hostname": "charts.example.com", "path": "stable"},
+		},
+		{
+			name:           "OCIRegistry/v1 matches OCIRegistry lookup",
+			configuredType: "OCIRegistry/v1",
+			lookupType:     "OCIRegistry",
+			attrs:          map[string]string{"hostname": "ghcr.io"},
+		},
+		{
+			name:           "HTTP/v1 matches Wget lookup",
+			configuredType: "HTTP/v1",
+			lookupType:     "Wget",
+			attrs:          map[string]string{"hostname": "downloads.example.com"},
+		},
+		{
+			name:           "Wget/v1 matches Wget lookup",
+			configuredType: "Wget/v1",
+			lookupType:     "Wget",
+			attrs:          map[string]string{"hostname": "downloads.example.com"},
+		},
+		{
+			name:           "S3/v1 matches S3 lookup",
+			configuredType: "S3/v1",
+			lookupType:     "S3",
+			attrs:          map[string]string{"bucket": "my-bucket"},
+		},
+		{
+			name:           "Git/v1 matches Git lookup",
+			configuredType: "Git/v1",
+			lookupType:     "Git",
+			attrs:          map[string]string{"hostname": "git.example.com"},
+		},
+		{
+			name:           "TSA/v1alpha1 matches TSA lookup",
+			configuredType: "TSA/v1alpha1",
+			lookupType:     "TSA",
+			attrs:          map[string]string{"hostname": "tsa.example.com"},
+		},
+		{
+			name:           "RSA/v1 matches RSA/v1alpha1 lookup",
+			configuredType: "RSA/v1",
+			lookupType:     "RSA/v1alpha1",
+			attrs:          map[string]string{"algorithm": "RSASSA-PSS", "signature": "default"},
+		},
+		{
+			name:           "RSA matches RSA/v1alpha1 lookup",
+			configuredType: "RSA",
+			lookupType:     "RSA/v1alpha1",
+			attrs:          map[string]string{"algorithm": "RSASSA-PSS", "signature": "default"},
+		},
+		{
+			name:           "GPG matches GPG/v1alpha1 lookup",
+			configuredType: "GPG",
+			lookupType:     "GPG/v1alpha1",
+			attrs:          map[string]string{"signature": "default"},
+		},
+		{
+			name:           "GPG/v1alpha1 matches GPG/v1alpha1 lookup",
+			configuredType: "GPG/v1alpha1",
+			lookupType:     "GPG/v1alpha1",
+			attrs:          map[string]string{"signature": "default"},
+		},
+		{
+			name:           "Notation matches Notation/v1 lookup",
+			configuredType: "Notation",
+			lookupType:     "Notation/v1",
+			attrs:          map[string]string{"signature": "default"},
+		},
+		{
+			name:           "SigstoreSigner matches SigstoreSigner/v1alpha1 lookup",
+			configuredType: "SigstoreSigner",
+			lookupType:     "SigstoreSigner/v1alpha1",
+			attrs:          map[string]string{"signature": "default"},
+		},
+		{
+			name:           "SigstoreVerifier matches SigstoreVerifier/v1alpha1 lookup",
+			configuredType: "SigstoreVerifier",
+			lookupType:     "SigstoreVerifier/v1alpha1",
+			attrs:          map[string]string{"signature": "default"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			configuredID := runtime.Identity{runtime.IdentityAttributeType: tc.configuredType}
+			lookupID := runtime.Identity{runtime.IdentityAttributeType: tc.lookupType}
+			for k, v := range tc.attrs {
+				configuredID[k] = v
+				lookupID[k] = v
+			}
+
+			cfg := &credconfigruntime.Config{
+				Consumers: []credconfigruntime.Consumer{{
+					Identities: []runtime.Identity{configuredID},
+					Credentials: []runtime.Typed{&credv1.DirectCredentials{
+						Type:       runtime.NewVersionedType(credv1.CredentialsType, credv1.Version),
+						Properties: map[string]string{"username": "test-user"},
+					}},
+				}},
+			}
+
+			graph, err := credentials.ToGraph(ctx, cfg, credentials.Options{
+				CredentialTypeSchemeProvider: pm.CredentialTypeRegistry,
+				ConsumerIdentityTypeScheme:   pm.CredentialTypeRegistry.GetConsumerIdentityTypeScheme(),
+			})
+			require.NoError(t, err)
+
+			resolved, err := graph.Resolve(ctx, lookupID)
+			require.NoError(t, err)
+			dc, ok := resolved.(*credv1.DirectCredentials)
+			require.True(t, ok, "expected *DirectCredentials, got %T", resolved)
+			require.Equal(t, "test-user", dc.Properties["username"])
 		})
 	}
 }

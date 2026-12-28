@@ -142,7 +142,7 @@ func parseFlags(args []string) (options, error) {
 	fs.IntVar(&opts.repositories, "repositories", defaultRepositories,
 		"Maximum number of Repositories, each on its own registry sub-path, shared round-robin by the pipelines. The controller holds a repository cache entry for each.")
 	fs.BoolVar(&opts.sign, "sign", true,
-		"Sign every component version and have the controller verify the root signature and every reference digest below it.")
+		"Sign every component version and have the controller verify the root signature. It verifies the reference digests below the root either way.")
 
 	fs.StringVar(&opts.registryURL, "registry", "http://localhost:5555", "Registry URL the benchmark pushes component versions to.")
 	fs.StringVar(&opts.clusterRegistryURL, "cluster-registry", "http://ocm-perf-registry:5000",

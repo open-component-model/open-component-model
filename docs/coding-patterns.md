@@ -190,6 +190,23 @@ return fmt.Errorf("unable to open file: %w", err)
 return fmt.Errorf("failed to resolve version: %w", err)
 ```
 
+### No Secrets in Errors and Logs
+
+Error messages end up in logs, controller status conditions and events, and can't be redacted once formatted.
+The call site knows whether a value is sensitive, so it decides what to print. For credentials, credential repository
+configs and other `runtime.Typed` values that may hold secrets, print the type, not the value: `*runtime.Raw`
+`String()` returns the full JSON payload, so `%v`, `%s`, `%q` and slog attributes leak every field.
+
+```go
+return fmt.Errorf("could not get consumer identity for credential of type %q: %w", credential.GetType(), err) // good
+return fmt.Errorf("could not get consumer identity for %v: %w", credential, err)                            // leaks
+```
+
+URLs can carry userinfo, tokens or presigned query parameters. Print them through `ocmhttp.RedactURL`, and pass the
+error of a failed HTTP or registry request through `ocmhttp.RedactError` before wrapping it: after a redirect it
+carries the redirect target. Errors from `url.Parse` and reference parsers are not redacted; they quote the
+malformed input, which goes back to whoever wrote it.
+
 ### Deferred Error Composition
 
 Combine multiple errors from cleanup paths with `errors.Join()`:

@@ -20,6 +20,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/github/spec/access"
 	ghcreds "ocm.software/open-component-model/bindings/go/github/spec/credentials"
 	credsv1 "ocm.software/open-component-model/bindings/go/github/spec/credentials/v1"
+	ocmhttp "ocm.software/open-component-model/bindings/go/http"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/digestprocessor"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
@@ -126,7 +127,7 @@ func (p *DigestProcessor) ProcessResourceDigest(
 	// is easy to miss from the outside, so it is called out loudly rather than
 	// hidden in debug logs.
 	slog.WarnContext(ctx, "computing the digest of a github resource downloads the full commit archive and discards it after hashing",
-		"repoUrl", gitHub.RepoURL, "commit", gitHub.Commit)
+		"repoUrl", ocmhttp.RedactURL(gitHub.RepoURL), "commit", gitHub.Commit)
 
 	// The archive is downloaded without a resource digest to check against: this is
 	// where that digest is computed, and it is compared below.

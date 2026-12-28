@@ -1,7 +1,7 @@
 name: deps
 on:
   schedule:
-    - cron: '0 0 * * *' # At 00:00, every day: create branches
+    - cron: '0 * * * *' # Hourly: rebase open PRs and create scheduled branches without triggering an O(N^2) rebase storm on every push to main
   workflow_dispatch:
     inputs:
       dryRun:
@@ -12,9 +12,6 @@ on:
         description: 'Evaluate the schedule time windows at this RFC 3339 time instead of now (e.g. 2026-11-15T00:30:00Z), the replacement for ignoring the schedule'
         type: string
         default: ''
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
@@ -22,7 +19,7 @@ on:
       - .deps.yaml
       - .github/workflows/deps.yml
 
-# Write-enabled runs (schedule, push, dispatch) queue in one group: two of them
+# Write-enabled runs (schedule, dispatch) queue in one group: two of them
 # would push the same branches and the loser fails its --force-with-lease. Each
 # dry-run — every pull request, and a dispatch that asks for one — gets its own
 # group, it writes nothing and must not queue behind or cancel a real run.
@@ -51,7 +48,7 @@ jobs:
       # GITHUB_TOKEN, as every pull request run already does.
       - if: ${{ github.event_name != 'pull_request' && !inputs.dryRun && github.repository_owner == 'open-component-model' }}
         id: generate_token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.DEPS_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DEPS_BOT_PRIVATE_KEY }}

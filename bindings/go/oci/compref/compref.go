@@ -441,8 +441,9 @@ func guessType(repository string) (string, error) {
 
 	cleaned := filepath.Clean(repository)
 
-	// Absolute filesystem path → assume CTF
-	if filepath.IsAbs(cleaned) {
+	// Absolute filesystem path → assume CTF. On Windows, IsAbs is false for a
+	// rooted path without a drive letter ("/tmp/archive", `\tmp\archive`).
+	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, string(filepath.Separator)) {
 		return runtime.NewVersionedType(ctfv1.Type, ctfv1.Version).String(), nil
 	}
 

@@ -7,6 +7,157 @@
     <language>en</language>
     <atom:link href="https://ocm.software/releases.xml" rel="self" type="application/rss+xml"/>
     <item>
+      <title>OCM v1.0.0-rc.1 released</title>
+      <link>https://github.com/open-component-model/open-component-model/releases/tag/v1.0.0-rc.1</link>
+      <guid isPermaLink="true">https://github.com/open-component-model/open-component-model/releases/tag/v1.0.0-rc.1</guid>
+      <pubDate>Thu, 17 Dec 2026 08:20:02 GMT</pubDate>
+      <description>OCM v1.0.0-rc.1 is available. Release notes and downloads: https://github.com/open-component-model/open-component-model/releases/tag/v1.0.0-rc.1</description>
+      <content:encoded><![CDATA[<h2>[1.0.0-rc.1] - 2026-12-17</h2>
+<h3>⚠️ Breaking Changes</h3>
+<ul>
+<li><strong>chore</strong> <em>(oci)</em> Remove unused CachingResolver.DisableCacheProxy field (#4516)</li>
+<li><strong>feat</strong> <em>(rsa)</em> Verify the signer of certificate signatures as OCM v1 does (#4514)</li>
+<li><strong>feat</strong> <em>(controller)</em> Review cross-namespace ocmConfig reads per service account (#4212)</li>
+<li><strong>perf</strong> <em>(helm)</em> Stop linking the Kubernetes client stack into the ocm CLI (#4437)</li>
+<li><strong>fix</strong> <em>(controller)</em> Require a recorded digest for Always resource verification (#4536)</li>
+<li><strong>fix</strong> <em>(helm)</em> Use the chart repository as path of oci:// credential identities (#4547)</li>
+<li><strong>fix</strong> <em>(transfer)</em> Copy helm charts as they are instead of converting (#4474)</li>
+<li><strong>fix</strong> <em>(cli)</em> Validate component reference versions against configured versioning schemes (#4586)</li>
+<li><strong>fix</strong> <em>(controller)</em> Verify configured signatures and component reference digests (#4544)</li>
+</ul>
+<h3>🚀 Features</h3>
+<ul>
+<li><em>(compdesc)</em> Align component-name grammar with OCI (#4340)</li>
+<li><em>(oci)</em> Make the collapsed fetch run under the passed in context instead of context.Background() (#4326)</li>
+<li><em>(signing)</em> Add Notation (Notary Project) signing handler (#3625)</li>
+<li><em>(wget)</em> Read SHA-256 from the checksum file next to the artifact (#4600)</li>
+</ul>
+<h3>🐛 Bug Fixes</h3>
+<ul>
+<li><em>(signing)</em> Match OCM v1 issuer handling for RSA PEM signatures (#4401)</li>
+<li><em>(signing)</em> Verify OCM v1 jsonNormalisation/v3 signatures over null label values (#4476)</li>
+<li>Clear errors for unsupported OCM v1 data (#4405)</li>
+<li><em>(chart)</em> Validate controller ports and add metrics E2E coverage (#4174)</li>
+<li><em>(credentials)</em> Resolve overlapping consumer entries by first match in config order (#4341)</li>
+<li><em>(cli)</em> Print [] for an empty list and flush logs on Stop (#4530)</li>
+<li><em>(auth)</em> Path based authentication for OCI resources (#4396)</li>
+<li><em>(cli)</em> Reject a component separator without a component (#4532)</li>
+<li><em>(oci)</em> Detect rooted paths as CTF on Windows (#4608)</li>
+<li>Keep credentials and presigned URLs out of errors and logs (#4607)</li>
+</ul>
+<h3>📦 Dependencies</h3>
+<ul>
+<li><em>(deps)</em> Update helm-unittest/helm-unittest to 1.3.0 (#4482)</li>
+<li><em>(deps)</em> Update prometheus-operator/prometheus-operator to 0.95.2 (#4489)</li>
+<li><em>(deps)</em> Update github.com/aws/smithy-go to v1.28.13 (#4491)</li>
+<li><em>(deps)</em> Update github.com/pjbgf/sha1cd to v0.8.0 (#4496)</li>
+<li><em>(deps)</em> Update golang digest to 6c84d96 (#4499)</li>
+<li><em>(deps)</em> Update github.com/docker/cli to v29.10.1+incompatible (#4500)</li>
+<li><em>(deps)</em> Update Kubernetes dependencies to 0.37.3 (#4505)</li>
+<li><em>(deps)</em> Update github.com/moby/sys/user to v0.5.1 (#4495)</li>
+<li><em>(deps)</em> Update github.com/shirou/gopsutil/v4 to v4.26.11 (#4497)</li>
+<li><em>(deps)</em> Update aws-sdk-go-v2 monorepo (17 dependencies) (#4507)</li>
+<li><em>(deps)</em> Update github.com/ianlancetaylor/demangle digest to e008789 (#4494)</li>
+<li><em>(deps)</em> Update k8s.io/utils digest to 229abab (#4504)</li>
+<li><em>(deps)</em> Update Digest pins to latest (#4498)</li>
+<li><em>(deps)</em> Update Google Golang Repositories to v0.0.0-20261202194610-22e8acf14972 (#4503)</li>
+<li><em>(deps)</em> Update github.com/aws/aws-sdk-go-v2/service/s3 to v1.117.1 (#4506)</li>
+<li><em>(deps)</em> Update github.com/dylibso/observe-sdk/go digest to 5fbb2d7 (#4492)</li>
+<li><em>(deps)</em> Update github.com/google/pprof digest to 5fc685c (#4493)</li>
+<li><em>(deps)</em> Update registry to 3.1.3 (#4523)</li>
+<li><em>(deps)</em> Update Go to 1.27.5 (#4521)</li>
+<li><em>(deps)</em> Update OCM cosign (2 dependencies) (#4526)</li>
+<li><em>(deps)</em> Update golang.org/x/net to v0.64.0 [security] (#4540)</li>
+<li><em>(deps)</em> Update OCM cosign (2 dependencies) (#4542)</li>
+<li><em>(deps)</em> Update go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp to v0.73.0 (#4573)</li>
+<li><em>(deps)</em> Update go-openapi monorepo (13 dependencies) (#4570)</li>
+<li><em>(deps)</em> Update github.com/oras-project/oras-go/v3 to v3.1.0 (#4559)</li>
+<li><em>(deps)</em> Update golang.org/x/sys to v0.51.0 (#4563)</li>
+<li><em>(deps)</em> Update github.com/magiconair/properties to v1.19.0 (#4557)</li>
+<li><em>(deps)</em> Update golang (#4561)</li>
+<li><em>(deps)</em> Update github.com/jedib0t/go-pretty/v6 to v6.9.5 (#4556)</li>
+<li><em>(deps)</em> Update github.com/aws/aws-sdk-go-v2/service/sts to v1.55.1 (#4568)</li>
+<li><em>(deps)</em> Update opentelemetry-go monorepo to v1.48.0 (#4572)</li>
+<li><em>(deps)</em> Update github.com/go-git/go-git/v6 to v6.0.0-beta.2 (#4554)</li>
+<li><em>(deps)</em> Update k8s.io/utils digest to 0fdc4ec (#4567)</li>
+<li><em>(deps)</em> Update github.com/coreos/go-oidc/v3 to v3.22.0 (#4552)</li>
+<li><em>(deps)</em> Update Google Golang Repositories to v0.0.0-20261208174415-ec42e8b014cb (#4565)</li>
+<li><em>(deps)</em> Update github.com/google/gnostic-models to v0.7.2 (#4576)</li>
+<li><em>(deps)</em> Update github.com/google/pprof digest to ca7c90a (#4555)</li>
+<li><em>(deps)</em> Update github.com/onsi/gomega to v1.45.0 (#4577)</li>
+<li><em>(deps)</em> Update oras.land/oras-go/v2 to v2.7.1 (#4578)</li>
+<li><em>(deps)</em> Update aws-sdk-go-v2 monorepo (10 dependencies) (#4569)</li>
+<li><em>(deps)</em> Update github.com/docker/docker-credential-helpers to v0.9.14 (#4579)</li>
+<li><em>(deps)</em> Update github.com/digitorus/pkcs7 digest to 7cfcfa4 (#4582)</li>
+<li><em>(deps)</em> Update Helm to 4.3.3 and port its chart loader limits (#4581)</li>
+<li><em>(deps)</em> Update github.com/onsi/ginkgo/v2 to v2.36.0 (#4558)</li>
+<li><em>(deps)</em> Update github.com/Azure/go-ntlmssp to v0.1.1 [security] (#4587)</li>
+<li><em>(deps)</em> Update golangci/golangci-lint to 2.16.0 (#4594)</li>
+<li><em>(deps)</em> Update registry to 3.1.4 (#4592)</li>
+</ul>
+<h3>⚡ Performance</h3>
+<ul>
+<li><em>(controller)</em> Detect ApplySet conflicts from a metadata member cache (#4245)</li>
+</ul>
+<h3>🚜 Refactor</h3>
+<ul>
+<li><em>(oci)</em> Share the ORAS auth client setup (#4531)</li>
+</ul>
+<h3>⚙️ Miscellaneous Tasks</h3>
+<ul>
+<li><em>(blog)</em> Add a blog post about the release and prepare the repository for GA (#4602)</li>
+</ul>
+<h2>Get This Release</h2>
+<h3>Install the OCM CLI</h3>
+<pre><code>curl -sfL https://ocm.software/install-cli.sh | OCM_VERSION=1.0.0-rc.1 bash
+</code></pre>
+<p>For alternative installation options, see the <a href="https://ocm.software/docs/getting-started/install-the-ocm-cli/">installation guide</a>.</p>
+<p>You can also run the OCM CLI in a container without installing it:</p>
+<pre><code>docker run --rm -t ghcr.io/open-component-model/cli:1.0.0-rc.1 --help
+</code></pre>
+<p>See the <a href="https://ocm.software/docs/how-to/how-to-use-the-ocm-cli-container-image/">container image guide</a> for more details.</p>
+<h3>Deploy the OCM Controller</h3>
+<p>Install into a Kubernetes cluster via Helm:</p>
+<pre><code>helm install ocm-k8s-toolkit oci://ghcr.io/open-component-model/kubernetes/controller/chart \
+--version 1.0.0-rc.1 \
+--namespace ocm-k8s-toolkit-system \
+--create-namespace
+</code></pre>
+<p>See the <a href="https://ocm.software/docs/getting-started/set-up-controller-environments/">controller setup guide</a> for full configuration options.</p>
+<h3>OCM Component Distribution <em>(for existing OCM users)</em></h3>
+<p>Every OCM release is published as OCM component versions to <code>ghcr.io/open-component-model</code> - the same distribution mechanism OCM enables for your own software. Components in this release:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>ocm.software/ocm:1.0.0-rc.1</code></td>
+<td>Product wrapper referencing CLI + controller</td>
+</tr>
+<tr>
+<td><code>ocm.software/cli:1.0.0-rc.1</code></td>
+<td>CLI binaries and OCI image</td>
+</tr>
+<tr>
+<td><code>ocm.software/kubernetes/controller:1.0.0-rc.1</code></td>
+<td>Controller image and Helm chart</td>
+</tr>
+</tbody></table>
+<p>Inspect the full product component:</p>
+<pre><code>ocm get component-version ghcr.io/open-component-model//ocm.software/ocm:1.0.0-rc.1 -o yaml
+</code></pre>
+<p>Download a CLI binary directly via OCM (requires OCM CLI already installed; replace <code>os</code> and <code>architecture</code> as needed — e.g. <code>linux</code>/<code>amd64</code>, <code>darwin</code>/<code>arm64</code>):</p>
+<pre><code>ocm download resource ghcr.io/open-component-model//ocm.software/cli:1.0.0-rc.1 \
+--identity os=linux,architecture=amd64
+</code></pre>
+<h3>Community &amp; Contributors</h3>
+<p>This release we had a total of <strong>9</strong> contributors!
+If you want to engage with us, check our <a href="https://ocm.software/community/">community page</a>!</p>]]></content:encoded>
+    </item>
+    <item>
       <title>OCM v0.27.0 released</title>
       <link>https://github.com/open-component-model/open-component-model/releases/tag/v0.27.0</link>
       <guid isPermaLink="true">https://github.com/open-component-model/open-component-model/releases/tag/v0.27.0</guid>

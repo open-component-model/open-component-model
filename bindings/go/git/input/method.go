@@ -16,6 +16,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/git/internal/download"
 	gitcreds "ocm.software/open-component-model/bindings/go/git/spec/credentials"
 	credsv1 "ocm.software/open-component-model/bindings/go/git/spec/credentials/v1"
+	gitidentity "ocm.software/open-component-model/bindings/go/git/spec/identity"
 	identityv1 "ocm.software/open-component-model/bindings/go/git/spec/identity/v1"
 	"ocm.software/open-component-model/bindings/go/git/spec/input"
 	v1 "ocm.software/open-component-model/bindings/go/git/spec/input/v1"
@@ -147,4 +148,10 @@ func (i *InputMethod) convertInput(resource *constructorruntime.Resource) (*v1.G
 
 func (i *InputMethod) GetCredentialTypeScheme() *runtime.Scheme {
 	return gitcreds.Scheme
+}
+
+// GetConsumerIdentityTypeScheme returns the consumer identity types this input method
+// resolves credentials for (Git/v1 and its unversioned alias).
+func (i *InputMethod) GetConsumerIdentityTypeScheme() *runtime.Scheme {
+	return gitidentity.Scheme
 }

@@ -91,12 +91,12 @@ for verification and compatibility rules.
 
 #### Recursive Component References
 
-When a component version is **signed**, the digests of referenced components are calculated and embedded into the component descriptor.
-This does **not** happen automatically when references are created — without signing, references can exist without digests,
-and in that case there is no integrity guarantee for the referenced components.
+When `ocm add cv` builds a component version, it calculates the digests of the referenced components and embeds them into the component descriptor.
+Signing does **not** add them: `ocm sign cv` only warns about a reference without a digest. Such references typically come from
+component versions that were built with OCM v1 and never signed, and there is no integrity guarantee for the components they point to.
 
 ```yaml
-references:
+componentReferences:
   - componentName: ocm.software/helper
     name: helper
     version: 1.0.0
@@ -106,7 +106,11 @@ references:
       value: 01c211f5c9cfd7c40e5b84d66a2fb7d19cb0...
 ```
 
-Once signed, this creates a **complete integrity chain** — verifying the root component automatically verifies all transitive dependencies.
+The signature of the root covers these digests. Once it is verified, they protect every component version that is reached only through references with a digest, as soon as the digests are compared:
+
+- `ocm verify cv` checks only the component version it is given, not the ones it references.
+- `ocm transfer cv --recursive` compares the recorded digest of every reference it follows. References without a digest are followed unchecked.
+- The OCM controllers compare the digests on a `referencePath`, unless `verificationPolicy` is `Never`. See [Verify Component Signatures on Deployment]({{< relref "docs/guides/deploy/verify-component-signatures-on-deployment.md" >}}).
 
 ### What Gets Signed?
 

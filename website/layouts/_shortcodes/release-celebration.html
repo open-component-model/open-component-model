@@ -1,0 +1,11 @@
+{{- $asset := resources.Get "js/release-celebration.js" -}}
+{{- if not $asset -}}
+  {{- errorf "release-celebration shortcode: entry asset 'js/release-celebration.js' not found" -}}
+{{- end -}}
+{{- $opts := dict
+  "minify" (not hugo.IsDevelopment)
+  "target" "es2020"
+-}}
+{{- with $asset | js.Build $opts -}}
+  <script src="{{ .RelPermalink }}" defer></script>
+{{- end -}}
