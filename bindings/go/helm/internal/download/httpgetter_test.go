@@ -115,3 +115,24 @@ func TestHTTPGetter_Download(t *testing.T) {
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// A chart repository may redirect to a presigned URL; a failure to fetch it must
+// not put its signature into the error.
+func TestHTTPGetter_RedirectTargetIsRedactedInErrors(t *testing.T) {
+	const secret = "S3CR3T-canary"
+
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+
+	repo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, deadURL+"/chart.tgz?X-Amz-Signature="+secret, http.StatusFound)
+	}))
+	t.Cleanup(repo.Close)
+
+	g := &httpGetter{client: http.DefaultClient}
+	err := g.get(t.Context(), repo.URL+"/chart.tgz", io.Discard)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), deadURL+"/chart.tgz?X-Amz-Signature=REDACTED")
+}

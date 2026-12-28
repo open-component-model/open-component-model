@@ -279,10 +279,13 @@ func Test_Integration_WgetResourceRepository(t *testing.T) {
 		echoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			body, _ := io.ReadAll(req.Body)
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal(map[string]string{
+			resp, err := json.Marshal(map[string]string{
 				"method": req.Method,
 				"body":   string(body),
 			}, runtime.JSONOptions)
+			if !assert.NoError(t, err) {
+				return
+			}
 			_, _ = w.Write(resp)
 		}))
 		t.Cleanup(echoSrv.Close)

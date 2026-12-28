@@ -74,7 +74,7 @@ func Test_Integration_PrintColumns(t *testing.T) {
 				Spec: v1alpha1.ComponentSpec{
 					RepositoryRef: corev1.LocalObjectReference{Name: "my-repository"},
 					Component:     "acme.org/hello",
-					Semver:        ">=1.0.0",
+					Version:       &v1alpha1.VersionSelector{Constraint: ">=1.0.0"},
 					Interval:      metav1.Duration{Duration: time.Minute},
 				},
 			},

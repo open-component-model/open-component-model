@@ -49,6 +49,11 @@ func MockComponent(
 ) *v1alpha1.Component {
 	GinkgoHelper()
 
+	constraint := options.Info.Version
+	if constraint == "" {
+		constraint = "1.0.0"
+	}
+
 	component := &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -59,6 +64,7 @@ func MockComponent(
 				Name: options.Repository,
 			},
 			Component: options.Info.Component,
+			Version:   &v1alpha1.VersionSelector{Constraint: constraint},
 		},
 	}
 	Expect(options.Client.Create(ctx, component)).To(Succeed())

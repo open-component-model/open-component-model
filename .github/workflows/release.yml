@@ -165,11 +165,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name }}
-          token: ${{ steps.get_token.outputs.token }}
+          token: ${{ steps.get_token.outputs.token }} # zizmor: ignore[artipacked] intentional: create-tag.js pushes tags with the persisted app token
           fetch-tags: true
           # persist-credentials kept intentionally — create-tag.js does
           # `git push origin refs/tags/...` which needs the app token persisted
-          # in .git/config to authenticate. Zizmor flags this; accepted.
+          # in .git/config to authenticate.
 
       - name: Setup git config
         env:
@@ -600,11 +600,11 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.ref_name }}
-          token: ${{ steps.get_token.outputs.token }}
+          token: ${{ steps.get_token.outputs.token }} # zizmor: ignore[artipacked] intentional: create-tag.js pushes tags with the persisted app token
           fetch-tags: true
           # persist-credentials kept intentionally — create-tag.js does
           # `git push origin refs/tags/...` which needs the app token persisted
-          # in .git/config to authenticate. Zizmor flags this; accepted.
+          # in .git/config to authenticate.
 
       - name: Setup git config
         env:

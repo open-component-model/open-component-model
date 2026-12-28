@@ -221,7 +221,9 @@ func TestCheck_UsesCachedResult(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		callCount++
 		w.WriteHeader(http.StatusOK)
-		_ = json.MarshalWrite(w, []githubRelease{}, runtime.JSONOptions)
+		if err := json.MarshalWrite(w, []githubRelease{}, runtime.JSONOptions); err != nil {
+			t.Errorf("encoding response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -334,7 +336,9 @@ func newTestServer(t *testing.T, releases []githubRelease) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.MarshalWrite(w, releases, runtime.JSONOptions)
+		if err := json.MarshalWrite(w, releases, runtime.JSONOptions); err != nil {
+			t.Errorf("encoding response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv

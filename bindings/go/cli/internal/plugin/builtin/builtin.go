@@ -95,15 +95,19 @@ func Register(manager *manager.PluginManager, filesystemConfig *filesystemv1alph
 		return fmt.Errorf("could not register git inbuilt plugin: %w", err)
 	}
 
-	if err := manager.DigestProcessorRegistry.RegisterInternalDigestProcessorPlugin(
-		helmdigest.NewDigestProcessor(helmdigest.WithHTTPConfig(httpConfig)),
-	); err != nil {
+	helmDigestProcessor := helmdigest.NewDigestProcessor(helmdigest.WithHTTPConfig(httpConfig))
+	if err := manager.DigestProcessorRegistry.RegisterInternalDigestProcessorPlugin(helmDigestProcessor); err != nil {
 		return fmt.Errorf("could not register helm digest processor plugin: %w", err)
 	}
-	if err := manager.ResourcePluginRegistry.RegisterInternalResourcePlugin(
-		helmresource.NewResourceRepository(filesystemConfig, helmresource.WithHTTPConfig(httpConfig)),
-	); err != nil {
+	if err := manager.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(helmDigestProcessor); err != nil {
+		return fmt.Errorf("could not register helm digest processor credential types: %w", err)
+	}
+	helmResourceRepo := helmresource.NewResourceRepository(filesystemConfig, helmresource.WithHTTPConfig(httpConfig))
+	if err := manager.ResourcePluginRegistry.RegisterInternalResourcePlugin(helmResourceRepo); err != nil {
 		return fmt.Errorf("could not register helm resource repository plugin: %w", err)
+	}
+	if err := manager.CredentialTypeRegistry.RegisterInternalCredentialTypeSchemeProvider(helmResourceRepo); err != nil {
+		return fmt.Errorf("could not register helm resource repository credential types: %w", err)
 	}
 	if err := rsa.Register(manager.SigningRegistry, manager.CredentialTypeRegistry, filesystemConfig); err != nil {
 		return fmt.Errorf("could not register RSA signing plugin: %w", err)

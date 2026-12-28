@@ -1,11 +1,17 @@
 package ocm
 
 import (
+	"bytes"
+	"crypto"
 	"encoding/json/v2"
+	"errors"
+	"log/slog"
+	"regexp"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,15 +20,84 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
+	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/resolution"
+	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/setup"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
 	"ocm.software/open-component-model/bindings/go/oci"
 	"ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/runtime/versioning"
+	"ocm.software/open-component-model/bindings/go/signing"
 )
+
+var _ = Describe("ResolveReferencePath", func() {
+	DescribeTable("walks a digested reference and one without a digest", func(ctx SpecContext, policy v1alpha1.VerificationPolicy, failure string) {
+		newDesc := func(name string, refs ...descruntime.Reference) *descruntime.Descriptor {
+			return &descruntime.Descriptor{
+				Meta: descruntime.Meta{Version: "v2"},
+				Component: descruntime.Component{
+					ComponentMeta: descruntime.ComponentMeta{
+						ObjectMeta: descruntime.ObjectMeta{Name: name, Version: "1.0.0"},
+					},
+					Provider:   descruntime.Provider{Name: "ocm.software"},
+					References: refs,
+				},
+			}
+		}
+		ref := func(name, component string) descruntime.Reference {
+			return descruntime.Reference{
+				ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: name, Version: "1.0.0"}},
+				Component:   component,
+			}
+		}
+
+		c := newDesc("ocm.software/c")
+		b := newDesc("ocm.software/b", ref("c", "ocm.software/c"))
+		repo, specData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), []*descruntime.Descriptor{b, c})
+
+		stored, err := repo.GetComponentVersion(ctx, "ocm.software/b", "1.0.0")
+		Expect(err).NotTo(HaveOccurred())
+		dig, err := signing.GenerateDigest(ctx, stored, slog.New(slog.DiscardHandler),
+			signing.DefaultNormalisationAlgorithm, crypto.SHA256.String())
+		Expect(err).NotTo(HaveOccurred())
+		refB := ref("b", "ocm.software/b")
+		refB.Digest = *dig
+		a := newDesc("ocm.software/a", refB)
+
+		repoSpec := &runtime.Raw{}
+		Expect(runtime.NewScheme(runtime.WithAllowUnknown()).Decode(bytes.NewReader(specData), repoSpec)).To(Succeed())
+
+		pm, err := setup.NewPluginManager(ctx, nil, slog.New(slog.DiscardHandler), setup.WithTempDir(GinkgoT().TempDir()))
+		Expect(err).NotTo(HaveOccurred())
+		logger := logr.Discard()
+
+		desc, spec, err := ResolveReferencePath(ctx, resolution.NewResolver(&logger), a,
+			[]runtime.Identity{{"name": "b"}, {"name": "c"}},
+			&resolution.Options{RepositorySpec: repoSpec, PluginManager: pm}, policy)
+
+		if failure != "" {
+			Expect(err).To(MatchError(ContainSubstring(failure)))
+			Expect(desc).To(BeNil())
+			Expect(spec).To(BeNil())
+			return
+		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(desc.Component.Name).To(Equal("ocm.software/c"))
+		Expect(spec).To(Equal(repoSpec))
+	},
+		Entry("Never resolves it", v1alpha1.VerificationPolicyNever, ""),
+		Entry("Always fails at the reference without a digest", v1alpha1.VerificationPolicyAlways,
+			"reference path step 2: component reference c:1.0.0 has no complete digest to verify"),
+		// The API server defaults an empty policy, so only a unit test can cover it.
+		Entry("an empty policy counts as Always", v1alpha1.VerificationPolicy(""),
+			"reference path step 2: component reference c:1.0.0 has no complete digest to verify"),
+	)
+})
 
 var _ = Describe("ocm utility", func() {
 	Context("get effective config", func() {
@@ -691,6 +766,26 @@ var _ = Describe("ocm utility", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(versionLatest).To(Equal(Version1))
 		})
+		It("supports custom versioning schemes and excludes foreign-grammar versions", func(ctx SpecContext) {
+			// Use a non-semver pattern (r<N>), which loose-semver rejects, so the
+			// test fails if GetLatestValidVersion falls back to versioning.Default().
+			release := versioning.NewRegexScheme("release", regexp.MustCompile(`^r(?P<num>\d+)$`), []string{"num"})
+			semver, ok := versioning.BuiltinScheme(versioning.BuiltinLooseSemver)
+			Expect(ok).To(BeTrue())
+			mixed := versioning.NewRegistry(release, semver)
+
+			versions := []string{"r10", "r42", "r100", "1.0.0", "1.2.0", "2.0.0"}
+
+			// Custom scheme constraint must select only matching custom versions.
+			gotRelease, err := GetLatestValidVersion(ctx, mixed, versions, ">=r10 <r90")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(gotRelease).To(Equal("r42"))
+
+			// Semver constraint must NOT pick a higher-rank custom version.
+			gotSemver, err := GetLatestValidVersion(ctx, mixed, versions, ">=1.0.0 <2.0.0")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(gotSemver).To(Equal("1.2.0"))
+		})
 	})
 
 	Context("apply downgrade policy", func() {
@@ -734,6 +829,17 @@ var _ = Describe("ocm utility", func() {
 			_, err := ApplyDowngradePolicy(versioning.Default(), componentWith("1.0.0", v1alpha1.DowngradePolicyDeny), "0.9.0")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("cannot be downgraded from version 1.0.0 to version 0.9.0"))
+			Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
+		})
+
+		It("treats an empty downgrade policy as Deny", func() {
+			got, err := ApplyDowngradePolicy(versioning.Default(), componentWith("1.0.0", ""), "2.0.0")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got).To(Equal("2.0.0"))
+
+			_, err = ApplyDowngradePolicy(versioning.Default(), componentWith("1.0.0", ""), "0.9.0")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cannot be downgraded from version 1.0.0 to version 0.9.0"))
 		})
 
 		It("allows a downgrade with policy Allow", func() {
@@ -748,10 +854,77 @@ var _ = Describe("ocm utility", func() {
 			Expect(err.Error()).To(ContainSubstring("unknown downgrade policy: bogus"))
 		})
 
-		It("returns a terminal error if the previously-reconciled version is malformed", func() {
+		It("returns a non-terminal error under Deny if the previously-reconciled version is not valid under configured schemes", func() {
 			_, err := ApplyDowngradePolicy(versioning.Default(), componentWith("not-a-version", v1alpha1.DowngradePolicyDeny), "1.0.0")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("failed to check reconciled version"))
+			Expect(err.Error()).To(ContainSubstring("spec.downgradePolicy=Allow"))
+			Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
+		})
+
+		It("allows transitioning from an incompatible previous version under Allow", func() {
+			calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+			Expect(ok).To(BeTrue())
+			calverOnly := versioning.NewRegistry(calver)
+
+			got, err := ApplyDowngradePolicy(calverOnly, componentWith("1.0.0", v1alpha1.DowngradePolicyAllow), "2024.03.15")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got).To(Equal("2024.03.15"))
+		})
+
+		It("treats scheme rank order as part of upgrade and downgrade checks", func() {
+			calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+			Expect(ok).To(BeTrue())
+			awsDate, ok := versioning.BuiltinScheme(versioning.BuiltinAWSDate)
+			Expect(ok).To(BeTrue())
+
+			// aws-date outranks calver: transitioning calver -> aws-date is an upgrade.
+			awsDateFirst := versioning.NewRegistry(awsDate, calver)
+			got, err := ApplyDowngradePolicy(awsDateFirst, componentWith("2024.03.15", v1alpha1.DowngradePolicyDeny), "2024-03-15")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got).To(Equal("2024-03-15"))
+
+			// calver outranks aws-date: transitioning calver -> aws-date is a downgrade.
+			calverFirst := versioning.NewRegistry(calver, awsDate)
+			_, err = ApplyDowngradePolicy(calverFirst, componentWith("2024.03.15", v1alpha1.DowngradePolicyDeny), "2024-03-15")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cannot be downgraded"))
 		})
 	})
+})
+
+var _ = Describe("requireReferenceDigest", func() {
+	reference := func(d descruntime.Digest) *descruntime.Reference {
+		return &descruntime.Reference{
+			ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "child", Version: "1.0.0"}},
+			Component:   "ocm.software/child",
+			Digest:      d,
+		}
+	}
+
+	It("returns a complete digest", func() {
+		got, err := requireReferenceDigest(reference(descruntime.Digest{
+			HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
+		}))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(&v2.Digest{
+			HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd",
+		}))
+	})
+
+	DescribeTable("rejects an incomplete digest",
+		func(d descruntime.Digest) {
+			got, err := requireReferenceDigest(reference(d))
+			Expect(err).To(MatchError(And(
+				ContainSubstring("component reference child:1.0.0 has no complete digest to verify"),
+				ContainSubstring("set verificationPolicy Never on the Resource to skip verification"),
+			)))
+			Expect(got).To(BeNil())
+		},
+		Entry("no digest", descruntime.Digest{}),
+		Entry("value only", descruntime.Digest{Value: "abcd"}),
+		Entry("no hash algorithm", descruntime.Digest{NormalisationAlgorithm: "jsonNormalisation/v4alpha1", Value: "abcd"}),
+		Entry("no normalisation algorithm", descruntime.Digest{HashAlgorithm: "SHA-256", Value: "abcd"}),
+		Entry("no value", descruntime.Digest{HashAlgorithm: "SHA-256", NormalisationAlgorithm: "jsonNormalisation/v4alpha1"}),
+	)
 })

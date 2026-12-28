@@ -19,6 +19,15 @@ func TestParseComponentOrRepository(t *testing.T) {
 	}{
 		{input: "ghcr.io/org//ocm.software/cli:0.1.0", wantComp: true},
 		{input: "ghcr.io/org//ocm.software/cli", wantComp: true},
+		// A CTF path may end in ":" (a valid POSIX file name), also behind "//".
+		{input: "ctf::./archive:", wantRepo: true},
+		{input: "/tmp//archive:", wantRepo: true},
+		{input: "ctf::/tmp//archive:", wantRepo: true},
+		// An empty version is a mistake too (for example an unset $VERSION).
+		{input: "./archive//ocm.software/cli:", wantErr: "has no version after the separator"},
+		{input: "ghcr.io/org//ocm.software/cli:", wantErr: "has no version after the separator"},
+		// A version the default registry does not accept only warns.
+		{input: "ghcr.io/org//ocm.software/cli:29864-00", wantComp: true},
 		{input: "ghcr.io/org", wantRepo: true},
 		{input: "ghcr.io/org/sub/path", wantRepo: true},
 		{input: "https://ghcr.io", wantRepo: true},
@@ -51,7 +60,7 @@ func TestParseComponentOrRepository(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			ref, err := ParseComponentOrRepository(tt.input)
+			ref, err := ParseComponentOrRepository(t.Context(), tt.input, nil)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				if tt.wantHint {

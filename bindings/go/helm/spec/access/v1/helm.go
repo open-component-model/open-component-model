@@ -78,7 +78,7 @@ func (h *Helm) ChartReference() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("error parsing helm repository URL: %w", err)
 	}
-	u.Path, err = url.JoinPath(u.Path, chartName)
+	u.Path, err = url.JoinPath(u.Path, chartName) //nolint:gosec // G125: chartName is a path relative to the helm repository by design; ChartReference tests pin the resolution
 	if err != nil {
 		return "", fmt.Errorf("error joining chart name to helm repository URL: %w", err)
 	}

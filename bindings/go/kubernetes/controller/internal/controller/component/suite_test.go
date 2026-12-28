@@ -41,6 +41,7 @@ var (
 	k8sManager ctrl.Manager
 	testEnv    *envtest.Environment
 	recorder   record.EventRecorder
+	events     *test.EventLog
 	pm         *manager.PluginManager
 )
 
@@ -84,24 +85,9 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).ToNot(HaveOccurred())
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(GinkgoT().Context())
 
-	events := make(chan string)
-	recorder = &record.FakeRecorder{
-		Events:        events,
-		IncludeObject: true,
-	}
-
-	go func() {
-		for {
-			select {
-			case event := <-events:
-				GinkgoLogr.Info("Event received", "event", event)
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	recorder, events = test.RecordEvents()
 
 	// The plugins the controller registers in production.
 	pm, err = setup.NewPluginManager(ctx, nil, slog.New(logr.ToSlogHandler(GinkgoLogr)), setup.WithTempDir(GinkgoT().TempDir()))

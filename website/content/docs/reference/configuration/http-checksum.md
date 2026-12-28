@@ -63,31 +63,67 @@ The `mode` field selects how checksum verification behaves. It can be set at
 the top level (applying to all hosts) and overridden per host in the `hosts`
 map.
 
-Verification is header-only: OCM understands the IETF-standard
+Checksum verification starts with headers: OCM understands the IETF-standard
 [RFC 9530](https://www.rfc-editor.org/rfc/rfc9530) `Content-Digest` field and
 the non-standard `x-checksum-sha256`/`x-checksum-sha1`/`x-checksum-md5` family
 (plus `x-goog-meta-*` and `x-amz-meta-*` variants).
 
+On the access side, when response headers advertise no SHA-256 or SHA-512
+checksum, OCM also requests the SHA-256 checksum file next to the artifact
+(`<artifact URL>.sha256`, the Maven convention) with the same headers and
+credentials. If it contains a usable SHA-256 hex value, it satisfies both
+`Require` and `Prefer` without an artifact body download.
+
+Input resources and by-value downloads also use the checksum file when
+response headers advertise no accepted checksum. OCM verifies the streamed
+bytes against it. This check uses the actual download response, without an
+additional HEAD, and reads the checksum file at most once per blob.
+
+During body verification, the artifact response stays open while the checksum
+file is fetched. A custom HTTP/1 client must leave connection capacity for
+that request while artifact responses are open.
+
+Checksum-file requests are limited to GET requests with no body and a URL
+path that does not end in `/`. On the access fast path, the request is only
+issued when HEAD returns 2xx, 405, or 501.
+
+Limitations of checksum files:
+
+- On the access fast path, the recorded digest is the value the server
+  publishes — OCM does not compare it with the artifact bytes. With
+  `verificationPolicy: Always` in the Kubernetes controller, a checksum file
+  whose digest differs from the descriptor's pinned digest fails verification;
+  conversely, if the artifact is replaced while a stale `.sha256` file still
+  matches the descriptor's pinned digest, fast-path verification passes and
+  the mismatch is only detected when a full download hashes the bytes.
+- Single-entry files must start with a 64-character hex SHA-256 (bare hash or
+  GNU `sha256sum` output). Multi-line files select the entry whose filename
+  matches the artifact's URL basename and are rejected if none matches or if
+  multiple entries disagree. BSD format (`SHA256 (app.tgz) = <hash>`) is not
+  recognized and counts as no checksum file.
+- A static `.sha256` file cannot describe content that varies by request
+  header (for example, a custom `Accept` header).
+
 ### `Require`
 
-- **Access side:** issues a single HEAD to the artifact URL and pins the
-  digest from the source-advertised response headers. Aborts if no checksum
-  header is advertised.
-- **Input side:** downloads the body, verifies the bytes against the
-  advertised header. Fails if no checksum header is advertised.
+- **Access side:** issues HEAD and pins the digest from a checksum header or
+  the SHA-256 checksum file. Aborts if neither supplies a usable checksum.
+- **Input side:** downloads the body and verifies the bytes against a
+  checksum header or the SHA-256 checksum file. Fails if neither supplies an
+  accepted checksum.
 
-Use this mode when every mirror is expected to advertise a checksum.
+Use this mode when every mirror is expected to supply a checksum.
 
 ### `Prefer` (default) {#mode-default}
 
 This is the default when `mode` is not set.
 
-- **Access side:** issues a single HEAD and pins the digest from the
-  source-advertised response headers. If nothing is advertised, falls back to
-  downloading the body and hashing it as SHA-256.
-- **Input side:** downloads the body, verifies against the advertised header
-  when present. If no checksum header is advertised, records SHA-256
-  unverified.
+- **Access side:** checks response headers via HEAD, then the SHA-256
+  checksum file. If neither supplies a usable checksum, downloads the body
+  and hashes it as SHA-256.
+- **Input side:** downloads the body and verifies against a checksum header
+  or the SHA-256 checksum file when available. If neither supplies an
+  accepted checksum, records SHA-256 unverified.
 
 ### `Skip`
 
@@ -121,7 +157,8 @@ The wget input embeds the download as a local blob, so the resource identity
 - Always streams the body to disk.
 - Always records `SHA-256` with `genericBlobDigest/v1`.
 - (When the mode enables verification) also verifies the bytes against
-  whatever algorithm the source advertises in response headers.
+  whatever algorithm the source advertises in response headers, or against
+  the SHA-256 checksum file when no accepted header checksum is available.
 
 {{< callout context="note" >}}
 Verification and storage are decoupled: the mode may verify against any
@@ -135,9 +172,9 @@ construction before anything is stored.
 
 A `Wget/v1` **access** references bytes on a remote server that any consumer
 will re-fetch on demand. Whenever the mode enables it, the access-side digest
-processor pins the resource digest from what the source advertises in response
-headers via a single HEAD — **the artifact body is never fetched** (unless the
-mode falls back to a download-and-hash).
+processor pins the resource digest from HEAD response headers or the SHA-256
+checksum file. **The artifact body is never fetched** unless the mode falls
+back to a download-and-hash.
 
 ```yaml
 type: generic.config.ocm.software/v1
@@ -151,9 +188,9 @@ configurations:
 
 Semantics:
 
-- The digest processor issues **one HEAD** to the artifact URL to harvest
-  response headers. It **never fetches the artifact body** unless the mode
-  falls through to the download-and-hash path.
+- The digest processor issues **one HEAD** to the artifact URL, then requests
+  the SHA-256 checksum file if needed and allowed. It **never fetches the
+  artifact body** unless the mode falls through to the download-and-hash path.
 - The processor pins only a source-advertised **SHA-256** or **SHA-512** digest
   (SHA-256 preferred) — the algorithms OCM/OCI storage and signing accept on a
   resource. Recording a weaker algorithm would make the component
@@ -161,10 +198,10 @@ Semantics:
   The recorded digest carries `normalisationAlgorithm: genericBlobDigest/v1`;
   it is a legitimate pin because any downstream consumer re-fetches from the
   same source and re-verifies against the same authority.
-- If no SHA-256/SHA-512 digest is advertised and the mode is `Require`, the
-  processor aborts without downloading. `Prefer` falls through to a
-  download-and-hash path (SHA-256), so a source that ships only SHA-1/MD5 still
-  yields a self-describing SHA-256 pin.
+- If neither the headers nor the checksum file supplies a usable
+  SHA-256/SHA-512 digest, `Require` aborts without downloading. `Prefer` falls
+  through to a download-and-hash path (SHA-256), so a source that ships only
+  SHA-1/MD5 still yields a self-describing SHA-256 pin.
 - When the resource already carries a pinned `digest`, its algorithm and value
   MUST agree with the source-advertised digest for the same algorithm; a
   mismatch is a hard error.
@@ -178,10 +215,10 @@ this configuration — every local blob stays self-describing.
 
 ## Credential Scoping
 
-HEAD requests reuse the artifact's OCM credentials only when the resolved URL
-matches the artifact URL's exact origin (scheme + host + port) and uses HTTPS.
-Redirects on the credentialed client are hard-disabled: a 3xx cannot leak the
-header cross-origin.
+HEAD and `.sha256` checksum-file requests reuse the artifact's OCM credentials
+against the artifact URL's exact origin (scheme + host + port). Redirects on
+the credentialed client are hard-disabled: a 3xx cannot forward credentials
+across an origin change.
 
 ## Related Documentation
 

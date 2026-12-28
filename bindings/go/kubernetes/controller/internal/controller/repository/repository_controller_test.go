@@ -300,7 +300,7 @@ var _ = Describe("Repository Controller", func() {
 							Name: ocmRepoName,
 						},
 						Component: componentName,
-						Semver:    "1.0.0",
+						Version:   &v1alpha1.VersionSelector{Constraint: "1.0.0"},
 						Interval:  metav1.Duration{Duration: time.Minute * 10},
 					},
 					Status: v1alpha1.ComponentStatus{},

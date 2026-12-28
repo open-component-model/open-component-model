@@ -16,11 +16,12 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/compression"
 	"ocm.software/open-component-model/bindings/go/cli/cmd/download/shared"
+	ocmctx "ocm.software/open-component-model/bindings/go/cli/internal/context"
 	"ocm.software/open-component-model/bindings/go/cli/internal/flags/enum"
 	"ocm.software/open-component-model/bindings/go/cli/internal/repository/ocm"
 	"ocm.software/open-component-model/bindings/go/cli/internal/transformers"
+	versioningspec "ocm.software/open-component-model/bindings/go/configuration/versioning/v1alpha1/spec"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
-	"ocm.software/open-component-model/bindings/go/oci/compref"
 	"ocm.software/open-component-model/bindings/go/runtime"
 )
 
@@ -155,8 +156,13 @@ func DownloadResource(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("parsing resource identity %q failed: %w", identityStr, err)
 	}
 
+	config := ocmctx.FromContext(cmd.Context()).Configuration()
+	registry, err := versioningspec.RegistryFromConfig(config)
+	if err != nil {
+		return fmt.Errorf("could not build versioning registry: %w", err)
+	}
 	reference := args[0]
-	ref, err := compref.Parse(reference)
+	ref, err := ocm.ParseComponentReference(cmd.Context(), reference, registry)
 	if err != nil {
 		return fmt.Errorf("parsing component reference %q failed: %w", reference, err)
 	}

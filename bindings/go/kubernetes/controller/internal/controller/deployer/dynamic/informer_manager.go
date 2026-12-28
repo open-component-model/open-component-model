@@ -292,14 +292,20 @@ func (mgr *InformerManager) work(ctx context.Context) error {
 			err := mgr.Register(ctx, obj.Parent, obj.Child)
 			timer.ObserveDuration()
 			if err != nil {
-				logger.Error(err, "register failed", "Parent", obj, "Child", obj.Child)
+				// The child is a deployed object, possibly a Secret: log GVK and key only.
+				logger.Error(err, "register failed",
+					"parent", client.ObjectKeyFromObject(obj.Parent),
+					"childGVK", obj.Child.GetObjectKind().GroupVersionKind(), "child", client.ObjectKeyFromObject(obj.Child))
 			}
 		case obj := <-mgr.unregister:
 			timer := prometheus.NewTimer(workerOperationDuration.WithLabelValues(mgr.metricsLabel, "unregister"))
 			err := mgr.Unregister(ctx, obj.Parent, obj.Child)
 			timer.ObserveDuration()
 			if err != nil {
-				logger.Error(err, "unregister failed", "Parent", obj, "Child", obj.Child)
+				// The child is a deployed object, possibly a Secret: log GVK and key only.
+				logger.Error(err, "unregister failed",
+					"parent", client.ObjectKeyFromObject(obj.Parent),
+					"childGVK", obj.Child.GetObjectKind().GroupVersionKind(), "child", client.ObjectKeyFromObject(obj.Child))
 			}
 		}
 	}
@@ -366,7 +372,7 @@ func (mgr *InformerManager) Register(ctx context.Context, parent, obj client.Obj
 		mgr.queueMu.RLock()
 		defer mgr.queueMu.RUnlock()
 		if mgr.queue == nil {
-			logger.Error(fmt.Errorf("queue is not set"), "cannot process event", "object", obj)
+			logger.Error(fmt.Errorf("queue is not set"), "cannot process event", "gvk", gvk, "object", client.ObjectKeyFromObject(obj))
 
 			return
 		}
