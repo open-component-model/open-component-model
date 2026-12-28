@@ -13,7 +13,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.1
-	github.com/aws/smithy-go v1.31.0
+	github.com/aws/smithy-go v1.32.1
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/digitorus/pkcs7 v0.0.0-20261207145846-7cfcfa4eef35
 	github.com/digitorus/timestamp v0.0.0-20260914073129-b4b58b92aa51
