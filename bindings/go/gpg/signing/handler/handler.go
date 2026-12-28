@@ -311,6 +311,18 @@ func (h *Handler) GetCredentialTypeScheme() *runtime.Scheme {
 	return gpgcredentialsspec.Scheme
 }
 
+var consumerIdentityScheme = func() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	identityv1.MustRegisterIdentityType(scheme)
+	return scheme
+}()
+
+// GetConsumerIdentityTypeScheme returns the consumer identity types this handler
+// resolves credentials for (GPG/v1alpha1 and its unversioned alias).
+func (h *Handler) GetConsumerIdentityTypeScheme() *runtime.Scheme {
+	return consumerIdentityScheme
+}
+
 // convertCredentials returns the typed credentials; nil creds yield empty credentials.
 func convertCredentials(creds runtime.Typed) (*gpgcredentialsv1.GPGCredentials, error) {
 	if creds == nil {

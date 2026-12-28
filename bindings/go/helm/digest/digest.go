@@ -15,6 +15,7 @@ import (
 	helmv1 "ocm.software/open-component-model/bindings/go/helm/spec/access/v1"
 	helmcreds "ocm.software/open-component-model/bindings/go/helm/spec/credentials"
 	helmcredsv1 "ocm.software/open-component-model/bindings/go/helm/spec/credentials/v1"
+	helmidentity "ocm.software/open-component-model/bindings/go/helm/spec/identity"
 	httpv1alpha1 "ocm.software/open-component-model/bindings/go/http/spec/config/v1alpha1"
 	ocicredsv1 "ocm.software/open-component-model/bindings/go/oci/spec/credentials/v1"
 	"ocm.software/open-component-model/bindings/go/plugin/manager/registries/digestprocessor"
@@ -63,6 +64,12 @@ func (p *DigestProcessor) GetResourceRepositoryScheme() *ocmruntime.Scheme {
 // OCICredentials/v1, which is declared by the OCI binding.
 func (p *DigestProcessor) GetCredentialTypeScheme() *ocmruntime.Scheme {
 	return helmcreds.Scheme
+}
+
+// GetConsumerIdentityTypeScheme returns the consumer identity types this digest processor
+// resolves credentials for (HelmChartRepository/v1 and its unversioned alias).
+func (p *DigestProcessor) GetConsumerIdentityTypeScheme() *ocmruntime.Scheme {
+	return helmidentity.Scheme
 }
 
 // GetResourceDigestProcessorCredentialConsumerIdentity resolves the credential consumer identity for digest processing.
