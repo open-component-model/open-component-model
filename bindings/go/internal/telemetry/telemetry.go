@@ -19,22 +19,17 @@ import (
 // Init sets up the global tracer provider and propagator and returns the
 // function that flushes and stops the provider. serviceName and
 // serviceVersion become the service.name and service.version resource
-// attributes, which every span of the program carries. It samples 10% of the
-// root traces, unless OTEL_TRACES_SAMPLER sets another sampler. Child spans
-// get the component and resource attributes of their parent, see
-// [InheritingSpanProcessor].
+// attributes, which every span of the program carries. OTEL_SERVICE_NAME and
+// OTEL_RESOURCE_ATTRIBUTES win over both, and an empty argument sets no
+// attribute. It samples 10% of the root traces, unless OTEL_TRACES_SAMPLER
+// sets another sampler. Child spans get the component and resource attributes
+// of their parent, see [InheritingSpanProcessor].
 func Init(
 	ctx context.Context,
 	serviceName string,
 	serviceVersion string,
 ) (func(context.Context) error, error) {
-	res, err := resource.Merge(
-		resource.Default(),
-		resource.NewSchemaless(
-			attribute.String("service.name", serviceName),
-			attribute.String("service.version", serviceVersion),
-		),
-	)
+	res, err := programResource(serviceName, serviceVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -78,9 +73,31 @@ func Init(
 	return tp.Shutdown, nil
 }
 
+// programResource returns the resource that every span of the program carries.
+// The environment is merged last, on its own: resource.Default reads it too,
+// but also holds the unknown_service fallback, which must not replace
+// serviceName.
+func programResource(serviceName, serviceVersion string) (*resource.Resource, error) {
+	var attrs []attribute.KeyValue
+	if serviceName != "" {
+		attrs = append(attrs, attribute.String("service.name", serviceName))
+	}
+	if serviceVersion != "" {
+		attrs = append(attrs, attribute.String("service.version", serviceVersion))
+	}
+
+	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(attrs...))
+	if err != nil {
+		return nil, err
+	}
+	return resource.Merge(res, resource.Environment())
+}
+
 // Setup starts tracing for a program when [Enabled], through [Init], and
-// returns the function that flushes and stops it, see [Shutdown]. Without an
-// endpoint it changes nothing and returns a function that does nothing.
+// returns the function that flushes and stops the provider Init created, also
+// when the global provider was replaced since. That function takes at most
+// [ShutdownTimeout] and logs a failure. Without an endpoint Setup changes
+// nothing and returns a function that does nothing.
 //
 // A CLI passes the returned function to cobra.OnFinalize; a long-running
 // program, such as a controller, defers it in main.
@@ -88,13 +105,23 @@ func Setup(ctx context.Context, serviceName, serviceVersion string) (func(), err
 	if !Enabled() {
 		return func() {}, nil
 	}
-	if _, err := Init(ctx, serviceName, serviceVersion); err != nil {
+	shutdown, err := Init(ctx, serviceName, serviceVersion)
+	if err != nil {
 		return nil, err
 	}
-	return Shutdown, nil
+	return func() {
+		// ctx may be cancelled by the time the program ends.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ShutdownTimeout)
+		defer cancel()
+
+		if err := shutdown(ctx); err != nil {
+			slog.ErrorContext(ctx, "tracing shutdown failed", "error", err)
+		}
+	}, nil
 }
 
-// ShutdownTimeout bounds the flush of the last spans in [Shutdown].
+// ShutdownTimeout bounds the flush of the last spans in the function that
+// [Setup] returns.
 const ShutdownTimeout = 5 * time.Second
 
 // Enabled reports whether an OTLP endpoint is set. Without one there is no
@@ -102,22 +129,4 @@ const ShutdownTimeout = 5 * time.Second
 func Enabled() bool {
 	return os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" ||
 		os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != ""
-}
-
-// Shutdown flushes and stops the global tracer provider that [Init] set,
-// within [ShutdownTimeout], and logs a failure. It does nothing when the
-// global provider is not an SDK provider. Its signature fits
-// cobra.OnFinalize.
-func Shutdown() {
-	tp, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider)
-	if !ok {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
-	defer cancel()
-
-	if err := tp.Shutdown(ctx); err != nil {
-		slog.Error("tracing shutdown failed", "error", err)
-	}
 }

@@ -32,6 +32,7 @@ func newInheritingProvider(t *testing.T) (*sdktrace.TracerProvider, *tracetest.S
 	t.Helper()
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sdktrace.AlwaysSample()),
 		sdktrace.WithSpanProcessor(telemetry.InheritingSpanProcessor{}),
 		sdktrace.WithSpanProcessor(rec),
 	)

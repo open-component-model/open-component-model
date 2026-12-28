@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
@@ -34,6 +34,9 @@ func TestInit(t *testing.T) {
 	}))
 	t.Cleanup(collector.Close)
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", collector.URL+"/v1/traces")
+	t.Setenv("OTEL_TRACES_SAMPLER", "")
+	t.Setenv("OTEL_SERVICE_NAME", "")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
 
 	shutdown, err := Init(t.Context(), "test", "1.2.3")
 	require.NoError(t, err)
@@ -84,6 +87,67 @@ func TestInit_SamplerFromEnvironment(t *testing.T) {
 	assert.False(t, span.SpanContext().IsSampled())
 }
 
+func TestProgramResource(t *testing.T) {
+	tests := []struct {
+		name                      string
+		envName, envAttributes    string
+		wantName, wantVersion     string
+		wantDeploymentEnvironment string
+	}{
+		{
+			name:        "arguments apply when the environment sets nothing",
+			wantName:    "test",
+			wantVersion: "1.2.3",
+		},
+		{
+			name:                      "environment wins over the arguments",
+			envName:                   "from-env",
+			envAttributes:             "service.version=9.9.9,deployment.environment=prod",
+			wantName:                  "from-env",
+			wantVersion:               "9.9.9",
+			wantDeploymentEnvironment: "prod",
+		},
+		{
+			name:          "environment sets only the name",
+			envAttributes: "service.name=from-attributes",
+			wantName:      "from-attributes",
+			wantVersion:   "1.2.3",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			t.Setenv("OTEL_SERVICE_NAME", tt.envName)
+			t.Setenv("OTEL_RESOURCE_ATTRIBUTES", tt.envAttributes)
+
+			res, err := programResource("test", "1.2.3")
+			r.NoError(err)
+
+			name, _ := res.Set().Value("service.name")
+			version, _ := res.Set().Value("service.version")
+			environment, _ := res.Set().Value("deployment.environment")
+			assert.Equal(t, tt.wantName, name.AsString())
+			assert.Equal(t, tt.wantVersion, version.AsString())
+			assert.Equal(t, tt.wantDeploymentEnvironment, environment.AsString())
+		})
+	}
+
+	t.Run("empty arguments keep the SDK defaults", func(t *testing.T) {
+		r := require.New(t)
+		t.Setenv("OTEL_SERVICE_NAME", "")
+		t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
+
+		res, err := programResource("", "")
+		r.NoError(err)
+
+		// The SDK caches its default resource per process, so compare with it
+		// instead of a literal unknown_service name.
+		name, _ := res.Set().Value("service.name")
+		assert.NotEmpty(t, name.AsString())
+		assert.Equal(t, resource.Default().Attributes(), res.Attributes())
+	})
+}
+
 func TestEnabled(t *testing.T) {
 	tests := []struct {
 		name, endpoint, tracesEndpoint string
@@ -100,32 +164,6 @@ func TestEnabled(t *testing.T) {
 			assert.Equal(t, tt.want, Enabled())
 		})
 	}
-}
-
-func TestShutdown(t *testing.T) {
-	prev := otel.GetTracerProvider()
-	t.Cleanup(func() { otel.SetTracerProvider(prev) })
-
-	t.Run("flushes the global SDK provider", func(t *testing.T) {
-		rec := tracetest.NewSpanRecorder()
-		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
-		otel.SetTracerProvider(tp)
-
-		_, span := otel.Tracer("test").Start(t.Context(), "span")
-		span.End()
-		Shutdown()
-
-		assert.Len(t, rec.Ended(), 1)
-		// A stopped provider starts no more recording spans.
-		_, after := tp.Tracer("test").Start(t.Context(), "after")
-		defer after.End()
-		assert.False(t, after.IsRecording())
-	})
-
-	t.Run("ignores a non-SDK provider", func(t *testing.T) {
-		otel.SetTracerProvider(tracenoop.NewTracerProvider())
-		assert.NotPanics(t, Shutdown)
-	})
 }
 
 func TestSetup(t *testing.T) {
@@ -156,6 +194,30 @@ func TestSetup(t *testing.T) {
 
 		shutdown()
 		_, span := tp.Tracer("test").Start(t.Context(), "after")
+		defer span.End()
+		assert.False(t, span.IsRecording(), "the provider is stopped")
+	})
+
+	t.Run("stops its own provider after the global one is replaced", func(t *testing.T) {
+		r := require.New(t)
+		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
+		t.Setenv("OTEL_TRACES_SAMPLER", "")
+
+		shutdown, err := Setup(t.Context(), "test", "1.2.3")
+		r.NoError(err)
+		tp, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider)
+		r.True(ok)
+		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+		otel.SetTracerProvider(tracenoop.NewTracerProvider())
+
+		shutdown()
+		// A sampled parent makes a running provider record the span.
+		parent := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID:    trace.TraceID{1},
+			SpanID:     trace.SpanID{1},
+			TraceFlags: trace.FlagsSampled,
+		}))
+		_, span := tp.Tracer("test").Start(parent, "after")
 		defer span.End()
 		assert.False(t, span.IsRecording(), "the provider is stopped")
 	})
