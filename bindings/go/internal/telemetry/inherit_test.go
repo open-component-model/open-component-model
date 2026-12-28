@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,62 @@ func TestInheritingSpanProcessor_Grandchild(t *testing.T) {
 	r.Len(rec.Ended(), 3)
 	r.Equal("grandchild", rec.Ended()[0].Name())
 	r.ElementsMatch(component, rec.Ended()[0].Attributes())
+}
+
+// The order checks fail without the race detector too, the unsynchronized access
+// itself shows only with -race.
+func TestInheritingSpanProcessor_ConcurrentChildrenKeepAttributeOrder(t *testing.T) {
+	r := require.New(t)
+	tp, rec := newInheritingProvider(t)
+	tracer := tp.Tracer("test")
+	parentAttrs := append(append([]attribute.KeyValue{}, resource...), component...)
+	childAttrs := []attribute.KeyValue{attribute.String("z", "1"), attribute.String("a", "2")}
+
+	ctx, parent := tracer.Start(t.Context(), "parent", trace.WithAttributes(parentAttrs...))
+	const children = 16
+	var wg sync.WaitGroup
+	for range children {
+		wg.Go(func() {
+			_, child := tracer.Start(ctx, "child", trace.WithAttributes(childAttrs...))
+			child.End()
+		})
+	}
+	wg.Wait()
+	parent.End()
+
+	ended := rec.Ended()
+	r.Len(ended, children+1)
+	for _, child := range ended[:children] {
+		r.Subset(child.Attributes(), parentAttrs)
+		r.Equal(childAttrs, child.Attributes()[:len(childAttrs)])
+	}
+	r.Equal(parentAttrs, ended[children].Attributes())
+}
+
+func TestInheritingSpanProcessor_RedactedParent(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []trace.SpanStartOption
+		want []attribute.KeyValue
+	}{
+		{name: "child inherits", want: component},
+		{name: "new root inherits nothing", opts: []trace.SpanStartOption{trace.WithNewRoot()}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			tp, rec := newInheritingProvider(t)
+
+			ctx, parent := telemetry.RedactingTracerProvider(tp).Tracer("test").
+				Start(t.Context(), "parent", trace.WithAttributes(component...))
+			_, child := tp.Tracer("test").Start(ctx, "child", tt.opts...)
+			child.End()
+			parent.End()
+
+			r.Len(rec.Ended(), 2)
+			r.ElementsMatch(tt.want, rec.Ended()[0].Attributes())
+		})
+	}
 }
 
 func TestInheritingSpanProcessor_HTTPClientSpan(t *testing.T) {
