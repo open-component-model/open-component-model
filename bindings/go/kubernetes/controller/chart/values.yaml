@@ -12,7 +12,7 @@ manager:
     # -- Controller image repository
     repository: ghcr.io/open-component-model/kubernetes/controller
     # -- Controller image tag
-    tag: latest@sha256:492a693e09c9c31adde35020f6f47f8fafab667224fca738a25889c79b1ee533
+    tag: latest@sha256:826d1df32b7a2d3bc7a73963a5eca4c020ecbc7725b8f6f75de2e71186acf9cd
     # -- Image pull policy
     pullPolicy: IfNotPresent
   ## Cluster-scoped Deployer

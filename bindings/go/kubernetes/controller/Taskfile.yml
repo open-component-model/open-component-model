@@ -28,6 +28,8 @@ vars:
     sh: 'source {{.PROJECT_ROOT}}/.env && [ -f .env ] && source .env; echo "$REGISTRY_IMAGE_VERSION"'
   HELM_UNITTEST_VERSION:
     sh: 'source {{.PROJECT_ROOT}}/.env && [ -f .env ] && source .env; echo "$HELM_UNITTEST_VERSION"'
+  HELM_SCHEMA_VERSION:
+    sh: 'source {{.PROJECT_ROOT}}/.env && [ -f .env ] && source .env; echo "$HELM_SCHEMA_VERSION"'
 
   CONTAINER_TOOL: '{{.CONTAINER_TOOL | default "docker"}}'
   LOCALBIN: '{{.TASKFILE_DIR}}/bin'
@@ -433,13 +435,28 @@ tasks:
   helm-schema-plugin:
     internal: true
     silent: true
-    desc: "Install helm-values-schema-json plugin if not present"
+    desc: "Install the helm-values-schema-json plugin if not present; fail if another version than the one pinned in .env is installed or its binary does not run"
+    # The generated values.schema.json depends on the plugin version, so any other version makes
+    # helm/validate fail. For the version format, the rollback and why an installed version is
+    # never replaced, see helm-unittest-plugin.
     cmd: |
-      if ! helm plugin list | grep -q "schema"; then
-        helm plugin install https://github.com/losisin/helm-values-schema-json.git --verify=false
+      installed=$(helm plugin list | awk '$1=="schema"{print "v"$2}')
+      if [ -z "$installed" ]; then
+        if ! helm plugin install https://github.com/losisin/helm-values-schema-json.git --version {{.HELM_SCHEMA_VERSION}} --verify=false; then
+          helm plugin uninstall schema >/dev/null 2>&1 || true
+          echo "ERROR: helm-values-schema-json install failed; removed the partial install." >&2
+          exit 1
+        fi
+      elif [ "$installed" != "{{.HELM_SCHEMA_VERSION}}" ]; then
+        echo "ERROR: helm-values-schema-json plugin $installed is installed, but .env pins {{.HELM_SCHEMA_VERSION}}. Run 'helm plugin uninstall schema', then rerun this task." >&2
+        exit 1
+      elif ! helm schema --help >/dev/null 2>&1; then
+        echo "ERROR: helm-values-schema-json $installed is registered but its binary does not run (an earlier install hook failed?). Run 'helm plugin uninstall schema', then rerun this task." >&2
+        exit 1
       fi
     status:
-      - helm plugin list | grep -q "schema"
+      - helm plugin list | awk '$1=="schema"{print "v"$2}' | grep -qx "{{.HELM_SCHEMA_VERSION}}"
+      - helm schema --help >/dev/null 2>&1
 
   helm-unittest-plugin:
     internal: true
