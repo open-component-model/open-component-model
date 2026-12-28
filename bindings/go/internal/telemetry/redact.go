@@ -6,9 +6,22 @@ import (
 	"strings"
 )
 
-// urlInText matches an absolute URL up to the next space or quote, the form
-// in which net/http and oras put a URL into an error message.
-var urlInText = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
+// urlInText matches an absolute URL up to the next space or double quote, the
+// form in which net/http and oras put a URL into an error message. It does not
+// stop at an apostrophe, because a URL path may hold one before the query.
+var urlInText = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"<>]+`)
+
+// userinfoInURL matches the "://" of a URL and the userinfo after it.
+var userinfoInURL = regexp.MustCompile(`://[^/]*@`)
+
+// queryInText matches the query or fragment of a relative URL up to the next
+// space or double quote. net/http quotes such a URL when a Location header does
+// not parse. The "key=" is required, so a question mark in prose or a reference
+// like "owner/repo#12" stays.
+var queryInText = regexp.MustCompile(`[?#][^\s"<>=]+=[^\s"<>]*`)
+
+// urlTrailer holds the characters that end a sentence or a quote, not a URL.
+const urlTrailer = ".,:;)]'"
 
 // referencePrefix matches the optional "type::" and "scheme://" in front of the
 // host of an OCM reference. A type holds no ":" or "@", so a "::" inside a
@@ -47,15 +60,19 @@ func cutURL(raw string) string {
 	return scheme + "://" + host + path
 }
 
-// RedactText returns s with every URL in it passed through [RedactURL].
-// Punctuation that ends a sentence after a URL stays in place.
+// RedactText returns s with every absolute URL in it passed through [RedactURL],
+// and with the query and fragment of every relative URL cut.
+// Punctuation and a closing single quote after a URL stay in place.
 func RedactText(s string) string {
-	if !strings.Contains(s, "://") {
-		return s
-	}
-	return urlInText.ReplaceAllStringFunc(s, func(match string) string {
-		trimmed := strings.TrimRight(match, ".,:;)]")
-		return RedactURL(trimmed) + match[len(trimmed):]
+	s = urlInText.ReplaceAllStringFunc(s, func(match string) string {
+		trimmed := strings.TrimRight(match, urlTrailer)
+		// A match may hold several URLs, such as "'https://a','https://b'", and
+		// RedactURL finds only the userinfo of the first.
+		redacted := userinfoInURL.ReplaceAllString(RedactURL(trimmed), "://")
+		return redacted + match[len(trimmed):]
+	})
+	return queryInText.ReplaceAllStringFunc(s, func(match string) string {
+		return match[len(strings.TrimRight(match, urlTrailer)):]
 	})
 }
 

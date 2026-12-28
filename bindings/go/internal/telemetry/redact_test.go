@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -40,11 +42,49 @@ func TestRedactURL(t *testing.T) {
 }
 
 func TestRedactText(t *testing.T) {
-	r := require.New(t)
-	in := fmt.Sprintf("fetch blob: Get %q: dial tcp: refused; see %s.", signed, signed)
-	r.Equal(`fetch blob: Get "https://bucket.s3.amazonaws.com/blobs/sha256": dial tcp: refused; see https://bucket.s3.amazonaws.com/blobs/sha256.`,
-		telemetry.RedactText(in))
-	r.Equal("no url here", telemetry.RedactText("no url here"))
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "quoted URL and URL at the end of a sentence",
+			in:   fmt.Sprintf("fetch blob: Get %q: dial tcp: refused; see %s.", signed, signed),
+			want: `fetch blob: Get "https://bucket.s3.amazonaws.com/blobs/sha256": dial tcp: refused; see https://bucket.s3.amazonaws.com/blobs/sha256.`,
+		},
+		{name: "no URL", in: "no url here", want: "no url here"},
+		{name: "apostrophe in path", in: "https://example.com/a'b?token=secret", want: "https://example.com/a'b"},
+		{name: "apostrophe in path of a quoted URL", in: `Get "https://example.com/a'b?token=secret": EOF`, want: `Get "https://example.com/a'b": EOF`},
+		{name: "URL in single quotes", in: "get 'https://example.com/a?token=secret': EOF", want: "get 'https://example.com/a': EOF"},
+		{name: "URL without query in single quotes", in: "get 'https://example.com/a': EOF", want: "get 'https://example.com/a': EOF"},
+		{
+			name: "URLs in single quotes joined by a comma",
+			in:   "'https://a.example/x','https://user:pass@b.example/y?token=secret'",
+			want: "'https://a.example/x','https://b.example/y'",
+		},
+		{
+			name: "URLs without path in single quotes joined by a comma",
+			in:   "'https://a.example','https://user:pass@b.example','https://user:pass@c.example'",
+			want: "'https://a.example','https://b.example','https://c.example'",
+		},
+		{name: "at sign in path", in: "get https://example.com/a@v1/b: EOF", want: "get https://example.com/a@v1/b: EOF"},
+		{
+			name: "relative Location header that does not parse",
+			in:   `Get "https://example.com/v2/x": failed to parse Location header "/v2/blobs/%zz?X-Amz-Signature=secret": parse "/v2/blobs/%zz?X-Amz-Signature=secret": invalid URL escape "%zz"`,
+			want: `Get "https://example.com/v2/x": failed to parse Location header "/v2/blobs/%zz": parse "/v2/blobs/%zz": invalid URL escape "%zz"`,
+		},
+		{name: "relative URL without absolute URL", in: "get /a?x=1&token=secret: EOF", want: "get /a: EOF"},
+		{name: "relative URL without leading slash", in: `parse "blobs/a?token=secret"`, want: `parse "blobs/a"`},
+		{name: "relative URL in single quotes", in: "get '/a?token=secret': EOF", want: "get '/a': EOF"},
+		{name: "relative URL with fragment", in: "get /a#token=secret: EOF", want: "get /a: EOF"},
+		{name: "question and issue number", in: "is it up? see owner/repo#12, a=b", want: "is it up? see owner/repo#12, a=b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			r.Equal(tt.want, telemetry.RedactText(tt.in))
+		})
+	}
 }
 
 func TestRedactReference(t *testing.T) {
@@ -159,6 +199,32 @@ func TestFailSpan_References(t *testing.T) {
 			r.Equal(tt.want, ended[0].Status().Description)
 		})
 	}
+}
+
+func TestFailSpan_RelativeLocationHeader(t *testing.T) {
+	r := require.New(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "/v2/blobs/%zz?X-Amz-Signature=secret-sig")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	r.NoError(err)
+	resp, err := srv.Client().Do(req)
+	if resp != nil {
+		r.NoError(resp.Body.Close())
+	}
+	r.ErrorContains(err, "secret-sig", "net/http quotes the Location header")
+
+	tp, rec := newRecorder(t)
+	_, span := tp.Tracer("test").Start(t.Context(), "op")
+	telemetry.FailSpan(span, err)
+	span.End()
+
+	ended := rec.Ended()
+	r.Len(ended, 1)
+	requireNoSecret(t, ended[0])
+	r.Contains(ended[0].Status().Description, `"/v2/blobs/%zz"`)
 }
 
 func TestRedactingTracerProvider(t *testing.T) {
