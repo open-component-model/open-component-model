@@ -4,6 +4,7 @@
 # repo-wide external checks are slow and prone to flaky failures.
 dirs:
   - ./
+  - ./.agents
 excludedDirs:
   - website
 modifiedFilesOnly: false

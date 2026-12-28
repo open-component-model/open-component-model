@@ -16,6 +16,7 @@ For the general contribution process (fork-and-pull workflow, commit requirement
 
 ```text
 .
+├── .agents/skills/       # Shared LLM skills for contributor workflows
 ├── bindings/go/          # Go module: core libraries, ocm CLI, Kubernetes controller
 ├── website/              # Project website (ocm.software)
 ├── conformance/          # End-to-end conformance scenarios
@@ -114,6 +115,10 @@ Several types of code are generated from source:
 
 Run `task generate` to execute all generators at once. If you change types, schemas, CRDs, or CLI commands, run this
 before committing.
+
+## Shared LLM Skills
+
+Reusable workflow instructions for LLM coding assistants live in [`.agents/skills/`](.agents/skills/README.md). Most `agentskills.io`-compatible tools pick them up automatically; Claude Code users on macOS/Linux can link them locally with `task init/claude-skills`. See [`.agents/skills/README.md`](.agents/skills/README.md) for format conventions and how to propose or update skills.
 
 ## Architecture Decisions
 
