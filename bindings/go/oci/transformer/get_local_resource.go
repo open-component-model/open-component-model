@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"go.opentelemetry.io/otel/attribute"
+
 	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
