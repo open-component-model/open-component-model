@@ -113,7 +113,7 @@ part of a component version are gone. For all commands and flags, see the
 | `ocm check componentversions` | `ocm get cv <reference> --recursive` fails when a referenced component version is missing |
 | `ocm hash componentversions`, `sign hash` | No command yet ([open-component-model#1227](https://github.com/open-component-model/open-component-model/issues/1227)) |
 | `ocm cache`, `clean cache` | No command. OCM v2 caches OCI metadata for 10 minutes in its temporary folder, see [Caching]({{< docref "docs/reference/configuration/caching.md" >}}). |
-| `ocm bootstrap`, TOI packages | No command ([ocm-project#839](https://github.com/open-component-model/ocm-project/issues/839)). Deploy with the [OCM controllers]({{< docref "docs/concepts/ocm-controllers.md" >}}). |
+| `ocm bootstrap`, TOI packages | In progress ([ocm-project#839](https://github.com/open-component-model/ocm-project/issues/839)): a v2 TOI design is proposed — see [TOI (Tiny OCM Installer)]({{< docref "docs/concepts/toi.md" >}}). Until it lands, deploy with the [OCM controllers]({{< docref "docs/concepts/ocm-controllers.md" >}}). |
 | `ocm download cli` | No command. See [Install the OCM CLI]({{< docref "docs/getting-started/ocm-cli-installation.md" >}}). |
 | `ocm get artifacts`, `transfer artifacts`, `show tags`, `oci ...` | No command. `ocm transfer cv` copies component versions only. Use an OCI tool such as `oras` for plain OCI artifacts. |
 | `ocm add routingslips`, `get routingslips`, `execute action`, `get pubsub`, `set pubsub`, `get credentials`, `get verified` | No command |
