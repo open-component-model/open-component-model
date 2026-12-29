@@ -40,6 +40,7 @@ Website (from `website/`): `npm ci && npm run dev` serves <http://localhost:1313
 ## Project Structure
 
 ```text
+.agents/skills/                  # shared on-demand workflow skills — see .agents/skills/README.md
 bindings/go/                     # ONE Go module: core libraries + ocm CLI (Cobra) + controller
 ├── cli/                         # docs/reference/ is generated (see Code Generation)
 │   └── integration/             # CLI integration tests — same module, no separate go.mod
@@ -49,7 +50,7 @@ website/content/                 # live docs; docs/reference/ocm-cli is MOUNTED 
 website/content_versioned/       # legacy snapshots — script-generated, never hand-edit
 ```
 
-Read a package's `doc.go` (if present) and `README.md` before changing it.
+Read a package's `doc.go` (if present) and `README.md` before changing it. For repeatable contributor workflows (PRs, issues, style checks, reviews, verification), check [`.agents/skills/README.md`](.agents/skills/README.md).
 
 ## Code Style & Conventions
 

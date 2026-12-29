@@ -124,7 +124,7 @@ tasks:
     # have been excluded)
     cmd: |
       npx --yes markdownlint-cli2@{{ .MARKDOWNLINT_CLI2_TARGET_VERSION }} --config {{ .MARKDOWNLINT_CLI2_CONFIG }} \
-        {{ .CLI_ARGS }} '**/*.md'
+        {{ .CLI_ARGS }} '**/*.md' '.agents/**/*.md'
 
   markdownlint/website:
     desc: "Run markdownlint-cli2 on website markdown files with the website config (add -- --fix to fix automatically)"

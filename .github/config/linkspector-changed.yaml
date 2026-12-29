@@ -5,6 +5,7 @@
 # Relative links in unchanged files are covered by linkspector-all.yaml.
 dirs:
   - ./
+  - ./.agents
 excludedDirs:
   - website
 modifiedFilesOnly: true

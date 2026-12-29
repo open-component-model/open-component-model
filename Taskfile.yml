@@ -70,6 +70,16 @@ tasks:
       - for: { var: GO_MODULES }
         cmd: 'go work use {{.ITEM}}'
 
+  init/claude-skills:
+    desc: "Symlink .agents/skills into .claude/skills for Claude Code"
+    platforms: [darwin, linux]
+    preconditions:
+      - sh: '[ ! -d "{{ .ROOT_DIR }}/.claude/skills" ] || [ -L "{{ .ROOT_DIR }}/.claude/skills" ]'
+        msg: ".claude/skills already exists as a real directory; move or remove it before symlinking"
+    cmds:
+      - mkdir -p '{{ .ROOT_DIR }}/.claude'
+      - ln -sfn ../.agents/skills '{{ .ROOT_DIR }}/.claude/skills'
+
   tidy:
     desc: "Run go mod tidy on all Go modules in the project"
     cmds:
