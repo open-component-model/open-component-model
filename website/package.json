@@ -45,20 +45,20 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@stylistic/eslint-plugin": "6.1.0",
+    "@stylistic/eslint-plugin": "6.1.1",
     "@types/node": "26.6.12",
     "eslint": "10.17.0",
-    "globals": "17.15.0",
+    "globals": "17.15.1",
     "hugo-extended": "0.172.2",
     "jiti": "2.7.0",
-    "js-yaml": "5.6.0",
+    "js-yaml": "5.6.1",
     "sass-embedded": "1.109.0",
     "shx": "0.4.0",
-    "typescript-eslint": "8.76.0"
+    "typescript-eslint": "8.77.0"
   },
   "overrides": {
     "adm-zip@<0.6.1": "0.6.1",
-    "tar@<8.0.2": "8.1.9",
+    "tar@<8.0.2": "8.2.0",
     "eslint-config-developit": {
       "eslint-plugin-compat": {
         "eslint": "$eslint"
