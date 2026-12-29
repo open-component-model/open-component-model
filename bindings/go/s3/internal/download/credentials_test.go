@@ -82,17 +82,22 @@ func TestDownload_Credentials(t *testing.T) {
 						r.ErrorContains(err, response.code)
 						r.Nil(out)
 					}
+					// The SDK decides which S3 error codes it retries, so every attempt is checked:
+					// a retry must carry the same credentials as the first request.
 					requests := srv.recorded()
-					r.Len(requests, 1, "S3 errors must not cause anonymous retries")
-					header := requests[0].header
-					if source.wantAccessKey == "" {
-						r.Empty(header.Get("Authorization"))
-						r.Empty(header.Get("X-Amz-Date"))
-					} else {
-						r.Contains(header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+source.wantAccessKey+"/")
-						r.NotEmpty(header.Get("X-Amz-Date"))
+					r.NotEmpty(requests)
+					for _, request := range requests {
+						header := request.header
+						if source.wantAccessKey == "" {
+							r.Empty(header.Get("Authorization"))
+							r.Empty(header.Get("X-Amz-Date"))
+						} else {
+							r.Contains(header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+source.wantAccessKey+"/",
+								"S3 errors must not cause anonymous retries")
+							r.NotEmpty(header.Get("X-Amz-Date"))
+						}
+						r.Equal(source.wantToken, header.Get("X-Amz-Security-Token"))
 					}
-					r.Equal(source.wantToken, header.Get("X-Amz-Security-Token"))
 				})
 			}
 		})
