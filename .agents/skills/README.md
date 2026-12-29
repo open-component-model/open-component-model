@@ -48,13 +48,7 @@ description: Short summary of what the skill does and when to use it.
   task init/claude-skills
   ```
 
-  Or manually:
-
-  ```bash
-  mkdir -p .claude && ln -sfn ../.agents/skills .claude/skills
-  ```
-
-  `.claude` is listed in [.gitignore](../../.gitignore), so the local symlink stays untracked and Windows checkouts avoid broken git symlinks.
+  If `.claude/skills` already exists as a real directory, move or remove it before running the task. `.claude` is listed in [.gitignore](../../.gitignore), so the local symlink stays untracked and Windows checkouts avoid broken git symlinks.
 
 ## Lifecycle: Review, Update, Retire
 
