@@ -126,8 +126,8 @@ func TestRepository_Spans_GetComponentVersion(t *testing.T) {
 	r.Len(read, 1)
 	r.Equal(get[0].SpanContext().SpanID(), read[0].Parent().SpanID(), "read span is a child of the get span")
 	r.Equal(get[0].SpanContext().TraceID(), read[0].SpanContext().TraceID())
-	requireRepoSpanAttr(t, read[0], "oci.media_type", ociImageSpecV1.MediaTypeImageManifest)
-	requireRepoSpanAttr(t, read[0], "oci.digest", repoDigest(t, repo))
+	requireRepoSpanAttr(t, read[0], "ocm.oci.media_type", ociImageSpecV1.MediaTypeImageManifest)
+	requireRepoSpanAttr(t, read[0], "ocm.oci.digest", repoDigest(t, repo))
 }
 
 // repoDigest returns the digest of the artifact the test component version is

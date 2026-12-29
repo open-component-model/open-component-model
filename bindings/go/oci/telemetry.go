@@ -26,8 +26,8 @@ const (
 	AttrResourceName     = telemetry.AttrResourceName
 	AttrResourceVersion  = telemetry.AttrResourceVersion
 
-	attrOCIDigest    = "oci.digest"
-	attrOCIMediaType = "oci.media_type"
+	attrOCIDigest    = "ocm.oci.digest"
+	attrOCIMediaType = "ocm.oci.media_type"
 )
 
 // setComponent adds the component version to the span in ctx.

@@ -29,8 +29,8 @@ const (
 
 	// AttrCacheResult is [ResultHit], [ResultMiss] or [ResultBypass].
 	AttrCacheResult  = "cache.result"
-	AttrOCIDigest    = "oci.digest"
-	AttrOCIMediaType = "oci.media_type"
+	AttrOCIDigest    = "ocm.oci.digest"
+	AttrOCIMediaType = "ocm.oci.media_type"
 )
 
 // setResult sets [AttrCacheResult] on the span in ctx.
