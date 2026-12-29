@@ -149,18 +149,27 @@ func TestProgramResource(t *testing.T) {
 }
 
 func TestEnabled(t *testing.T) {
+	const endpoint = "http://127.0.0.1:4318"
 	tests := []struct {
 		name, endpoint, tracesEndpoint string
+		sdkDisabled, tracesExporter    string
 		want                           bool
 	}{
 		{name: "no endpoint"},
-		{name: "endpoint", endpoint: "http://127.0.0.1:4318", want: true},
-		{name: "traces endpoint", tracesEndpoint: "http://127.0.0.1:4318/v1/traces", want: true},
+		{name: "endpoint", endpoint: endpoint, want: true},
+		{name: "traces endpoint", tracesEndpoint: endpoint + "/v1/traces", want: true},
+		{name: "sdk disabled", endpoint: endpoint, sdkDisabled: "true"},
+		{name: "sdk disabled in upper case", endpoint: endpoint, sdkDisabled: "TRUE"},
+		{name: "sdk not disabled", endpoint: endpoint, sdkDisabled: "false", want: true},
+		{name: "no traces exporter", tracesEndpoint: endpoint + "/v1/traces", tracesExporter: "none"},
+		{name: "otlp traces exporter", endpoint: endpoint, tracesExporter: "otlp", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tt.endpoint)
 			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", tt.tracesEndpoint)
+			t.Setenv("OTEL_SDK_DISABLED", tt.sdkDisabled)
+			t.Setenv("OTEL_TRACES_EXPORTER", tt.tracesExporter)
 			assert.Equal(t, tt.want, Enabled())
 		})
 	}

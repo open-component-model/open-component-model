@@ -6,7 +6,8 @@
 // [ocm.software/open-component-model/bindings/go/internal/telemetry/otlphttp],
 // which lists the OTEL_EXPORTER_OTLP_* variables it reads. Sampling is parent-based and keeps
 // 10% of root traces. [Setup] calls Init only when [Enabled] finds an OTLP
-// endpoint, and returns the function that flushes and stops that provider.
+// endpoint and neither OTEL_SDK_DISABLED=true nor OTEL_TRACES_EXPORTER=none
+// is set, and returns the function that flushes and stops that provider.
 //
 // Init also registers [InheritingSpanProcessor], which copies the ocm.component.*
 // and ocm.resource.* name and version from a span to its children, so the HTTP

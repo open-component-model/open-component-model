@@ -234,7 +234,7 @@ You should see the log records of this run. Each one carries `trace_id`,
 
 - **Question 1:** The default sampler keeps 10% of the traces. Set `OTEL_TRACES_SAMPLER=always_on`.
 - **Question 2:** The `Transformation.Process` span of that resource, then its `Transformer.*` and HTTP children.
-- **Question 3:** Unset `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.
+- **Question 3:** Unset `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. To turn it off for the CLI only where the endpoint is set for every program, set `OTEL_SDK_DISABLED=true`.
 
 {{< /details >}}
 

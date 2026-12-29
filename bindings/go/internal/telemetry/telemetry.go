@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -124,9 +125,15 @@ func Setup(ctx context.Context, serviceName, serviceVersion string) (func(), err
 // [Setup] returns.
 const ShutdownTimeout = 5 * time.Second
 
-// Enabled reports whether an OTLP endpoint is set. Without one there is no
-// collector, and every flush would fail.
+// Enabled reports whether an OTLP endpoint is set and tracing is not turned
+// off. Without an endpoint there is no collector, and every flush would fail.
+// OTEL_SDK_DISABLED=true and OTEL_TRACES_EXPORTER=none turn tracing off, so a
+// user can silence one program where the endpoint is set for all of them.
 func Enabled() bool {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_SDK_DISABLED")), "true") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_TRACES_EXPORTER")), "none") {
+		return false
+	}
 	return os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" ||
 		os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != ""
 }
