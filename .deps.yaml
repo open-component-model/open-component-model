@@ -117,6 +117,10 @@ rules:
   - managers: [github-actions] # tracked on @main on purpose (.github/workflows/stale.yaml):
     names: [open-component-model/.github, open-component-model/.github/**] # no SHA re-pin
     ignore: true
+  - managers: [npm] # Dart Sass 2.x removed legacy global color functions (red(), etc.)
+    names: [sass-embedded] # still used by Bootstrap 5 in website/ (#4671); keep 1.x updates
+    updateTypes: [major]
+    ignore: true
   - managers: [gomod] # the go.mod `go` directive stays, the toolchain moves
     depTypes: [go]
     ignore: true
