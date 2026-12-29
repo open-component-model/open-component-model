@@ -18,9 +18,9 @@
     "@types/node": "26.6.12",
     "@xmldom/xmldom": "0.9.12",
     "eslint": "10.17.0",
-    "globals": "17.15.0",
-    "marked": "18.4.2",
-    "sanitize-html": "2.18.2"
+    "globals": "17.15.1",
+    "marked": "18.4.4",
+    "sanitize-html": "2.19.0"
   },
   "overrides": {
     "@actions/http-client": {
