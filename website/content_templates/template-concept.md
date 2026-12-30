@@ -86,8 +86,8 @@ If this concept has common misconceptions, address them here briefly.
 
 Add links to related guides where you DO or LEARN more about the topic.
 
-- [How-To: <name>]({{< relref "docs/how-to/<file>.md" >}})
-- [Tutorial: <name>]({{< relref "docs/tutorials/<file>.md" >}})
+- [Guide: <name>]({{< relref "docs/guides/<phase>/<file>.md" >}})
+- [Getting Started: <name>]({{< relref "docs/getting-started/<file>.md" >}})
 
 ## Related documentation
 
@@ -105,7 +105,7 @@ and ensure the following:
 
 - [ ] Title is a noun or noun phrase — not a verb or task (e.g., "Resolvers", not "How to use resolvers")
 - [ ] Description answers "what is it and why does it matter"
-- [ ] No step-by-step instructions — link to How-tos or Tutorials instead
+- [ ] No step-by-step instructions — link to Guides or Getting Started instead
 - [ ] Explains *why* the concept exists, not just *what* it is
 - [ ] Uses a diagram to build a mental model (Mermaid preferred)
 - [ ] Subsections address distinct orthogonal aspects
