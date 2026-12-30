@@ -120,9 +120,10 @@ configurations:
 OCM talks HTTPS to every OCI registry. `plainHTTP: true` makes OCM's OCI
 registry clients use cleartext HTTP for a host. It is meant for development
 and air-gapped registries without TLS. Traffic, including credentials, is
-unencrypted, so set it per host and never for a public registry. OCM logs a
-warning each time it opens a repository, pings a registry, or downloads a Helm
-chart on a plain HTTP host.
+unencrypted, so set it per host and never for a public registry. The CLI and the
+controller log a warning when they open a repository, ping a registry, or
+download a Helm chart on a plain HTTP host. They repeat the same warning for a
+host at most about once a minute.
 
 This setting alone decides the connection. A scheme prefix on a repository
 base URL or a reference is deprecated and only checked against it: `http://`

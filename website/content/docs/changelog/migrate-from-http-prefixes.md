@@ -14,11 +14,12 @@ and references, and mark hosts without TLS as `plainHTTP` in the HTTP
 configuration.
 
 {{< callout context="caution" >}}
-A scheme prefix is deprecated, and OCM logs a warning whenever it sees one. The
-prefix no longer selects the connection: only `plainHTTP` in the HTTP
-configuration does. An `http://` prefix on a host that is not `plainHTTP` is an
-error, because the request would silently go over HTTPS when the URL asked for
-cleartext.
+A scheme prefix is deprecated, and OCM logs a warning when it sees one. The CLI
+and the controller repeat the same warning for a host at most about once a
+minute. The prefix no longer selects the connection: only `plainHTTP` in the
+HTTP configuration does. An `http://` prefix on a host that is not `plainHTTP`
+is an error, because the request would silently go over HTTPS when the URL asked
+for cleartext.
 {{< /callout >}}
 
 ## Why Migrate?

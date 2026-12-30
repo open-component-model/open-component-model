@@ -726,6 +726,137 @@ components:
 	r.Equal("RSASSA-PSS", desc.Signatures[0].Signature.Algorithm)
 }
 
+// Test_Integration_TransferWarnsOncePerHost copies two OCI resources within
+// one plain HTTP registry, so the transfer opens many repositories on one
+// host. The plain HTTP warning must appear once.
+//
+// Not parallel: the CLI replaces the default slog logger, so a parallel CLI
+// test could change the records this one counts.
+func Test_Integration_TransferWarnsOncePerHost(t *testing.T) {
+	r := require.New(t)
+	ctx := t.Context()
+
+	registry, err := internal.CreateOCIRegistry(t)
+	r.NoError(err)
+
+	cfg := fmt.Sprintf(`
+type: generic.config.ocm.software/v1
+configurations:
+- type: credentials.config.ocm.software
+  consumers:
+  - identity:
+      type: OCIRegistry
+      hostname: %[1]q
+      port: %[2]q
+    credentials:
+    - type: Credentials/v1
+      properties:
+        username: %[3]q
+        password: %[4]q
+- type: http.config.ocm.software/v1alpha1
+  hosts:
+    %[5]q:
+      plainHTTP: true
+`, registry.Host, registry.Port, registry.User, registry.Password, registry.RegistryAddress)
+	cfgPath := filepath.Join(t.TempDir(), "ocmconfig.yaml")
+	r.NoError(os.WriteFile(cfgPath, []byte(cfg), os.ModePerm))
+
+	resourceRepo := ocires.NewResourceRepository(&filesystemv1alpha1.Config{}, ocires.WithHTTPConfig(loadHTTPConfig(t, cfgPath)))
+	imageReferences := make([]string, 0, 2)
+	for _, name := range []string{"first", "second"} {
+		data, access := createSingleLayerOCIImage(t, []byte(name), "ghcr.io/warn-once-"+name+":v1.0.0")
+		access.Type = ocmruntime.NewVersionedType("ociArtifact", "v1")
+		access.ImageReference = registry.Reference("warn-once-" + name + ":v1.0.0")
+		resource := descriptor.Resource{
+			ElementMeta: descriptor.ElementMeta{
+				ObjectMeta: descriptor.ObjectMeta{Name: name, Version: "v1.0.0"},
+			},
+			Type:   "ociArtifact",
+			Access: access,
+		}
+		uploaded, err := resourceRepo.UploadResource(ctx, &resource, inmemory.New(bytes.NewReader(data)), &ocicredsv1.OCICredentials{
+			Type:     ocicredsv1.OCICredentialsVersionedType,
+			Username: registry.User,
+			Password: registry.Password,
+		})
+		r.NoError(err)
+		uploadedAccess, ok := uploaded.Access.(*v1.OCIImage)
+		r.True(ok)
+		imageReferences = append(imageReferences, uploadedAccess.ImageReference)
+	}
+
+	componentName := "ocm.software/warn-once"
+	componentVersion := "v1.0.0"
+	constructorPath := filepath.Join(t.TempDir(), "constructor.yaml")
+	r.NoError(os.WriteFile(constructorPath, fmt.Appendf(nil, `
+components:
+- name: %[1]s
+  version: %[2]s
+  provider:
+    name: ocm.software
+  resources:
+  - name: first
+    version: v1.0.0
+    type: ociArtifact
+    access:
+      type: ociArtifact/v1
+      imageReference: %[3]s
+  - name: second
+    version: v1.0.0
+    type: ociArtifact
+    access:
+      type: ociArtifact/v1
+      imageReference: %[4]s
+`, componentName, componentVersion, imageReferences[0], imageReferences[1]), os.ModePerm))
+
+	sourceCTF := filepath.Join(t.TempDir(), "source-ctf")
+	addCMD := cmd.New()
+	addCMD.SetArgs([]string{
+		"add", "component-version",
+		"--repository", "ctf::" + sourceCTF,
+		"--constructor", constructorPath,
+		"--config", cfgPath,
+	})
+	r.NoError(addCMD.ExecuteContext(ctx))
+	sourceRef := fmt.Sprintf("ctf::%s//%s:%s", sourceCTF, componentName, componentVersion)
+
+	plainHTTPWarnings := func(t *testing.T, targetPath string) int {
+		t.Helper()
+		r := require.New(t)
+		var logs bytes.Buffer
+		transferCMD := cmd.New()
+		transferCMD.SetErr(&logs)
+		transferCMD.SetArgs([]string{
+			"transfer", "component-version",
+			sourceRef, registry.Reference(targetPath),
+			"--config", cfgPath,
+			"--copy-resources",
+			"--logformat", "json",
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		r.NoError(transferCMD.ExecuteContext(ctx), "transfer should succeed")
+
+		count := 0
+		for line := range strings.Lines(logs.String()) {
+			var record struct {
+				Msg  string `json:"msg"`
+				Host string `json:"host"`
+			}
+			if json.Unmarshal([]byte(line), &record) != nil {
+				continue // not every line on stderr is a log record
+			}
+			if strings.HasPrefix(record.Msg, "plain HTTP is enabled for this host") && record.Host == registry.RegistryAddress {
+				count++
+			}
+		}
+		return count
+	}
+
+	r.Equal(1, plainHTTPWarnings(t, "first-transfer"), "one transfer must warn once for the host")
+	r.Equal(1, plainHTTPWarnings(t, "second-transfer"), "a new transfer must warn again")
+}
+
 // Regression for #3674: copying v1-written OCI resources must not invalidate
 // component digests recorded by parents or signatures.
 func Test_Integration_Transfer_OCIArtifact_PreservesV1DescriptorDigest(t *testing.T) {

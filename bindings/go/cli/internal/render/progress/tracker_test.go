@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"ocm.software/open-component-model/bindings/go/internal/logging"
 )
 
 func noopFactory(_ io.Writer, _ int) Visualizer[any] { return &noopVisualizer{} }
@@ -463,4 +465,31 @@ func TestOperation_NonTerminal_WithEvents(t *testing.T) {
 	events <- "item1"
 	close(events)
 	op.Finish(nil)
+}
+
+func TestTracker_DropsRepeatedWarnings(t *testing.T) {
+	r := require.New(t)
+	originalLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+	// The tracker replaces this handler, so the base logger's dedup does not
+	// reach records logged while it is active.
+	var out bytes.Buffer
+	slog.SetDefault(slog.New(logging.NewDedupHandler(slog.NewTextHandler(&out, nil))))
+
+	tracker := &Tracker[any]{
+		out:        &out,
+		isTerminal: true,
+		factory: func(w io.Writer, _ int) Visualizer[any] {
+			return &drainingVisualizer{out: w}
+		},
+	}
+
+	op := tracker.StartOperation("transfer")
+	for range 3 {
+		slog.WarnContext(t.Context(), "plain HTTP is enabled", "host", "registry:5000")
+	}
+	op.Finish(nil)
+	tracker.Stop()
+
+	r.Equal(1, strings.Count(out.String(), "plain HTTP is enabled"))
 }

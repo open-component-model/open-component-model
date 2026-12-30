@@ -2,7 +2,7 @@
 
 | Layer | Module | Direct dependencies |
 |-------|--------|---------------------|
-| 0 | `cel`, `configuration/types`, `dag`, `runtime` | — |
+| 0 | `cel`, `configuration/types`, `dag`, `internal/logging`, `runtime` | — |
 | 1 | `blob`, `configuration`, `descriptor/v2`, `generator` | `runtime` |
 | 2 | `credentials` | `configuration`, `dag`, `runtime` |
 | 2 | `ctf` | `blob`, `runtime` |
@@ -22,5 +22,5 @@
 | 9 | `github` | `blob`, `configuration/types`, `credentials`, `descriptor/runtime`, `descriptor/v2`, `http`, `plugin`, `repository`, `runtime` |
 | 9 | `helm` | `blob`, `configuration`, `constructor`, `credentials`, `descriptor/runtime`, `descriptor/v2`, `http`, `oci`, `plugin`, `repository`, `runtime` |
 | 10 | `transfer` | `blob`, `cel`, `configuration`, `credentials`, `ctf`, `dag`, `descriptor/normalisation`, `descriptor/runtime`, `descriptor/v2`, `git`, `github`, `helm`, `http`, `oci`, `repository`, `runtime`, `s3`, `signing`, `transform`, `wget` |
-| 11 | `cli` | `blob`, `cel`, `configuration`, `constructor`, `credentials`, `ctf`, `dag`, `descriptor/normalisation`, `descriptor/runtime`, `descriptor/v2`, `git`, `github`, `gpg`, `helm`, `http`, `input/dir`, `input/file`, `input/utf8`, `notation`, `oci`, `plugin`, `repository`, `rsa`, `runtime`, `s3`, `signing`, `sigstore`, `transfer`, `transform`, `wget` |
-| 11 | `kubernetes/controller` | `blob`, `cel`, `configuration`, `constructor`, `credentials`, `ctf`, `dag`, `descriptor/normalisation`, `descriptor/runtime`, `descriptor/v2`, `git`, `github`, `gpg`, `helm`, `http`, `notation`, `oci`, `plugin`, `repository`, `rsa`, `runtime`, `s3`, `signing`, `sigstore`, `transfer`, `transform`, `wget` |
+| 11 | `cli` | `blob`, `cel`, `configuration`, `constructor`, `credentials`, `ctf`, `dag`, `descriptor/normalisation`, `descriptor/runtime`, `descriptor/v2`, `git`, `github`, `gpg`, `helm`, `http`, `input/dir`, `input/file`, `input/utf8`, `internal/logging`, `notation`, `oci`, `plugin`, `repository`, `rsa`, `runtime`, `s3`, `signing`, `sigstore`, `transfer`, `transform`, `wget` |
+| 11 | `kubernetes/controller` | `blob`, `cel`, `configuration`, `constructor`, `credentials`, `ctf`, `dag`, `descriptor/normalisation`, `descriptor/runtime`, `descriptor/v2`, `git`, `github`, `gpg`, `helm`, `http`, `internal/logging`, `notation`, `oci`, `plugin`, `repository`, `rsa`, `runtime`, `s3`, `signing`, `sigstore`, `transfer`, `transform`, `wget` |
