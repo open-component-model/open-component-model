@@ -324,10 +324,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		resolution.Verification{Verifications: verifications},
 		component.Status.Component.Component,
 		component.Status.Component.Version)
+	var notSafelyDigestible error
 	switch {
 	case errors.Is(err, resolution.ErrNotSafelyDigestible):
-		// Ignore error, but log event
-		event.New(r.EventRecorder, resource, nil, v1alpha1.EventSeverityError, "%s", err.Error())
+		// Not a failure: reported as a warning event once the resource is Ready.
+		notSafelyDigestible = err
 	default:
 		if err != nil {
 			status.MarkNotReady(r.EventRecorder, resource, v1alpha1.GetComponentVersionFailedReason, err.Error())
@@ -415,7 +416,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 
 	status.MarkReady(r.EventRecorder, resource, "Applied version %s", matchedResource.Version)
 
-	// After MarkReady, because the event takes its reason from the Ready condition.
+	// After MarkReady, because the events take their reason from the Ready condition.
+	if notSafelyDigestible != nil {
+		event.New(r.EventRecorder, resource, nil, v1alpha1.EventSeverityError, "%s", notSafelyDigestible.Error())
+	}
 	if resource.Spec.VerificationPolicy == v1alpha1.VerificationPolicyNever {
 		unverified := fmt.Sprintf("resource %s of component version %s:%s is not verified",
 			matchedResource.Name, resourceDescriptor.Component.Name, resourceDescriptor.Component.Version)

@@ -25,6 +25,8 @@ import (
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	"ocm.software/open-component-model/bindings/go/blob/inmemory"
 	"ocm.software/open-component-model/bindings/go/ctf"
+	"ocm.software/open-component-model/bindings/go/descriptor/normalisation"
+	"ocm.software/open-component-model/bindings/go/descriptor/normalisation/json/v4alpha1"
 	descruntime "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
@@ -32,6 +34,7 @@ import (
 	"ocm.software/open-component-model/bindings/go/oci"
 	ocictf "ocm.software/open-component-model/bindings/go/oci/ctf"
 	ctfv1 "ocm.software/open-component-model/bindings/go/oci/spec/repository/v1/ctf"
+	signingv1alpha1 "ocm.software/open-component-model/bindings/go/rsa/signing/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/signing"
 )
@@ -321,6 +324,85 @@ var _ = Describe("Resource Controller verification", func() {
 		Entry("never with a partial digest", func(d *descruntime.Digest) { d.NormalisationAlgorithm = "" },
 			v1alpha1.VerificationPolicyNever, ""),
 	)
+
+	// A verified component version that is not safely digestible is only a warning. The event takes its reason from
+	// the Ready condition, so it must be emitted after the Resource is marked Ready.
+	It("warns with reason Succeeded about a verified component version that is not safely digestible", func(ctx SpecContext) {
+		namespace := test.NamespaceForTest(ctx)
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		componentName, referenceName := "ocm.software/"+namespace.GetName(), namespace.GetName()+"-child"
+
+		By("storing a signed component version with a digested local blob and a reference without a digest")
+		repo, specData := test.SetupCTFComponentVersionRepository(ctx, GinkgoT().TempDir(), nil)
+		blob, err := repo.AddLocalResource(ctx, componentName, "v1.0.0", &descruntime.Resource{
+			ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: "data", Version: "v1.0.0"}},
+			Type:        "plainText",
+			Relation:    descruntime.LocalRelation,
+			Access: &v2.LocalBlob{
+				Type:      runtime.Type{Name: v2.LocalBlobAccessType, Version: v2.LocalBlobAccessTypeVersion},
+				MediaType: "text/plain",
+			},
+		}, inmemory.New(bytes.NewReader([]byte("content"))))
+		Expect(err).NotTo(HaveOccurred())
+		desc := &descruntime.Descriptor{
+			Meta: descruntime.Meta{Version: "v2"},
+			Component: descruntime.Component{
+				ComponentMeta: descruntime.ComponentMeta{ObjectMeta: descruntime.ObjectMeta{Name: componentName, Version: "v1.0.0"}},
+				Provider:      descruntime.Provider{Name: "ocm.software"},
+				Resources:     []descruntime.Resource{*blob},
+				References: []descruntime.Reference{{
+					ElementMeta: descruntime.ElementMeta{ObjectMeta: descruntime.ObjectMeta{Name: referenceName, Version: "v1.0.0"}},
+					Component:   "ocm.software/" + referenceName,
+				}},
+			},
+		}
+		normalised, err := normalisation.Normalise(desc, v4alpha1.Algorithm)
+		Expect(err).NotTo(HaveOccurred())
+		signature, pubKey := test.SignComponent(ctx, "test-signature", signingv1alpha1.AlgorithmRSASSAPSS, normalised, pm)
+		desc.Signatures = append(desc.Signatures, signature)
+		Expect(repo.AddComponentVersion(ctx, desc)).To(Succeed())
+
+		configSecret := test.SetupSignatureVerificationConfig(ctx, k8sClient, namespace.GetName(), "signature-verification",
+			test.SignatureVerification{
+				Signature: "test-signature",
+				Algorithm: signingv1alpha1.AlgorithmRSASSAPSS,
+				PublicKey: pubKey,
+			})
+		componentObj := test.MockComponent(ctx, "component", namespace.GetName(), &test.MockComponentOptions{
+			Client:   k8sClient,
+			Recorder: recorder,
+			Info: v1alpha1.ComponentInfo{
+				Component:      componentName,
+				Version:        "v1.0.0",
+				RepositorySpec: &apiextensionsv1.JSON{Raw: specData},
+			},
+			Repository:         "ocm.software/test-repository",
+			EffectiveOCMConfig: []v1alpha1.OCMConfiguration{test.SecretOCMConfiguration(configSecret)},
+		})
+		DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, componentObj) })
+
+		resourceObj := &v1alpha1.Resource{
+			ObjectMeta: metav1.ObjectMeta{Name: "resource", Namespace: namespace.GetName()},
+			Spec: v1alpha1.ResourceSpec{
+				ComponentRef: corev1.LocalObjectReference{Name: componentObj.GetName()},
+				Resource: v1alpha1.ResourceID{
+					ByReference: v1alpha1.ResourceReference{Resource: runtime.Identity{"name": "data"}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, resourceObj)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { test.DeleteObject(ctx, k8sClient, resourceObj) })
+
+		test.WaitForReadyObject(ctx, k8sClient, resourceObj, map[string]any{"Status.Component.Component": componentName})
+
+		warning := And(
+			HavePrefix("Warning "),
+			ContainSubstring("not safely digestible"),
+			ContainSubstring("missing digest in componentReference for "+referenceName+":v1.0.0"),
+		)
+		Expect(events.All()).To(ContainElement(And(warning, HavePrefix("Warning Succeeded "))))
+		Expect(events.All()).NotTo(ContainElement(And(warning, Not(HavePrefix("Warning Succeeded ")))))
+	})
 
 	// The recorded digest of a local blob is verified and kept exactly as written: a supported but
 	// non-canonical hash algorithm, an uppercase value and a missing normalisation algorithm are
