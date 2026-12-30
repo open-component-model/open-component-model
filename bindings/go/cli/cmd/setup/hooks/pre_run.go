@@ -26,7 +26,26 @@ type Config struct {
 }
 
 // PreRunEWithConfig applies initial config, then merges CLI flags, then finalizes setup.
-func PreRunEWithConfig(cmd *cobra.Command, cfg Config) error {
+// The cleanups of the setup run when the setup fails, or after the Run function of cmd returned.
+func PreRunEWithConfig(cmd *cobra.Command, cfg Config) (err error) {
+	// cobra validates flags only after this hook. Validate before the setup, so that no
+	// resources exist yet when the validation fails.
+	if err := cmd.ValidateRequiredFlags(); err != nil {
+		return err
+	}
+	if err := cmd.ValidateFlagGroups(); err != nil {
+		return err
+	}
+
+	cleanup := setup.StartCleanup(cmd)
+	defer func() {
+		if err != nil {
+			cleanup()
+			return
+		}
+		runAfter(cmd, cleanup)
+	}()
+
 	logger, err := log.GetBaseLogger(cmd)
 	if err != nil {
 		return fmt.Errorf("get logger: %w", err)
@@ -72,6 +91,22 @@ func PreRunEWithConfig(cmd *cobra.Command, cfg Config) error {
 	setup.VersionCheck(cmd, version.BuildVersion)
 
 	return nil
+}
+
+// runAfter makes the Run function of cmd call cleanup when it returns, with or without error.
+// The original Run function is restored, so that a repeated execution does not stack wrappers.
+func runAfter(cmd *cobra.Command, cleanup func()) {
+	run, runE := cmd.Run, cmd.RunE
+	cmd.Run = nil
+	cmd.RunE = func(c *cobra.Command, args []string) error {
+		defer cleanup()
+		cmd.Run, cmd.RunE = run, runE
+		if runE != nil {
+			return runE(c, args)
+		}
+		run(c, args)
+		return nil
+	}
 }
 
 // nonTextLogRenderer reports whether the log records are rendered by something

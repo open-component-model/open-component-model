@@ -45,6 +45,15 @@ func OCMConfig(cmd *cobra.Command) error {
 
 func PluginManager(cmd *cobra.Command) error {
 	pluginManager := manager.NewPluginManager(cmd.Context(), manager.WithArtifactVerifier(ocitar.LayoutVerifier{}))
+	if err := AddCleanup(cmd, func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := pluginManager.Shutdown(shutdownCtx); err != nil {
+			slog.ErrorContext(shutdownCtx, "failed to shutdown plugin manager", slog.String("error", err.Error()))
+		}
+	}); err != nil {
+		return err
+	}
 
 	if cfg := ocmctx.FromContext(cmd.Context()).Configuration(); cfg == nil {
 		slog.WarnContext(cmd.Context(), "could not get configuration to initialize plugin manager")
@@ -112,15 +121,6 @@ func PluginManager(cmd *cobra.Command) error {
 		return fmt.Errorf("could not initialize plugin manager context: %w", err)
 	}
 	cmd.SetContext(ctx)
-
-	cobra.OnFinalize(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := pluginManager.Shutdown(shutdownCtx); err != nil {
-			slog.ErrorContext(shutdownCtx, "failed to shutdown plugin manager", slog.String("error", err.Error()))
-		}
-	})
-
 	return nil
 }
 
