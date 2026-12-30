@@ -12,7 +12,8 @@ import (
 )
 
 // TestIngestLegacyPathPrefix checks that a config-authored pathprefix matches the same
-// request paths as the OCM v1 hostpath matcher (ocm.software/ocm/api/credentials/identity/hostpath).
+// request paths as the OCM v1 hostpath matcher (ocm.software/ocm/api/credentials/identity/hostpath),
+// except that a trailing slash in the prefix is ignored instead of matching nothing.
 func TestIngestLegacyPathPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -28,7 +29,9 @@ func TestIngestLegacyPathPrefix(t *testing.T) {
 		{"sibling with the same prefix", "a/b", "a/bc", false},
 		{"parent", "a/b", "a", false},
 		{"leading slash is trimmed", "/a/b", "a/b/c", true},
-		{"trailing slash matches nothing below", "a/b/", "a/b/c", false},
+		{"trailing slash is trimmed", "a/b/", "a/b", true},
+		{"trailing slash matches below", "a/b/", "a/b/c", true},
+		{"slash only matches every path", "/", "a/b", true},
 		{"empty prefix matches every path", "", "a/b", true},
 		{"request without path", "a", "", false},
 		{"star is literal", "a/*", "a/b", false},

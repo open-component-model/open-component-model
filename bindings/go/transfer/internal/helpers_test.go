@@ -121,6 +121,12 @@ func TestRepositoryEqual_OCIDifferentSubPath(t *testing.T) {
 	assert.False(t, RepositoryEqual(a, b))
 }
 
+func TestRepositoryEqual_OCISubPathSurroundingSlashes(t *testing.T) {
+	a := &oci.Repository{Type: runtime.Type{Name: oci.Type, Version: "v1"}, BaseUrl: "ghcr.io", SubPath: "org"}
+	b := &oci.Repository{Type: runtime.Type{Name: oci.Type, Version: "v1"}, BaseUrl: "ghcr.io", SubPath: "/org/"}
+	assert.True(t, RepositoryEqual(a, b))
+}
+
 func TestRepositoryEqual_CTFSameValues(t *testing.T) {
 	a := &ctfv1.Repository{Type: runtime.Type{Name: ctfv1.Type, Version: ctfv1.Version}, FilePath: "/tmp/a"}
 	b := &ctfv1.Repository{Type: runtime.Type{Name: ctfv1.Type, Version: ctfv1.Version}, FilePath: "/tmp/a"}

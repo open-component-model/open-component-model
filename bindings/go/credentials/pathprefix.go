@@ -40,8 +40,10 @@ func pathPrefixToPath(ctx context.Context, identity runtime.Identity) runtime.Id
 		return converted
 	}
 
-	// v1 trimmed the leading slash and matched every path for an empty prefix.
-	prefix = strings.TrimPrefix(prefix, "/")
+	// v1 trimmed only the leading slash, so "a/b/" matched no trimmed request path.
+	// Surrounding slashes do not change the meaning of a path, so both are trimmed.
+	// An empty prefix matches every path, as in v1.
+	prefix = strings.Trim(prefix, "/")
 	if prefix == "" {
 		return converted
 	}

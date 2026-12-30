@@ -10,11 +10,11 @@ import (
 )
 
 // applySubPath sets the path identity attribute from subPath when non-empty,
-// overriding any path already extracted from BaseUrl. The leading slash is
+// overriding any path already extracted from BaseUrl. Surrounding slashes are
 // stripped to match the normalization applied by ParseURLToIdentity.
 func applySubPath(identity runtime.Identity, subPath string) {
-	if subPath != "" {
-		identity[runtime.IdentityAttributePath] = strings.TrimPrefix(subPath, "/")
+	if trimmed := strings.Trim(subPath, "/"); trimmed != "" {
+		identity[runtime.IdentityAttributePath] = trimmed
 	}
 }
 

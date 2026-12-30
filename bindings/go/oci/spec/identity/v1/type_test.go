@@ -218,6 +218,19 @@ func TestIdentityFromOCIRepository(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "SubPath with trailing slash is normalized",
+			repository: oci.Repository{
+				BaseUrl: "registry.onstackit.cloud",
+				SubPath: "org/",
+			},
+			want: runtime.Identity{
+				runtime.IdentityAttributeType:     Type.String(),
+				runtime.IdentityAttributeHostname: "registry.onstackit.cloud",
+				runtime.IdentityAttributePath:     "org",
+			},
+			wantErr: false,
+		},
 	}
 
 	for _, tt := range tests {
