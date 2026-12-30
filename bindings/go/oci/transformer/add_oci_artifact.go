@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
@@ -56,13 +57,17 @@ func (t *AddOCIArtifact) Transform(ctx context.Context, step runtime.Typed) (run
 	}
 
 	// Get blob from file spec
-	blobContent, err := filesystem.GetBlobFromSpec(ctx, &transformation.Spec.File)
+	blobContent, err := inSpan(ctx, SpanOpenBlob, nil, func(ctx context.Context) (blob.ReadOnlyBlob, error) {
+		return filesystem.GetBlobFromSpec(ctx, &transformation.Spec.File)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed reading blob from file %s: %w", transformation.Spec.File.URI, err)
 	}
 
 	// Upload blob to repository - this will update the access spec with the oci access
-	updatedResource, err := t.Repository.UploadResource(ctx, targetResource, blobContent, creds)
+	updatedResource, err := inSpan(ctx, SpanUploadResource, resourceAttrs(targetResource), func(ctx context.Context) (*descriptor.Resource, error) {
+		return t.Repository.UploadResource(ctx, targetResource, blobContent, creds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed uploading OCI artifact %v: %w", targetResource.ToIdentity(), err)
 	}

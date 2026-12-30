@@ -85,6 +85,18 @@ When officially built, it is possibly overwritten with the released version of t
 	return cmd
 }
 
+// Version returns the CLI version as `ocm version` reports it: BuildVersion
+// when set at build time, otherwise the module version from the build info.
+func Version() string {
+	if BuildVersion != "n/a" {
+		return BuildVersion
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		return bi.Main.Version
+	}
+	return BuildVersion
+}
+
 // Write renders the CLI build information to w using the given format.
 // Supported formats are OutputText (human-readable, default), OutputOCMv1,
 // OutputGoBuildInfo and OutputGoBuildInfoJSON. An unknown format returns an error.

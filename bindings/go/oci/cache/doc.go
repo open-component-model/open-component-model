@@ -94,4 +94,14 @@
 //     without a re-hash.
 //   - [ReferenceCache] trusts upstream's resolved descriptor and
 //     records it verbatim.
+//
+// Telemetry:
+//
+//   - Both caches record spans through the OpenTelemetry API only, on
+//     the global tracer provider. It records nothing until the program
+//     sets one (the ocm CLI does so for transfer cv via
+//     internal/telemetry.Setup).
+//   - Each [BlobCache.Fetch] and [ReferenceCache.Resolve] starts a span
+//     named [SpanBlobFetch] or [SpanReferenceResolve] with
+//     [AttrCacheResult], [AttrOCIDigest] and [AttrOCIMediaType].
 package cache

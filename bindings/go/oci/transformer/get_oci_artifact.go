@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"os"
 
+	"ocm.software/open-component-model/bindings/go/blob"
 	"ocm.software/open-component-model/bindings/go/blob/filesystem"
+	blobv1alpha1 "ocm.software/open-component-model/bindings/go/blob/filesystem/spec/access/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/credentials"
 	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	v2 "ocm.software/open-component-model/bindings/go/descriptor/v2"
@@ -64,7 +66,9 @@ func (t *GetOCIArtifact) Transform(ctx context.Context, step runtime.Typed) (_ r
 		}
 	}
 
-	blobContent, err := t.Repository.DownloadResource(ctx, targetResource, creds)
+	blobContent, err := inSpan(ctx, SpanDownloadResource, resourceAttrs(targetResource), func(ctx context.Context) (blob.ReadOnlyBlob, error) {
+		return t.Repository.DownloadResource(ctx, targetResource, creds)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed downloading OCI artifact %v %w", resource.ToIdentity(), err)
 	}
@@ -83,7 +87,9 @@ func (t *GetOCIArtifact) Transform(ctx context.Context, step runtime.Typed) (_ r
 	}()
 
 	// Buffer blob to file
-	fileSpec, err := filesystem.BlobToSpec(blobContent, outputPath)
+	fileSpec, err := inSpan(ctx, SpanBufferBlob, nil, func(context.Context) (*blobv1alpha1.File, error) {
+		return filesystem.BlobToSpec(blobContent, outputPath)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed buffering blob to file: %w", err)
 	}

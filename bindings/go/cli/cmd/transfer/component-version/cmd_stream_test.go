@@ -41,7 +41,7 @@ func TestLoadTransferSpecFromStdinStream(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := require.New(t)
-			tgd, err := loadTransferSpec("-", strings.NewReader(tt.stdin))
+			tgd, err := loadTransferSpec(t.Context(), "-", strings.NewReader(tt.stdin))
 			if tt.wantErr != "" {
 				r.ErrorContains(err, tt.wantErr)
 				return
@@ -59,6 +59,6 @@ func TestLoadTransferSpecFileRejectsConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "spec.yaml")
 	r.NoError(os.WriteFile(path, []byte(streamConfig+streamTransferSpec), 0o600))
 
-	_, err := loadTransferSpec(path, strings.NewReader(""))
+	_, err := loadTransferSpec(t.Context(), path, strings.NewReader(""))
 	r.ErrorContains(err, "configuration is not allowed in a transfer spec")
 }

@@ -10,8 +10,12 @@ import (
 
 	"cel.dev/cel-go/cel"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	stv6jsonschema "ocm.software/open-component-model/bindings/go/cel/jsonschema/santhosh-tekuri/v6"
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
 	"ocm.software/open-component-model/bindings/go/runtime"
 	"ocm.software/open-component-model/bindings/go/transform/graph"
 	"ocm.software/open-component-model/bindings/go/transform/graph/runtime/resolver"
@@ -131,6 +135,10 @@ func (b *Runtime) transform(ctx context.Context, transformer Transformer, transf
 			isPermanent(err) || !b.Retry.Retryable(err) {
 			return transformed, err
 		}
+		trace.SpanFromContext(ctx).AddEvent(EventRetry, trace.WithAttributes(
+			attribute.Int(AttrAttempt, attempt),
+			attribute.String(AttrError, telemetry.RedactText(err.Error())),
+		))
 		slog.WarnContext(ctx, "retrying transformation after transient error",
 			"transformation", transformation.DisplayName(), "attempt", attempt, "maxAttempts", b.Retry.MaxAttempts, "error", err)
 		timer := time.NewTimer(backoff)
@@ -146,10 +154,13 @@ func (b *Runtime) transform(ctx context.Context, transformer Transformer, transf
 
 func (b *Runtime) ProcessValue(ctx context.Context, transformation graph.Transformation) error {
 	t := &transformation
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanTransformation, trace.WithAttributes(transformationAttrs(t)...))
+	defer span.End()
 	if b.Events != nil {
 		b.Events <- ProgressEvent{Transformation: t, State: Running}
 	}
 	if err := b.processTransformation(ctx, transformation); err != nil {
+		telemetry.FailSpan(span, err)
 		if b.Events != nil {
 			b.Events <- ProgressEvent{Transformation: t, State: Failed, Err: err}
 		}

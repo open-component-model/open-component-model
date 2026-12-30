@@ -16,6 +16,11 @@ import (
 	ociImageSpecV1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"ocm.software/open-component-model/bindings/go/internal/telemetry"
 )
 
 const (
@@ -228,8 +233,21 @@ func (c *BlobCache) populate(ctx context.Context, dgst digest.Digest, size int64
 // [RemotePolicyAlways] every caller proves access with its own upstream:
 // a cache hit requires that its repository served the blob before and
 // that Exists passes.
-func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (io.ReadCloser, error) {
+//
+// Each Fetch runs in a [SpanBlobFetch] span with its [AttrCacheResult]. The
+// span ends when Fetch returns, not when the reader is closed. A nil c records
+// nothing.
+func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, target ociImageSpecV1.Descriptor) (_ io.ReadCloser, err error) {
+	if c == nil {
+		return upstream.Fetch(ctx, target)
+	}
+	ctx, span := otel.Tracer(ScopeName).Start(ctx, SpanBlobFetch, trace.WithAttributes(
+		attribute.String(AttrOCIDigest, target.Digest.String()),
+		attribute.String(AttrOCIMediaType, target.MediaType)))
+	defer span.End()
+	defer func() { telemetry.FailSpan(span, err) }()
 	if c == nil || !c.Accept(target) {
+		setResult(ctx, ResultBypass)
 		return upstream.Fetch(ctx, target)
 	}
 	if c.MaxBlobSize() > 0 && target.Size > c.MaxBlobSize() {
@@ -237,6 +255,7 @@ func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, targ
 			slog.String("digest", target.Digest.String()),
 			slog.Int64("size", target.Size),
 			slog.Int64("max", c.MaxBlobSize()))
+		setResult(ctx, ResultBypass)
 		return upstream.Fetch(ctx, target)
 	}
 
@@ -245,6 +264,7 @@ func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, targ
 	}
 
 	if f := c.cached(ctx, target); f != nil {
+		setResult(ctx, ResultHit)
 		return f, nil
 	}
 
@@ -254,6 +274,7 @@ func (c *BlobCache) Fetch(ctx context.Context, upstream ReadOnlyRepository, targ
 	if err != nil {
 		return nil, err
 	}
+	setResult(ctx, ResultMiss)
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
@@ -278,6 +299,7 @@ func (c *BlobCache) fetchAlways(ctx context.Context, upstream ReadOnlyRepository
 			if err := c.verifyRemoteAccess(ctx, upstream, target); err != nil {
 				return nil, errors.Join(err, f.Close())
 			}
+			setResult(ctx, ResultHit)
 			return f, nil
 		}
 	}
@@ -291,6 +313,7 @@ func (c *BlobCache) fetchAlways(ctx context.Context, upstream ReadOnlyRepository
 		// writing a record rewrites the snapshot of its repository.
 		c.served.Add(blobRef, ociImageSpecV1.Descriptor{Digest: target.Digest})
 	}
+	setResult(ctx, ResultMiss)
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 

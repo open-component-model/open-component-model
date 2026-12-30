@@ -87,3 +87,14 @@ func TestVersion_LegacyJSONFormatUnchanged(t *testing.T) {
 	r.Equal("3", info.Patch)
 	r.Equal("1.2.3", info.GitVersion)
 }
+
+func TestVersion(t *testing.T) {
+	orig := BuildVersion
+	t.Cleanup(func() { BuildVersion = orig })
+
+	BuildVersion = "1.2.3"
+	require.Equal(t, "1.2.3", Version())
+
+	BuildVersion = "n/a"
+	require.NotEmpty(t, Version(), "falls back to the build info")
+}
