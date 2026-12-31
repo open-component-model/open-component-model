@@ -187,6 +187,11 @@ spec:
                 description: Component reflects the currently observed source component
                   version.
                 properties:
+                  alias:
+                    description: |-
+                      Alias is the mutable alias tag from which Version was resolved, when
+                      selected via spec.version.alias.
+                    type: string
                   component:
                     type: string
                   digest:

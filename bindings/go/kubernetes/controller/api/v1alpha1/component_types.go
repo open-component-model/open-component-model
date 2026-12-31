@@ -3,11 +3,15 @@ package v1alpha1
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// ociTagRegexp matches the OCI Distribution Spec v1.1.0 tag grammar.
+var ociTagRegexp = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 
 type DowngradePolicy string
 
@@ -19,18 +23,30 @@ var (
 const KindComponent = "Component"
 
 // VersionSelector selects a component version from the repository.
-// +kubebuilder:validation:XValidation:rule="has(self.constraint) && self.constraint.size() > 0",message="constraint must be specified"
+// +kubebuilder:validation:XValidation:rule="(has(self.constraint) && self.constraint.size() > 0 ? 1 : 0) + (has(self.alias) && self.alias.size() > 0 ? 1 : 0) == 1",message="exactly one of constraint or alias must be specified"
+// +kubebuilder:validation:XValidation:rule="!has(self.filter) || self.filter.size() == 0 || (has(self.constraint) && self.constraint.size() > 0)",message="filter can only be set together with constraint"
 type VersionSelector struct {
 	// Constraint selects the newest version matching this expression in the
 	// configured versioning scheme's grammar (e.g. ">=1.2.0" or ">=2024.03.15").
+	// Mutually exclusive with Alias.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	Constraint string `json:"constraint,omitempty"`
 
 	// Filter is a regular expression applied to candidate versions before
-	// Constraint evaluation.
+	// Constraint evaluation. Only valid together with Constraint.
 	// +optional
 	Filter string `json:"filter,omitempty"`
+
+	// Alias selects the component version referenced by a mutable OCI tag
+	// (e.g. "dev" or "prod"). Mutually exclusive with Constraint and Filter.
+	// Must be a valid OCI tag and must not be a valid version under the
+	// configured versioning schemes.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern="^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+	Alias string `json:"alias,omitempty"`
 }
 
 // ComponentSpec defines the desired state of Component.
@@ -111,8 +127,20 @@ func (s ComponentSpec) EffectiveVersion() (VersionSelector, error) {
 		if hasFilter {
 			return VersionSelector{}, errors.New("deprecated spec.semverFilter cannot be used with spec.version; use spec.version.filter")
 		}
-		if s.Version.Constraint == "" {
-			return VersionSelector{}, errors.New("spec.version.constraint must be specified")
+		hasConstraint := s.Version.Constraint != ""
+		hasAlias := s.Version.Alias != ""
+		switch {
+		case hasConstraint && hasAlias:
+			return VersionSelector{}, errors.New("spec.version.constraint and spec.version.alias are mutually exclusive")
+		case !hasConstraint && !hasAlias:
+			return VersionSelector{}, errors.New("exactly one of spec.version.constraint or spec.version.alias must be specified")
+		case hasAlias:
+			if s.Version.Filter != "" {
+				return VersionSelector{}, errors.New("spec.version.filter can only be set together with spec.version.constraint")
+			}
+			if !ociTagRegexp.MatchString(s.Version.Alias) {
+				return VersionSelector{}, fmt.Errorf("spec.version.alias %q is not a valid OCI tag", s.Version.Alias)
+			}
 		}
 		return *s.Version, nil
 	case hasSemver:
@@ -154,6 +182,7 @@ type ComponentStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Component",type=string,JSONPath=`.spec.component`,description="Name of the OCM component"
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.component.version`,description="Resolved component version"
+// +kubebuilder:printcolumn:name="Alias",type=string,JSONPath=`.status.component.alias`,priority=1,description="Alias from which the component version was resolved"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`,description="Indicates if the Component is Ready"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp",description="Displays the Age of the Component"
 // +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].message`,description="Ready condition message"

@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	descriptor "ocm.software/open-component-model/bindings/go/descriptor/runtime"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/api/v1alpha1"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/ocm"
 	"ocm.software/open-component-model/bindings/go/kubernetes/controller/internal/test"
@@ -341,4 +342,199 @@ func TestDetermineEffectiveVersionFromRepo_ExactVersionChecksFilter(t *testing.T
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(got).To(Equal("2024.03.15"))
 	g.Expect(repo.listed).To(BeFalse())
+}
+
+func TestDetermineEffectiveVersionFromRepo_RejectsAliasWithoutListing(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	r := &Reconciler{}
+	repo := &stubComponentVersionRepo{versions: []string{"1.0.0"}}
+	component := &v1alpha1.Component{
+		Spec: v1alpha1.ComponentSpec{
+			Component: "ocm.software/test",
+			Version:   &v1alpha1.VersionSelector{Alias: "prod"},
+		},
+	}
+
+	_, err := r.DetermineEffectiveVersionFromRepo(ctx, component, repo, versioning.Default())
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeTrue())
+	g.Expect(repo.listed).To(BeFalse())
+}
+
+func TestValidateAliasAgainstRegistry(t *testing.T) {
+	calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+	NewWithT(t).Expect(ok).To(BeTrue())
+	calverAndSemver := versioning.NewRegistry(calver, versioning.NewLooseSemverScheme())
+
+	tests := []struct {
+		name     string
+		registry *versioning.Registry
+		alias    string
+		wantErr  string
+	}{
+		{
+			name:  "non-version alias accepted under default registry",
+			alias: "prod",
+		},
+		{
+			name:    "semver alias rejected as non-terminal under default registry",
+			alias:   "1.2.3",
+			wantErr: "valid version under the configured versioning schemes",
+		},
+		{
+			name:     "calver alias rejected as non-terminal under calver registry",
+			registry: calverAndSemver,
+			alias:    "2024.03.15",
+			wantErr:  "valid version under the configured versioning schemes",
+		},
+		{
+			name:     "non-version alias accepted under calver registry",
+			registry: calverAndSemver,
+			alias:    "staging",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			err := validateAliasAgainstRegistry(tt.registry, tt.alias)
+			if tt.wantErr == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).To(ContainSubstring(tt.wantErr))
+			g.Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
+		})
+	}
+}
+
+func TestValidateResolvedDescriptor(t *testing.T) {
+	tests := []struct {
+		name     string
+		desc     *descriptor.Descriptor
+		expected string
+		wantErr  string
+	}{
+		{
+			name:     "matching component and non-empty version",
+			desc:     &descriptor.Descriptor{Component: descriptor.Component{ComponentMeta: descriptor.ComponentMeta{ObjectMeta: descriptor.ObjectMeta{Name: "ocm.software/app", Version: "1.0.0"}}}},
+			expected: "ocm.software/app",
+		},
+		{
+			name:     "nil descriptor rejected",
+			expected: "ocm.software/app",
+			wantErr:  "descriptor is nil",
+		},
+		{
+			name:     "mismatched component name rejected",
+			desc:     &descriptor.Descriptor{Component: descriptor.Component{ComponentMeta: descriptor.ComponentMeta{ObjectMeta: descriptor.ObjectMeta{Name: "ocm.software/other", Version: "1.0.0"}}}},
+			expected: "ocm.software/app",
+			wantErr:  "expected \"ocm.software/app\"",
+		},
+		{
+			name:     "empty version rejected",
+			desc:     &descriptor.Descriptor{Component: descriptor.Component{ComponentMeta: descriptor.ComponentMeta{ObjectMeta: descriptor.ObjectMeta{Name: "ocm.software/app"}}}},
+			expected: "ocm.software/app",
+			wantErr:  "empty version",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			err := validateResolvedDescriptor(tt.desc, tt.expected)
+			if tt.wantErr == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).To(ContainSubstring(tt.wantErr))
+		})
+	}
+}
+
+func TestCheckResolvedAliasVersion(t *testing.T) {
+	calver, ok := versioning.BuiltinScheme(versioning.BuiltinCalVerFull)
+	NewWithT(t).Expect(ok).To(BeTrue())
+	calverOnly := versioning.NewRegistry(calver)
+
+	tests := []struct {
+		name            string
+		registry        *versioning.Registry
+		currentVersion  string
+		downgradePolicy v1alpha1.DowngradePolicy
+		resolvedVersion string
+		want            string
+		wantErr         string
+	}{
+		{
+			name:            "first reconcile accepts valid version",
+			resolvedVersion: "1.0.0",
+			want:            "1.0.0",
+		},
+		{
+			name:            "forward move allowed under Deny",
+			currentVersion:  "1.0.0",
+			downgradePolicy: v1alpha1.DowngradePolicyDeny,
+			resolvedVersion: "2.0.0",
+			want:            "2.0.0",
+		},
+		{
+			name:            "backward move rejected under Deny as non-terminal",
+			currentVersion:  "2.0.0",
+			downgradePolicy: v1alpha1.DowngradePolicyDeny,
+			resolvedVersion: "1.0.0",
+			wantErr:         "cannot be downgraded",
+		},
+		{
+			name:            "backward move allowed under Allow",
+			currentVersion:  "2.0.0",
+			downgradePolicy: v1alpha1.DowngradePolicyAllow,
+			resolvedVersion: "1.0.0",
+			want:            "1.0.0",
+		},
+		{
+			name:            "resolved version invalid under active scheme rejected under Deny",
+			registry:        calverOnly,
+			downgradePolicy: v1alpha1.DowngradePolicyDeny,
+			resolvedVersion: "1.0.0",
+			wantErr:         "not valid under the configured versioning schemes",
+		},
+		{
+			name:            "resolved version invalid under active scheme rejected even under Allow",
+			registry:        calverOnly,
+			downgradePolicy: v1alpha1.DowngradePolicyAllow,
+			resolvedVersion: "1.0.0",
+			wantErr:         "not valid under the configured versioning schemes",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			component := &v1alpha1.Component{
+				Spec: v1alpha1.ComponentSpec{
+					Component:       "ocm.software/test",
+					DowngradePolicy: tt.downgradePolicy,
+					Version:         &v1alpha1.VersionSelector{Alias: "prod"},
+				},
+				Status: v1alpha1.ComponentStatus{
+					Component: v1alpha1.ComponentInfo{Version: tt.currentVersion},
+				},
+			}
+
+			got, err := checkResolvedAliasVersion(tt.registry, component, "prod", tt.resolvedVersion)
+			if tt.wantErr == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(got).To(Equal(tt.want))
+				return
+			}
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).To(ContainSubstring(tt.wantErr))
+			g.Expect(errors.Is(err, reconcile.TerminalError(nil))).To(BeFalse())
+		})
+	}
 }

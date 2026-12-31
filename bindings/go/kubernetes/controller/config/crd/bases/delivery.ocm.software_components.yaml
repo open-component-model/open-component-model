@@ -23,6 +23,11 @@ spec:
       jsonPath: .status.component.version
       name: Version
       type: string
+    - description: Alias from which the component version was resolved
+      jsonPath: .status.component.alias
+      name: Alias
+      priority: 1
+      type: string
     - description: Indicates if the Component is Ready
       jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
@@ -174,21 +179,36 @@ spec:
                   Version selects which component version to reconcile.
                   Mutually exclusive with the deprecated Semver and SemverFilter fields.
                 properties:
+                  alias:
+                    description: |-
+                      Alias selects the component version referenced by a mutable OCI tag
+                      (e.g. "dev" or "prod"). Mutually exclusive with Constraint and Filter.
+                      Must be a valid OCI tag and must not be a valid version under the
+                      configured versioning schemes.
+                    maxLength: 128
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
+                    type: string
                   constraint:
                     description: |-
                       Constraint selects the newest version matching this expression in the
                       configured versioning scheme's grammar (e.g. ">=1.2.0" or ">=2024.03.15").
+                      Mutually exclusive with Alias.
                     minLength: 1
                     type: string
                   filter:
                     description: |-
                       Filter is a regular expression applied to candidate versions before
-                      Constraint evaluation.
+                      Constraint evaluation. Only valid together with Constraint.
                     type: string
                 type: object
                 x-kubernetes-validations:
-                - message: constraint must be specified
-                  rule: has(self.constraint) && self.constraint.size() > 0
+                - message: exactly one of constraint or alias must be specified
+                  rule: '(has(self.constraint) && self.constraint.size() > 0 ? 1 :
+                    0) + (has(self.alias) && self.alias.size() > 0 ? 1 : 0) == 1'
+                - message: filter can only be set together with constraint
+                  rule: '!has(self.filter) || self.filter.size() == 0 || (has(self.constraint)
+                    && self.constraint.size() > 0)'
             required:
             - component
             - interval
@@ -210,6 +230,11 @@ spec:
                   fetched based on the version selector during the last successful
                   reconciliation.
                 properties:
+                  alias:
+                    description: |-
+                      Alias is the mutable alias tag from which Version was resolved, when
+                      selected via spec.version.alias.
+                    type: string
                   component:
                     type: string
                   digest:
