@@ -52,7 +52,7 @@
     "hugo-extended": "0.172.2",
     "jiti": "2.7.0",
     "js-yaml": "5.6.1",
-    "sass-embedded": "1.109.0",
+    "sass-embedded": "2.3.0",
     "shx": "0.4.0",
     "typescript-eslint": "8.77.0"
   },
